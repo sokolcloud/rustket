@@ -984,6 +984,15 @@ handshake ended without a key (another member has to give it). The question name
 no key changes or sends it. Files dropped then open the upload dialog at once, with the question and
 its own "Send unencrypted": that yes is the yes for the room.
 
+**Searching.** Words typed to search one room go to the server only where a new message would go out
+readable (`outgoing::search_block`): the room's search, the filter of its threads, the name filter of
+its files, and its part of the search over all rooms. In an encrypted room, one with an open question
+and one that is not known yet (also while only saved data is shown) a note stands in place of the
+field; where the person may not write, the note asks the question itself. An encrypted room is never
+searched there, whatever was agreed. A server-wide search provider gets the words without a room.
+The filters of a room's members, discussions and team channels go to the server in every room: they
+search names that it has readable anyway.
+
 **What is remembered.** Two lists of rooms the person has a subscription to, kept apart:
 
 - *seen encrypted*: seen with `encrypted: true`, or the person has or had a key of it in the

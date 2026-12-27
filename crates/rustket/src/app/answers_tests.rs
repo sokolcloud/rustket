@@ -368,7 +368,7 @@ async fn the_group_editor_does_not_wait_for_an_ended_sign_in() {
 // --- the places that ask -----------------------------------------------------
 
 #[path = "../../../rustket-ffi/tests/support/mock_rc.rs"]
-mod mock_rc;
+pub(in crate::app) mod mock_rc;
 
 type Ask = fn(&mut App, &ServerId) -> Task<Message>;
 
@@ -499,16 +499,13 @@ fn places() -> Vec<(&'static str, &'static str, Ask)> {
     ]
 }
 
-/// What a place asked for comes with the session it was asked in: a mark that
-/// is missing lets the answer in for whoever is signed in by then, or loses
-/// it for everybody.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_place_marks_what_it_asks_for() {
-    use mock_rc::{MockRc, TOKEN, UID, WAIT};
-    use rocketchat::models::{Room, RoomType, Subscription};
-    use rustket_core::Change;
+/// A session on `mock` while what comes with it is kept; its events are
+/// dropped.
+pub(in crate::app) async fn live_session(
+    mock: &mock_rc::MockRc,
+) -> (crate::session::SessionHandle, impl Send + use<>) {
+    use mock_rc::{TOKEN, UID, WAIT};
     use rustket_core::session::runner::{self, RunnerEvent};
-    let mock = MockRc::start();
     let spec = crate::session::SessionSpec {
         server_id: ServerId("s".into()),
         url: rocketchat::ServerUrl::parse(&mock.url()).unwrap(),
@@ -517,7 +514,7 @@ async fn every_place_marks_what_it_asks_for() {
         generation: 0,
         config: Default::default(),
     };
-    let (_runner, mut events) = runner::spawn(&tokio::runtime::Handle::current(), spec);
+    let (runner, mut events) = runner::spawn(&tokio::runtime::Handle::current(), spec);
     let ready = async {
         loop {
             match events.recv().await.unwrap() {
@@ -529,6 +526,19 @@ async fn every_place_marks_what_it_asks_for() {
     };
     let session = tokio::time::timeout(WAIT, ready).await.unwrap();
     tokio::spawn(async move { while events.recv().await.is_some() {} });
+    (session, runner)
+}
+
+/// What a place asked for comes with the session it was asked in: a mark that
+/// is missing lets the answer in for whoever is signed in by then, or loses
+/// it for everybody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_place_marks_what_it_asks_for() {
+    use mock_rc::{MockRc, TOKEN, UID, WAIT};
+    use rocketchat::models::{Room, RoomType, Subscription};
+    use rustket_core::Change;
+    let mock = MockRc::start();
+    let (session, _runner) = live_session(&mock).await;
 
     let mut wrong = Vec::new();
     for (what, brings, ask) in places() {
@@ -585,7 +595,7 @@ pub(in crate::app) fn app_at(dir: &Path, url: &str) -> (App, ServerId) {
     app_of(dir, url, "U1", "T1")
 }
 
-fn app_of(dir: &Path, url: &str, uid: &str, token: &str) -> (App, ServerId) {
+pub(in crate::app) fn app_of(dir: &Path, url: &str, uid: &str, token: &str) -> (App, ServerId) {
     let mut cfg = rustket_core::AppConfig::default();
     crate::legal::accept_terms(&mut cfg);
     let mut entry = rustket_core::config::ServerEntry::new(url, "Corp");

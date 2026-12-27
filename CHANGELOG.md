@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a proxy can see.
 - Android app: "Select text…" in a message's menu opens its text on a page of
   its own, where any part can be selected, copied or shared.
+- Desktop app: "Reply in direct message" in a message's menu opens the direct message
+  with its author and quotes the message there. A draft in it stays.
 
 ### Fixed
 
@@ -58,6 +60,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at most once a week. When it is damaged, or was written by a newer version,
   unsent and scheduled messages, drafts and the list of interrupted uploads are
   kept as far as they can still be read.
+- Desktop app: words typed into the search, the thread filter or the file name
+  filter of an encrypted room are no longer sent to the server; the panel says why
+  there is no field. The same holds for a room that was encrypted, until you agree to
+  unencrypted text in it, and the search over all rooms leaves such rooms out.
+- Desktop app: "Direct message" on a person's card opens the conversation with exactly
+  that person, also after a change of the user name, and says so when the account no
+  longer exists.
 - Desktop app: started minimized, Rustket goes to the tray without showing its
   window for a moment, and no longer sometimes ends at the start under KDE on
   X11. When a link starts Rustket, its window is shown.

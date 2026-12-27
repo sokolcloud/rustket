@@ -1318,6 +1318,12 @@ impl Composer {
                 }
                 Action::task(self.focus())
             }
+            ComposeIntent::ReplyTo(r) => {
+                if !self.quotes.iter().any(|q| q.mid == r.mid) {
+                    self.quotes.push(Quote::from_ref(r, false));
+                }
+                Action::task(self.focus())
+            }
             // The thread panel owns its own composer (`Composer::for_thread`).
             ComposeIntent::ReplyInThread(_) => Action::none(),
             // Any pending message of the room (thread replies included).

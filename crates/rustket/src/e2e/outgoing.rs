@@ -9,9 +9,9 @@ use rustket_core::e2e::files::{self, UploadError};
 use rustket_core::e2e::memory::Why;
 use rustket_core::e2e::outgoing::{self, Blocked, EditRefusal, SendRefusal, UploadRefusal};
 pub use rustket_core::e2e::outgoing::{
-    Mode, PlainNext, PlainStep, RoomSaid, ask_plain, file_goes_readable, held_by_seal, held_for,
-    is_group, message_mode, mode, open_question, room_known, settings, settings_loaded,
-    slash_commands_blocked, takes_readable_text,
+    Mode, PlainNext, PlainStep, RoomSaid, SearchBlock, ask_plain, file_goes_readable, held_by_seal,
+    held_for, is_group, message_mode, mode, open_question, room_known, room_search_block, settings,
+    settings_loaded, slash_commands_blocked, takes_readable_text,
 };
 use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
 

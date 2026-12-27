@@ -3,7 +3,7 @@
 //! of the timeline (§10) and the composer notices (§7.6).
 
 use crate::i18n::t;
-use iced::widget::{button, column, container, row, tooltip};
+use iced::widget::{button, column, container, row, scrollable, tooltip};
 use iced::{Alignment, Element, Length};
 use rustket_core::Workspace;
 use rustket_core::e2e::memory::Why;
@@ -14,12 +14,12 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_SMALL, TEXT_SUBTITLE, font_semibold,
 };
 use rustket_ui::widget::{
-    BannerKind, MenuEntry, MenuItem, danger_button, dialog, focus_ring, ghost_button,
-    primary_button, secondary_button, settle, text,
+    BannerKind, MenuEntry, MenuItem, danger_button, dialog, empty_state_with, focus_ring,
+    ghost_button, primary_button, secondary_button, settle, text,
 };
 
 use super::RoomRequest;
-use super::outgoing::{self, Mode};
+use super::outgoing::{self, Mode, SearchBlock};
 use crate::room::{Action, Effect, UpdateCtx, ViewCtx};
 
 use rustket_core::e2e::room_menu::{self, ResetRefusal};
@@ -408,9 +408,27 @@ pub(crate) fn ask_in<'a, M: Clone + 'a>(
     (rid, seen): (&str, u64),
     locale: &str,
 ) -> Element<'a, M> {
+    let label = t!("e2e.ask_agree", locale = locale).into_owned();
+    let agree = agree_button(label, agree, (rid, why, seen));
+    column![
+        notice(Icon::LockOpen, outgoing::ask_with_help(why, help, locale)),
+        container(agree).padding([0.0, SPACE_3]),
+    ]
+    .spacing(SPACE_1)
+    .into()
+}
+
+/// The button of a question before readable text goes out. It stands where
+/// something else was, so it waits before it can be pressed (`key`:
+/// [`settle`]).
+fn agree_button<'a, M: Clone + 'a>(
+    label: String,
+    agree: M,
+    key: impl std::hash::Hash,
+) -> Element<'a, M> {
     // Wraps in a narrow composer, unlike `secondary_button`.
-    let agree_button = button(
-        text(t!("e2e.ask_agree", locale = locale))
+    let b = button(
+        text(label)
             .size(TEXT_SMALL)
             .font(font_semibold())
             .wrapping(text::Wrapping::WordOrGlyph),
@@ -418,13 +436,7 @@ pub(crate) fn ask_in<'a, M: Clone + 'a>(
     .padding([SPACE_1, SPACE_3])
     .style(style::button_secondary)
     .on_press(agree.clone());
-    let agree = settle(focus_ring(agree_button, Some(agree)), (rid, why, seen));
-    column![
-        notice(Icon::LockOpen, outgoing::ask_with_help(why, help, locale)),
-        container(agree).padding([0.0, SPACE_3]),
-    ]
-    .spacing(SPACE_1)
-    .into()
+    settle(focus_ring(b, Some(agree)), key)
 }
 
 /// A hint above the editor: messages go out unencrypted (§7.6).
@@ -443,20 +455,87 @@ pub fn slash_hint<'a, M: 'a>(ws: &Workspace, rid: &str, slash: bool) -> Option<E
     Some(notice(Icon::Lock, t!("e2e.slash_unavailable").into_owned()))
 }
 
-/// The search panel's note for encrypted rooms (the server cannot search
-/// encrypted content, §8).
-pub fn search_hint<'a, M: 'a>(ws: &Workspace, rid: &str) -> Option<Element<'a, M>> {
-    encrypted(ws, rid).then(|| {
-        row![
-            icon::sized(Icon::Lock, 12.0).style(style::text_hint),
-            text(t!("e2e.search_hint"))
-                .size(TEXT_SMALL)
-                .style(style::text_hint),
-        ]
-        .spacing(SPACE_1)
-        .align_y(Alignment::Center)
-        .into()
+/// What a room's list would ask the server to search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Searched {
+    /// The texts of messages.
+    Texts,
+    /// The names of files.
+    FileNames,
+}
+
+/// Whether the question that keeps a room from being searched stands nowhere
+/// else: where the person may not write (a live chat on hold or closed too),
+/// the composer does not ask it.
+fn asked_here(ctx: &ViewCtx<'_>, why: SearchBlock) -> bool {
+    use crate::omnichannel::room as live_chat;
+    use rustket_core::omnichannel::room::ComposerState;
+    let (ws, rid) = (ctx.workspace, ctx.rid);
+    let no_composer = || {
+        let omni = live_chat::omni_of(ctx.server_id);
+        live_chat::state_of(ws, &omni, rid).is_some_and(|st| st != ComposerState::Normal)
+    };
+    why == SearchBlock::Asks
+        && (rustket_core::permissions::post_block(ws, rid).is_some() || no_composer())
+}
+
+/// Why a room is not searched on the server, in place of the search field
+/// (docs/e2e.md §7.6.1).
+fn search_text(ctx: &ViewCtx<'_>, why: SearchBlock, what: Searched) -> String {
+    match (why, what) {
+        (SearchBlock::Encrypted, Searched::Texts) => t!("e2e.search_encrypted"),
+        (SearchBlock::Encrypted, Searched::FileNames) => t!("e2e.search_encrypted_files"),
+        (SearchBlock::Asks, _) if asked_here(ctx, why) => t!("e2e.search_asks_here"),
+        (SearchBlock::Asks, _) => t!("e2e.search_asks"),
+        (SearchBlock::Unknown, _) => t!("e2e.search_unknown"),
+    }
+    .into_owned()
+}
+
+/// The button that answers the question where nothing else does.
+fn search_agree<'a, M: Clone + 'a>(
+    ctx: &ViewCtx<'_>,
+    why: SearchBlock,
+    agree: M,
+) -> Option<Element<'a, M>> {
+    asked_here(ctx, why).then(|| {
+        let label = t!("e2e.search_allow").into_owned();
+        agree_button(label, agree, (ctx.rid, "search", ctx.uncovered))
     })
+}
+
+/// Why the messages of a room are not searched, in place of the results.
+/// `agree`: the person agreed to readable text ([`Why::RoomOff`]).
+pub fn search_off<'a, M: Clone + 'a>(
+    ctx: &ViewCtx<'_>,
+    why: SearchBlock,
+    agree: M,
+) -> Element<'a, M> {
+    let title = match why {
+        SearchBlock::Encrypted => t!("e2e.search_hint"),
+        SearchBlock::Asks | SearchBlock::Unknown => t!("e2e.search_not_yet"),
+    };
+    empty_state_with(
+        Icon::Lock,
+        title,
+        search_text(ctx, why, Searched::Texts),
+        search_agree(ctx, why, agree),
+    )
+}
+
+/// The same above a list that stays, in place of its search field.
+pub fn search_note<'a, M: Clone + 'a>(
+    ctx: &ViewCtx<'_>,
+    why: SearchBlock,
+    what: Searched,
+    agree: M,
+) -> Element<'a, M> {
+    let note = notice(Icon::Lock, search_text(ctx, why, what));
+    let agree = search_agree(ctx, why, agree).map(|b| container(b).padding([0.0, SPACE_3]));
+    // In a low window the button is scrolled to.
+    scrollable(column![note].push(agree).spacing(SPACE_1))
+        .style(style::scrollable)
+        .into()
 }
 
 fn notice<'a, M: 'a>(ic: Icon, label: String) -> Element<'a, M> {
@@ -508,8 +587,8 @@ pub fn check_edit(ws: &Workspace, m: &rocketchat::models::Message) -> Result<(),
 }
 
 /// Message actions not offered for encrypted messages (§10: copy link and,
-/// like the web, forward and selecting for forward; the web also disables
-/// reply-in-DM, which Rustket does not have), and edits/quotes of messages
+/// like the web, forward, reply in direct message and selecting for
+/// forward), and edits/quotes of messages
 /// that are not shown decrypted (a stub whose `content` the gate removed
 /// counts as not decrypted): the core's
 /// [`rustket_core::actions::encryption_keeps`].

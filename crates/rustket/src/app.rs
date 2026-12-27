@@ -3,7 +3,11 @@
 mod after_update;
 mod answers;
 mod components;
+#[cfg(test)]
+mod dm_reply_tests;
 pub(crate) mod drafts;
+#[cfg(test)]
+mod encrypted_search_tests;
 mod hosted_user;
 mod inbox;
 mod keys;

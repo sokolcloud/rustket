@@ -8,7 +8,7 @@ use iced::advanced::renderer;
 use iced::advanced::widget::{self, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::time::Instant;
-use iced::widget::{column, container};
+use iced::widget::{Column, column, container, scrollable};
 use iced::{
     Alignment, Color, Element, Event, Length, Rectangle, Size, Theme, border, mouse, window,
 };
@@ -171,26 +171,53 @@ pub fn empty_state<'a, Message: 'a>(
     title: impl Into<String>,
     subtitle: impl Into<String>,
 ) -> Element<'a, Message> {
-    let subtitle = subtitle.into();
-    let mut content = column![
-        icon::sized(icon, 48.0).style(style::text_hint),
-        text(title.into()).size(TEXT_SUBTITLE).font(font_semibold()),
-    ]
-    .spacing(SPACE_2)
-    .align_x(Alignment::Center)
-    .max_width(360);
-    if !subtitle.is_empty() {
-        content = content.push(
-            text(subtitle)
-                .size(TEXT_BODY)
-                .style(style::text_secondary)
-                .align_x(iced::alignment::Horizontal::Center),
-        );
-    }
+    let content = empty_content(icon, title.into(), subtitle.into());
     container(content)
         .center(Length::Fill)
         .padding(SPACE_3)
         .into()
+}
+
+/// [`empty_state`] with a control under the subtitle; where it is higher than
+/// the space it scrolls, so that the control is within reach.
+pub fn empty_state_with<'a, Message: 'a>(
+    icon: Icon,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    action: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let content = empty_content(icon, title.into(), subtitle.into()).push(action);
+    container(scrollable(content).style(style::scrollable))
+        .center(Length::Fill)
+        .padding(SPACE_3)
+        .into()
+}
+
+fn empty_content<'a, Message: 'a>(
+    icon: Icon,
+    title: String,
+    subtitle: String,
+) -> Column<'a, Message> {
+    let centre = iced::alignment::Horizontal::Center;
+    let subtitle = (!subtitle.is_empty()).then(|| {
+        text(subtitle)
+            .size(TEXT_BODY)
+            .style(style::text_secondary)
+            .align_x(centre)
+            .wrapping(text::Wrapping::WordOrGlyph)
+    });
+    column![
+        icon::sized(icon, 48.0).style(style::text_hint),
+        // A title of several lines is centred line by line.
+        text(title)
+            .size(TEXT_SUBTITLE)
+            .font(font_semibold())
+            .align_x(centre),
+    ]
+    .push(subtitle)
+    .spacing(SPACE_2)
+    .align_x(Alignment::Center)
+    .max_width(360)
 }
 
 #[cfg(test)]
@@ -241,6 +268,43 @@ mod tests {
             state.now += Duration::from_millis(late);
         }
         assert_eq!(STEP * DOTS as u32, PERIOD);
+    }
+
+    /// A title that needs a second line stands in the middle, as the subtitle
+    /// does.
+    #[test]
+    fn a_title_of_two_lines_is_centred() {
+        use iced::advanced::renderer::Headless as _;
+        crate::probe::load_fonts();
+        let (w, h) = (300_u32, 300_u32);
+        let mut renderer = crate::probe::renderer();
+        // A long first line and a short second one.
+        let title = "Nothing can be searched here for now";
+        let mut ui = UserInterface::build(
+            empty_state::<()>(Icon::Lock, title, String::new()),
+            Size::new(w as f32, h as f32),
+            Cache::new(),
+            &mut renderer,
+        );
+        let theme = crate::theme::theme(crate::theme::Mode::Light);
+        let style = renderer::Style {
+            text_color: Color::BLACK,
+        };
+        ui.draw(&mut renderer, &theme, &style, mouse::Cursor::Unavailable);
+        let rgba = renderer.screenshot(Size::new(w, h), 1.0, Color::WHITE);
+        // The ink of each row; the lowest one with some is of the last line.
+        let ink = |y: u32| -> Vec<u32> {
+            let dark = |x: &u32| rgba[((y * w + x) * 4) as usize] < 128;
+            (0..w).filter(dark).collect()
+        };
+        let Some(last) = (0..h).rev().find(|y| !ink(*y).is_empty()) else {
+            panic!("nothing drawn");
+        };
+        let line = || (last - 10..=last).flat_map(ink);
+        let (left, right) = (line().min().unwrap_or(0), line().max().unwrap_or(0));
+        assert!(right - left < w / 2, "a short last line: {left}..{right}");
+        let middle = (left + right) / 2;
+        assert!(middle.abs_diff(w / 2) <= 4, "{left}..{right}");
     }
 
     /// A spinner asks for its next frame only while the window is shown.

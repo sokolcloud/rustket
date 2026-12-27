@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::i18n::t;
 use iced::widget::{column, container, mouse_area, row, scrollable};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::md::{Block, Inline};
 use rocketchat::models::{Message as RcMessage, MessageAttachment, Paginated, RoomType};
+use rustket_core::e2e::memory::Why;
 use rustket_core::room_list::{self, PreviewKind};
 use rustket_core::thread_index::follows;
 use rustket_core::workspace::{Changes, Workspace};
@@ -27,6 +28,8 @@ use super::common;
 use super::paged::{LoadState, PageReq, Paged};
 use super::{Kind, debounce};
 use crate::e2e::markdown::parse_start;
+use crate::e2e::outgoing::{SearchBlock, room_search_block};
+use crate::e2e::room::Searched;
 use crate::error::Res;
 use crate::room::render::char_prefix;
 use crate::room::timeline::{Viewer, ViewerMsg};
@@ -455,6 +458,9 @@ pub enum Mode {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Query(String),
+    /// The person agreed to readable text in the room
+    /// ([`crate::e2e::room::search_note`]).
+    Agree,
     Search(u64),
     Filter(ThreadFilter),
     Page(PageReq, Res<Paginated<RcMessage>>),
@@ -502,7 +508,8 @@ impl Messages {
     /// followers), keeping a follow toggle's state until the server shows
     /// it; encrypted results that were not decrypted yet are tried again
     /// (keys may have arrived; processed ones are skipped).
-    pub fn on_changes(&mut self, changes: &Changes, ctx: &UpdateCtx<'_>) {
+    /// A room that turned encrypted loses the words typed ([`Self::forget_words`]).
+    pub fn on_changes(&mut self, changes: &Changes, ctx: &UpdateCtx<'_>) -> Action<Msg> {
         if self.mode == Mode::Threads && !changes.parents.is_empty() {
             let me = ctx.workspace.user_id();
             for m in &mut self.list.items {
@@ -519,6 +526,29 @@ impl Messages {
             self.learn_names(ctx.workspace);
         }
         crate::e2e::shown::process_list(ctx.workspace, ctx.server, &mut self.list.items);
+        Action::task(self.forget_words(ctx))
+    }
+
+    /// Why the server gets no words typed here: they would search the messages
+    /// of an encrypted room (the core's [`room_search_block`]).
+    fn search_block(&self, ws: &Workspace, rid: &str) -> Option<SearchBlock> {
+        match self.mode {
+            Mode::Search | Mode::Threads => room_search_block(ws, rid),
+            Mode::List(_) => None,
+        }
+    }
+
+    /// Once the room is not searched any more its field is gone, and the words
+    /// with it: what they found goes too, nobody could tell what it is, and a
+    /// thread list is loaded without them.
+    fn forget_words(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+        if self.query.is_empty() || self.search_block(ctx.workspace, ctx.rid).is_none() {
+            return Task::none();
+        }
+        self.query.clear();
+        // A search that waits for the typing pause is over.
+        self.query_seq += 1;
+        self.reload(ctx).task
     }
 
     /// Usernames of the shown followers that are not known yet, from me,
@@ -591,7 +621,12 @@ impl Messages {
 
     fn fetch(&self, req: PageReq, ctx: &UpdateCtx<'_>) -> Action<Msg> {
         let rid = ctx.rid.to_owned();
-        let q = self.query.clone();
+        let blocked = self.search_block(ctx.workspace, ctx.rid).is_some();
+        let q = if blocked {
+            String::new()
+        } else {
+            self.query.clone()
+        };
         let map = move |r| Msg::Page(req, r);
         let task = match self.mode {
             Mode::Threads => {
@@ -602,13 +637,27 @@ impl Messages {
                 move |rest| api::message_list(rest, rid, which, req.offset),
                 map,
             ),
+            Mode::Search if blocked => return Action::none(),
             Mode::Search => ctx.rest_task(move |rest| api::search(rest, rid, q, req.offset), map),
         };
         Action::task(task)
     }
 
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
+        let forgotten = self.forget_words(ctx);
+        let mut a = self.handle(msg, ctx);
+        a.task = Task::batch([forgotten, a.task]);
+        a
+    }
+
+    fn handle(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         match msg {
+            Msg::Agree => {
+                ctx.workspace.agree_to_readable(ctx.rid, Why::RoomOff);
+                Action::none()
+            }
+            // The field was there when they were typed.
+            Msg::Query(_) if self.search_block(ctx.workspace, ctx.rid).is_some() => Action::none(),
             Msg::Query(q) => {
                 self.query = q;
                 self.query_seq += 1;
@@ -956,14 +1005,25 @@ impl Messages {
 
     pub fn view<'a>(&'a self, ctx: &ViewCtx<'a>) -> Element<'a, Msg> {
         let mut top = column![].spacing(SPACE_2).padding([SPACE_3, SPACE_4]);
+        let blocked = self.search_block(ctx.workspace, ctx.rid);
+        if let (Mode::Search, Some(why)) = (self.mode, blocked) {
+            return container(crate::e2e::room::search_off(ctx, why, Msg::Agree))
+                .padding(SPACE_4)
+                .into();
+        }
         match self.mode {
             Mode::Threads => {
                 top = top
-                    .push(common::search_field(
-                        &self.query,
-                        t!("room_panel.search_threads").into_owned(),
-                        Msg::Query,
-                    ))
+                    .push(match blocked {
+                        Some(why) => {
+                            crate::e2e::room::search_note(ctx, why, Searched::Texts, Msg::Agree)
+                        }
+                        None => common::search_field(
+                            &self.query,
+                            t!("room_panel.search_threads").into_owned(),
+                            Msg::Query,
+                        ),
+                    })
                     .push(common::filter_pills(
                         &ThreadFilter::ALL.map(|f| {
                             (
@@ -986,9 +1046,6 @@ impl Messages {
                     t!("room_panel.search_placeholder").into_owned(),
                     Msg::Query,
                 ));
-                if let Some(h) = crate::e2e::room::search_hint(ctx.workspace, ctx.rid) {
-                    top = top.push(h);
-                }
             }
             Mode::List(_) => {}
         }
@@ -1701,6 +1758,42 @@ mod tests {
             let mut t = Texts(Vec::new());
             ui.operate(&renderer, &mut t);
             t.0
+        }
+
+        /// In an encrypted room, and in one that may have been, the search says
+        /// why it finds nothing in place of its field, and what was found
+        /// before goes with the words; the threads stay without a filter.
+        #[test]
+        fn an_encrypted_room_says_why_it_is_not_searched() {
+            let inputs = |panel: &Messages, h: &Harness| {
+                let view = panel.view(&h.view());
+                let tree = iced::advanced::widget::Tree::new(view.as_widget());
+                let tag = crate::tree_probe::text_input_tag();
+                crate::tree_probe::states(&tree, tag).len()
+            };
+            for (mode, left) in [(Mode::Search, 0), (Mode::Threads, 1)] {
+                let mut h = Harness::new();
+                let mut panel = threads(vec![root(serde_json::json!({"msg": "a find"}))]);
+                panel.mode = mode;
+                panel.query = "find".into();
+                assert_eq!(inputs(&panel, &h), 1);
+                for (on, title, why) in [
+                    (true, t!("e2e.search_hint"), t!("e2e.search_encrypted")),
+                    (false, t!("e2e.search_not_yet"), t!("e2e.search_asks")),
+                ] {
+                    let mut r = h.ws.room("R1").unwrap().room.clone().unwrap();
+                    r.encrypted = Some(on);
+                    h.ws.apply_room(rustket_core::Change::Updated, r);
+                    let _ = panel.on_changes(&Changes::default(), &h.update());
+                    assert!(panel.query.is_empty() && panel.list.items.is_empty());
+                    assert_eq!(panel.list.is_busy(), left == 1, "{mode:?}: loads again");
+                    assert_eq!(inputs(&panel, &h), 0, "{mode:?} {on}");
+                    let shown = texts(&panel, &h.view(), 360.0);
+                    assert!(shown.iter().any(|(_, t)| *t == why), "{mode:?} {shown:?}");
+                    let titled = shown.iter().any(|(_, t)| *t == title);
+                    assert_eq!(titled, mode == Mode::Search, "{mode:?} {shown:?}");
+                }
+            }
         }
 
         /// "+N" after two avatars; none with two followers or fewer.

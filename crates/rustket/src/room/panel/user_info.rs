@@ -7,19 +7,20 @@ use iced::{Alignment, Element, Length};
 use rocketchat::models::{RoomType, User};
 use rocketchat::rest::UserLookup;
 use rustket_core::permissions;
-use rustket_core::workspace::{Changes, Workspace};
+use rustket_core::workspace::Workspace;
 use rustket_core::{room_admin, room_details};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_SMALL, TEXT_TITLE, font_semibold,
 };
-use rustket_ui::widget::{ChipKind, divider, presence_dot, prose, text};
+use rustket_ui::widget::{BannerKind, ChipKind, divider, presence_dot, prose, text};
 
 use super::api::{self, Role, RoomRole, UserAction};
 use super::common;
 use crate::error::Res;
 use crate::room::{Action, ComposeIntent, Effect, UpdateCtx, ViewCtx};
+use crate::screens::directory::open;
 
 #[derive(Debug, Clone)]
 pub enum Msg {
@@ -28,7 +29,7 @@ pub enum Msg {
     Retry,
     RetryRoles,
     DirectMessage,
-    DmCreated(Res<String>),
+    DmReady(Box<Res<open::Direct>>),
     Mention,
     Action(UserAction),
     Confirm,
@@ -66,8 +67,6 @@ pub struct UserInfo {
     roles_state: RolesState,
     confirm: Option<UserAction>,
     busy: bool,
-    /// DM room created but not in the workspace yet.
-    dm_pending: Option<String>,
     /// "Block" awaits confirmation.
     confirm_block: bool,
     /// A block or unblock call is running.
@@ -301,15 +300,6 @@ pub fn beside<'a, M: 'a>(main: Element<'a, M>, side: Option<Element<'a, M>>) -> 
 }
 
 impl UserInfo {
-    /// A direct message created before its room arrived: the room once
-    /// the workspace has it (hosts without [`Self::on_changes`]).
-    pub fn dm_ready(&mut self, ws: &Workspace) -> Option<String> {
-        self.dm_pending
-            .as_ref()
-            .filter(|rid| ws.room(rid).is_some())?;
-        self.dm_pending.take()
-    }
-
     pub fn new(username: &str) -> Self {
         Self {
             username: username.to_owned(),
@@ -320,7 +310,6 @@ impl UserInfo {
             roles_state: RolesState::Loading,
             confirm: None,
             busy: false,
-            dm_pending: None,
             confirm_block: false,
             blocking: false,
             report: None,
@@ -357,17 +346,6 @@ impl UserInfo {
         ctx.rest_task(move |rest| api::room_roles(rest, t, rid), Msg::Roles)
     }
 
-    pub fn on_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
-        if let Some(rid) = &self.dm_pending
-            && changes.rooms.contains(rid)
-            && ctx.workspace.room(rid).is_some()
-        {
-            let rid = self.dm_pending.take().unwrap_or_default();
-            return Action::effect(Effect::OpenRoom(rid));
-        }
-        Action::none()
-    }
-
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         match msg {
             Msg::Loaded(r) => {
@@ -400,30 +378,27 @@ impl UserInfo {
                 self.username.clone(),
             ))),
             Msg::DirectMessage => {
-                if self.busy {
+                // Of the person shown, by the id: the name may be somebody
+                // else's by now.
+                let Some(user) = self.user.as_ref().filter(|_| !self.busy) else {
                     return Action::none();
+                };
+                if let Some(rid) = open::direct_here(ctx.workspace, &user.id) {
+                    return Action::effect(Effect::OpenRoom(rid));
                 }
                 self.busy = true;
-                let username = self.username.clone();
-                Action::task(ctx.rest_task(
-                    move |rest| async move { rest.im_create(&username).await.map(|r| r.id) },
-                    Msg::DmCreated,
-                ))
+                Action::task(open::direct(ctx, &user.id, |r| Msg::DmReady(Box::new(r))))
             }
-            Msg::DmCreated(r) => {
+            Msg::DmReady(r) => {
                 self.busy = false;
-                match r {
-                    Ok(rid) if ctx.workspace.room(&rid).is_some() => {
-                        Action::effect(Effect::OpenRoom(rid))
-                    }
-                    Ok(rid) => {
-                        self.dm_pending = Some(rid);
-                        Action::none()
-                    }
-                    Err(e) => {
-                        Action::effect(common::error_toast(&t!("room_panel.direct_message"), &e))
-                    }
-                }
+                let title = t!("room_panel.direct_message");
+                Action::effect(match *r {
+                    Ok(d) => match open::direct_room(ctx.workspace, d) {
+                        Ok(rid) => Effect::OpenRoom(rid),
+                        Err(text) => Effect::Toast(BannerKind::Error, title.into_owned(), text),
+                    },
+                    Err(e) => common::error_toast(&title, &e),
+                })
             }
             Msg::Action(a) if needs_confirm(&a) => {
                 self.confirm = Some(a);
@@ -639,7 +614,7 @@ impl UserInfo {
                     (!self.busy).then_some(Msg::DirectMessage),
                 )
                 .icon(Icon::MessageSquare)
-                .loading(self.busy && self.dm_pending.is_none() && self.confirm.is_none()),
+                .loading(self.busy && self.confirm.is_none()),
             );
         }
         if permissions::can_post(ws, ctx.rid) {

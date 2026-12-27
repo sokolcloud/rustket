@@ -18,6 +18,8 @@ pub enum Act {
     React,
     ReplyInThread,
     Quote,
+    /// Quote it in the direct message with its author.
+    ReplyInDm,
     /// Who reacted (dialog).
     Reactions,
     CopyText,
@@ -63,6 +65,7 @@ impl Act {
             Act::React => Icon::SmilePlus,
             Act::ReplyInThread => Icon::MessageCircle,
             Act::Quote => Icon::Quote,
+            Act::ReplyInDm => Icon::Reply,
             Act::Reactions => Icon::Users,
             Act::CopyText => Icon::Copy,
             Act::CopyLink => Icon::Link,
@@ -95,6 +98,7 @@ impl Act {
             Act::React => "room_timeline.act_react",
             Act::ReplyInThread => "room_timeline.act_reply_thread",
             Act::Quote => "room_timeline.act_quote",
+            Act::ReplyInDm => "room_timeline.act_reply_in_dm",
             Act::Reactions => "room_timeline.act_reactions",
             Act::CopyText => "room_timeline.act_copy_text",
             Act::CopyLink => "room_timeline.act_copy_link",
@@ -135,7 +139,7 @@ impl Act {
     /// destructive.
     pub fn group(self) -> u8 {
         match self {
-            Act::React | Act::ReplyInThread | Act::Quote | Act::Reactions => 0,
+            Act::React | Act::ReplyInThread | Act::Quote | Act::ReplyInDm | Act::Reactions => 0,
             Act::CopyText | Act::CopyLink | Act::Forward | Act::Select | Act::ReadReceipts => 1,
             Act::Report | Act::ReportUser | Act::Delete => 3,
             _ => 2,
@@ -161,6 +165,7 @@ impl From<core::Act> for Act {
             core::Act::React => Act::React,
             core::Act::ReplyInThread => Act::ReplyInThread,
             core::Act::Quote => Act::Quote,
+            core::Act::ReplyInDm => Act::ReplyInDm,
             core::Act::Reactions => Act::Reactions,
             core::Act::CopyText => Act::CopyText,
             core::Act::CopyLink => Act::CopyLink,
@@ -197,6 +202,7 @@ impl From<Act> for core::Act {
             Act::React => core::Act::React,
             Act::ReplyInThread => core::Act::ReplyInThread,
             Act::Quote => core::Act::Quote,
+            Act::ReplyInDm => core::Act::ReplyInDm,
             Act::Reactions => core::Act::Reactions,
             Act::CopyText => core::Act::CopyText,
             Act::CopyLink => core::Act::CopyLink,
@@ -768,6 +774,35 @@ mod tests {
         let live = ws(&[], &[], RoomType::Livechat);
         let acts = available(&live, &msg("a", "bob"), now());
         assert!(!acts.contains(&Act::Forward) && !acts.contains(&Act::Select));
+    }
+
+    /// "Reply in direct message" stands after Quote in the first group, in the
+    /// menu only; without the permission and a direct message it is absent.
+    #[test]
+    fn reply_in_a_direct_message_stands_after_quote() {
+        use crate::room::timeline::interact::{self, Source};
+        let w = ws(
+            &[("create-d", &["user"]), ("post-readonly", &["user"])],
+            &[],
+            RoomType::Private,
+        );
+        let m = msg("a", "bob");
+        for source in [Source::Room, Source::Thread("p".into())] {
+            let acts = interact::available(&w, &source, &m, now());
+            let at = acts.iter().position(|a| *a == Act::Quote).unwrap();
+            assert_eq!(acts[at + 1], Act::ReplyInDm, "{source:?}");
+            let entries = menu_entries(&acts, |a| a);
+            assert!(matches!(&entries[at + 1], MenuEntry::Item(i)
+                if i.on_select == Act::ReplyInDm && i.label == "Reply in direct message"));
+            let mut e2e = m.clone();
+            e2e.t = Some("e2e".into());
+            let acts = interact::available(&w, &source, &e2e, now());
+            assert!(!acts.contains(&Act::ReplyInDm), "{source:?}");
+        }
+        assert!(!Act::ReplyInDm.in_toolbar());
+        assert_eq!(Act::ReplyInDm.group(), Act::Quote.group());
+        let without = ws(&[("create-d", &["admin"])], &[], RoomType::Private);
+        assert!(!available(&without, &m, now()).contains(&Act::ReplyInDm));
     }
 
     fn receipts(enabled: bool, stored: bool, t: RoomType) -> Workspace {

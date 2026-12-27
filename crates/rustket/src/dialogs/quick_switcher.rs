@@ -126,7 +126,7 @@ pub fn results(
 /// there, it is not end-to-end encrypted (the server must read the quote
 /// links) and has no open question before readable text, and not an
 /// omnichannel room.
-fn forward_target(ws: &Workspace, e: &RoomEntry) -> bool {
+pub(crate) fn forward_target(ws: &Workspace, e: &RoomEntry) -> bool {
     use crate::e2e::outgoing::{Mode, mode};
     rustket_core::permissions::post_block(ws, e.rid()).is_none()
         && !matches!(e.room_type(), RoomType::Livechat | RoomType::Voip)

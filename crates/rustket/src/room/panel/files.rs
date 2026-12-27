@@ -3,8 +3,9 @@
 
 use crate::i18n::t;
 use iced::widget::{column, mouse_area, row, scrollable};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::Paginated;
+use rustket_core::e2e::memory::Why;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
@@ -14,6 +15,8 @@ use super::api::{self, FILE_TYPES, FileItem};
 use super::common;
 use super::debounce;
 use super::paged::{LoadState, PageReq, Paged};
+use crate::e2e::outgoing::room_search_block;
+use crate::e2e::room::{Searched, search_note};
 use crate::error::Res;
 use crate::room::render::{FileRef, ImageRef, RenderMsg, Transfer};
 use crate::room::timeline::{Viewer, ViewerMsg};
@@ -22,6 +25,8 @@ use crate::room::{Action, UpdateCtx, ViewCtx};
 #[derive(Debug, Clone)]
 pub enum Msg {
     Query(String),
+    /// The person agreed to readable text in the room ([`search_note`]).
+    Agree,
     Search(u64),
     Type(Option<&'static str>),
     Page(PageReq, Res<Paginated<FileItem>>),
@@ -100,15 +105,50 @@ impl Files {
             .room(ctx.rid)
             .map(|e| e.room_type())
             .unwrap_or_default();
-        let (rid, q, tg) = (ctx.rid.to_owned(), self.query.clone(), self.type_group);
+        // The names of an encrypted room's files are not the server's to know.
+        let q = match room_search_block(ctx.workspace, ctx.rid) {
+            Some(_) => String::new(),
+            None => self.query.clone(),
+        };
+        let (rid, tg) = (ctx.rid.to_owned(), self.type_group);
         Action::task(ctx.rest_task(
             move |rest| api::files(rest, t, rid, tg, q, req.offset),
             move |r| Msg::Page(req, r),
         ))
     }
 
+    /// A room that turned encrypted loses the name typed.
+    pub fn on_changes(&mut self, ctx: &UpdateCtx<'_>) -> Action<Msg> {
+        Action::task(self.forget_query(ctx))
+    }
+
+    /// Once the names are not searched any more the field is gone, and what
+    /// was typed with it: the files are listed without it.
+    fn forget_query(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+        if self.query.is_empty() || room_search_block(ctx.workspace, ctx.rid).is_none() {
+            return Task::none();
+        }
+        self.query.clear();
+        // A search that waits for the typing pause is over.
+        self.query_seq += 1;
+        self.reload(ctx).task
+    }
+
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
+        let forgotten = self.forget_query(ctx);
+        let mut a = self.handle(msg, ctx);
+        a.task = Task::batch([forgotten, a.task]);
+        a
+    }
+
+    fn handle(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         match msg {
+            Msg::Agree => {
+                ctx.workspace.agree_to_readable(ctx.rid, Why::RoomOff);
+                Action::none()
+            }
+            // The field was there when it was typed.
+            Msg::Query(_) if room_search_block(ctx.workspace, ctx.rid).is_some() => Action::none(),
             Msg::Query(q) => {
                 self.query = q;
                 self.query_seq += 1;
@@ -151,11 +191,14 @@ impl Files {
 
     pub fn view<'a>(&'a self, ctx: &ViewCtx<'a>) -> Element<'a, Msg> {
         let top = column![
-            common::search_field(
-                &self.query,
-                t!("room_panel.search_files").into_owned(),
-                Msg::Query
-            ),
+            match room_search_block(ctx.workspace, ctx.rid) {
+                Some(why) => search_note(ctx, why, Searched::FileNames, Msg::Agree),
+                None => common::search_field(
+                    &self.query,
+                    t!("room_panel.search_files").into_owned(),
+                    Msg::Query,
+                ),
+            },
             common::filter_pills(
                 &FILE_TYPES.map(|t| (t, type_label(t))),
                 self.type_group,

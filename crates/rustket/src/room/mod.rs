@@ -258,6 +258,18 @@ pub enum Effect {
     /// Pick a target room and forward these messages there (the app's quick
     /// switcher in forward mode).
     Forward(Vec<ForwardRef>),
+    /// Open direct message `dm` with `quote`, a message of this room, quoted
+    /// in its composer; nothing once the room is not shown any more.
+    ReplyInDm {
+        dm: String,
+        quote: ForwardRef,
+    },
+    /// There is no direct message for that, and why; `retry`: whose it is and
+    /// the quote, where asking again may help.
+    ReplyInDmFailed {
+        text: String,
+        retry: Option<(String, ForwardRef)>,
+    },
     /// Open the Settings on the mention groups ("Manage mention groups…" in
     /// the composer's `@` popup).
     ManageMentionGroups,
@@ -292,9 +304,12 @@ pub enum ComposeIntent {
     /// Quote these messages (of any room) as forwarded: they may be sent
     /// without a comment.
     Forward(Vec<ForwardRef>),
+    /// Quote this message of another room, to be answered: as a quote it
+    /// needs some text.
+    ReplyTo(ForwardRef),
 }
 
-/// A message to forward: where it is and what the composer's quote bar
+/// A message to forward or to quote elsewhere: where it is and what the composer's quote bar
 /// shows (in memory only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardRef {

@@ -198,6 +198,42 @@ pub fn open_question(ws: &Workspace, rid: &str) -> Option<Why> {
     }
 }
 
+/// Why the server is not asked to search the messages of a room
+/// ([`search_block`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SearchBlock {
+    /// The room is encrypted: the server cannot read its messages.
+    Encrypted,
+    /// The room was encrypted, or it cannot be said that it was not, and the
+    /// person has not agreed to readable text in it ([`Why::RoomOff`]).
+    Asks,
+    /// Whether the room is encrypted is not known (yet).
+    Unknown,
+}
+
+/// Why words typed to search the messages of `rid` must not go to the server,
+/// if they must not: where a new message would not go out readable ([`mode`]).
+/// An encrypted room is never searched there, whatever the person agreed to:
+/// what its messages say is not on the server. Read again at each request.
+pub fn search_block(ws: &Workspace, rid: &str) -> Option<SearchBlock> {
+    if room_encrypted(ws, rid) {
+        return Some(SearchBlock::Encrypted);
+    }
+    match decide(ws, rid) {
+        Ok(_) => None,
+        Err(Blocked::Ask(_)) => Some(SearchBlock::Asks),
+        Err(_) => Some(SearchBlock::Unknown),
+    }
+}
+
+/// [`search_block`] for a search inside one room. While the workspace shows
+/// only what was saved, the room may be encrypted by now; a message waits then
+/// until the server has confirmed the room, and words to search for are not
+/// sent.
+pub fn room_search_block(ws: &Workspace, rid: &str) -> Option<SearchBlock> {
+    search_block(ws, rid).or_else(|| ws.from_cache().then_some(SearchBlock::Unknown))
+}
+
 /// Why an outgoing message must not go out (never downgraded to plaintext).
 #[derive(Debug)]
 pub enum SendRefusal {
@@ -1128,6 +1164,74 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The server searches no room that is encrypted, whatever the settings
+    /// and the answers, nor one with the open question whether it was, nor one
+    /// of which it is not known.
+    #[test]
+    fn an_encrypted_room_is_not_searched() {
+        for settings in [
+            None,
+            Some((true, false)),
+            Some((true, true)),
+            Some((false, false)),
+        ] {
+            // Nothing is encrypted on a server that says so.
+            let unknown = (settings.is_none_or(|s| s.0)).then_some(SearchBlock::Unknown);
+            for (room, want) in [
+                (RoomIs::Plain, None),
+                (RoomIs::Encrypted, Some(SearchBlock::Encrypted)),
+                (RoomIs::SubOnly, unknown),
+                (RoomIs::SubWithKey, Some(SearchBlock::Encrypted)),
+                (RoomIs::Absent, None),
+            ] {
+                let w = ws(settings, room);
+                assert_eq!(search_block(&w, "r"), want, "{settings:?} {room:?}");
+            }
+        }
+        // Encryption is off on the server, and the person writes readable.
+        let mut w = ws(Some((false, false)), RoomIs::Encrypted);
+        assert!(w.agree_to_readable("r", Why::ServerOff));
+        assert_eq!(goes(&w), Goes::Plain);
+        assert_eq!(search_block(&w, "r"), Some(SearchBlock::Encrypted));
+        // Switched off: asked first, searched after the yes.
+        let mut w = ws(Some((true, false)), RoomIs::Encrypted);
+        room_is(&mut w, false);
+        assert_eq!(goes(&w), Goes::No(Blocked::Ask(Why::RoomOff)));
+        assert_eq!(search_block(&w, "r"), Some(SearchBlock::Asks));
+        assert!(w.agree_to_readable("r", Why::RoomOff));
+        assert_eq!(search_block(&w, "r"), None);
+        room_is(&mut w, true);
+        assert_eq!(search_block(&w, "r"), Some(SearchBlock::Encrypted));
+        // It is known at last.
+        let mut w = ws(Some((true, false)), RoomIs::SubOnly);
+        assert_eq!(room_search_block(&w, "r"), Some(SearchBlock::Unknown));
+        room_is(&mut w, false);
+        assert_eq!(room_search_block(&w, "r"), None);
+    }
+
+    /// What was saved does not say that a room is readable now.
+    #[test]
+    fn a_saved_room_is_searched_once_the_server_confirmed_it() {
+        let mut w = Workspace::new();
+        let room = Room {
+            id: "r".into(),
+            ..Default::default()
+        };
+        assert!(w.apply_cached(crate::cache::CachedState {
+            rooms: vec![room.clone()],
+            subscriptions: vec![sub_of("r")],
+            ..Default::default()
+        }));
+        assert_eq!(search_block(&w, "r"), None);
+        assert_eq!(room_search_block(&w, "r"), Some(SearchBlock::Unknown));
+        w.apply_initial(crate::sync::InitialData {
+            rooms: vec![room],
+            subscriptions: vec![sub_of("r")],
+            ..Default::default()
+        });
+        assert_eq!(room_search_block(&w, "r"), None);
     }
 
     /// Without a key for good is also where the keys failed to load, or the

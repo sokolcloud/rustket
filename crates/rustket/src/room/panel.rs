@@ -691,30 +691,30 @@ impl Panel {
     fn body_changes(&mut self, changes: &Changes, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         // A stashed thread list keeps its items (followers, replies) and
         // pending follow toggles up to date for Back.
-        if let Some(Stash {
-            body: Body::Messages(b),
-            ..
-        }) = self.stash.as_mut()
-        {
-            b.on_changes(changes, ctx);
-        }
+        let stashed = match self.stash.as_mut() {
+            Some(Stash {
+                body: Body::Messages(b),
+                generation,
+                ..
+            }) => wrap(*generation, b.on_changes(changes, ctx), BodyMsg::Messages).task,
+            _ => Task::none(),
+        };
         let g = self.generation;
         if self.pending.is_some() {
-            return Action::none();
+            return Action::task(stashed);
         }
-        match self.body.as_mut() {
+        let mut a = match self.body.as_mut() {
             Some(Body::Info(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Info),
-            Some(Body::User(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::User),
             Some(Body::Settings(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Settings),
             Some(Body::Thread(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Thread),
             Some(Body::Team(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Team),
             Some(Body::Omni(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Omni),
-            Some(Body::Messages(b)) => {
-                b.on_changes(changes, ctx);
-                Action::none()
-            }
+            Some(Body::Messages(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Messages),
+            Some(Body::Files(b)) => wrap(g, b.on_changes(ctx), BodyMsg::Files),
             _ => Action::none(),
-        }
+        };
+        a.task = Task::batch([stashed, a.task]);
+        a
     }
 
     pub fn subscription(&self) -> Subscription<Message> {

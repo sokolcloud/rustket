@@ -20,6 +20,8 @@ pub enum Act {
     React,
     ReplyInThread,
     Quote,
+    /// Quote it in the direct message with its author.
+    ReplyInDm,
     /// Who reacted (dialog).
     Reactions,
     CopyText,
@@ -85,6 +87,9 @@ pub fn available(
     }
     if perm::can_post(ws, rid) {
         v.push(Act::Quote);
+    }
+    if can_reply_in_dm(ws, m) {
+        v.push(Act::ReplyInDm);
     }
     if m.reactions
         .as_ref()
@@ -197,6 +202,23 @@ pub fn available(
         v.push(Act::Delete);
     }
     v
+}
+
+/// Whether `m` can be answered in the direct message with its author, as in
+/// the web: a message of somebody else in a channel, a group, a team or a
+/// discussion the user is in, whose author has an id and a user name (the gate
+/// drops ones over their bounds). The user may create direct messages, or is
+/// in one with the author already.
+pub fn can_reply_in_dm(ws: &Workspace, m: &Message) -> bool {
+    let rid = m.rid.as_str();
+    let kind = ws.room(rid).map(|e| e.room_type());
+    !m.is_system()
+        && ws.subscription(rid).is_some()
+        && matches!(kind, Some(RoomType::Channel | RoomType::Private))
+        && ws.user_id().is_some_and(|me| me != m.u.id)
+        && !m.u.id.is_empty()
+        && m.u.username.as_deref().is_some_and(|u| !u.is_empty())
+        && (perm::can_create_dm(ws) || crate::moderation::direct_with(ws, &m.u.id).is_some())
 }
 
 /// Whether Later can record a status for `m`: its room and message ids can
@@ -333,8 +355,8 @@ pub fn edit_source(m: &Message) -> &str {
 }
 
 /// The actions [`available`] lists that `m` keeps as far as encryption goes:
-/// none of copy link, forward and selecting for an encrypted message (§10,
-/// like the web), edit only where [`check_edit`] allows it, and quoting and
+/// none of copy link, forward, replying in a direct message and selecting for
+/// an encrypted message (§10, like the web), edit only where [`check_edit`] allows it, and quoting and
 /// copying the text of an encrypted message only when it is shown decrypted
 /// (`decrypted`). A stub whose `content` the gate removed counts as not
 /// decrypted, whatever its marker says; the web's confirm-upload edge (a
@@ -345,7 +367,7 @@ pub fn encryption_keeps(ws: &Workspace, m: &Message, decrypted: bool) -> impl Fn
     let editable = check_edit(ws, m, decrypted).is_ok();
     move |a| match a {
         Act::Edit => editable,
-        Act::CopyLink | Act::Forward | Act::Select => !e2e,
+        Act::CopyLink | Act::Forward | Act::ReplyInDm | Act::Select => !e2e,
         Act::Quote | Act::CopyText => !e2e || decrypted,
         _ => true,
     }
@@ -363,6 +385,114 @@ mod tests {
             v[k] = x.clone();
         }
         serde_json::from_value(v).unwrap()
+    }
+
+    /// A room `r1` of the kind `t` with a message of `bob`; `create`: the user
+    /// may create direct messages; `dm`: is in one with `bob`.
+    fn dm_ws(t: RoomType, create: bool, dm: bool) -> Workspace {
+        use rocketchat::models::{Permission, Room, Subscription, User};
+        let mut rooms = vec![("r1", t, None)];
+        if dm {
+            let uids = vec!["bob".to_owned(), "me".to_owned()];
+            rooms.push(("d1", RoomType::Direct, Some(uids)));
+        }
+        let mut ws = Workspace::new();
+        ws.apply_initial(crate::sync::InitialData {
+            me: User {
+                id: "me".into(),
+                username: Some("me".into()),
+                roles: Some(vec!["user".into()]),
+                ..Default::default()
+            },
+            subscriptions: rooms
+                .iter()
+                .map(|(rid, t, _)| Subscription {
+                    rid: (*rid).into(),
+                    t: *t,
+                    ..Default::default()
+                })
+                .collect(),
+            permissions: Some(vec![Permission {
+                id: "create-d".into(),
+                roles: if create { vec!["user".into()] } else { vec![] },
+                updated_at: None,
+            }]),
+            rooms: rooms
+                .into_iter()
+                .map(|(rid, t, uids)| Room {
+                    id: rid.into(),
+                    t,
+                    uids,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        ws
+    }
+
+    /// Who may answer a message in the direct message with its author.
+    #[test]
+    fn a_reply_in_a_direct_message_follows_the_web() {
+        let offered = |ws: &Workspace, m: &Message| {
+            let listed = available(ws, m, Utc::now(), || true).contains(&Act::ReplyInDm);
+            assert_eq!(listed, can_reply_in_dm(ws, m));
+            listed
+        };
+        let bob = |extra: Value| {
+            let mut m = msg(json!({"u": {"_id": "bob", "username": "bob"}}));
+            let v: Message = msg(extra);
+            (m.t, m.tmid) = (v.t, v.tmid);
+            m
+        };
+        let plain = bob(json!({}));
+        for (t, room) in [
+            (RoomType::Channel, true),
+            (RoomType::Private, true),
+            (RoomType::Direct, false),
+            (RoomType::Livechat, false),
+            (RoomType::Voip, false),
+        ] {
+            for (create, dm) in [(true, false), (false, true), (true, true), (false, false)] {
+                let ws = dm_ws(t, create, dm);
+                let want = room && (create || dm);
+                assert_eq!(offered(&ws, &plain), want, "{t:?} {create} {dm}");
+            }
+        }
+        let ws = dm_ws(RoomType::Channel, true, true);
+        assert!(offered(&ws, &bob(json!({"tmid": "p"}))), "a thread's reply");
+        assert!(!offered(&ws, &bob(json!({"t": "uj"}))), "a system message");
+        for (who, what) in [
+            (json!({"_id": "me", "username": "me"}), "an own message"),
+            (json!({"_id": "bob"}), "no user name"),
+            (json!({"_id": "bob", "username": ""}), "an empty user name"),
+            (json!({"_id": "", "username": "bob"}), "no id"),
+        ] {
+            assert!(!offered(&ws, &msg(json!({ "u": who }))), "{what}");
+        }
+        // Another person's direct message is none with this author.
+        let ws = dm_ws(RoomType::Channel, false, true);
+        let carol = msg(json!({"u": {"_id": "carol", "username": "carol"}}));
+        assert!(!offered(&ws, &carol));
+        // A room that is only looked at.
+        let mut ws = dm_ws(RoomType::Channel, true, true);
+        let gone = ws.subscription("r1").unwrap().clone();
+        let room = ws.room("r1").unwrap().room.clone().unwrap();
+        ws.apply_subscription(crate::workspace::Change::Removed, gone);
+        ws.apply_room(crate::workspace::Change::Updated, room);
+        assert!(ws.room("r1").is_some() && !offered(&ws, &plain));
+    }
+
+    /// Its link would show an encrypted message to nobody, decrypted or not.
+    #[test]
+    fn an_encrypted_message_is_not_answered_in_a_direct_message() {
+        let ws = dm_ws(RoomType::Private, true, true);
+        for decrypted in [false, true] {
+            assert!(!encryption_keeps(&ws, &msg(json!({"t": "e2e"})), decrypted)(Act::ReplyInDm));
+            assert!(encryption_keeps(&ws, &msg(json!({})), decrypted)(
+                Act::ReplyInDm
+            ));
+        }
     }
 
     /// What an edit replaces: a file's caption when the message has one

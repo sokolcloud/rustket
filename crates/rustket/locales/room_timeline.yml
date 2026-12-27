@@ -293,6 +293,18 @@ room_timeline.act_quote:
   es: "Citar"
   th: "อ้างอิง"
   zh: "引用"
+room_timeline.act_reply_in_dm:
+  en: "Reply in direct message"
+  ru: "Ответить в личные сообщения"
+  es: "Responder por mensaje directo"
+  th: "ตอบกลับในข้อความส่วนตัว"
+  zh: "在私聊中回复"
+room_timeline.reply_in_dm_refused:
+  en: "This message can't be quoted in the direct message with its author"
+  ru: "Это сообщение нельзя процитировать в личной переписке с автором"
+  es: "Este mensaje no se puede citar en el mensaje directo con su autor"
+  th: "ไม่สามารถอ้างอิงข้อความนี้ในข้อความส่วนตัวกับผู้เขียนได้"
+  zh: "无法在与作者的私聊中引用此消息"
 room_timeline.act_copy_text:
   en: "Copy text"
   ru: "Копировать текст"

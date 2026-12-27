@@ -617,6 +617,48 @@ e2e.search_hint:
   es: "No se puede buscar en el contenido cifrado"
   th: "ไม่สามารถค้นหาเนื้อหาที่เข้ารหัสได้"
   zh: "无法搜索加密内容"
+e2e.search_not_yet:
+  en: "This room cannot be searched yet"
+  ru: "В этой комнате пока нельзя искать"
+  es: "Todavía no se puede buscar en esta sala"
+  th: "ยังค้นหาในห้องนี้ไม่ได้"
+  zh: "暂时无法搜索此聊天室"
+e2e.search_encrypted:
+  en: "The server cannot read the encrypted messages of this room, so it cannot search them. Older messages from before the encryption are not found here either."
+  ru: "Сервер не может прочитать зашифрованные сообщения этой комнаты, поэтому не может искать в них. Более старые сообщения, написанные до включения шифрования, здесь тоже не найти."
+  es: "El servidor no puede leer los mensajes cifrados de esta sala, así que no puede buscar en ellos. Los mensajes anteriores al cifrado tampoco se encuentran aquí."
+  th: "เซิร์ฟเวอร์อ่านข้อความที่เข้ารหัสของห้องนี้ไม่ได้ จึงค้นหาไม่ได้ ข้อความเก่าก่อนเปิดการเข้ารหัส ก็ค้นหาที่นี่ไม่ได้เช่นกัน"
+  zh: "服务器无法读取此聊天室的加密消息，因此无法搜索。启用加密之前的较早消息在此处也无法找到。"
+e2e.search_asks:
+  en: "This room was encrypted or may have been, so the words you search for are not sent to the server. Once you agree to write unencrypted in this room, it can be searched."
+  ru: "Эта комната была или могла быть зашифрована, поэтому слова для поиска не отправляются на сервер. Когда вы согласитесь писать в этой комнате без шифрования, поиск заработает."
+  es: "Esta sala estuvo cifrada o pudo estarlo, así que las palabras que buscas no se envían al servidor. Cuando aceptes escribir sin cifrar en esta sala, se podrá buscar en ella."
+  th: "ห้องนี้เคยเข้ารหัสหรืออาจเคยเข้ารหัส คำที่คุณค้นหาจึงไม่ถูกส่งไปยังเซิร์ฟเวอร์ เมื่อคุณยอมเขียนแบบไม่เข้ารหัสในห้องนี้ จึงจะค้นหาได้"
+  zh: "此聊天室曾经加密或可能曾经加密，因此你搜索的内容不会发送到服务器。当你同意在此聊天室以未加密方式发送后，即可搜索。"
+e2e.search_encrypted_files:
+  en: "The server does not have the names of this room's encrypted files, so it cannot search by name. Older files from before the encryption are not found by name here either."
+  ru: "На сервере нет имён зашифрованных файлов этой комнаты, поэтому он не может искать по имени. Более старые файлы, отправленные до включения шифрования, по имени здесь тоже не найти."
+  es: "El servidor no tiene los nombres de los archivos cifrados de esta sala, así que no puede buscar por nombre. Los archivos anteriores al cifrado tampoco se encuentran aquí por nombre."
+  th: "เซิร์ฟเวอร์ไม่มีชื่อของไฟล์ที่เข้ารหัสในห้องนี้ จึงค้นหาตามชื่อไม่ได้ ไฟล์เก่าก่อนเปิดการเข้ารหัส ก็ค้นหาตามชื่อที่นี่ไม่ได้เช่นกัน"
+  zh: "服务器没有此聊天室加密文件的名称，因此无法按名称搜索。启用加密之前的较早文件在此处也无法按名称找到。"
+e2e.search_asks_here:
+  en: "This room was encrypted or may have been, so the words you search for are not sent to the server. If you allow it, they go there unencrypted, and so does whatever you write in this room later: whoever runs the server can read it."
+  ru: "Эта комната была или могла быть зашифрована, поэтому слова для поиска не отправляются на сервер. Если вы разрешите, они уйдут без шифрования, как и всё, что вы позже напишете в этой комнате: тот, кто управляет сервером, сможет это прочитать."
+  es: "Esta sala estuvo cifrada o pudo estarlo, así que las palabras que buscas no se envían al servidor. Si lo permites, saldrán sin cifrar, igual que lo que escribas más adelante en esta sala: quien controla el servidor puede leerlo."
+  th: "ห้องนี้เคยเข้ารหัสหรืออาจเคยเข้ารหัส คำที่คุณค้นหาจึงไม่ถูกส่งไปยังเซิร์ฟเวอร์ หากคุณอนุญาต คำเหล่านั้นจะถูกส่งแบบไม่เข้ารหัส รวมถึงทุกสิ่งที่คุณเขียนในห้องนี้ภายหลัง ผู้ที่ควบคุมเซิร์ฟเวอร์จะอ่านได้"
+  zh: "此聊天室曾经加密或可能曾经加密，因此你搜索的内容不会发送到服务器。如果你允许，这些内容以及你以后在此聊天室发送的内容都将以未加密方式发送：控制服务器的人可以读取。"
+e2e.search_allow:
+  en: "Search unencrypted"
+  ru: "Искать без шифрования"
+  es: "Buscar sin cifrar"
+  th: "ค้นหาแบบไม่เข้ารหัส"
+  zh: "以未加密方式搜索"
+e2e.search_unknown:
+  en: "It is not known yet whether this room is encrypted, so the words you search for are not sent to the server. If it is not, the room can be searched as soon as that is known."
+  ru: "Пока неизвестно, зашифрована ли эта комната, поэтому слова для поиска не отправляются на сервер. Если она не зашифрована, поиск заработает, как только это станет известно."
+  es: "Aún no se sabe si esta sala está cifrada, así que las palabras que buscas no se envían al servidor. Si no lo está, se podrá buscar en ella en cuanto se sepa."
+  th: "ยังไม่ทราบว่าห้องนี้เข้ารหัสหรือไม่ คำที่คุณค้นหาจึงไม่ถูกส่งไปยังเซิร์ฟเวอร์ หากห้องไม่ได้เข้ารหัส จะค้นหาได้ทันทีที่ทราบ"
+  zh: "尚不清楚此聊天室是否加密，因此你搜索的内容不会发送到服务器。如果未加密，确认后即可搜索。"
 e2e.encrypted_file:
   en: "Encrypted file"
   ru: "Зашифрованный файл"

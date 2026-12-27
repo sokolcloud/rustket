@@ -607,3 +607,41 @@ fn an_answer_too_large_is_noted() {
     note_failure(&mut run, &rocketchat::Error::BodyTooLarge);
     assert!(run.too_large);
 }
+
+/// A room encrypted once is asked no more than an encrypted one, and a run
+/// under way leaves out the rooms that turned encrypted since.
+#[test]
+fn a_room_that_was_or_becomes_encrypted_is_not_asked() {
+    let turn = |ws: &mut Workspace, rid: &str, on: bool| {
+        let mut r: Room = ws.room(rid).unwrap().room.clone().unwrap();
+        r.encrypted = Some(on);
+        ws.apply_room(Change::Updated, r);
+    };
+    let mut ws = ws_with(vec![
+        (sub("a", "alpha", RoomType::Private), Some(30), false),
+        (sub("b", "beta", RoomType::Private), Some(20), false),
+        (sub("c", "secret", RoomType::Private), Some(10), true),
+    ]);
+    turn(&mut ws, "c", false);
+    let plan = server::RunPlan::new(&ws, &SearchQuery::parse("in:secret x"));
+    assert!(plan.rooms.is_empty() && plan.rooms_only);
+    let plan = server::RunPlan::new(&ws, &SearchQuery::parse("x"));
+    assert_eq!(
+        (&plan.rooms[..], plan.encrypted),
+        (&["a".to_owned(), "b".into()][..], 1)
+    );
+    let (mut run, _) = plan.into_run(1);
+    run.start_server(Backend::ChatSearch);
+    let (now, mut pacing) = (Instant::now(), Pacing::default());
+    let a = Target::Room("a".into());
+    assert_eq!(run.next(now, &mut pacing), Next::Fetch(a.clone()));
+    run.leave_encrypted(&ws);
+    assert_eq!((run.progress(), run.encrypted), ((0, 2), 1));
+    turn(&mut ws, "b", true);
+    run.leave_encrypted(&ws);
+    assert_eq!((run.progress(), run.encrypted), ((0, 1), 2));
+    let later = now + Duration::from_secs(60);
+    assert_eq!(run.next(later, &mut pacing), Next::Idle);
+    run.finish(&a, Ok(Vec::new()), later, &mut pacing);
+    assert!(run.is_finished() && run.failed.is_empty());
+}

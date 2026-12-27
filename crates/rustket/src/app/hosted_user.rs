@@ -157,29 +157,4 @@ impl App {
         let effects = self.list_effects(sid, &rid, action.effects, host);
         Task::batch([task, effects])
     }
-
-    /// Per update: a direct message the panel created opens once its room
-    /// arrived.
-    pub(super) fn tick_hosted_user(&mut self, sid: &ServerId, host: Host) -> Task<Message> {
-        let Some(s) = self.servers.get_mut(sid) else {
-            return Task::none();
-        };
-        let ready = {
-            let Some(view) = s.main_view.as_mut() else {
-                return Task::none();
-            };
-            let hosted = match host {
-                Host::Inbox => view.inbox_mut().and_then(|v| v.user.as_mut()),
-                Host::Later => view.later_mut().and_then(|v| v.user.as_mut()),
-            };
-            match hosted {
-                Some(h) => h.info.dm_ready(&s.workspace).map(|r| (h.rid.clone(), r)),
-                None => None,
-            }
-        };
-        match ready {
-            Some((rid, dm)) => self.handle_effects(sid, &rid, vec![room::Effect::OpenRoom(dm)]),
-            None => Task::none(),
-        }
-    }
 }

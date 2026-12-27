@@ -8,14 +8,17 @@
 //! shared with the user's other clients, so the pacing outlives a run:
 //! [`Pacing`]). A rate limit pauses the search; a room that keeps failing
 //! is skipped and counted, and a query the server keeps rejecting stops the
-//! server part. End-to-end encrypted rooms are not asked (the server holds
-//! ciphertext); their decrypted messages come from the local search.
+//! server part. End-to-end encrypted rooms, and those that may have been
+//! encrypted or are not known yet ([`search_block`]), are not asked (the
+//! server holds ciphertext); what this device has of them comes from the
+//! local search.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use rocketchat::models::Message;
 
+use crate::e2e::outgoing::search_block;
 use crate::inbox::load::{LoadFailure, MAX_PAUSE, RATE_LIMIT_PAUSE, retry_delay};
 use crate::workspace::Workspace;
 
@@ -105,8 +108,8 @@ pub struct Hit {
 
 /// Rooms to search on the server, most recently active first: the user's
 /// subscriptions (hidden and archived rooms too, the service room aside),
-/// limited to `only` when set. Returns `(searched, encrypted)`: encrypted
-/// rooms are left to the local search.
+/// limited to `only` when set. Returns `(searched, encrypted)`: rooms that
+/// must not be asked ([`search_block`]) are left to the local search.
 pub fn rooms_to_search(
     ws: &Workspace,
     only: Option<&HashSet<String>>,
@@ -122,7 +125,7 @@ pub fn rooms_to_search(
                 .and_then(|r| r.lm.or(r.last_message.as_ref().and_then(|m| m.ts)))
                 .or(e.sub.as_ref().and_then(|s| s.updated_at))
                 .map_or(0, |d| d.timestamp_millis());
-            let encrypted = r.and_then(|r| r.encrypted) == Some(true);
+            let encrypted = search_block(ws, e.rid()).is_some();
             (lm, e.rid(), encrypted)
         })
         .collect();
@@ -188,7 +191,7 @@ pub struct SearchRun {
     /// A server answer of this run was too large to load
     /// (`Error::BodyTooLarge`): what a stop says instead of a generic error.
     pub too_large: bool,
-    /// Encrypted rooms left to the local search.
+    /// Rooms left to the local search ([`search_block`]).
     pub encrypted: usize,
     hits: HashMap<String, Hit>,
     /// Bumped when the hits change (views rebuild their groups).
@@ -267,6 +270,25 @@ impl SearchRun {
     /// The server part waits for the backend.
     pub fn awaiting_backend(&self) -> bool {
         self.waiting.is_some()
+    }
+
+    /// Takes the rooms that must not be asked any more ([`search_block`]) out
+    /// of the requests not started yet: they are left to the local search.
+    pub fn leave_encrypted(&mut self, ws: &Workspace) {
+        let mut left = Vec::new();
+        self.queue.retain(|t| match t {
+            Target::Room(rid) if search_block(ws, rid).is_some() => {
+                left.push(rid.clone());
+                false
+            }
+            _ => true,
+        });
+        for rid in left {
+            self.backoff.remove(&Target::Room(rid.clone()));
+            self.searched.remove(&rid);
+            self.total -= 1;
+            self.encrypted += 1;
+        }
     }
 
     /// `(done, total)` requests.

@@ -425,6 +425,18 @@ room_panel.direct_message:
   es: "Mensaje directo"
   th: "ข้อความส่วนตัว"
   zh: "私聊"
+room_panel.dm_no_account:
+  en: "This person no longer has an account on this server."
+  ru: "У этого человека больше нет учётной записи на сервере."
+  es: "Esta persona ya no tiene una cuenta en este servidor."
+  th: "บุคคลนี้ไม่มีบัญชีบนเซิร์ฟเวอร์นี้แล้ว"
+  zh: "此人在此服务器上已没有账户。"
+room_panel.dm_not_theirs:
+  en: "The server did not return the direct message with this person, so nothing was opened."
+  ru: "Сервер вернул не личную переписку с этим человеком, поэтому ничего не открыто."
+  es: "El servidor no devolvió el mensaje directo con esta persona, así que no se abrió nada."
+  th: "เซิร์ฟเวอร์ไม่ได้ส่งข้อความส่วนตัวกับบุคคลนี้ กลับมา จึงไม่ได้เปิดห้องใด"
+  zh: "服务器返回的不是与此人的私聊，因此未打开任何内容。"
 room_panel.mention:
   en: "Mention"
   ru: "Упомянуть"

@@ -25,7 +25,8 @@ use super::viewer::{Viewer, ViewerMsg};
 use crate::error::Res;
 use crate::room::panel::Kind;
 use crate::room::render::{self, RenderMsg};
-use crate::room::{Action, ComposeIntent, Effect, UpdateCtx, ViewCtx};
+use crate::room::{Action, ComposeIntent, Effect, ForwardRef, UpdateCtx, ViewCtx};
+use crate::screens::directory::open;
 
 /// Where the rows of a list come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,16 @@ pub enum Msg {
     Retry(String),
     Discard(String),
     ActionDone(Act, Res<()>),
+    /// "Reply in direct message" to a message of the person `uid`, again.
+    ReplyInDm {
+        uid: String,
+        quote: ForwardRef,
+    },
+    /// The direct message asked for by "Reply in direct message" `seq`.
+    DmReady {
+        seq: u64,
+        result: Box<Res<open::Direct>>,
+    },
     CloseDialog,
     ConfirmDelete,
     Deleted(String, Res<()>),
@@ -104,9 +115,19 @@ pub struct Interactions {
     pub viewer: Viewer,
     pub menu: Option<String>,
     dialog: Option<Dialog>,
-    /// Loads of the read receipts dialog so far (its `seq`), counted from
-    /// this list's own base ([`RECEIPTS_BASE`]).
+    /// The reply waiting for its direct message.
+    dm: Option<DmReply>,
+    /// Loads of the read receipts dialog and direct messages asked for so far
+    /// (their `seq`), counted from this list's own base ([`RECEIPTS_BASE`]).
     receipts_seq: u64,
+}
+
+/// "Reply in direct message" whose direct message is asked of the server.
+struct DmReply {
+    seq: u64,
+    /// The message's author.
+    uid: String,
+    quote: ForwardRef,
 }
 
 /// Lists made so far: each counts its dialog loads from its own base, so a
@@ -165,6 +186,7 @@ impl Interactions {
             viewer: Viewer::new(),
             menu: None,
             dialog: None,
+            dm: None,
             receipts_seq: RECEIPTS_BASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 32,
         }
     }
@@ -334,7 +356,6 @@ impl Interactions {
                 }
                 // Members of the parent may read and join its discussions,
                 // like in the web client.
-                use crate::screens::directory::open;
                 Action::task(ctx.rest_task(
                     move |rest| open::resolve(rest, open::Target::Room(rid)),
                     |r| Msg::RoomFetched(Box::new(r)),
@@ -350,6 +371,25 @@ impl Interactions {
                     e.user_text(),
                 )),
             },
+            Msg::DmReady { seq, result } => {
+                // Not for a list opened since, nor once another reply was
+                // asked for.
+                let Some(wanted) = self.dm.take_if(|w| w.seq == seq) else {
+                    return Action::none();
+                };
+                let DmReply { uid, quote, .. } = wanted;
+                Action::effect(match *result {
+                    Ok(d) => match open::direct_room(ctx.workspace, d) {
+                        Ok(dm) => Effect::ReplyInDm { dm, quote },
+                        Err(text) => Effect::ReplyInDmFailed { text, retry: None },
+                    },
+                    Err(e) => Effect::ReplyInDmFailed {
+                        text: e.user_text(),
+                        retry: Some((uid, quote)),
+                    },
+                })
+            }
+            Msg::ReplyInDm { uid, quote } => self.reply_in_dm(uid, quote, ctx),
             Msg::OpenUser(u) => {
                 if matches!(
                     self.dialog,
@@ -593,6 +633,30 @@ impl Interactions {
         }
     }
 
+    /// Opens the direct message with the author `uid` of a message with it
+    /// quoted: one the user is in at once, otherwise once the server made it
+    /// (or brought a hidden one back). A second message of the same author meanwhile takes
+    /// the first one's place without another request; one of another author
+    /// lets the first answer go.
+    fn reply_in_dm(&mut self, uid: String, quote: ForwardRef, ctx: &UpdateCtx<'_>) -> Action<Msg> {
+        if let Some(dm) = open::direct_here(ctx.workspace, &uid) {
+            self.dm = None;
+            return Action::effect(Effect::ReplyInDm { dm, quote });
+        }
+        if let Some(w) = self.dm.as_mut().filter(|w| w.uid == uid) {
+            w.quote = quote;
+            return Action::none();
+        }
+        self.receipts_seq += 1;
+        let seq = self.receipts_seq;
+        let task = open::direct(ctx, &uid, move |r| Msg::DmReady {
+            seq,
+            result: Box::new(r),
+        });
+        self.dm = Some(DmReply { seq, uid, quote });
+        Action::task(task)
+    }
+
     fn act(&mut self, mid: &str, act: Act, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         let Some(item) = self.item(ctx, mid) else {
             return Action::none();
@@ -634,6 +698,7 @@ impl Interactions {
                 Action::effect(Effect::Compose(ComposeIntent::ReplyInThread(mid)))
             }
             Act::Quote => Action::effect(Effect::Compose(ComposeIntent::Quote(mid))),
+            Act::ReplyInDm => self.reply_in_dm(m.u.id.clone(), ForwardRef::of(&m), ctx),
             Act::Edit => Action::effect(Effect::Compose(ComposeIntent::Edit(mid))),
             // The app leaves the room first, like the web client.
             Act::MarkUnread => Action::effect(Effect::MarkUnread(mid)),

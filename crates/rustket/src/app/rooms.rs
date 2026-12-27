@@ -10,9 +10,11 @@ use rustket_ui::widget::BannerKind;
 
 use super::{App, Screen, components};
 use crate::component;
+use crate::dialogs::quick_switcher::forward_target;
 use crate::error::Failure;
 use crate::message::Message;
-use crate::room::{self, RoomView, UpdateCtx};
+use crate::room::{self, RoomView, UpdateCtx, timeline};
+use crate::workspace::ServerState;
 use crate::workspace::sidebar;
 
 impl App {
@@ -488,6 +490,10 @@ impl App {
                 room::Effect::MarkUnread(mid) => self.mark_unread(sid, rid, mid),
                 room::Effect::AskReadAll => self.ask_read_all(),
                 room::Effect::Forward(refs) => self.navigate(component::Nav::Forward(refs)),
+                room::Effect::ReplyInDm { dm, quote } => self.reply_in_dm(sid, rid, &dm, quote),
+                room::Effect::ReplyInDmFailed { text, retry } => {
+                    self.reply_in_dm_failed(sid, rid, text, retry)
+                }
                 room::Effect::ManageMentionGroups => {
                     self.navigate(component::Nav::MentionGroupSettings)
                 }
@@ -519,6 +525,72 @@ impl App {
             });
         }
         Task::batch(tasks)
+    }
+
+    /// "Reply in direct message" from room `rid`: opens `dm` with `quote` in
+    /// its composer, where a message can be quoted ([`forward_target`]). The
+    /// direct message may have been waited for: nothing happens once the
+    /// person has gone to another room, view, screen or server.
+    fn reply_in_dm(
+        &mut self,
+        sid: &ServerId,
+        rid: &str,
+        dm: &str,
+        quote: room::ForwardRef,
+    ) -> Task<Message> {
+        let Some(s) = self.room_shown(sid, rid) else {
+            return Task::none();
+        };
+        let ws = &s.workspace;
+        if !ws.room(dm).is_some_and(|e| forward_target(ws, e)) {
+            return self.toast(
+                BannerKind::Error,
+                t!("room_timeline.reply_in_dm_refused"),
+                String::new(),
+            );
+        }
+        self.open_and_compose(sid, dm, room::ComposeIntent::ReplyTo(quote))
+    }
+
+    /// Why [`Self::reply_in_dm`] has no direct message to open, while the
+    /// person still looks at the room it was asked in.
+    fn reply_in_dm_failed(
+        &mut self,
+        sid: &ServerId,
+        rid: &str,
+        text: String,
+        retry: Option<(String, room::ForwardRef)>,
+    ) -> Task<Message> {
+        let Some(epoch) = self.room_shown(sid, rid).map(|s| s.generation) else {
+            return Task::none();
+        };
+        let title = t!("room_timeline.act_reply_in_dm");
+        let Some((uid, quote)) = retry else {
+            return self.toast(BannerKind::Error, title, text);
+        };
+        let again = timeline::Message::Item(timeline::ItemMsg::ReplyInDm { uid, quote });
+        self.toast_with_action(
+            BannerKind::Error,
+            title,
+            text,
+            t!("room_panel.retry"),
+            Message::Room(
+                sid.clone(),
+                epoch,
+                rid.to_owned(),
+                room::Message::Timeline(again),
+            ),
+        )
+    }
+
+    /// Server `sid` while its room `rid` is what the window shows.
+    fn room_shown(&self, sid: &ServerId, rid: &str) -> Option<&ServerState> {
+        let s = self.servers.get(sid)?;
+        (matches!(self.screen, Screen::Server)
+            && self.active.as_ref() == Some(sid)
+            && s.active_room.as_deref() == Some(rid)
+            && !s.room_area_taken())
+        .then_some(s)
     }
 
     /// "Keep in sidebar" / "Remove from sidebar": edits the server's kept

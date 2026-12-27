@@ -296,14 +296,7 @@ impl App {
                 },
                 Effect::ForwardTo { rid, refs } => match sid {
                     Some(sid) => {
-                        let open = self.go(Go::Room {
-                            sid: sid.clone(),
-                            rid: rid.clone(),
-                            tmid: None,
-                        });
-                        let compose =
-                            self.room_compose(sid, &rid, crate::room::ComposeIntent::Forward(refs));
-                        Task::batch([open, compose])
+                        self.open_and_compose(sid, &rid, crate::room::ComposeIntent::Forward(refs))
                     }
                     None => Task::none(),
                 },
@@ -415,6 +408,21 @@ impl App {
             });
         }
         Task::batch(tasks)
+    }
+
+    /// Opens room `rid` of server `sid` and asks its composer for `intent`.
+    pub(super) fn open_and_compose(
+        &mut self,
+        sid: &ServerId,
+        rid: &str,
+        intent: crate::room::ComposeIntent,
+    ) -> Task<Message> {
+        let open = self.go(Go::Room {
+            sid: sid.clone(),
+            rid: rid.to_owned(),
+            tmid: None,
+        });
+        Task::batch([open, self.room_compose(sid, rid, intent)])
     }
 
     /// End-to-end encryption flow of server `sid` (banner, modals, manager

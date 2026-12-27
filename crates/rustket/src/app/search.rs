@@ -328,7 +328,8 @@ impl App {
         {
             run.start_server(b);
         }
-        if !online(s) {
+        // What was saved may show a room readable that is encrypted by now.
+        if !online(s) || s.workspace.from_cache() {
             return provider;
         }
         let Some(h) = s.session.as_ref() else {
@@ -342,6 +343,8 @@ impl App {
         else {
             return provider;
         };
+        // Rooms that turned encrypted or unknown since the run was planned.
+        run.leave_encrypted(&s.workspace);
         let now = Instant::now();
         let (epoch, mut tasks) = (s.generation, vec![provider]);
         loop {
