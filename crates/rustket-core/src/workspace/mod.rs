@@ -330,6 +330,8 @@ pub struct Workspace {
     me: Option<User>,
     /// Number of [`Self::apply_me`] calls (fresh `/me` documents).
     me_generation: u64,
+    /// The session started without `/me` ([`Self::me_unconfirmed`]).
+    me_unconfirmed: bool,
     server_info: Option<ServerInfo>,
     settings: Settings,
     permissions: HashMap<String, Vec<String>>,
@@ -617,6 +619,19 @@ impl Workspace {
     /// derived state tell a fresh `/me` from a stale one.
     pub fn me_generation(&self) -> u64 {
         self.me_generation
+    }
+
+    /// The session started without `/me` (`SessionEvent::ReadyWithoutUser`):
+    /// the user, if known, is the one of before it, maybe the saved one, until
+    /// the next `/me`, also once the rooms are loaded.
+    /// Nothing is written to the server by itself that goes by their status
+    /// or preferences.
+    pub fn me_unconfirmed(&self) -> bool {
+        self.me_unconfirmed
+    }
+
+    pub(crate) fn note_me_unconfirmed(&mut self) {
+        self.me_unconfirmed = true;
     }
 
     pub fn user_id(&self) -> Option<&str> {

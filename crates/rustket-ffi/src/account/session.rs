@@ -395,6 +395,15 @@ pub(super) fn retry_now(actor: &mut Actor) -> bool {
     true
 }
 
+/// The user may have become known (the saved data was read, or a load ended):
+/// a first load that failed for want of one runs again now, once
+/// ([`SyncDriver::user_came`]).
+pub(super) fn user_came(actor: &mut Actor) {
+    if actor.session.driver.user_came(actor.ws.user_id()) {
+        retry_now(actor);
+    }
+}
+
 pub(super) fn runner_closed(actor: &mut Actor) {
     actor.session.runner = None;
 }
@@ -619,8 +628,11 @@ fn start_fetch(actor: &mut Actor, fetch: Fetch, rest: Option<RestClient>) {
             actor.session.clear_retry();
             actor.ws.note_sync_started();
             let started = rooms::sync_started(actor);
+            let known = actor.ws.user_id().map(str::to_owned);
+            actor.session.driver.load_started(known.as_deref());
             let task = tokio::spawn(async move {
-                let result = Box::new(rustket_core::sync::initial_load(&rest).await);
+                let load = rustket_core::sync::initial_load_over(&rest, known.as_deref());
+                let result = Box::new(load.await);
                 let _ = tx.send(Done::Session(SessionDone::InitialLoaded {
                     generation,
                     link,
@@ -839,6 +851,7 @@ fn sync_done(actor: &mut Actor, error: Option<&rocketchat::Error>) {
                 let _ = tx.send(Done::Session(SessionDone::RetrySync { generation, seq }));
             });
             actor.session.retry_timer = Some(timer);
+            user_came(actor);
         }
     }
 }

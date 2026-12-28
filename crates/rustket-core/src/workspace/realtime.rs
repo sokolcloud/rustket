@@ -20,6 +20,7 @@ impl Workspace {
     /// updates the presence cache that [`Self::my_status`] reads.
     pub fn apply_me(&mut self, me: User) {
         self.me_generation += 1;
+        self.me_unconfirmed = false;
         let m = self.realtime.next();
         self.realtime.me = Some(m);
         if me.status.is_some() {

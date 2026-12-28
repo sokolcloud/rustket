@@ -872,7 +872,7 @@ fn on_opened(
     for rv in s.rooms.values_mut() {
         rv.show_drafts(&s.workspace);
     }
-    let mut tasks = Vec::new();
+    let mut tasks = vec![app.user_came(&sid)];
     if !interrupted_uploads.is_empty() {
         let names = interrupted_uploads.join(", ");
         tasks.push(app.toast(

@@ -164,6 +164,8 @@ pub struct ServerState {
     pub sync_run: Run,
     pub sync_task: Option<iced::task::Handle>,
     pub sync_error: Option<String>,
+    /// The wait of a failed sync for its retry.
+    pub sync_retry: Option<iced::task::Handle>,
     /// Retries of what the last sync did not bring (`Workspace::owed`).
     pub owed_sync: OwedDriver,
     /// A room deep link waiting for the initial load: (rid, path, stamp).
@@ -246,6 +248,7 @@ impl ServerState {
             sync_run: Run::default(),
             sync_task: None,
             sync_error: None,
+            sync_retry: None,
             owed_sync: OwedDriver::default(),
             pending_room: None,
             start_error: None,

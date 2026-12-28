@@ -205,6 +205,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: a slash command that fails gives its text back.
 - Desktop app: when you are no longer in a room, Rustket says how many unsent messages
   were dropped.
+- Desktop and Android apps: a server that limits requests at the start no longer costs
+  the connection or holds back the saved rooms' updates and the waiting messages, and
+  who chose "Busy" is not shown as offline meanwhile.
+- Desktop and Android apps: a sign-out answered by a proxy's page is no longer taken as
+  confirmed.
+- Desktop app: a proxy's page no longer signs you out when you press an app's button,
+  and no longer stops flags, mention groups and Later from being saved on the server.
+- Android app: a command or an edit is no longer sent before the rooms are up to date.
+- Android app: a reply from a notification is no longer lost when a proxy's page
+  answers, and one to a room that was renamed or made private and is encrypted now is no
+  longer saved unencrypted on the phone.
+- Android app: a proxy's page no longer stops the registration for notifications.
 
 ## [0.6.0] - 2026-12-25
 

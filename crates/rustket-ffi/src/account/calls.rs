@@ -535,7 +535,9 @@ pub(super) fn on_event(actor: &mut Actor, ev: &SessionEvent) {
         }
         // Events were missed. A resume starts a new session, which says only
         // `Ready`.
-        SessionEvent::Ready { .. } | SessionEvent::Resync { .. } => {
+        SessionEvent::Ready { .. }
+        | SessionEvent::ReadyWithoutUser
+        | SessionEvent::Resync { .. } => {
             actor.calls.cards.resync(Instant::now());
             forget_capabilities(actor);
         }

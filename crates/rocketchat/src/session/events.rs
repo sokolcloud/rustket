@@ -301,6 +301,10 @@ pub enum SessionEvent {
     Ready {
         me: Box<User>,
     },
+    /// [`Self::Ready`], but `/me` was refused for asking too often. The user is
+    /// the one of the credentials (the live login said so); the record comes
+    /// with [`Self::MeChanged`] once the server allows it.
+    ReadyWithoutUser,
     /// Re-synchronise over REST (`subscriptions.get`/`rooms.get` with
     /// `updatedSince`, `chat.syncMessages` for open rooms). Sent after every
     /// reconnect (once every subscription is renewed, or after `resync_wait` and

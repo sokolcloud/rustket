@@ -445,8 +445,9 @@ async fn server_part(part: ServerPart) -> Result<(), FfiError> {
     };
     match revoked {
         Ok(Ok(())) => Ok(()),
-        // The server no longer knows the token: it is revoked already.
-        Ok(Err(e)) if e.is_unauthorized() => Ok(()),
+        // The server no longer knows the token: it is revoked already. Only
+        // its own word says so, never a gateway's 401.
+        Ok(Err(e)) if e.is_not_logged_in() => Ok(()),
         Ok(Err(e)) => Err(FfiError::from(&e)),
         Err(_) => Err(FfiError::Timeout),
     }

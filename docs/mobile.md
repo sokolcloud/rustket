@@ -1524,7 +1524,8 @@ the notice.
     sent; a slash command, also as the first line after a quote reply's
     links (blank lines between them included), is
     `Refused { CommandNotSent }` and never posted (the desktop posts it as
-    the new text). Otherwise the call answers once the server
+    the new text); before the first load is in it is `NotConnected`, since
+    saved rooms do not say whether a room was encrypted since. Otherwise the call answers once the server
     saved it, with the edited row (`edited`) already in the timeline. A
     newer edit made elsewhere meanwhile is overwritten, as on the desktop.
   - `delete_message(id)` deletes the message (ask the user first): the
@@ -3973,7 +3974,8 @@ is `crates/rustket-ffi/src/account/rooms/commands.rs`.
   may answer with a dialog, which this version cannot show yet);
   `Refused { NotAllowed }` (the user has none of the command's permissions
   here, by the rule of the suggestions); `NotConnected` (suspended, no
-  client); `CleartextNotAllowed`.
+  client, or the first load is not in yet: saved rooms do not say whether
+  the room was encrypted since); `CleartextNotAllowed`.
 - The server's refusals, by their code (never the server's text, which may
   repeat the parameters): "The command provided does not exist (or is
   disabled)." is `Refused { UnknownCommand }`; `error-not-authorized` (the
@@ -6297,7 +6299,8 @@ the browser or in the provider's own app. The rules are the core's
   it is only forgotten),
   through the session or over REST without one, within 10 s; while
   `Restoring` or `WaitingForSecrets` it is unknown and nothing is revoked.
-  The call returns `Ok` when the token was revoked, was already invalid or
+  The call returns `Ok` when the token was revoked, was already invalid (by
+  Rocket.Chat's own word, not by a gateway's 401) or
   there was nothing to revoke, otherwise the error, which only means the
   server did not confirm. It returns once the download directory and the
   saved data are gone too (each wait at most 10 s, beside the revoke).
@@ -7795,7 +7798,8 @@ Android app's side is below (Android); no code in the iOS app yet.
   - false, no such field, or a server without the endpoint (a 404): the
     token is registered by the rules below.
   - Any other failure: nothing is registered, and the state is `Failed`. A
-    401 or 403 holds the rest of the session; after anything else (the
+    401 or 403 holds the rest of the session (here and below a 401 of
+    Rocket.Chat, in JSON; a gateway's page is a failure like a 5xx); after anything else (the
     network, a time-out, a 5xx) it is asked once more 60 seconds later, then
     at the next session start: one retry per session for the question and
     the registration together. Another token is asked for at once, except
@@ -8183,7 +8187,9 @@ pieces and the emulator's debug hook):
     that holds the message skips the question. Whether the text may leave is the core's
     `e2e::outgoing::reply_next`: never into a room that this device or the server calls
     encrypted, whatever was agreed to in the app. The server's word on the room is
-    looked at once more right before the request and lets nothing leave after 6 s.
+    looked at once more right before the request and lets nothing leave after 6 s. It is taken in
+    before the kind and the name are compared, so the text of a room that was made private or
+    renamed and is encrypted now is not written to the disk with the message field.
   - A reply keeps its place: behind an older message of its room that still waits it waits
     too (`Kept`), also when the server can be reached.
   - The reply's message is one of its room: on the disk before it leaves,
@@ -8197,7 +8203,10 @@ pieces and the emulator's debug hook):
     what is there (`InField`); of an encrypted room it is never written to the
     disk. The text stands there as it was typed, a command too, and an open field shows the same
     as the core's draft. When nobody is signed in, or the server says that the sign-in is over,
-    the answer is `NotSent`: the message fields go with the sign-in.
+    the answer is `NotSent`: the message fields go with the sign-in. Only Rocket.Chat's own word
+    ("You must be logged in…") says that. Any other 401 (a gateway's page) is no answer of the
+    server: the reply is kept as without a connection, and a mark is `Failed` with `NotConnected`.
+    A send that such a 401 refused is `Refused` with the id of the row that stands in the room.
   - "Mark as read" marks only what the notification showed. A mark of the server
     covers the whole room, so the newest messages are read first: when somebody
     else's is newer than the notification's last one, when it cannot be told, or when the
@@ -8952,7 +8961,11 @@ again comes with another `viewing`, which asks for the rows on screen
 - **Cold start.** `start` restores each saved account from its stored token
   and runs the full initial load: `last_sync` is not persisted. `/me` is
   asked beside the connect and again with the load, and no 401 but
-  Rocket.Chat's own signs the account out (`docs/protocol.md`, Sync). The data
+  Rocket.Chat's own signs the account out (`docs/protocol.md`, Sync). A rate
+  limit of `/me` costs neither the connection nor the load: the account is online
+  with its saved user, in the status they had chosen, until a repeated `/me`
+  brings the record. Without a saved user the load waits for it; one
+  that failed before the saved data was read runs again as soon as it is. The data
   saved for offline reading shows first when the load has not arrived yet,
   and the load replaces it (Offline cache, above).
 - **Downloads.** `suspend` does not stop a download (the system decides how

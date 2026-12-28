@@ -169,8 +169,8 @@ pub enum QuickReply {
     /// confirm that it is on the disk: with the end of the process it may be
     /// gone.
     Unsure { id: String },
-    /// The server refused it (no right, muted, the room is gone). It stands in
-    /// its room as not sent.
+    /// The server, or a gateway before it, refused it (no right, muted, the
+    /// room is gone). It stands in its room as not sent.
     Refused { id: String, error: ErrorInfo },
     /// Not sent. The text is in the message field of the room or thread,
     /// behind what was there: a slash command, too long, a room that is

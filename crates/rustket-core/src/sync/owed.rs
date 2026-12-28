@@ -68,6 +68,12 @@ pub struct Owed {
 }
 
 impl Owed {
+    /// `part` came another way.
+    pub(crate) fn settle(&mut self, part: Parts) {
+        self.parts = self.parts.without(part);
+        self.retry = self.retry.without(part);
+    }
+
     pub(super) fn note(&mut self, part: Parts, error: &rocketchat::Error) {
         self.parts = self.parts | part;
         if !is_final(error) {

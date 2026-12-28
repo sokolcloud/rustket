@@ -2044,18 +2044,18 @@ async fn a_session_closed_during_me_says_nothing_more() {
 }
 
 /// A `/me` that fails in passing is asked again once, whether the login had
-/// ended by then or not. One refused for asking too often is not.
+/// ended by then or not. One refused for asking too often is not: the login
+/// was accepted, and the session starts without the user.
 #[tokio::test]
 async fn a_me_that_did_not_get_through_is_asked_again() {
     const DOWN: &str = "503 Unavailable";
-    for (fails, asked) in [
-        (vec![DOWN], 2),
-        (vec![DOWN, DOWN], 2),
-        (vec!["429 Too Many"], 1),
+    for (fails, asked, started) in [
+        (vec![DOWN], 2, true),
+        (vec![DOWN, DOWN], 2, false),
+        (vec!["429 Too Many"], 1, true),
     ] {
         for me_first in [true, false] {
             let case = format!("{fails:?}, /me first {me_first}");
-            let started = fails.len() < asked;
             let mock = Mock::start().await;
             mock.state.lock().unwrap().me_fails = fails.clone();
             mock.set_login(|_| Value::Null);
@@ -2074,6 +2074,91 @@ async fn a_me_that_did_not_get_through_is_asked_again() {
             assert_eq!(me_calls(&mock), asked, "{case}");
         }
     }
+}
+
+/// A 429 whose limit resets `after` from now.
+fn too_many(after: Duration) -> &'static str {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let reset = (now.unwrap() + after).as_millis();
+    format!("429 Too Many\r\nx-ratelimit-reset: {reset}").leak()
+}
+
+/// The user refused for asking too often costs no connection: the session
+/// runs, and `/me` is asked again once the server allows it.
+#[tokio::test]
+async fn a_rate_limited_me_keeps_the_connection() {
+    let mock = Mock::start().await;
+    let limit = Duration::from_secs(3);
+    let asked = std::time::Instant::now();
+    mock.state.lock().unwrap().me_fails = vec![too_many(limit)];
+    let (session, mut events) = start_with(&mock, options()).await.unwrap();
+    assert!(session.me().is_none());
+    expect(&mut events, |e| {
+        matches!(e, SessionEvent::Connection(ConnectionState::Connected))
+    })
+    .await;
+    // The streams run without the user.
+    let event = format!("{UID}/userData");
+    mock.event("stream-notify-user", &event, user_data(json!({})));
+    let told = expect(&mut events, |e| matches!(e, SessionEvent::MeChanged(..))).await;
+    let SessionEvent::MeChanged(me, _) = told else {
+        unreachable!()
+    };
+    assert_eq!(me.username.as_deref(), Some("alice"));
+    assert!(session.me().is_some());
+    // The reset is told in whole milliseconds.
+    assert!(asked.elapsed() + Duration::from_millis(5) >= limit);
+    assert_eq!((me_calls(&mock), mock.conn_count()), (2, 1));
+    session.close().await;
+}
+
+/// A gateway's 401 to the repeated `/me` is a failure like the others: the
+/// user is asked for again without a hint.
+#[tokio::test]
+async fn a_gateways_401_to_the_owed_me_is_no_end_of_it() {
+    let mock = Mock::start().await;
+    let limited = too_many(Duration::from_secs(1));
+    mock.state.lock().unwrap().me_fails = vec![limited, "401 Unauthorized"];
+    let (session, mut events) = start_with(&mock, options()).await.unwrap();
+    assert!(session.me().is_none());
+    let told = expect(&mut events, |e| {
+        is_resync(e) || matches!(e, SessionEvent::MeChanged(..))
+    });
+    assert!(matches!(told.await, SessionEvent::MeChanged(..)));
+    assert_eq!(me_calls(&mock), 3);
+    session.close().await;
+}
+
+/// A start that follows a failed one asks `/me` only after the login.
+#[tokio::test]
+async fn a_later_start_asks_me_after_the_login() {
+    let mock = Mock::start().await;
+    mock.set_login(|_| login_refused());
+    let late = || SessionOptions {
+        early_me: false,
+        ..options()
+    };
+    assert!(start_with(&mock, late()).await.is_err());
+    assert_eq!(me_calls(&mock), 0);
+    mock.set_login(login_ok);
+    let (session, _events) = start_with(&mock, late()).await.unwrap();
+    assert_eq!(me_calls(&mock), 1);
+    assert!(session.me().is_some());
+    session.close().await;
+}
+
+/// Whose token it is, the live login says: a rate limit of `/me` lets no
+/// other user in.
+#[tokio::test]
+async fn another_user_is_refused_also_when_me_is_rate_limited() {
+    let mock = Mock::start().await;
+    mock.state.lock().unwrap().me_fails = vec!["429 Too Many"; 2];
+    mock.set_login(
+        |_| json!({"result": {"id": "somebody-else", "token": "tok", "type": "resume"}}),
+    );
+    let refused = start_with(&mock, options()).await.err();
+    let e = refused.unwrap_or_else(|| panic!("started"));
+    assert!(e.is_unauthorized(), "{e:?}");
 }
 
 /// "Offline" from before the login that brings the user online stands for
@@ -2558,7 +2643,7 @@ async fn a_refused_me_asks_for_one_resync() {
 }
 
 /// A 401 that is not Rocket.Chat's own (a proxy's page or JSON) says nothing
-/// of the token: no resync, and `/me` is not asked again until the next hint.
+/// of the token: no resync, and `/me` is not asked again at once.
 #[tokio::test]
 async fn a_proxys_401_to_me_asks_for_no_resync() {
     let mock = Mock::start().await;

@@ -21,14 +21,15 @@
 
 use std::future::Future;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 
 use rocketchat::session::ConnectionState as RcConn;
-use rocketchat::{RestClient, ServerUrl, Session, SessionEvent};
+use rocketchat::session::SessionOptions;
+use rocketchat::{RestClient, ServerUrl, Session, SessionEvent, spread};
 use tokio::sync::mpsc;
 
 use super::watch::{Senses, Signal, Watched, Watcher};
 use super::{SessionHandle, SessionSpec, tls_for};
+use crate::sync::driver::retry_delay;
 
 /// The runner's own channel to its consumer. Events wait here by count only,
 /// after the session's weight gauge gave their weight back (they were taken
@@ -76,12 +77,18 @@ async fn run_with(spec: SessionSpec, out: mpsc::Sender<RunnerEvent>, mut watcher
     let tls = &tls;
     // The live connection goes the way of the server's address.
     let route = || tls.way_of(spec.url.url());
-    let started = start_with_retry(&spec.url, &out, &mut watcher, &route, || {
+    let roll = spread::roll;
+    let started = start_with_retry(&spec.url, &out, &mut watcher, &route, roll, |first| {
         let spec = &spec;
         async move {
             let rest = RestClient::with_config(spec.url.clone(), tls, spec.config.rest)?;
             rest.set_credentials(Some(spec.credentials.clone()));
-            Session::start_with_rest(rest, tls, spec.config.options.clone()).await
+            let options = SessionOptions {
+                // Beside a connect that keeps failing it would ask for nothing.
+                early_me: first && spec.config.options.early_me,
+                ..spec.config.options.clone()
+            };
+            Session::start_with_rest(rest, tls, options).await
         }
     })
     .await;
@@ -170,16 +177,19 @@ pub fn spawn(
 /// Calls `start` until it succeeds or fails for good, reporting every attempt
 /// and every retry on `out`. `None`: the start failed for good (reported as
 /// `StartFailed`) or `out` is closed. A signal of `watcher` drops the start
-/// in progress, or ends the wait for the next one, and starts anew.
+/// in progress, or ends the wait for the next one, and starts anew. `start` is
+/// told whether it is the first try, also after a signal; `roll` spreads the
+/// waits ([`spread`]).
 async fn start_with_retry<T, F, Fut>(
     url: &ServerUrl,
     out: &mpsc::Sender<RunnerEvent>,
     watcher: &mut Option<Watcher>,
     route: &impl Fn() -> u64,
+    roll: impl Fn() -> f64,
     mut start: F,
 ) -> Option<T>
 where
-    F: FnMut() -> Fut,
+    F: FnMut(bool) -> Fut,
     Fut: Future<Output = rocketchat::Result<T>>,
 {
     let offline = || Watched {
@@ -207,13 +217,13 @@ where
                 attempt = 0;
                 continue;
             }
-            result = start() => result,
+            result = start(attempt == 0) => result,
         };
         match result {
             Ok(started) => return Some(started),
             Err(e) if is_retryable(&e) => {
                 attempt += 1;
-                let delay = backoff(attempt);
+                let delay = retry_delay(attempt, &e, roll());
                 // The error may quote the server (close reason, login error).
                 let reason = rocketchat::session::log_safe(&e);
                 tracing::info!(server = %url.as_str(), attempt, error = %reason, "session start failed; retrying");
@@ -256,18 +266,67 @@ fn is_retryable(e: &rocketchat::Error) -> bool {
     )
 }
 
-fn backoff(attempt: u32) -> Duration {
-    let secs = 2u64.saturating_pow(attempt.min(6)).min(60);
-    Duration::from_secs(secs)
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::sync::driver::backoff;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     use tokio::time::Instant;
+
+    /// [`super::start_with_retry`] without the spread.
+    async fn start_with_retry<T, F, Fut>(
+        url: &ServerUrl,
+        out: &mpsc::Sender<RunnerEvent>,
+        watcher: &mut Option<Watcher>,
+        route: &impl Fn() -> u64,
+        mut start: F,
+    ) -> Option<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = rocketchat::Result<T>>,
+    {
+        super::start_with_retry(url, out, watcher, route, || 0.0, |_| start()).await
+    }
+
+    /// The waits are spread, and only the first try is told so: at the
+    /// beginning and after a signal.
+    #[tokio::test(start_paused = true)]
+    async fn later_tries_are_spread_and_not_the_first() {
+        let machine = crate::session::watch::tests::Machine::at("192.168.1.7");
+        let mut watcher = Some(Watcher::new(machine.senses()));
+        let (tx, _rx) = mpsc::channel(64);
+        let (t0, url) = (Instant::now(), url());
+        let mut tries = Vec::new();
+        let start = super::start_with_retry(
+            &url,
+            &tx,
+            &mut watcher,
+            &|| 0,
+            || 1.0,
+            |first| {
+                tries.push((first, t0.elapsed().as_secs()));
+                std::future::ready(if tries.len() < 5 {
+                    Err(rocketchat::Error::Timeout("connect"))
+                } else {
+                    Ok(())
+                })
+            },
+        );
+        let wake = async {
+            tokio::time::sleep(Duration::from_secs(21)).await;
+            machine.sleeps(3600);
+        };
+        let (started, ()) = tokio::join!(start, wake);
+        assert_eq!(started, Some(()));
+        // 2 + 1, 4 + 2 and 8 + 3 s; the tick at 25 s ends a wait of 16 + 3 s.
+        assert_eq!(
+            tries,
+            [(true, 0), (false, 3), (false, 9), (false, 20), (true, 25)]
+        );
+    }
 
     #[test]
     fn retry_policy() {
@@ -383,6 +442,21 @@ mod tests {
                 (failed, 6),
             ]
         );
+    }
+
+    /// A start refused for asking too often is tried again when the server
+    /// allows it, no sooner; a far reset is a wrong clock's.
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limited_start_waits_what_the_server_said() {
+        for (told, want) in [(Some(40), 40), (Some(1), 2), (Some(9_000), 120), (None, 2)] {
+            let limited = rocketchat::Error::RateLimited {
+                message: None,
+                retry_after: told.map(Duration::from_secs),
+            };
+            let (result, seen) = drive(scripted(vec![Err(limited)])).await;
+            assert_eq!(result, Some(()));
+            assert_eq!(seen.last(), Some(&("connecting".to_owned(), want)));
+        }
     }
 
     /// A start that fails until `ready` seconds have passed, watched on

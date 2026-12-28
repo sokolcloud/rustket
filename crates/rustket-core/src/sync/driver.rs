@@ -32,6 +32,10 @@ pub struct Run {
     pub link: u64,
     /// Syncs given up since one last finished.
     given_up: u32,
+    /// The full load that runs began without a known user, or the one that
+    /// waits for its retry did and was rate limited
+    /// ([`SyncDriver::user_came`]).
+    without_user: bool,
 }
 
 /// Syncs given up one after the other for new connections. The next one runs
@@ -110,6 +114,24 @@ impl SyncDriver {
         }
     }
 
+    /// The full load starts, over the user known now, if any (the `known` of
+    /// `sync::initial_load_over`).
+    pub fn load_started(&mut self, known: Option<&str>) {
+        self.run.without_user = known.is_none();
+    }
+
+    /// Whether the load runs again at once, not after its wait: it failed on
+    /// a rate limit, which over a known user holds no load back, and began
+    /// without one while `known` is one now. Once for such a load. To ask
+    /// after a failed sync and when the saved user became known.
+    pub fn user_came(&mut self, known: Option<&str>) -> bool {
+        let again = !self.syncing && self.run.without_user && known.is_some();
+        if again {
+            self.run.without_user = false;
+        }
+        again
+    }
+
     /// Whether the result of a sync started under `link` ([`Run::link`]) is
     /// that of the one running, not of one given up.
     pub fn is_current(&self, link: u64) -> bool {
@@ -126,6 +148,8 @@ impl SyncDriver {
     /// [`Self::finished`] with the `roll` of the retry's spread ([`spread`]).
     fn finished_with(&mut self, error: Option<&rocketchat::Error>, roll: f64) -> After {
         self.syncing = false;
+        self.run.without_user &=
+            self.run.full && matches!(error, Some(rocketchat::Error::RateLimited { .. }));
         self.run.full = false;
         self.run.given_up = 0;
         match error {
@@ -156,15 +180,16 @@ impl SyncDriver {
     }
 }
 
-/// The longest wait of a sync that a rate limiter of the server names: it is
+/// The longest wait of a try that a rate limiter of the server names: it is
 /// reckoned from two clocks, and one that is wrong must not leave the app
 /// empty for long.
 const LIMIT_WAIT_MAX: Duration = Duration::from_secs(120);
 
-/// Delay before the retry of a sync that failed with `error`: [`backoff`], or
+/// Delay before the retry of a sync, or of a session's start, that failed with
+/// `error` for the `attempt`th time: [`backoff`], or
 /// the longer wait a rate limiter of the server named (at most
 /// [`LIMIT_WAIT_MAX`]), and the spread of `roll`.
-fn retry_delay(attempt: u32, error: &rocketchat::Error, roll: f64) -> Duration {
+pub(crate) fn retry_delay(attempt: u32, error: &rocketchat::Error, roll: f64) -> Duration {
     let backoff = backoff(attempt);
     match error {
         rocketchat::Error::RateLimited {
@@ -321,6 +346,41 @@ mod tests {
 
     fn timeout() -> rocketchat::Error {
         rocketchat::Error::Timeout("test")
+    }
+
+    /// A load that began without a user and was rate limited runs again at
+    /// once when one is known, whichever comes first, and only once.
+    #[test]
+    fn a_limited_load_runs_again_once_the_user_is_known() {
+        let limited = rocketchat::Error::RateLimited {
+            retry_after: Some(Duration::from_secs(600)),
+            message: None,
+        };
+        let failed = |known: Option<&str>, e: &rocketchat::Error| {
+            let mut d = SyncDriver::default();
+            assert_eq!(d.load(true), Fetch::Initial);
+            d.load_started(known);
+            assert!(!d.user_came(Some("u1")), "it runs");
+            assert!(matches!(d.finished(Some(e)), After::Retry { .. }));
+            d
+        };
+        let mut d = failed(None, &limited);
+        assert!(!d.user_came(None));
+        assert!(d.user_came(Some("u1")));
+        assert!(!d.user_came(Some("u1")));
+        // Limited again, now over the user.
+        assert_eq!(d.resync(None, true), Fetch::Initial);
+        d.load_started(Some("u1"));
+        d.finished(Some(&limited));
+        assert!(!d.user_came(Some("u1")));
+
+        assert!(!failed(Some("u1"), &limited).user_came(Some("u1")));
+        assert!(!failed(None, &timeout()).user_came(Some("u1")));
+        let mut d = SyncDriver::default();
+        d.load(true);
+        d.load_started(None);
+        d.finished(None);
+        assert!(!d.user_came(Some("u1")));
     }
 
     /// Rocket.Chat's own answer to a dead token.

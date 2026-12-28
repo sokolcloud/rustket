@@ -1485,7 +1485,7 @@ pub async fn sign_out_unused(server: ServerUrl, tls: TlsContext, credentials: Cr
 }
 
 /// Ends `credentials` on the server with themselves; tokens the server does
-/// not know (any more) are ended.
+/// not know (any more) are ended. A gateway's 401 says nothing of the token.
 pub async fn revoke(
     server: ServerUrl,
     tls: TlsContext,
@@ -1494,7 +1494,7 @@ pub async fn revoke(
     let rest = RestClient::new(server, &tls)?;
     rest.set_credentials(Some(credentials));
     match tokio::time::timeout(crate::app::LOGOUT_TIMEOUT, rest.logout()).await {
-        Ok(Err(RcError::Unauthorized { .. })) => Ok(()),
+        Ok(Err(e)) if e.is_not_logged_in() => Ok(()),
         Ok(r) => r,
         Err(_) => Err(RcError::Timeout("logout")),
     }

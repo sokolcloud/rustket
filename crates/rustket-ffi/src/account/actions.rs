@@ -24,6 +24,7 @@ use rustket_core::timeline::DeliveryState;
 
 use super::actor::{Actor, Done, Reply};
 use super::rooms::{self, RoomDone};
+use super::view;
 use crate::FfiError;
 use crate::dto::actions::{MessageAction, WhoReacted, who_reacted};
 use crate::dto::find::TargetRooms;
@@ -1211,6 +1212,10 @@ fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>
             max: u32::try_from(max).unwrap_or(u32::MAX),
         },
     })?;
+    // Saved rooms do not say whether the room was encrypted since.
+    if !view::is_loaded(actor) {
+        return Err(FfiError::NotConnected);
+    }
     // An encrypted message is edited encrypted (`chat.update` with
     // `content` only, its files' keys kept), never with plain text.
     let decrypted = readable(&actor.e2e.shown, m);

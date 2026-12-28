@@ -107,6 +107,14 @@ pub fn apply_event_for(
             ws.apply_connection(ConnectionState::Connected);
             Followup::InitialLoad
         }
+        // The user is known as saved, if at all, until the load's own `/me`.
+        E::ReadyWithoutUser => {
+            ws.session_ready();
+            ws.note_me_unconfirmed();
+            ws.apply_connection(ConnectionState::Connected);
+            ws.take_chosen_status(rocketchat::RcDate::now());
+            Followup::InitialLoad
+        }
         E::Resync { reason, complete } => {
             tracing::debug!(?reason, complete, "resync requested");
             ws.resync_sign(reason, *complete);
@@ -704,6 +712,108 @@ mod tests {
         );
         let reply = &ws.thread("t").unwrap().get("reply1").unwrap().message;
         assert_eq!(reply.u.username.as_deref(), Some("robert"));
+    }
+
+    /// Accepted without the user record: loaded as after `Ready`, and who was
+    /// known stays known.
+    #[test]
+    fn ready_without_the_user_loads_and_keeps_the_saved_one() {
+        let mut ws = Workspace::new();
+        ws.apply_me(me());
+        let ev = SessionEvent::ReadyWithoutUser;
+        assert_eq!(apply_event(&mut ws, &ev), Followup::InitialLoad);
+        assert_eq!(*ws.connection(), ConnectionState::Connected);
+        assert_eq!(ws.user_id(), Some("me"));
+    }
+
+    /// Whether the user is the one of before belongs to the session: from its
+    /// start without `/me` until one is read, whatever a load brings.
+    #[test]
+    fn the_user_is_unconfirmed_from_the_start_until_me_is_read() {
+        use crate::sync::{InitialData, Owed, Parts};
+        let limited = || InitialData {
+            owed: Owed {
+                parts: Parts::ME,
+                retry: Parts::ME,
+                ..Owed::default()
+            },
+            ..InitialData::default()
+        };
+        let mut ws = Workspace::new();
+        // The session brought the user: the load's limited `/me` changes nothing.
+        let ready = SessionEvent::Ready { me: Box::new(me()) };
+        apply_event(&mut ws, &ready);
+        ws.apply_initial(limited());
+        assert!(!ws.me_unconfirmed());
+        for by_session in [true, false] {
+            // Over loaded rooms, before the load is in.
+            apply_event(&mut ws, &SessionEvent::ReadyWithoutUser);
+            assert!(ws.me_unconfirmed());
+            ws.apply_initial(limited());
+            assert!(ws.me_unconfirmed());
+            if by_session {
+                ws.apply_me_read(me(), std::time::Instant::now());
+            } else {
+                apply_event(&mut ws, &ready);
+            }
+            assert!(!ws.me_unconfirmed());
+        }
+    }
+
+    /// The login brings the user to the status they chose: the "offline" of
+    /// before does not stand until `/me` is read. One that ran out meanwhile
+    /// is over, and any other status stays.
+    #[test]
+    fn ready_without_the_user_shows_the_chosen_status() {
+        use UserStatus::{Away, Busy, Offline, Online};
+        let now = rocketchat::RcDate::now().timestamp_millis();
+        let at = |ms: i64| rocketchat::RcDate::from_millis(now + ms);
+        for (status, chosen, expires, want) in [
+            (Offline, Some(Busy), None, Busy),
+            (Offline, Some(Busy), at(3_600_000), Busy),
+            (Offline, Some(Busy), at(-3_600_000), Online),
+            (Offline, Some(Offline), None, Offline),
+            (Offline, None, None, Online),
+            (Away, Some(Busy), None, Away),
+        ] {
+            let mut ws = Workspace::new();
+            ws.apply_me(User {
+                status: Some(status),
+                status_default: chosen,
+                status_expires_at: expires,
+                ..me()
+            });
+            apply_event(&mut ws, &SessionEvent::ReadyWithoutUser);
+            assert_eq!(ws.my_status(), want, "{status:?} {chosen:?} {expires:?}");
+            // The load's own `/me` still says otherwise.
+            ws.apply_me_read(
+                User {
+                    status: Some(Away),
+                    ..me()
+                },
+                std::time::Instant::now(),
+            );
+            assert_eq!(ws.my_status(), Away);
+        }
+    }
+
+    /// So does a saved user who is read only after the session is up.
+    #[test]
+    fn a_user_saved_and_read_late_shows_the_chosen_status() {
+        for (up, want) in [(true, UserStatus::Busy), (false, UserStatus::Offline)] {
+            let mut ws = Workspace::new();
+            if up {
+                apply_event(&mut ws, &SessionEvent::ReadyWithoutUser);
+            }
+            assert!(ws.apply_cached(crate::cache::CachedState {
+                me: Some(User {
+                    status_default: Some(UserStatus::Busy),
+                    ..me()
+                }),
+                ..Default::default()
+            }));
+            assert_eq!(ws.my_status(), want);
+        }
     }
 
     #[test]

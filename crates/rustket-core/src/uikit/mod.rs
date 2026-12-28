@@ -177,7 +177,12 @@ impl From<rocketchat::Result<InteractionResponse>> for InteractionResult {
             Err(rocketchat::Error::RateLimited { retry_after, .. }) => {
                 Self::RateLimited(retry_after)
             }
-            Err(rocketchat::Error::Unauthorized { .. }) => Self::Unauthorized,
+            Err(e) if e.is_not_logged_in() => Self::Unauthorized,
+            // A gateway's page ends no sign-in; its text is not the app's.
+            Err(rocketchat::Error::Unauthorized { .. }) => {
+                let (status, body) = (401, String::new());
+                Self::Failed(rocketchat::Error::Status { status, body }.to_string())
+            }
             Err(e) => Self::Failed(e.to_string()),
         }
     }

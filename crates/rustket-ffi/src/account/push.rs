@@ -551,13 +551,16 @@ fn finish(actor: &mut Actor, epoch: u64, seq: u64) -> Option<Job> {
     actor.push.busy.take().map(|b| b.job)
 }
 
-/// A 401 or 403: not retried in the session.
+/// A 401 or 403: not retried in the session. A 401 page (a gateway's) is not
+/// one: Rocket.Chat answers in JSON.
 fn refused(e: &rocketchat::Error) -> bool {
     use rocketchat::Error as E;
-    e.is_unauthorized()
+    e.is_not_logged_in()
         || matches!(
             e,
-            E::Api { status: 403, .. } | E::Status { status: 403, .. }
+            E::Unauthorized { code: Some(_), .. }
+                | E::Api { status: 403, .. }
+                | E::Status { status: 403, .. }
         )
 }
 

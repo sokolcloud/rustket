@@ -430,6 +430,10 @@ fn status_inputs(
     idle_away: bool,
     now: i64,
 ) -> Option<StatusInputs> {
+    // A saved user's status is not the one of now.
+    if ws.me_unconfirmed() {
+        return None;
+    }
     let (uid, me) = (ws.user_id()?, ws.me()?);
     Some(StatusInputs {
         uid: uid.to_owned(),
@@ -729,6 +733,31 @@ mod tests {
         assert!(call.is_none(), "{call:?}");
         me_changed(ws, me("online", None, None));
         step(ws, entry, now).0
+    }
+
+    /// A saved user's status decides nothing: no step until `/me` is read.
+    #[test]
+    fn no_step_by_a_saved_users_status() {
+        use rocketchat::SessionEvent;
+        use rustket_core::session::apply_event;
+        use rustket_core::sync::{InitialData, Owed, Parts};
+        let mut ws = rustket_core::workspace::Workspace::new();
+        ws.apply_me(me("busy", None, None));
+        assert!(status_inputs(&ws, false, 0).is_some());
+        apply_event(&mut ws, &SessionEvent::ReadyWithoutUser);
+        assert!(status_inputs(&ws, false, 0).is_none());
+        ws.apply_initial(InitialData {
+            owed: Owed {
+                parts: Parts::ME,
+                retry: Parts::ME,
+                ..Owed::default()
+            },
+            ..InitialData::default()
+        });
+        assert!(status_inputs(&ws, false, 0).is_none());
+        me_changed(&mut ws, me("online", None, None));
+        let inputs = status_inputs(&ws, false, 0).unwrap();
+        assert_eq!(inputs.status, Some(UserStatus::Online));
     }
 
     /// A step while paused with "Busy while paused".

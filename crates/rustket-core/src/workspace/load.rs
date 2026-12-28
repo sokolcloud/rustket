@@ -46,7 +46,9 @@ impl Workspace {
             warnings: _,
             owed,
         } = data;
-        self.snapshot_me(me, started_at);
+        if !owed.parts.contains(Parts::ME) {
+            self.snapshot_me(me, started_at);
+        }
         if server_info.is_some() {
             self.server_info = server_info;
         }
@@ -204,6 +206,9 @@ impl Workspace {
                 m.status = Some(UserStatus::Offline);
                 m
             });
+            if self.connection == ConnectionState::Connected {
+                self.take_chosen_status(RcDate::now());
+            }
         }
         if self.server_info.is_none() {
             self.server_info = server_info;
@@ -599,6 +604,29 @@ impl Workspace {
     pub fn apply_me_read(&mut self, me: User, asked: Instant) {
         self.me_generation += 1;
         self.snapshot_me(me, Some(asked));
+        self.owed.settle(Parts::ME);
+    }
+
+    /// A login the server accepted, without `/me`: it brings the user from
+    /// "offline" to the status they chose, or to "online" once that one ran
+    /// out. What the server says next replaces it.
+    pub(crate) fn take_chosen_status(&mut self, now: RcDate) {
+        if self.my_status() != UserStatus::Offline {
+            return;
+        }
+        let Some(me) = self.me.as_mut() else {
+            return;
+        };
+        let over = me.status_expires_at.is_some_and(|at| at <= now);
+        let status = me
+            .status_default
+            .filter(|s| !over && *s != UserStatus::Unknown)
+            .unwrap_or(UserStatus::Online);
+        me.status = Some(status);
+        let (id, username) = (me.id.clone(), me.username.clone());
+        self.presence.update(&id, username.as_deref(), status, None);
+        self.mark(Dirty::ME);
+        self.mark(Dirty::PRESENCE);
     }
 
     /// `me` as asked from the server at `started`: a status the stream or the
@@ -610,6 +638,7 @@ impl Workspace {
         if same && self.realtime.after(self.realtime.me.as_ref(), started) {
             return;
         }
+        self.me_unconfirmed = false;
         // The user asked for last stays, whichever answer comes last.
         if let Some(at) = started {
             let seq = self.realtime.next().seq;

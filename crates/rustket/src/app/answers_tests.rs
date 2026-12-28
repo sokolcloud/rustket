@@ -694,6 +694,30 @@ async fn a_token_that_stays_is_told() {
     assert!(said.contains("ci") && !said.contains("PAT"), "{said}");
 }
 
+/// A gateway's 401 page is no word of the server: the token stays, and the
+/// user is told.
+#[tokio::test]
+async fn a_token_a_gateway_kept_from_the_server_is_told() {
+    let mock = mock_rc::MockRc::start();
+    // Before the server looks at any token.
+    mock.intercept(|r| {
+        if r.path == "/api/v1/logout" {
+            let page = "<html>sign in</html>";
+            mock_rc::Take::Instead(mock_rc::Reply::raw(401, "text/html", page))
+        } else {
+            mock_rc::Take::Route
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid) = app_at(dir.path(), &mock.url());
+    let at = app.epoch_of(&sid);
+    let _ = app.logout(&sid, false);
+    app.toasts.clear();
+    settle(&mut app, token_made(&sid, at)).await;
+    assert_eq!(mock.requests_to("POST", "/api/v1/logout").len(), 1);
+    assert_eq!(app.toasts.len(), 1);
+}
+
 /// A token the server does not know any more is ended: no word about it.
 #[tokio::test]
 async fn a_token_that_is_gone_is_not_told() {

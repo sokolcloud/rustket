@@ -22,8 +22,8 @@
 //!
 //! # Optional parts
 //!
-//! Subscriptions and rooms (at the start also `/me`) are essential: without
-//! them a sync fails. Every other part may fail, or still be missing
+//! Subscriptions and rooms (at the start also `/me`, unless the user is known
+//! and it is only rate limited) are essential: without them a sync fails. Every other part may fail, or still be missing
 //! [`OPTIONAL_WAIT`] after the essential ones and the room syncs are in: it
 //! is `None`, replaces nothing and is owed ([`Owed`]).
 
@@ -71,6 +71,7 @@ pub struct SyncWarning {
 /// `None` for a part that did not arrive: what was known stays.
 #[derive(Debug, Clone, Default)]
 pub struct InitialData {
+    /// The default, and not applied, while `owed` names [`Parts::ME`].
     pub me: User,
     pub server_info: Option<ServerInfo>,
     pub settings: Option<Vec<Setting>>,
@@ -340,10 +341,25 @@ async fn partner_presence(rest: &RestClient, partners: &[String]) -> rocketchat:
 /// past the element cap: `RestClient::me`); everything else is fetched
 /// concurrently, and what fails or is late ([`OPTIONAL_WAIT`]) is owed.
 pub async fn initial_load(rest: &RestClient) -> rocketchat::Result<InitialData> {
-    initial_load_within(rest, OPTIONAL_WAIT).await
+    initial_load_over(rest, None).await
 }
 
-async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::Result<InitialData> {
+/// [`initial_load`] into a workspace that knows the user `known`
+/// ([`Workspace::user_id`](crate::Workspace::user_id)). When that is the user
+/// signed in, a `me` refused for asking too often is owed and fails nothing.
+pub async fn initial_load_over(
+    rest: &RestClient,
+    known: Option<&str>,
+) -> rocketchat::Result<InitialData> {
+    initial_load_within(rest, known, OPTIONAL_WAIT).await
+}
+
+async fn initial_load_within(
+    rest: &RestClient,
+    known: Option<&str>,
+    wait: Duration,
+) -> rocketchat::Result<InitialData> {
+    let known = known.filter(|id| rest.user_id().as_deref() == Some(*id));
     let started_at = Some(std::time::Instant::now());
     let local_start = RcDate::now();
     let mut opt = Optional::new();
@@ -354,6 +370,10 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
             rest.subscriptions_get(None),
             rest.rooms_get(None)
         );
+        let me = match me {
+            Err(e @ rocketchat::Error::RateLimited { .. }) if known.is_some() => Ok(Err(e)),
+            me => me.map(Ok),
+        };
         let ok = me.is_ok() && subs.is_ok() && rooms.is_ok();
         essential_over(until, ok, wait);
         Ok::<_, rocketchat::Error>((me?, subs?, rooms?))
@@ -399,6 +419,8 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
             "initial load: refused entries over the client's bounds"
         );
     }
+    let me = opt.take(Parts::ME, "me", me);
+    let my_id = me.as_ref().map(|me| me.id.as_str()).or(known);
     let server_info = opt.take(Parts::SERVER_INFO, "info", info);
     let settings = opt.take(Parts::SETTINGS, "settings.public", settings);
     let permissions = opt.take(Parts::PERMISSIONS, "permissions.listAll", perms);
@@ -409,7 +431,7 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
     let presence = opt.take(Parts::PRESENCE, "users.presence", presence);
     let (presence, presence_full) = match presence {
         Some(p) if p.full => {
-            let partners = dm_partner_ids(&me.id, &subs.update, &rooms.update);
+            let partners = dm_partner_ids(my_id.unwrap_or_default(), &subs.update, &rooms.update);
             (with_offline_fallback(partners, p.users), true)
         }
         Some(p) => (p.users, false),
@@ -418,7 +440,7 @@ async fn initial_load_within(rest: &RestClient, wait: Duration) -> rocketchat::R
 
     let next = next_since(None, &subs, &rooms, local_start);
     Ok(InitialData {
-        me,
+        me: me.unwrap_or_default(),
         server_info,
         settings,
         e2e_settings,

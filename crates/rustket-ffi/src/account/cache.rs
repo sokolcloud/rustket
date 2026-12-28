@@ -155,6 +155,25 @@ impl OfflineShared {
     }
 }
 
+/// For the facade's own tests (Rust only, not exported to the apps).
+impl crate::Rustket {
+    /// Keeps the saved data of `server_id` from being opened (its directory
+    /// counts as busy) until [`Self::release_saved_data_for_tests`]. Before
+    /// `start`, which may open it.
+    #[doc(hidden)]
+    pub fn hold_saved_data_for_tests(&self, server_id: &str) {
+        let offline = &self.shared.offline;
+        let dir = offline.dir(&ServerId(server_id.to_owned()));
+        offline.lock().deleting(dir);
+    }
+
+    #[doc(hidden)]
+    pub fn release_saved_data_for_tests(&self, server_id: &str) {
+        let offline = &self.shared.offline;
+        offline.deleted(&offline.dir(&ServerId(server_id.to_owned())));
+    }
+}
+
 /// Holds the writes after a failed write (a full disk): no collect and no
 /// write for 10 s, doubling while writes keep failing, at most 5 min.
 /// Nothing is lost: the core writes everything again after a failure.
@@ -459,6 +478,7 @@ fn opened(actor: &mut Actor, user: String, dir: &Path, result: Result<Opened, St
             tracing::debug!(server = %actor.sid, shown = r.shown, "offline data opened");
             // Nothing on mobile asks for a preload.
             unsent::restore(actor, r.outbox, r.drafts, &r.interrupted_uploads);
+            super::session::user_came(actor);
         }
     }
 }

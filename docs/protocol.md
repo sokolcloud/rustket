@@ -127,14 +127,23 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   it costs no round trip of its own. Its answer is looked at only after the login succeeded; then
   only Rocket.Chat's own 401 ("You must be logged in…") ends the session, any other 401 (a proxy's,
   a captive portal's) is a failure to retry. One that failed in passing is asked once more, but for
-  a rate limit. Through a proxy with a sign-in `/me` waits for the login: two connections at once
+  a rate limit: the login was accepted, so the session starts without the user
+  (`SessionEvent::ReadyWithoutUser`) and asks `/me` again after the server's wait, as after a hint.
+  Whose token it is the live login has said by then (its `id` is compared with the credentials').
+  Only the first try of a start asks beside the connect; the tries after a failed one ask after the
+  login. Through a proxy with a sign-in `/me` waits for the login: two connections at once
   would send a refused sign-in twice. Before the login brings the user online `/me` says `offline`:
   `statusDefault`, the status they chose, stands for it. Then come the subscriptions, with the few
   settings the session goes by beside them, and then the full load: about 7 round trips from
   nothing to the room list on a new TLS connection (TCP, TLS, the upgrade, `connect`, `login`, the
   subscriptions, the load).
 - The full load asks `/me` itself, beside its other requests: a change made after the start asked
-  and before the subscriptions is told by no event. It asks `users.presence` without `ids`, beside
+  and before the subscriptions is told by no event. Where the user is known (saved, or from the
+  sign-in), a rate limit of that `/me` fails no load: it is owed (`InitialData::me`), and a load
+  that began before the saved user was read and failed on it runs again at once when they are known,
+  once (`SyncDriver::user_came`). While the session has had no `/me` since its start the desktop
+  changes no status by itself and writes nothing into the service rooms (`Workspace::me_unconfirmed`). A session that started without the user shows the `statusDefault`
+  known instead of "offline", or `online` once its `statusExpiresAt` has passed. It asks `users.presence` without `ids`, beside
   the rest: everyone who is not offline (`full: true`).
 - The session asks `/me` again after a `userData` hint, after a reconnect (once the subscriptions
   are renewed) and after a change of the user's own roles (`roles-change`; the server sends no
@@ -162,7 +171,8 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   failed is looked up again.
 - A sync that failed is tried again after 2 s, doubling to 60 s; one refused for asking too often
   not before the server's `retry_after` (at most 2 min of it: it is reckoned from two clocks, and a
-  wrong one must not leave the app empty for long). Every wait of a sync, of its owed parts and of a repeated `/me` is spread so that
+  wrong one must not leave the app empty for long). The tries of a session's start wait by
+  the same rule. Every wait of a start, a sync, its owed parts and a repeated `/me` is spread so that
   clients refused together do not return together (`rocketchat::spread`): up to 3 s more after a
   rate limit, else up to half of the wait and at most 3 s; never less.
 - Once the essential parts are in, the optional ones get 5 s more (`sync::OPTIONAL_WAIT`). One that
@@ -962,8 +972,9 @@ test cannot trigger without changing global server state).
   forces a logout, but not when it deletes the user (it only broadcasts `userData` `removed`), so
   the token can be dead while the socket lives. Nothing was missed; the same answer to the sync
   signs the account out (no other 401 does). At most one per 60 s: a 401 before that is asked again at the end of the interval, or
-  at the next hint. Any other 401 (a proxy's page) says nothing of the token: it ends the re-read
-  without a `Resync`, since the same proxy would answer the sync alike.
+  at the next hint. Any other 401 (a proxy's page) says nothing of the token: the re-read
+  is tried again like after any failure (at most 6 times), without a `Resync`, since the same proxy
+  would answer the sync alike.
   The terminal event (`Connection(Closed)` or `LoggedOut`) is always the last one.
 - Limits: DDP frames are capped at 16 MiB. A frame is parsed once, into a `Value` (`meteor-ddp`
   `ServerMessage::from_value`): each message moves its fields out of it, so the payload

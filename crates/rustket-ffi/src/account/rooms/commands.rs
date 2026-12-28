@@ -33,7 +33,7 @@ use rocketchat::models::SlashCommand;
 use rustket_core::compose::suggest::may_run;
 
 use super::*;
-use crate::account::lifecycle;
+use crate::account::{lifecycle, view};
 
 /// The server's answer to a command it does not have (`commands.run`:
 /// `API.v1.failure(...)`, the text as its code).
@@ -222,7 +222,8 @@ fn step(actor: &mut Actor, rid: &str, call: &Call) -> Result<Step, FfiError> {
     // (`/shrug x`, `/me x`), and the facade sends no plain text into an
     // end-to-end encrypted room, also where the server allows it.
     room_accepts(actor, rid)?;
-    if lifecycle::is_suspended(actor) {
+    // Saved rooms do not say whether the room was encrypted since.
+    if lifecycle::is_suspended(actor) || !view::is_loaded(actor) {
         return Err(FfiError::NotConnected);
     }
     actor.check_cleartext()?;

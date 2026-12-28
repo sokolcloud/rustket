@@ -395,12 +395,30 @@ impl App {
                     s.sync_error = Some(e.user_text());
                     tracing::warn!(server = %sid, attempt, error = %e, "sync failed; retrying");
                 }
-                let (sid, epoch) = (sid.clone(), s.generation);
-                Task::perform(tokio::time::sleep(delay), move |_| {
-                    Message::RetrySync(sid.clone(), epoch)
+                let (server, epoch) = (sid.clone(), s.generation);
+                let (wait, timer) = Task::perform(tokio::time::sleep(delay), move |_| {
+                    Message::RetrySync(server.clone(), epoch)
                 })
+                .abortable();
+                s.sync_retry = Some(timer);
+                Task::batch([wait, self.user_came(sid)])
             }
         }
+    }
+
+    /// The user may have become known (the saved data was read, or a load
+    /// ended): a first load that failed for want of one runs again now, once
+    /// (`SyncDriver::user_came`).
+    pub(crate) fn user_came(&mut self, sid: &ServerId) -> Task<Message> {
+        let Some(s) = self.servers.get_mut(sid) else {
+            return Task::none();
+        };
+        let known = s.workspace.user_id().map(str::to_owned);
+        if !s.drive_sync(|d| d.user_came(known.as_deref())) {
+            return Task::none();
+        }
+        s.sync_error = None;
+        self.resync(sid)
     }
 
     /// The delay of [`retry_owed_later`] is over: asks the owed parts, unless
@@ -575,15 +593,21 @@ fn start_sync(
         if let Some(old) = s.sync_task.take() {
             old.abort();
         }
+        // The retry of an earlier failure is this one.
+        if let Some(timer) = s.sync_retry.take() {
+            timer.abort();
+        }
     }
     let task = match fetch {
         Fetch::Nothing => return Task::none(),
         Fetch::Initial => {
             s.threads.sync_started(&s.workspace);
             s.workspace.note_sync_started();
+            let known = s.workspace.user_id().map(str::to_owned);
+            s.drive_sync(|d| d.load_started(known.as_deref()));
             Task::perform(
                 async move {
-                    sync::initial_load(&rest)
+                    sync::initial_load_over(&rest, known.as_deref())
                         .await
                         .map(Box::new)
                         .map_err(Failure::from)
@@ -704,6 +728,106 @@ mod tests {
             assert!(!asks(&mut app, url));
             tell(&mut app, &sid, Rc::Connected);
             assert!(asks(&mut app, url));
+        }
+    }
+
+    /// `/me` refused for asking too often holds the first load back only
+    /// until the saved user is known: read before the session, while the load
+    /// runs, or while its retry waits. The load that failed runs again at
+    /// once, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_saved_user_ends_the_wait_of_a_limited_load() {
+        use crate::app::answers::tests::{app_of, live_session, mock_rc};
+        use crate::cache::{Caches, Msg};
+        use futures::StreamExt;
+        use mock_rc::{MockRc, Reply, TOKEN, UID, WAIT};
+        use rustket_core::cache::{CacheHandle, server_dir};
+        use tokio::sync::mpsc;
+
+        fn run(tx: &mpsc::UnboundedSender<Message>, task: Task<Message>) {
+            let Some(mut s) = iced_runtime::task::into_stream(task) else {
+                return;
+            };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                while let Some(a) = s.next().await {
+                    if let iced_runtime::Action::Output(m) = a {
+                        let _ = tx.send(m);
+                    }
+                }
+            });
+        }
+        async fn until(
+            app: &mut App,
+            (tx, rx): &mut (
+                mpsc::UnboundedSender<Message>,
+                mpsc::UnboundedReceiver<Message>,
+            ),
+            what: &str,
+            ok: impl Fn(&App) -> bool,
+        ) {
+            let end = tokio::time::Instant::now() + WAIT;
+            while !ok(app) {
+                let m = tokio::time::timeout_at(end, rx.recv()).await;
+                let m = m.unwrap_or_else(|_| panic!("timed out: {what}"));
+                run(tx, app.update(m.unwrap()));
+            }
+        }
+
+        for known in ["before the session", "while it runs", "while it waits"] {
+            let mock = MockRc::start();
+            let (session, _runner) = live_session(&mock).await;
+            mock.route("GET", "/api/v1/me", Reply::rate_limited(600_000));
+            let tmp = tempfile::tempdir().unwrap();
+            let (mut app, sid) = app_of(tmp.path(), &mock.url(), UID, TOKEN);
+            // The app asks for its saved data; the test brings it.
+            let base = tmp.path().join("offline");
+            app.offline = Caches::new(Some(base.clone()));
+            let _ = app.update(Message::Noop);
+            let opened = CacheHandle::open(server_dir(&base, &sid), UID.into(), None).await;
+            let mut opened = opened.unwrap();
+            opened.state.me = Some(rocketchat::models::User {
+                id: UID.into(),
+                ..Default::default()
+            });
+            let saved = Msg::Opened(sid.clone(), UID.into(), Box::new(Ok(opened)));
+            let saved = Message::Cache(saved);
+            let s = app.servers.get_mut(&sid).unwrap();
+            s.session = Some(session);
+            let ready = ServerEvent::Event(Box::new(SessionEvent::ReadyWithoutUser));
+            let ready = Message::Server(sid.clone(), s.generation, ready.into());
+
+            let mut link = mpsc::unbounded_channel();
+            let mut timer = None;
+            if known == "before the session" {
+                run(&link.0, app.update(saved));
+                run(&link.0, app.update(ready));
+            } else {
+                run(&link.0, app.update(ready));
+                assert!(app.servers[&sid].syncing);
+                if known == "while it waits" {
+                    let failed = |app: &App| app.servers[&sid].sync_error.is_some();
+                    until(&mut app, &mut link, "the load fails", failed).await;
+                    assert!(!app.servers[&sid].syncing);
+                    timer = app.servers[&sid].sync_retry.clone();
+                    assert!(timer.is_some());
+                }
+                assert_eq!(app.servers[&sid].workspace.user_id(), None);
+                run(&link.0, app.update(saved));
+            }
+            assert_eq!(app.servers[&sid].workspace.user_id(), Some(UID));
+            let loaded = |app: &App| {
+                let s = &app.servers[&sid];
+                s.workspace.last_sync().is_some() && !s.syncing
+            };
+            until(&mut app, &mut link, known, loaded).await;
+            let s = &app.servers[&sid];
+            assert!(!s.workspace.from_cache() && s.sync_error.is_none());
+            assert!(s.workspace.me_unconfirmed());
+            assert!(timer.is_none_or(|t| t.is_aborted()), "it would run again");
+            let tries = if known == "before the session" { 1 } else { 2 };
+            let loads = mock.requests_to("GET", "/api/v1/rooms.get");
+            assert_eq!(loads.len(), tries, "{known}");
         }
     }
 }

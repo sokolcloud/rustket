@@ -822,7 +822,8 @@ impl Room {
     /// CommandNotSent }` for a slash command (also after a quote reply's
     /// links: an edit never posts a command), `MessageTooLong` (as for
     /// `send`, also above 1 MiB of UTF-8), and the refusals of `edit_source`,
-    /// checked again now.
+    /// checked again now. `NotConnected`, with nothing sent, before the first
+    /// load is in: saved rooms do not say whether a room was encrypted since.
     pub async fn edit(&self, message_id: String, text: String) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Edit { id, text, reply }).await
@@ -1188,7 +1189,9 @@ impl Room {
     /// (it may answer with a dialog this version cannot show);
     /// `Refused { NotAllowed }` without the command's permission;
     /// `NotConnected` while the app is suspended (also a call waiting for
-    /// its turn when the suspension comes) or without a client;
+    /// its turn when the suspension comes), before the first load is in
+    /// (saved rooms do not say whether a room was encrypted since) or
+    /// without a client;
     /// `CleartextNotAllowed`; a failed load of the list with its error.
     /// The server's refusals by their code: `Refused { UnknownCommand }`,
     /// `Refused { NotAllowed }` (no permission, no access to the room),

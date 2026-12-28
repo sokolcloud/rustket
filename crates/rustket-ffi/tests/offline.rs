@@ -15,13 +15,13 @@ use std::time::{Duration, Instant};
 use rustket_core::cache::{CacheDb, CachedState, FILE_NAME, TimelineKey};
 use rustket_ffi::{
     Account, AccountPhase, AccountSnapshot, HostDirs, PresenceStatus, RoomListSnapshot, Rustket,
-    SignedOutReason,
+    SignedOutReason, SyncStatus,
 };
 use serde_json::{Value, json};
 use support::account::*;
 use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT, fixture};
-use support::rooms::shown;
+use support::rooms::{RoomRec, open, send, shown};
 use support::saved::*;
 
 /// The room the second run's load no longer has.
@@ -203,6 +203,86 @@ fn the_first_load_replaces_saved_rooms() {
     // Once loaded, the state no longer says saved.
     let last = seen.states.last().unwrap();
     assert!(last.saved_data.is_none(), "{last:?}");
+}
+
+/// When the saved user becomes known.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Known {
+    BeforeTheSession,
+    WhileTheLoadRuns,
+    WhileItsRetryWaits,
+}
+
+/// `/me` refused for asking too often holds nothing back, whenever the saved
+/// data is read: the rooms load, a message leaves, and who had chosen "busy"
+/// is busy, not offline. The record comes once the server allows it.
+#[test]
+fn a_rate_limited_user_holds_nothing_back() {
+    const SEND: &str = "/api/v1/chat.sendMessage";
+    const ROOMS: &str = "/api/v1/rooms.get";
+    use Known::{BeforeTheSession, WhileItsRetryWaits, WhileTheLoadRuns};
+    for known in [BeforeTheSession, WhileTheLoadRuns, WhileItsRetryWaits] {
+        let mock = MockRc::start();
+        let mut me: Value = serde_json::from_str(&fixture("me.json")).unwrap();
+        me["status"] = json!("busy");
+        me["statusDefault"] = json!("busy");
+        mock.route("GET", "/api/v1/me", Reply::json(200, me));
+        let store = Arc::new(HostStore::default());
+        let (dirs, sid, shown) = first_run(&mock, "offline-limited", &store);
+        let loads = || mock.requests_to("GET", ROOMS).len();
+        let before = loads();
+        mock.route("GET", "/api/v1/me", Reply::rate_limited(600_000));
+        let gate = Gate::new();
+        match known {
+            BeforeTheSession => mock.hold_connected(&gate),
+            WhileTheLoadRuns => {
+                let rooms = Reply::fixture(200, "rooms_get.json");
+                mock.route("GET", ROOMS, rooms.held(&gate));
+            }
+            WhileItsRetryWaits => {}
+        }
+
+        let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
+        if known != BeforeTheSession {
+            rk.hold_saved_data_for_tests(&sid);
+        }
+        let r = rk.clone();
+        block_on_foreign(async move { r.start().await }).unwrap();
+        let account = rk.account(sid.clone()).unwrap();
+        let rec = Recorder::new();
+        account.set_observer(Some(rec.clone()));
+        match known {
+            BeforeTheSession => {}
+            WhileTheLoadRuns => wait_until("the load", || loads() > before),
+            WhileItsRetryWaits => {
+                let waits = |s: &AccountSnapshot| matches!(s.sync, SyncStatus::Retrying { .. });
+                assert!(rec.wait_state("the waiting retry", waits).me.is_none());
+            }
+        }
+        rk.release_saved_data_for_tests(&sid);
+        rec.wait_state("the saved user", |s| s.me.is_some());
+        gate.open();
+
+        let state = rec.wait_state("online", |s| online(s) && s.me.is_some());
+        assert_eq!(state.me.unwrap().status, PresenceStatus::Busy, "{known:?}");
+        let list = rec.wait_list("the loaded rooms", |l| l.loaded);
+        assert_eq!(rids(&list), shown);
+        let state = rec.wait_state("no saved data", |s| {
+            online(s) && s.me.is_some() && s.saved_data.is_none()
+        });
+        let me = state.me.unwrap();
+        assert_eq!(
+            (me.user_id.as_str(), me.status),
+            (UID, PresenceStatus::Busy)
+        );
+        let room = open(&account, DROPPED, &RoomRec::new()).unwrap();
+        send(&room, "typed").unwrap();
+        mock.wait_request(|r| r.is("POST", SEND));
+        assert!(online(&account.state()));
+        // The load that failed ran again once.
+        let tries = if known == BeforeTheSession { 1 } else { 2 };
+        assert_eq!(loads() - before, tries, "{known:?}");
+    }
 }
 
 #[test]

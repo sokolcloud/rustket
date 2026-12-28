@@ -324,7 +324,7 @@ fn revoke_of_a_token_the_server_forgot_is_ok() {
     mock.route(
         "POST",
         "/api/v1/logout",
-        Reply::fixture(401, "login_unauthorized.json"),
+        Reply::fixture(401, "error_not_logged_in.json"),
     );
     assert_eq!(logout(&account, false), Ok(()));
     assert_eq!(
@@ -334,6 +334,37 @@ fn revoke_of_a_token_the_server_forgot_is_ok() {
     );
     let state = account.state();
     assert!(signed_out_plain(&state), "{state:?}");
+}
+
+/// A 401 that is not the server's own word (a gateway's page or JSON)
+/// confirms no sign-out: the caller is told, signed out here all the same.
+#[test]
+fn a_gateways_page_confirms_no_sign_out() {
+    let json = json!({"error": "unauthorized"}).to_string();
+    for (n, (kind, body)) in [
+        ("text/html", "<html>sign in</html>"),
+        ("application/json", json.as_str()),
+        ("text/plain", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mock = MockRc::start();
+        let store = Arc::new(HostStore::default());
+        let name = format!("logout-gateway-{n}");
+        let (_rk, account, _rec, _dirs, sid) = signed_in(&mock, &name, &store);
+        mock.route("POST", "/api/v1/logout", Reply::raw(401, kind, body));
+        let result = logout(&account, false);
+        assert!(
+            matches!(result, Err(FfiError::Unauthorized { .. })),
+            "{kind}: {result:?}"
+        );
+        assert_eq!(logouts(&mock), 1);
+        assert!(signed_out_plain(&account.state()));
+        wait_until("the token deleted", || {
+            !store.entries().contains_key(&token_entry(&sid))
+        });
+    }
 }
 
 #[test]

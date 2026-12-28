@@ -608,6 +608,20 @@ fn rate_limits_and_expired_sessions_are_not_app_errors() {
     .into();
     assert_eq!(s.finish(&t, r, now), vec![UiKitChange::Unauthorized]);
     assert!(s.modal().is_some());
+    // A gateway's page ends no sign-in, and nothing of it is shown.
+    let t = submit(&mut s, now);
+    let r: InteractionResult = Err(rocketchat::Error::from_response(
+        401,
+        None,
+        b"<html>sign in</html>",
+    ))
+    .into();
+    let changes = s.finish(&t, r, now);
+    let [UiKitChange::Toast(UiKitToast::AppError(said))] = changes.as_slice() else {
+        panic!("{changes:?}");
+    };
+    assert!(said.contains("401") && !said.contains("html"), "{said}");
+    assert!(s.modal().is_some());
 }
 
 #[test]

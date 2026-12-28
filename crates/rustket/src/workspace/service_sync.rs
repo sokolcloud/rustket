@@ -907,9 +907,10 @@ impl<K: ServiceKey> BlobSync<K> {
     }
 
     /// Whether this device can push now: live, and signed in as the
-    /// overlay's account.
+    /// overlay's account, whose service rooms the server named.
     pub(super) fn live(&self, ws: &Workspace) -> bool {
         !ws.from_cache()
+            && !ws.me_unconfirmed()
             && *ws.connection() == ConnectionState::Connected
             && self.account.is_some()
             && ws.me().map(|m| m.id.as_str()) == self.account.as_deref()
@@ -1165,6 +1166,8 @@ impl<K: ServiceKey> BlobSync<K> {
         }
         let give_up = match e {
             e if e.is_transient() || matches!(e, Error::Http(_) | Error::Io(_)) => false,
+            // A gateway's page, no answer of the server.
+            Error::Unauthorized { code: None, .. } if !e.is_not_logged_in() => false,
             e if e.is_unauthorized()
                 || matches!(
                     e.api_error_code(),
@@ -1352,6 +1355,7 @@ pub fn take_recovery(
         || r.retry_at.is_some_and(|at| now < at)
         || me.id.is_empty()
         || ws.from_cache()
+        || ws.me_unconfirmed()
         || *ws.connection() != ConnectionState::Connected
         || !ws.service_data_unreadable()
         || syncs.iter().any(|s| s.busy())
@@ -2555,6 +2559,30 @@ pub(crate) mod tests {
         assert_eq!(s.status(), Status::Pending);
     }
 
+    /// A gateway's 401 page is no refusal of the server: tried on.
+    #[test]
+    fn a_gateways_page_gives_nothing_up() {
+        let mut ws = bound_ws(true);
+        let mut s = toy_synced();
+        let mut now = Instant::now();
+        s.edit(&mut ws, &room("r1"), "dev", now).unwrap();
+        for _ in 0..=MAX_OTHER_FAILURES {
+            now = match s.plan(&ws, now) {
+                Next::Push => now,
+                Next::Wait(at) => at,
+                Next::Idle => panic!("given up"),
+            };
+            take_parts(&ws, &mut [&mut s], now).unwrap();
+            let page = Error::Unauthorized {
+                message: Some("<html>sign in</html>".into()),
+                code: None,
+            };
+            let failed = PushFailure::Store(Failure::from(page));
+            assert!(s.pushed(s.epoch, Err(failed), now).is_empty());
+            s.follow(&mut ws, None, now);
+        }
+    }
+
     /// Other give-ups keep waiting for an edit, a session or an account
     /// change, also when the service room turns unreadable and reads again:
     /// a refusal of the server, and a refused own record (an own `/me` past
@@ -2563,7 +2591,7 @@ pub(crate) mod tests {
     #[test]
     fn other_give_ups_still_wait_for_an_edit() {
         let unauthorized = || Error::Unauthorized {
-            message: None,
+            message: Some("You must be logged in to do this.".into()),
             code: None,
         };
         for (n, e) in [unauthorized as fn() -> Error, || Error::Refused]
@@ -2709,6 +2737,38 @@ pub(crate) mod tests {
             rid: plan.rooms[0].clone(),
             res: res.map_err(Failure::from),
         }
+    }
+
+    /// While the server limits `/me` the service rooms known are those of a
+    /// saved user: nothing is written until it is read.
+    #[test]
+    fn nothing_is_written_by_a_saved_users_binding() {
+        use rocketchat::SessionEvent;
+        use rustket_core::session::apply_event;
+        use rustket_core::sync::{InitialData, Owed, Parts};
+        let mut ws = bound_ws(false);
+        let me = ws.me().cloned().unwrap();
+        let mut s = toy_synced();
+        let t0 = Instant::now();
+        s.edit(&mut ws, &room("r1"), "dev", t0).unwrap();
+        assert!(s.live(&ws));
+        apply_event(&mut ws, &SessionEvent::ReadyWithoutUser);
+        assert!(!s.live(&ws));
+        ws.apply_initial(InitialData {
+            owed: Owed {
+                parts: Parts::ME,
+                retry: Parts::ME,
+                ..Owed::default()
+            },
+            ..InitialData::default()
+        });
+        set_svc(&mut ws, false);
+        let recovers = |ws: &Workspace| {
+            take_recovery(ws, &mut Shared::default(), &[&mut toy_synced()], 0, 1, t0).is_some()
+        };
+        assert!(!s.live(&ws) && !recovers(&ws));
+        ws.apply_me_read(me, Instant::now());
+        assert!(s.live(&ws) && recovers(&ws));
     }
 
     /// One recovery per session and room: it starts only while no push is

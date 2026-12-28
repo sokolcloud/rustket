@@ -644,7 +644,7 @@ async fn a_failed_load_does_not_wait_for_the_rest() {
         _ => Some(Answer::Hang),
     });
     let hour = Duration::from_secs(3_600);
-    let load = tokio::time::timeout(LIMIT, initial_load_within(&mock.rest, hour));
+    let load = tokio::time::timeout(LIMIT, initial_load_within(&mock.rest, None, hour));
     assert!(load.await.unwrap().is_err());
     let delta = fetch_resync_within(
         &mock.rest,
@@ -682,12 +682,60 @@ async fn a_hanging_part_does_not_hold_the_load() {
         )),
         _ => None,
     });
-    let load = initial_load_within(&mock.rest, Duration::from_millis(500));
+    let load = initial_load_within(&mock.rest, None, Duration::from_millis(500));
     let data = tokio::time::timeout(LIMIT, load).await.unwrap().unwrap();
     assert!(data.settings.is_none());
     assert_eq!(data.owed.parts, Parts::SETTINGS | Parts::ROLES);
     let ids: Vec<&str> = data.e2e_settings.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["E2E_Enable"]);
+}
+
+/// The load's `/me` refused for asking too often costs no load where the user
+/// signed in is known: it is owed, and what is known of them stays until an
+/// answer is in, the session's own or the one asked again.
+#[tokio::test]
+async fn a_rate_limited_user_is_owed_where_known() {
+    let mock = Mock::start().await;
+    let limited = |path: &str, _: &str| (path == "me").then_some(Answer::Limited(40_000));
+    for by_session in [true, false] {
+        mock.answer(limited);
+        let mut ws = Workspace::new();
+        ws.apply_me(me("u1", "saved"));
+        ws.note_me_unconfirmed();
+        let load = initial_load_over(&mock.rest, ws.user_id());
+        ws.apply_initial(load.await.unwrap());
+        assert!(ws.room("r1").is_some() && ws.last_sync().is_some());
+        assert_eq!(ws.username(), Some("saved"));
+        assert!(ws.me_unconfirmed());
+        assert_eq!(ws.owed().retry, Parts::ME);
+        assert!(ws.owed().retry_after > Some(Duration::from_secs(30)));
+        // Refused again.
+        let from = SyncSince::owed_by(&ws).unwrap();
+        ws.apply_owed(fetch_owed(&mock.rest, from.clone()).await);
+        assert!(ws.me_unconfirmed());
+        mock.answer(|_, _| None);
+        if by_session {
+            ws.apply_me_read(me("u1", "alice"), std::time::Instant::now());
+        } else {
+            ws.apply_owed(fetch_owed(&mock.rest, from).await);
+        }
+        assert_eq!(ws.username(), Some("alice"));
+        assert!(!ws.me_unconfirmed());
+        assert_eq!(SyncSince::owed_by(&ws), None);
+    }
+}
+
+/// Without the user signed in, or for any other failure, the load fails.
+#[tokio::test]
+async fn a_load_needs_the_user() {
+    let mock = Mock::start().await;
+    mock.answer(|path, _| (path == "me").then_some(Answer::Limited(40_000)));
+    for known in [None, Some("somebody-else")] {
+        let e = initial_load_over(&mock.rest, known).await.unwrap_err();
+        assert!(matches!(e, rocketchat::Error::RateLimited { .. }), "{e:?}");
+    }
+    mock.answer(|path, _| (path == "me").then_some(Answer::Status(502, "")));
+    assert!(initial_load_over(&mock.rest, Some("u1")).await.is_err());
 }
 
 /// A delta that says a room is encrypted now, without the settings: "E2E is

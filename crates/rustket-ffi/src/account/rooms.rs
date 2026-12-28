@@ -2897,7 +2897,12 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
             let how = if waits {
                 quick::Ended::Waits
             } else {
-                quick::Ended::Refused(info.clone())
+                let signed_out = matches!(&e, SendError::Server(e) | SendError::NotStored(e)
+                    if e.is_not_logged_in());
+                quick::Ended::Refused {
+                    error: info.clone(),
+                    signed_out,
+                }
             };
             quick::ended(actor, id, how);
             let record = FailedSend {

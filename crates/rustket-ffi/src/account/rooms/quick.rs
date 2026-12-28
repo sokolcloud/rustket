@@ -763,6 +763,26 @@ fn is_room(note: &QuickNote, room: &Room) -> bool {
         && (note.room_name.is_none() || note.room_name == name)
 }
 
+/// Whether the request brought no word of the server: a failure in passing, or
+/// a 401 that is not Rocket.Chat's own (a gateway's page says nothing of the
+/// sign-in).
+fn no_word(e: &rocketchat::Error) -> bool {
+    e.is_passing() || is_a_gateways(e)
+}
+
+fn is_a_gateways(e: &rocketchat::Error) -> bool {
+    e.is_unauthorized() && !e.is_not_logged_in()
+}
+
+/// `e` for the host: only the server's own word says that the sign-in is over.
+fn told(e: &rocketchat::Error) -> FfiError {
+    if is_a_gateways(e) {
+        FfiError::NotConnected
+    } else {
+        FfiError::of_action(e)
+    }
+}
+
 fn looked(actor: &mut Actor, seq: u64, look: Look) {
     let Some(Job {
         note,
@@ -790,37 +810,41 @@ fn looked(actor: &mut Actor, seq: u64, look: Look) {
     };
     let Look { room, sub, found } = look;
     // The sign-in is over, and the message fields go with it.
-    let errors = room.as_ref().err().into_iter().chain(found.as_ref().err());
-    let mut errors = errors.map(FfiError::of_action);
-    if let Some(e) = errors.find(|e| matches!(e, FfiError::Unauthorized { .. })) {
-        return give_up(actor, seq, &e);
+    let errors = [room.as_ref().err(), found.as_ref().err()];
+    if let Some(e) = errors.into_iter().flatten().find(|e| e.is_not_logged_in()) {
+        return give_up(actor, seq, &told(e));
     }
     let mut said = None;
     let mut passing = None;
     match room {
         Ok((word, room)) => {
-            if !is_room(&note, &room) {
+            let named = is_room(&note, &room);
+            let served = omnichannel(room.t);
+            // A room the person is not in is not taken in. Before the name and
+            // the kind are compared: the text of a room that is encrypted by
+            // now stays off the disk also in the message field.
+            let encrypted = room.encrypted == Some(true);
+            let member = sub.is_some() || actor.ws.subscription(&rid).is_some();
+            let taken = room.id == rid && !served && member;
+            if taken && (encrypted || !is_live(actor) || actor.ws.room(&rid).is_none()) {
+                open::apply(&mut actor.ws, Opened { room, sub });
+            }
+            if !named {
                 return into_field(actor, seq, &gone);
             }
-            if omnichannel(room.t) {
+            if served {
                 let refusal = Refusal::RoomNotWritable;
                 return give_up(actor, seq, &FfiError::Refused { refusal });
             }
-            // A room the person is not in is not taken in.
-            let encrypted = room.encrypted == Some(true);
-            let member = sub.is_some() || actor.ws.subscription(&rid).is_some();
-            if member && (encrypted || !is_live(actor) || actor.ws.room(&rid).is_none()) {
-                open::apply(&mut actor.ws, Opened { room, sub });
-            }
             said = Some(word);
         }
-        Err(e) if e.is_passing() => passing = Some(e),
+        Err(e) if no_word(&e) => passing = Some(e),
         Err(e) => return into_field(actor, seq, &FfiError::of_action(&e)),
     }
     match found {
         Ok(true) => {}
         Ok(false) => return into_field(actor, seq, &gone),
-        Err(e) if e.is_passing() => passing = passing.or(Some(e)),
+        Err(e) if no_word(&e) => passing = passing.or(Some(e)),
         Err(e) => return into_field(actor, seq, &FfiError::of_action(&e)),
     }
     // Read again: the room may be known only now.
@@ -828,7 +852,7 @@ fn looked(actor: &mut Actor, seq: u64, look: Look) {
         return refuse(actor, seq, why);
     }
     if actor.ws.subscription(&rid).is_none() {
-        let e = passing.map_or(FfiError::UnknownRoom, |e| FfiError::of_action(&e));
+        let e = passing.map_or(FfiError::UnknownRoom, |e| told(&e));
         return give_up(actor, seq, &e);
     }
     match outgoing::reply_next(&mut actor.ws, &rid, said, false) {
@@ -915,8 +939,12 @@ pub(super) enum Ended {
     Discarded,
     /// It waits in the queue.
     Waits,
-    /// It is left to the person.
-    Refused(ErrorInfo),
+    /// It is left to the person. `signed_out`: the server's own word that the
+    /// sign-in is over.
+    Refused {
+        error: ErrorInfo,
+        signed_out: bool,
+    },
 }
 
 /// The send of message `id` ended.
@@ -936,8 +964,8 @@ pub(super) fn ended(actor: &mut Actor, id: &str, how: Ended) {
     match how {
         Ended::Sent => replied(actor, seq, QuickReply::Sent { id }),
         Ended::Discarded => replied(actor, seq, QuickReply::Unsure { id }),
-        Ended::Refused(error) => {
-            let how = if matches!(error.kind, crate::ErrorKind::Unauthorized { .. }) {
+        Ended::Refused { error, signed_out } => {
+            let how = if signed_out {
                 QuickReply::NotSent { error }
             } else {
                 QuickReply::Refused { id, error }
@@ -1004,7 +1032,7 @@ fn look_newer(actor: &mut Actor, seq: u64, rest: RestClient) {
         let result = match asked {
             Ok(Ok(n)) => Ok(n),
             Ok(Err(e)) if is_message_gone(&e) => Ok(Newer::Leave),
-            Ok(Err(e)) => Err(FfiError::of_action(&e)),
+            Ok(Err(e)) => Err(told(&e)),
             Err(_) => Err(FfiError::Timeout),
         };
         let what = What::Newer(result);
@@ -1110,7 +1138,7 @@ fn told_newer(actor: &mut Actor, seq: u64, result: Result<Newer, FfiError>) {
             None => rest.subscriptions_read_with(&rid, false).await,
         };
         drop(place);
-        let what = What::Marked(r.map_err(|e| FfiError::of_action(&e)));
+        let what = What::Marked(r.map_err(|e| told(&e)));
         let _ = tx.send(Done::Room(RoomDone::Quick(QuickDone { seq, what })));
     });
     let mine = Mark(task.abort_handle());

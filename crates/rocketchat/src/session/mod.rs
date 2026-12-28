@@ -157,9 +157,9 @@ pub const ME_REFRESH_RETRIES: u32 = 6;
 /// Wait before retry `failure` (1-based) of a failed `/me` re-read: the
 /// server's rate-limit reset when known, else 2 s doubling; at most 60 s,
 /// and then the spread of `roll` ([`spread`]). `None` once the retries are
-/// used up or for a 401 (see `Core::hint_me_changed`).
+/// used up. Rocket.Chat's own 401 does not come here (`Core::hint_me_changed`).
 fn me_retry_delay(e: &crate::Error, failure: u32, roll: f64) -> Option<Duration> {
-    if failure > ME_REFRESH_RETRIES || e.is_unauthorized() {
+    if failure > ME_REFRESH_RETRIES {
         return None;
     }
     let backoff = ME_REFRESH_INTERVAL.saturating_mul(1 << (failure - 1).min(5));
@@ -296,6 +296,9 @@ pub struct SessionOptions {
     /// the DDP feed together weigh at most as much; past it they are dropped
     /// and a [`ResyncReason::Lagged`] follows.
     pub max_frame_weight: u64,
+    /// Ask `/me` beside the start's connect and login. Off for a start that
+    /// follows a failed one: it is then asked only after the login.
+    pub early_me: bool,
     /// Also subscribe the legacy `{rid}/typing` room event. 8.9 accepts the
     /// subscription, but no current client publishes to it (and a publish with the
     /// legacy shape is not relayed), so it is off by default.
@@ -319,6 +322,7 @@ impl Default for SessionOptions {
             token_refused_interval: Duration::from_secs(60),
             max_message_size: 16 << 20,
             max_frame_weight: crate::bound::ELEMENT_HARD_CAP as u64,
+            early_me: true,
             legacy_typing: false,
         }
     }
@@ -392,6 +396,8 @@ struct Core {
     /// The answer to a `/me` asked beside the connect, until the first login
     /// takes it.
     early_me: Mutex<Option<oneshot::Receiver<Result<User>>>>,
+    /// When the `/me` that the start left out is due ([`Core::ask_owed_me`]).
+    me_due: Mutex<Option<Instant>>,
     /// Public setting `UI_Use_Real_Name`: user activity is published under the
     /// real name instead of the username.
     use_real_name: AtomicBool,
@@ -561,6 +567,51 @@ impl Core {
         }
     }
 
+    /// The user of the start's `/me`, or none when it was refused for asking
+    /// too often: the login was accepted, and [`Self::ask_owed_me`] asks again.
+    fn me_or_owed(&self, answer: Result<User>) -> Result<Option<User>> {
+        match answer {
+            Err(e @ Error::RateLimited { .. }) => {
+                let wait = me_retry_delay(&e, 1, spread::roll()).unwrap_or(ME_REFRESH_INTERVAL);
+                tracing::info!(?wait, "/me is rate limited; starting without the user");
+                *self.me_due.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some(Instant::now() + wait);
+                Ok(None)
+            }
+            answer => answer.map(Some),
+        }
+    }
+
+    /// Asks the `/me` that the start left out, at its time, as after a hint.
+    /// The hints until then wait for it.
+    fn ask_owed_me(self: &Arc<Self>) {
+        let due = self
+            .me_due
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(due) = due else {
+            return;
+        };
+        let scheduled = |core: &Self, on| {
+            let mut r = core.me_refresh.lock();
+            r.as_mut().unwrap_or_else(|e| e.get_mut()).scheduled = on;
+        };
+        scheduled(self, true);
+        let core = Arc::downgrade(self);
+        let mut shutdown = self.shutdown.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = shutdown.wait_for(|s| *s) => return,
+                () = tokio::time::sleep(due.saturating_duration_since(Instant::now())) => {}
+            }
+            if let Some(core) = core.upgrade() {
+                scheduled(&core, false);
+                core.hint_me_changed();
+            }
+        });
+    }
+
     fn logged_out(&self) -> Option<String> {
         self.logged_out
             .lock()
@@ -592,7 +643,8 @@ impl Core {
     /// resync ([`ResyncReason::TokenRefused`]); within
     /// `token_refused_interval` of the last one `/me` is asked again at its
     /// end, or at the next hint. Any other 401 (a proxy's) says nothing of
-    /// the token and ends the re-read. The event's own fields are never used.
+    /// the token and is retried like any failure. The event's own fields are
+    /// never used.
     fn hint_me_changed(self: &Arc<Self>) {
         let delay = {
             let mut r = self
@@ -821,14 +873,14 @@ impl Core {
         if first {
             // Only the server's own word ends the session: the 401 of a
             // proxy or a captive portal says nothing of the token.
-            let me = self.first_me().await.map_err(|e| {
+            let me = self.me_or_owed(self.first_me().await).map_err(|e| {
                 if e.is_not_logged_in() {
                     HookError::fatal(format!("me: {e}"))
                 } else {
                     HookError::retry(format!("me: {e}"))
                 }
             })?;
-            *self.me.write().unwrap_or_else(PoisonError::into_inner) = Some(me);
+            *self.me.write().unwrap_or_else(PoisonError::into_inner) = me;
             self.first_done.store(true, Ordering::Release);
         }
         tracing::debug!("DDP resume login done");
@@ -914,7 +966,7 @@ impl Session {
         let (ctl_tx, ctl_rx) = mpsc::unbounded_channel();
         // Where a proxy wants a sign-in, only once the connection has passed
         // it: two at once would send it a refused one twice.
-        let early = !tls.ways().rules.entry(rest.server().url()).signs_in();
+        let early = options.early_me && !tls.ways().rules.entry(rest.server().url()).signs_in();
         let (me_tx, me_rx) = oneshot::channel();
         let early_me = {
             let rest = rest.clone();
@@ -931,6 +983,7 @@ impl Session {
             me: RwLock::new(None),
             me_asked: Mutex::new(None),
             early_me: Mutex::new(early.then_some(me_rx)),
+            me_due: Mutex::new(None),
             use_real_name: AtomicBool::new(false),
             needs: watch::channel(RoomNeeds {
                 read_receipts: true,
@@ -1034,12 +1087,13 @@ impl Session {
             tokio::spawn(Arc::clone(&session.core).reread_settings());
         }
 
-        let me = session
-            .me()
-            .ok_or_else(|| Error::Protocol("login finished without user".into()))?;
         let core = &session.core;
         core.emit(SessionEvent::Connection(ConnectionState::Connected));
-        core.emit(SessionEvent::Ready { me: Box::new(me) });
+        core.emit(match session.me() {
+            Some(me) => SessionEvent::Ready { me: Box::new(me) },
+            None => SessionEvent::ReadyWithoutUser,
+        });
+        core.ask_owed_me();
         let observer = Arc::downgrade(core);
         tokio::spawn(pump::run(
             tx,
@@ -1121,7 +1175,9 @@ impl Session {
         self.core.update_me(|me| me.status_livechat = Some(status));
     }
 
-    /// The current user: fetched at the first login, then kept current from
+    /// The current user: fetched at the first login (none until a repeated
+    /// `/me` when that one was refused for asking too often:
+    /// [`SessionEvent::ReadyWithoutUser`]), then kept current from
     /// `/me` re-reads (after `userData` hints, reconnects, and changes of the
     /// user's own roles or name) and `Users:NameChanged` (username and name).
     pub fn me(&self) -> Option<User> {
@@ -1605,6 +1661,7 @@ mod end_tests {
             me: RwLock::new(None),
             me_asked: Mutex::new(None),
             early_me: Mutex::new(early_me),
+            me_due: Mutex::new(None),
             use_real_name: AtomicBool::new(false),
             needs: watch::channel(RoomNeeds {
                 read_receipts: true,
@@ -1667,11 +1724,12 @@ mod me_retry_tests {
         assert_eq!(me_retry_delay(&limited, 1, 1.0), secs(43));
         assert_eq!(me_retry_delay(&net, 1, 1.0), secs(3));
         assert_eq!(me_retry_delay(&net, ME_REFRESH_RETRIES, 1.0), secs(63));
-        let gone = crate::Error::Unauthorized {
+        // A gateway's 401 is a failure like the others.
+        let page = crate::Error::Unauthorized {
             message: None,
             code: None,
         };
-        assert_eq!(me_retry_delay(&gone, 1, 0.0), None);
+        assert_eq!(me_retry_delay(&page, 1, 0.0), secs(2));
     }
 }
 

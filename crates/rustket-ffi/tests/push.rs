@@ -474,6 +474,34 @@ fn a_refusal_is_not_retried() {
     }
 }
 
+/// A gateway's 401 page is no refusal of the server: asked once more, the
+/// question and the registration.
+#[test]
+fn a_gateways_page_is_tried_again() {
+    let page = || Reply::raw(401, "text/html", "<html>sign in</html>");
+    let Some(s) = setup("push-gateway-page", true, |_| {}) else {
+        return;
+    };
+    s.account
+        .set_push_retry_delay_for_tests(Duration::from_millis(20));
+    s.answer_next(page());
+    s.set("tok-a");
+    s.wait_status(PushStatus::Registered);
+    assert_eq!(s.posted(), ["tok-a", "tok-a"]);
+
+    let Some(s) = setup("push-gateway-question", true, |m| {
+        m.route("GET", INFO_PATH, page());
+    }) else {
+        return;
+    };
+    s.account
+        .set_push_retry_delay_for_tests(Duration::from_millis(300));
+    s.set("tok-a");
+    s.wait_status(PushStatus::Failed);
+    s.info(info_reply(false));
+    s.wait_status(PushStatus::Registered);
+}
+
 /// While suspended nothing is sent; the resume's session start registers.
 /// Seen red with the suspension and session checks of `sendable` removed
 /// (either alone suffices: the suspension ends the session).

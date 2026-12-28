@@ -276,6 +276,35 @@ fn nothing_goes_into_a_room_that_is_encrypted_since() {
     assert!(w.sent().is_empty());
 }
 
+/// The server's word that a room is encrypted counts also where the room has
+/// another name or kind than the notification said (a public channel is made
+/// private before it is encrypted): the text stays off the disk.
+#[test]
+fn a_reply_to_a_room_made_private_and_encrypted_since_stays_off_the_disk() {
+    for (name, said) in [
+        ("quick-made-private", json!({"t": "p", "encrypted": true})),
+        (
+            "quick-renamed",
+            json!({"name": "renamed", "encrypted": true}),
+        ),
+    ] {
+        let w = world(name);
+        w.room_is(QUIET, said);
+        let secret = "quince words nobody else reads";
+        assert_eq!(w.reply(note(QUIET, 2), secret), QuickReply::InField);
+        assert_eq!(w.draft(QUIET), secret);
+        std::thread::sleep(WINDOW);
+        assert!(w.sent().is_empty());
+        assert!(!on_disk(&w.dirs.data_dir, secret), "{name}");
+    }
+    // A plain room's text is kept as any draft is.
+    let w = world("quick-made-private-plain");
+    w.room_is(QUIET, json!({"t": "p"}));
+    let text = "a plain room's words";
+    assert_eq!(w.reply(note(QUIET, 2), text), QuickReply::InField);
+    wait_until("the draft on the disk", || on_disk(&w.dirs.data_dir, text));
+}
+
 /// A reply goes only where the server has the message the notification showed,
 /// from its sender, in its room and thread. Red with each comparison left out.
 #[test]
@@ -375,6 +404,109 @@ fn a_reply_after_the_sign_in_ended_is_not_in_the_field() {
         };
         assert!(matches!(error.kind, ErrorKind::Unauthorized { .. }));
         assert!(w.sent().is_empty());
+    }
+}
+
+/// A 401 that is not the server's own word.
+fn gateway() -> Reply {
+    Reply::raw(401, "text/html", "<html>sign in</html>")
+}
+
+/// A gateway's 401 page says nothing of the sign-in: the text waits as
+/// without a connection and goes out once the server can be asked. So does
+/// one whose room alone could be asked.
+#[test]
+fn a_gateways_page_does_not_lose_a_reply() {
+    for (n, both) in [true, false].into_iter().enumerate() {
+        let w = awake(&format!("quick-gateway-{n}"));
+        w.suspend();
+        let get = "/api/v1/chat.getMessage";
+        if both {
+            w.s.mock.route("GET", INFO, gateway());
+        }
+        w.s.mock.route("GET", get, gateway());
+        let r = w.reply(note(QUIET, 2), "typed outside the office");
+        let QuickReply::Kept { id } = r else {
+            panic!("both: {both}: {r:?}");
+        };
+        assert!(w.sent().is_empty());
+        assert!(on_disk(&w.dirs.data_dir, "typed outside the office"));
+        let known = message(QUIET, &mid(QUIET, 2), T0 + 2_000, (BOB, "bob"), "x");
+        let found = json!({"message": known, "success": true});
+        w.s.mock.route("GET", get, Reply::json(200, found));
+        w.room_is(QUIET, json!({}));
+        w.come_back();
+        let room = w.open(QUIET);
+        wait_until("it goes out", || is_sent(&room.snapshot(), &id));
+        assert_eq!(w.sent().len(), 1);
+    }
+}
+
+/// Where the text could not wait either, a page is no end of the sign-in.
+#[test]
+fn a_gateways_page_ends_no_sign_in() {
+    let w = world("quick-gateway-unknown");
+    w.s.mock.route("GET", INFO, gateway());
+    w.s.mock.route("GET", SUB, gateway());
+    w.s.mock.route("GET", "/api/v1/chat.getMessage", gateway());
+    let QuickReply::NotSent { error } = w.reply(note("r-unheard-of", 2), "x") else {
+        panic!("sent");
+    };
+    assert_eq!(error.kind, ErrorKind::NotConnected);
+    // An encrypted room takes nothing, whatever a page says.
+    let secret = "medlar words nobody else reads";
+    let enc = QuickNote {
+        room_kind: Some(RoomKind::Private),
+        ..note(ENC, 0)
+    };
+    assert_eq!(w.reply(enc, secret), QuickReply::InField);
+    assert!(w.sent().is_empty());
+    assert!(!on_disk(&w.dirs.data_dir, secret));
+}
+
+/// The send's own 401: a gateway's page leaves the row that stands in the
+/// room, and only the server's word says to write it again.
+#[test]
+fn a_refused_send_names_its_row_unless_the_sign_in_ended() {
+    let w = world("quick-gateway-send");
+    w.s.mock.route("POST", SEND, gateway());
+    let r = w.reply(note(QUIET, 2), "refused at the gate");
+    let QuickReply::Refused { id, .. } = r else {
+        panic!("{r:?}");
+    };
+    let room = w.open(QUIET);
+    let t = room.snapshot();
+    let failed = |r: &rustket_ffi::MessageRow| matches!(r.delivery, Delivery::Failed { .. });
+    assert!(row(&t, &id).is_some_and(failed));
+
+    let w = world("quick-token-send");
+    let gone = Reply::fixture(401, "error_not_logged_in.json");
+    w.s.mock.route("POST", SEND, gone);
+    let r = w.reply(note(QUIET, 2), "x");
+    assert!(matches!(r, QuickReply::NotSent { .. }), "{r:?}");
+}
+
+/// A mark the gateway stopped was not made, and says no end of the sign-in;
+/// the server's own word does.
+#[test]
+fn a_gateways_page_fails_a_mark_only() {
+    let own = || Reply::fixture(401, "error_not_logged_in.json");
+    for (n, at_look) in [true, false].into_iter().enumerate() {
+        for (m, page) in [gateway(), own()].into_iter().enumerate() {
+            let w = world(&format!("quick-gateway-read-{n}-{m}"));
+            w.sub_is(QUIET, 2, T0 + 500);
+            if at_look {
+                w.s.mock.route("GET", SUB, page);
+            } else {
+                w.s.mock.route("POST", READ, page);
+            }
+            let QuickRead::Failed { error } = w.read(note(QUIET, 2)) else {
+                panic!("marked");
+            };
+            let over = matches!(error.kind, ErrorKind::Unauthorized { .. });
+            assert_eq!(over, m == 1, "{at_look}: {error:?}");
+            assert_eq!(w.reads(), usize::from(!at_look));
+        }
     }
 }
 

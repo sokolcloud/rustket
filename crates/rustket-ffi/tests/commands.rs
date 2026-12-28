@@ -13,13 +13,15 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use rustket_ffi::{FfiError, Refusal, Room};
+use rustket_core::cache::TimelineKey;
+use rustket_ffi::{Connection, FfiError, Refusal, Room};
 use serde_json::{Value, json};
 use support::account::*;
 use support::details::{asked, page, posted};
 use support::find::{Scripted, extra_rooms, serve_rooms};
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT};
 use support::rooms::*;
+use support::saved::wait_saved_rows;
 
 const COMMANDS_PATH: &str = "/api/v1/commands.list";
 const RUN_PATH: &str = "/api/v1/commands.run";
@@ -225,6 +227,82 @@ fn refusals_run_nothing() {
     assert_eq!(run(&enc, "/shrug"), Err(FfiError::EncryptionRequired));
     enc.detach();
     assert_eq!(posted(&s.mock, RUN_PATH), 0);
+}
+
+/// Saved rooms do not know whether a room was encrypted since: before the
+/// first load is in, neither a command nor an edit leaves, and once it says
+/// that the room is encrypted neither does later.
+#[test]
+fn nothing_typed_leaves_over_saved_rooms() {
+    let mock = MockRc::start();
+    let rooms_mock = RoomsMock::install(&mock);
+    permissions(&mock);
+    mock.set_setting("Message_AllowEditing", json!(true));
+    let ts = T0 + 200_000;
+    let mine = message(MAIN, "mine", ts, (UID, "alice"), "my words");
+    let mut history = rooms_mock.history.lock().unwrap();
+    history.get_mut(MAIN).unwrap().push((ts, mine));
+    drop(history);
+    let store = Arc::new(HostStore::default());
+    let (rk, account, dirs) = account_with_store(&mock, "cmd-saved", &store);
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let sid = account.server_id();
+    wait_until("the stored token", || {
+        store.entries().contains_key(&token_entry(&sid))
+    });
+    let obs = RoomRec::new();
+    let room = open(&account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the own message", |t| row(t, "mine").is_some());
+    wait_saved_rows(&dirs, &sid, &TimelineKey::room(MAIN), "mine");
+    drop((room, rk, account));
+
+    // Encrypted meanwhile; the first load that would say so waits.
+    let routes = Routes::install(&mock);
+    let gate = Gate::new();
+    let subs = json!({"update": subscriptions(), "remove": [], "success": true});
+    let held = Reply::json(200, subs).held(&gate);
+    mock.route("GET", "/api/v1/subscriptions.get", held);
+    let mut all = rooms();
+    for r in &mut all {
+        if r["_id"] == MAIN {
+            r["encrypted"] = json!(true);
+        }
+    }
+    let all = json!({"update": all, "remove": [], "success": true});
+    mock.route("GET", "/api/v1/rooms.get", Reply::json(200, all));
+    let rk = start_with_store(&dirs, &store);
+    let account = rk.account(sid).unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    rec.wait_state("the live connection", |s| {
+        s.connection == Connection::Online
+    });
+    mock.wait_request(|r| r.is("GET", "/api/v1/subscriptions.get"));
+    let obs = RoomRec::new();
+    let room = open(&account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the saved row", |t| row(t, "mine").is_some());
+    let edit = |text: &str| {
+        let (r, t) = (room.clone(), text.to_owned());
+        call("edit", async move { r.edit("mine".into(), t).await })
+    };
+    let nothing_left = || {
+        assert_eq!(posted(&mock, RUN_PATH), 0);
+        assert_eq!(posted(&mock, "/api/v1/chat.update"), 0);
+    };
+    assert_eq!(run(&room, "/shrug at home"), Err(FfiError::NotConnected));
+    assert_eq!(edit("other words"), Err(FfiError::NotConnected));
+    nothing_left();
+    gate.open();
+    rec.wait_list("the loaded rooms", |l| l.loaded);
+    assert_eq!(
+        run(&room, "/shrug at home"),
+        Err(FfiError::EncryptionRequired)
+    );
+    assert!(edit("other words").is_err());
+    nothing_left();
+    drop(routes);
 }
 
 /// An end-to-end encrypted room whose server allows unencrypted messages
