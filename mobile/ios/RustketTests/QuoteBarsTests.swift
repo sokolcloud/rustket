@@ -332,7 +332,7 @@ final class QuoteBarsTests: WritingTestCase {
                     if isOpen { try await openKeyboard() }
                     // Below what the bars take. At the end no message need begin there, and the end is what stays.
                     let held = try atEnd ? nil : anchor()
-                    let place = try held.map { try place($0) }
+                    let place = try held.map { try self.place($0) }
                     recorder.clear()
                     for step in steps {
                         page.show(step)
