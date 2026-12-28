@@ -176,6 +176,8 @@ final class RoomKeeper {
             model?.endSelecting()
         }
         textPage = new
+        // By ear no menu has done so.
+        page.keepCovered()
         new.show(over: page)
     }
 
@@ -197,9 +199,9 @@ final class RoomKeeper {
             chosen = new
             linesMove()
         }
-        // So do those that go, also by themselves: a tap that was meant for "Cancel" may find a message.
+        // So do those that come or go by themselves: a tap that was meant for "Cancel" may find a message.
         if old.line?.cancel != nil && value.line?.cancel == nil
-            || !Set(old.quotes.map(\.id)).isSubset(of: value.quotes.map(\.id))
+            || Set(old.quotes.map(\.id)) != Set(value.quotes.map(\.id))
         {
             linesMove()
         }
@@ -207,7 +209,10 @@ final class RoomKeeper {
         if let stop = page.composer.stop() { Say.changed(stop) }
         // The person has sent and waits: the keyboard goes for the reason, or for "Cancel", once. The text is in the
         // field again.
-        if isNew, !page.place.lineFits { page.field.closeKeyboard() }
+        if isNew, !page.place.lineFits {
+            linesMove()
+            page.field.closeKeyboard()
+        }
     }
 
     /// Only what the person has seen goes out: the bars on the page are told, not the quotes of the model.
@@ -217,6 +222,7 @@ final class RoomKeeper {
         // The keyboard, or the line, has left the bars no room so far. The text is in the field again, and the next tap
         // finds them seen.
         guard composer.seenQuotes.count < composer.value.quotes.count else { return }
+        linesMove()
         page.field.closeKeyboard()
         composer.showUnseen()
     }

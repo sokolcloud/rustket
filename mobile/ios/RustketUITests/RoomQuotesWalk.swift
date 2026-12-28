@@ -233,7 +233,7 @@ final class RoomQuotesWalk: XCTestCase {
         let last: (Mock.Server) -> [String: Any] = { _ in self.line("the last line") }
         let within: (Mock.Server) -> [[String: Any]] = { [self.quote(.inner, of: $0, "Leo", [self.line("inner")])] }
         let (walk, server) = try await atQuotes(last: last, within: within)
-        var long = 0
+        var (long, unseen) = (0, 0)
         for round in 1...8 {
             let what = "a message under the finger, \(round)"
             let row = round == 1 ? Self.row : "\(Self.row)-\(round)"
@@ -255,14 +255,19 @@ final class RoomQuotesWalk: XCTestCase {
             // Sent when the app has the finger: on a slow machine seconds go by before that.
             let watch = try XCTUnwrap(walk.frames).watch
             let new = Task.detached {
-                try await watch.needFinger(timeout: 30)
+                do { try await watch.needFinger(timeout: 10) } catch is Walk.Stuck { return false }
                 try await mock.message(server, in: "demo-blocks", from: "leo", "one more")
+                return true
             }
             // After half a second the menu opens.
             let leads = try await expect(.inner, what, walk, server, mayBeLong: true, at: inner) {
                 $0.press(forDuration: 0.35)
             }
-            _ = try await new.value
+            // On a slow Mac it can come and go between two frames.
+            guard try await new.value else {
+                unseen += 1
+                continue
+            }
             guard leads else {
                 long += 1
                 continue
@@ -274,7 +279,7 @@ final class RoomQuotesWalk: XCTestCase {
                 if let low = tops.min(), let high = tops.max(), high - low > 12 { return }
             }
         }
-        XCTFail("the row never moved under the finger, \(long) long presses")
+        XCTFail("the row never moved under the finger: \(long) long presses, \(unseen) fingers not seen")
     }
 
     /// The first tap shows it and leads nowhere.

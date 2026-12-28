@@ -214,7 +214,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
 
     /// A tap that was meant for "Cancel" comes when the message has just gone out by itself.
     func testNoButtonOfAMessageRightAfterTheLinesMovedByThemselves() async throws {
-        for what in ["the pages are there", "the waiting ends", "a bar goes"] {
+        for what in ["the pages are there", "the waiting ends", "a bar goes", "a bar comes back"] {
             try await begin(
                 Records.timeline(rows(1..<31) + [failed(40)], more: true, from: 1000), .accessibilityExtraLarge)
             var done = 0
@@ -230,8 +230,9 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
             let sending = newGate()
             room.onSend { _ in await sending.pass() }
             field.insertText("hello")
-            let isLoading = what != "a bar goes"
-            composer.restore(Written(text: "", quotes: [Quote(id: isLoading ? "0" : "30", atMs: 0, words: nil)]))
+            let (comesBack, isLoading) = (what == "a bar comes back", !what.hasPrefix("a bar"))
+            let quotes = [Quote(id: isLoading ? "0" : "30", atMs: 0, words: nil)]
+            if !comesBack { composer.restore(Written(text: "", quotes: quotes)) }
             try await waitForBars()
             if isLoading {
                 tapSend()
@@ -242,10 +243,13 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
             switch what {
             case "the pages are there": gate.open()
             case "the waiting ends": composer.stopLoading()
+            case "a bar comes back": composer.returns(Written(text: "words", quotes: quotes), isCertain: true)
             default: tapSend()
             }
-            let isLeft = what == "the waiting ends"
-            try await waitUntil("they go") { self.shown.isEmpty != isLeft && self.part("composer.cancel") == nil }
+            let isLeft = what == "the waiting ends" || comesBack
+            try await waitUntil("\(what): the bars") {
+                self.shown.isEmpty != isLeft && self.part("composer.cancel") == nil
+            }
             try discard()
             XCTAssertEqual(done, 0, "\(what): a message is lost")
             pass()
@@ -364,6 +368,8 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
     /// keyboard goes for it, and the next tap sends.
     func testABarThatNeverHadRoom() async throws {
         try await begin(nil, .accessibilityExtraExtraExtraLarge)
+        let acts = controller.drawing.acts
+        acts.now = { [hand] in hand.now }
         try await stage.turn(.landscapeRight)
         try await stage.openKeyboard()
         field.insertText("hello")
@@ -371,7 +377,10 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await waitForBars()
         XCTAssertTrue(area.isHidden)
         XCTAssertEqual(page.composer.seenQuotes, [])
+        pass()
+        XCTAssertFalse(acts.isResting)
         tapSend()
+        XCTAssertTrue(acts.isResting, "the lines come under the finger")
         XCTAssertTrue(field.text == "hello")
         try await waitUntil("no keyboard") { !self.isKeyboardUp }
         try await waitUntil("the bar") { self.page.composer.seenQuotes == ["29"] }
@@ -533,6 +542,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         _ size: UIContentSizeCategory, isTurned: Bool = false, _ words: String
     ) async throws -> Gate {
         try await begin(Records.timeline(rows(1..<31), more: true, from: 1000), size)
+        controller.drawing.acts.now = { [hand] in hand.now }
         if isTurned { try await stage.turn(.landscapeRight) }
         let gate = newGate()
         room.onOlder([Records.timeline(rows(0..<31), more: true, version: 50, from: 0)], at: gate)
@@ -549,8 +559,12 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
     func testCancelClosesTheKeyboardWhereItHasNoRoom() async throws {
         for (size, stays) in [(UIContentSizeCategory.accessibilityExtraExtraExtraLarge, false), (.large, true)] {
             let gate = try await load(size, isTurned: true, "hello")
+            let acts = controller.drawing.acts
+            pass()
+            XCTAssertFalse(acts.isResting)
             tapSend()
             try await waitUntil("it loads") { self.page.composer.value.line?.cancel != nil }
+            XCTAssertEqual(acts.isResting, !stays, "the lines come under the finger")
             try await waitUntil("the keyboard") { self.isKeyboardUp == stays }
             try await waitUntil("the line") { self.page.place.lineFits && self.part("composer.cancel") != nil }
             if !stays {

@@ -88,9 +88,9 @@ final class WritingController: UIViewController {
     private var isFitting = false
     /// The list came just now, and where it stands is not known yet.
     private var hasComeNow = false
-    /// So much of the list was covered when the menu of a message opened. The system takes the keyboard away for the
-    /// menu and brings it back: a list that does not follow its end keeps its place meanwhile, else it would be moved
-    /// to its end, and stay there.
+    /// So much of the list was covered when the menu of a message opened, or by ear the page of its text. The system
+    /// takes the keyboard away for them and brings it back: a list that does not follow its end keeps its place
+    /// meanwhile, else it would be moved to its end, and stay there.
     private var kept: CGFloat?
     private var keeping: Task<Void, Never>?
 
@@ -444,13 +444,14 @@ final class WritingController: UIViewController {
     // The menu of a message
 
     /// Until neither the menu nor the page of a choice lies over the list: of the end of either nobody tells for certain.
-    /// That the keyboard is back ends nothing, for the page that comes next takes it away again.
-    private func keepCovered() {
+    /// That the keyboard is back ends nothing, for the page that comes next takes it away again. A list that goes to
+    /// its end meanwhile goes with the composer again, else its lines would drop when the keyboard is back.
+    func keepCovered() {
         guard let timeline, !timeline.followsNewest else { return letGo() }
         kept = covered
         keeping?.cancel()
         keeping = Task { [weak self] in
-            while self?.isUnderMenu == true {
+            while self?.isKeeping == true {
                 do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             }
             self?.letGo()
@@ -458,7 +459,9 @@ final class WritingController: UIViewController {
         }
     }
 
-    private var isUnderMenu: Bool { timeline?.witness.hasMenu == true || isPresentedOver }
+    private var isKeeping: Bool {
+        timeline?.followsNewest == false && (timeline?.witness.hasMenu == true || isPresentedOver)
+    }
 
     private func letGo() {
         keeping?.cancel()

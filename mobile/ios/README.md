@@ -5,8 +5,8 @@ built as a static library, wrapped in an XCFramework and called through generate
 bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
 second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
 live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
-nothing can be written yet, and a message has no menu: what the facade offers for one (`MessageAction`: pin, star,
-"mark unread", forward and the rest) is shown nowhere.
+messages can be written and quoted, and the menu of a message has "Quote", "Copy text" and "Select text…". The rest of
+what the facade offers for one (`MessageAction`: pin, star, "mark unread", forward and others) is shown nowhere yet.
 
 ## Prerequisites
 
@@ -360,9 +360,10 @@ there are and what stays in place, the views only draw.
 - **The menu of a message** (`RowMenu`) is a pause and no end: nothing counts as read under it, the room stays shown, and
   the divider stays (`ReadingModel.menu`). It ends every way of the list, as a finger does. The system takes the keyboard
   away for it and brings it back. A list at its end goes along with that; any other keeps what was covered of it
-  (`WritingController.kept`) until neither the menu nor the page of "Select text…" is there: near
-  its end it would else be moved to it and stay there. Below the last message it is empty meanwhile, as high as the
-  keyboard at most.
+  (`WritingController.kept`) until neither the menu nor the page of "Select text…" is there, or until it goes to its
+  end: near that it would else be moved to it and stay there. That page keeps it also when it was opened by ear, without
+  the menu. Below the last message it is empty meanwhile, as high as the keyboard at most. Known: when the phone is
+  turned meanwhile, the place is kept no longer.
 - The menu holds its message's id and time. When the message is deleted under it, it stays, and a choice says that the
   message no longer exists; that is said of no other (`RoomModel.isDeleted`). When the message is only not loaded any
   more, as after a gap in the connection, the menu closes (`RowMenu.linesChanged`); a "Quote" that still comes takes it by
@@ -566,7 +567,8 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   messages take no tap for as long after the button that hides the keyboard, the one to the newest message, and those of the
   bar over unread messages (`TimelineActs.linesMove`), and after a quote's bar has come or gone or the line with "Cancel"
   has gone, also by itself: the lines come under the finger. The button to the newest message rests with them. Known: they
-  look the same meanwhile, and do not wait after the button that closes a short message.
+  look the same meanwhile, and do not wait after the button that closes a short message, nor after an error line that
+  comes by itself while the keyboard stays.
 - When the field of the room on screen goes and no question comes in its place, VoiceOver hears why, once for each field
   that was there (`FieldEnd`). A room that is closed when it is opened says nothing, nor does another reason.
 - After a message of one's own the list goes to its end and VoiceOver stays in the field (`ScrollTarget.isAsked`). While

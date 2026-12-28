@@ -479,6 +479,58 @@ final class RowMenuTests: RoomReadingTestCase {
         stage.page?.field.resignFirstResponder()
     }
 
+    /// By ear there is no menu before it.
+    func testThePageOfTheTextKeepsThePlaceWithoutAMenu() async throws {
+        let before = try await openNearTheEnd()
+        let covered = list.contentInset.bottom
+        let id = String(before.line.dropFirst(2))
+        controller.drawing.acts.choose(.selectText, id, atMs: try XCTUnwrap(Int64(id)) * 1000)
+        XCTAssertNotNil(stage.model?.selecting)
+        let page = try XCTUnwrap(stage.page)
+        try await waitUntil("the page") {
+            page.presentedOver.contains { $0.view.window != nil && !$0.isBeingPresented }
+        }
+        try await keyboard(false)
+        try await wait()
+        XCTAssertEqual(list.contentInset.bottom, covered)
+        try expectStill(before, "under the page")
+        stage.model?.endSelecting()
+        try await waitUntil("the page is gone") { page.presentedOver.isEmpty }
+        try await keyboard(true)
+        try await expectTold("the page is gone")
+        try expectStill(before, "the keyboard is back")
+        XCTAssertFalse(controller.followsNewest)
+        XCTAssertFalse(toldEver.contains("60"), "told, and nobody saw it")
+        page.field.resignFirstResponder()
+        try await waitUntil("its place") { self.list.contentInset.bottom < covered - 100 }
+    }
+
+    /// The timeline begins anew under the menu and opens at its end. When the keyboard is back, all lines would drop by
+    /// its height and ride up again.
+    func testAListThatGoesToItsEndUnderTheMenuKeepsNothing() async throws {
+        let before = try await openNearTheEnd()
+        let covered = list.contentInset.bottom
+        let menu = try menu(try XCTUnwrap(Int(before.line.dropFirst(2))))
+        try await menu.open(over: stage.page)
+        try await keyboard(false)
+        XCTAssertEqual(list.contentInset.bottom, covered)
+        try await stage.publish(
+            Records.timeline(rows(0..<61), epoch: 2, version: room.snapshot().version + 1), in: room)
+        XCTAssertTrue(controller.followsNewest)
+        let page = try XCTUnwrap(stage.page)
+        let own = page.view.bounds.height - page.view.safeAreaInsets.bottom - page.composer.frame.minY
+        XCTAssertLessThan(own, covered - 100)
+        try await waitUntil("the composer's own height") { abs(self.list.contentInset.bottom - own) < 0.5 }
+        XCTAssertTrue(controller.witness.isMenuUp && !menu.isClosed, "the menu has gone")
+        XCTAssertTrue(controller.followsNewest)
+        try await menu.fades()
+        try await keyboard(true)
+        menu.ends()
+        XCTAssertEqual(list.contentInset.bottom, covered)
+        XCTAssertTrue(controller.followsNewest)
+        page.field.resignFirstResponder()
+    }
+
     /// Nothing stays empty where it was.
     func testWithoutAKeyboardAfterTheMenuTheListTakesItsPlace() async throws {
         for isSheet in [false, true] {
