@@ -55,6 +55,15 @@ fn files_with(dir: &Path, text: &str) -> Vec<String> {
     found
 }
 
+/// Until `done`, of which no message tells.
+async fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let limit = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(tokio::time::Instant::now() < limit, "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// `U1` signed out `days` ago and `server` was not told; the token is `late`.
 fn owed_for(home: &mut Home, server: &LoginMock, days: i64) {
     let at = chrono::Utc::now().timestamp() - days * 24 * 3600;
@@ -92,6 +101,14 @@ impl Run {
     /// The next request that reaches `server`; the app runs meanwhile.
     async fn next(&mut self, server: &mut LoginMock) -> (String, String, String) {
         self.tasks.during(&mut self.app, server.next()).await
+    }
+
+    /// The program ends in the middle of its work: the server's answer from now
+    /// on reaches nothing of it.
+    async fn ends(self) {
+        let Self { app, tasks, .. } = self;
+        drop(app);
+        tasks.end().await;
     }
 
     async fn owes_nothing(&mut self) {
@@ -155,32 +172,29 @@ async fn a_sign_out_cut_short_is_finished_at_the_next_start() {
         server.hold_logouts();
         run.log_out(&sid);
         assert_eq!(run.next(&mut server).await, seen(TOKEN), "{what}");
+        // The server is told first where the store takes its time: the keyrings
+        // of all tests share one thread.
+        let written = || {
+            let mut places = match file {
+                true => files_with(&home.data(), KEY_PREFIX),
+                false => home.holding(TOKEN),
+            };
+            places.retain(|p| p == SECRETS_FILE || p.starts_with(KEY_PREFIX));
+            !places.is_empty()
+        };
+        wait_for(&what, written).await;
         if quit {
             run.app.revocations.limit = Duration::from_millis(200);
             let _ = run.app.quit_now();
         } else {
-            let limit = tokio::time::Instant::now() + Duration::from_secs(60);
-            while !home.saved_config().server(&sid).unwrap().signed_out {
-                assert!(tokio::time::Instant::now() < limit, "{what}");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            let signed_out = || home.saved_config().server(&sid).unwrap().signed_out;
+            wait_for(&what, signed_out).await;
         }
-        drop(run);
-        let mut on_disk = files_with(home.dir.path(), TOKEN);
-        let limit = tokio::time::Instant::now() + Duration::from_secs(60);
-        // A write of the file on its way when the program ended.
-        while on_disk.iter().any(|f| f.contains(".tmp-")) {
-            assert!(tokio::time::Instant::now() < limit, "{on_disk:?}");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            on_disk = files_with(home.dir.path(), TOKEN);
-        }
-        if file {
-            assert_eq!(on_disk, [SECRETS_FILE], "{what}");
-        } else {
-            assert_eq!(on_disk, [""; 0], "{what}");
-            let holding = home.holding(TOKEN);
-            assert!(holding.iter().any(|k| k.starts_with(KEY_PREFIX)), "{what}");
-        }
+        run.ends().await;
+        // A write of the file may be on its way when the program ends.
+        let keeps: &[&str] = if file { &[SECRETS_FILE] } else { &[] };
+        wait_for(&what, || files_with(home.dir.path(), TOKEN) == keeps).await;
+        assert!(written(), "{what}");
 
         server.logouts.add_permits(9);
         let mut run = home.again().await;

@@ -179,6 +179,12 @@ impl Driver {
         let limit = Duration::from_secs(60);
         tokio::time::timeout(limit, all).await.expect("too long");
     }
+
+    /// Stops the tasks and waits until none runs: one in the middle of a step
+    /// outlives a mere drop.
+    pub(in crate::app) async fn end(mut self) {
+        self.tasks.shutdown().await;
+    }
 }
 
 /// The app's folder and the keyring, over several starts.
