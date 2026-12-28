@@ -32,7 +32,7 @@ final class HeldMarkFlowTests: MissedFlowTestCase {
         let first = try await enterLongRoom()
         let end = try XCTUnwrap(messages(room).last)
         try await cut()
-        try await waitUntil("catching up", timeout: 30) { newest?.reading == .catchingUp }
+        try await catchesUp()
         try await living.list.drag(to: first)
         try await living.list.drag(to: end)
         let missed = try await miss(30)
@@ -87,9 +87,8 @@ final class HeldMarkFlowTests: MissedFlowTestCase {
         let missed = try await miss(30)
         try await mock.answer(.sync, .hold)
         phone.app.scene(.active)
-        try await waitUntil("catching up", timeout: 30) {
-            account.state.connection == .online && newest?.reading == .catchingUp
-        }
+        try await waitUntil("connected", timeout: 30) { account.state.connection == .online }
+        try await catchesUp()
         try await living.list.stand()
         room.reading.jumpToFirstUnread()
         try await waitUntil("found", timeout: 30) { room.reading.target != nil }

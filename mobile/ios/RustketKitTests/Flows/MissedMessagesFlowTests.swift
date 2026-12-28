@@ -205,7 +205,7 @@ final class MissedMessagesFlowTests: MissedFlowTestCase {
     func testARoomReadToItsEndDuringACut() async throws {
         let first = try await enterLongRoom()
         try await cut()
-        try await waitUntil("catching up", timeout: 30) { newest?.reading == .catchingUp }
+        try await catchesUp()
         try await readAll(from: first)
         try await mock.refuse(false)
         account.reconnect()
@@ -218,9 +218,8 @@ final class MissedMessagesFlowTests: MissedFlowTestCase {
         try await background()
         try await mock.answer(.sync, .hold)
         phone.app.scene(.active)
-        try await waitUntil("catching up", timeout: 30) {
-            account.state.connection == .online && newest?.reading == .catchingUp
-        }
+        try await waitUntil("connected", timeout: 30) { account.state.connection == .online }
+        try await catchesUp()
         try await readAll(from: first)
         try await mock.answer(.sync, .ok)
         try await isReadAtTheEnd(first)

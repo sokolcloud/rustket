@@ -21,6 +21,7 @@ class MissedFlowTestCase: TimelineFlowTestCase {
         living.lay()
     }
 
+    /// As the core told it last. The room has it a moment later.
     var newest: TimelineSnapshot? { phone.core.timelines.last { $0.rid == room.rid } }
 
     /// How often the room was marked.
@@ -65,6 +66,16 @@ class MissedFlowTestCase: TimelineFlowTestCase {
         try await mock.refuse(false)
         account.reconnect()
         try await asksForWhatWasMissed(after: before)
+    }
+
+    /// The core catches up, and the room has the timeline that says so. What a list shows before that counts for an
+    /// earlier viewing, whose timeline can have the same version.
+    func catchesUp() async throws {
+        try await waitUntil("catching up", timeout: 30) {
+            guard let told = newest, let taken = room.newest else { return false }
+            return told.reading == .catchingUp && told.epoch == taken.epoch && told.version == taken.version
+                && told.viewing == taken.viewing
+        }
     }
 
     func syncs() async throws -> Int { try await mock.count("GET", "/api/v1/chat.syncMessages") }

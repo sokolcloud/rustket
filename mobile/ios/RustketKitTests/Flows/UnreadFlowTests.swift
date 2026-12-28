@@ -527,7 +527,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         try await isRead()
         try await waitUntil("said") { room.reading.said?.text == L10n.mobile_room_marked_read }
         XCTAssertNil(phone.app.messages.current)
-        XCTAssertNil(room.reading.bar)
+        try await waitUntil("no bar") { room.reading.bar == nil }
     }
 
     // Rooms that need no report

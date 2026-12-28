@@ -29,10 +29,10 @@ final class QuoteFlowTests: WritingFlowTestCase {
         XCTAssertEqual(all.first?.quoted, ids, line: line)
     }
 
-    /// The core has heard of it.
+    /// The room has heard of it, a moment after the core has told it.
     private func deleted(_ id: String) async throws {
         try await waitUntil("deleted", timeout: 30) {
-            now.map { !$0.rows.contains { $0.id == id && $0.body != .removed } } ?? false
+            room.newest.map { !$0.rows.contains { $0.id == id && $0.body != .removed } } ?? false
         }
     }
 

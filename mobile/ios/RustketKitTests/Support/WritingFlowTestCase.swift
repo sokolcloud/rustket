@@ -73,7 +73,8 @@ class WritingFlowTestCase: TimelineFlowTestCase {
 
     // The room
 
-    /// As the core published it last.
+    /// As the core published it last. The room has it a moment later: before a test asks the room it waits for
+    /// `room.newest`.
     var now: TimelineSnapshot? { phone.core.timelines.last { $0.rid == room.rid } }
 
     /// The person's messages with this text.
