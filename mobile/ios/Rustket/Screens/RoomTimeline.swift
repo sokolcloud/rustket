@@ -45,9 +45,10 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.uncover = { [weak model] in model?.openSpoilers(of: $0) }
         acts.retry = { [weak model] in model?.writing.retry($0) }
         acts.discard = { [weak model] in model?.writing.discard($0) }
-        acts.quote = { [weak model] in model?.quote($0) }
-        acts.copy = { [weak keeper = context.coordinator] in keeper?.copy($0) }
-        acts.selectText = { [weak keeper = context.coordinator] in keeper?.selectText($0) }
+        acts.quote = { [weak model] in model?.quote($0, atMs: $1) }
+        acts.copy = { [weak keeper = context.coordinator] in keeper?.copy($0, $1) }
+        acts.selectText = { [weak keeper = context.coordinator] in keeper?.selectText($0, $1) }
+        acts.isDeleted = { [weak model] in model?.isDeleted($0, atMs: $1) ?? true }
         acts.isRetrying = { [weak model] in model?.writing.isRetrying($0) ?? false }
         acts.open = open
         acts.goToQuoted = goToQuoted
@@ -159,15 +160,15 @@ final class RoomKeeper {
 
     // The text of a message
 
-    func copy(_ id: String) {
-        guard let text = model?.copy(id) else { return }
+    func copy(_ id: String, _ atMs: Int64) {
+        guard let text = model?.copy(id, atMs: atMs) else { return }
         Clipboard.put(text.words, staysHere: text.staysHere)
         say(text.isCut ? L10n.room_timeline_copied_beginning : L10n.room_timeline_copied)
     }
 
-    func selectText(_ id: String) {
+    func selectText(_ id: String, _ atMs: Int64) {
         guard let model, let texts = page.timeline?.drawing.texts, textPage?.isShown != true else { return }
-        model.selectText(id)
+        model.selectText(id, atMs: atMs)
         guard let text = model.selecting else { return }
         let new = TextPage(text, in: texts) { [weak model] in
             model?.selecting != nil

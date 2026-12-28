@@ -206,8 +206,8 @@ public final class ReadingModel {
         settle()
     }
 
-    /// A sheet or a menu lies over the list.
-    var isPresentedOver: Bool { list.isPresentedOver }
+    /// A sheet or the menu of a row lies over the list.
+    var isUnderSomething: Bool { list.isPresentedOver || reporter.isPaused(.menu) }
 
     /// The list goes off the screen for good.
     public func listGone() { listChanged(.away) }

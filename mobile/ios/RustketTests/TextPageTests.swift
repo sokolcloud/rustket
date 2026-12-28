@@ -35,7 +35,7 @@ final class TextPageTests: RoomReadingTestCase {
     }
 
     private func openPage(_ id: String) async throws -> TextPage {
-        acts.selectText(id)
+        acts.selectText(id, (Int64(id) ?? 0) * 1000)
         try await waitUntil("the page") {
             self.sheet.map { $0.transitionCoordinator == nil && $0.view.window != nil && !$0.isBeingPresented } ?? false
         }
@@ -73,7 +73,7 @@ final class TextPageTests: RoomReadingTestCase {
             var said: [LocalizedText] = []
             Say.said = { said.append($0) }
             copies = []
-            acts.copy("30")
+            acts.copy("30", 30_000)
             XCTAssertEqual(copies.count, 1)
             XCTAssertTrue(copies.first?.words == "the words")
             XCTAssertEqual(copies.first?.staysHere, staysHere)
@@ -186,8 +186,8 @@ final class TextPageTests: RoomReadingTestCase {
 
     func testThereIsOnlyOnePage() async throws {
         try await openRoom()
-        acts.selectText("20")
-        acts.selectText("21")
+        acts.selectText("20", 20_000)
+        acts.selectText("21", 21_000)
         let page = try await openPage("22")
         XCTAssertTrue(try words(page).text == stage.model?.copy("20")?.words)
         let pages = stage.window.rootViewController?.presentedOver.count
@@ -197,7 +197,7 @@ final class TextPageTests: RoomReadingTestCase {
         XCTAssertNil(stage.model?.selecting)
         let next = try await openPage("21")
         XCTAssertTrue(try words(next).text == stage.model?.copy("21")?.words)
-        acts.selectText("22")
+        acts.selectText("22", 22_000)
         // It still goes with its own message.
         try await publish(rows(0..<30).filter { $0.id != "21" })
         try await expectGone("deleted")
@@ -226,7 +226,7 @@ final class TextPageTests: RoomReadingTestCase {
     /// Between the choice and the page: the system shows it only once the menu has gone.
     func testAMessageThatIsDeletedWhileItsPageComes() async throws {
         try await openRoom()
-        acts.selectText("20")
+        acts.selectText("20", 20_000)
         var left = rows(0..<30)
         left.remove(at: 20)
         try await publish(left)
@@ -280,6 +280,53 @@ final class TextPageTests: RoomReadingTestCase {
         page.presentationControllerDidDismiss(sheet)
         XCTAssertNil(stage.model?.selecting)
         try await expectGone("pulled")
+    }
+
+    /// Another page takes its place, as the question about a link does: nobody has closed it.
+    func testAPageThatSomethingElseTakesAwayIsForgotten() async throws {
+        try await openRoom()
+        _ = try await openPage("20")
+        XCTAssertNotNil(stage.model?.selecting)
+        try XCTUnwrap(stage.page).dismiss(animated: true)
+        try await expectGone("taken away")
+        try await waitUntil("forgotten") { self.stage.model?.selecting == nil }
+        XCTAssertNil(stage.app.messages.current)
+    }
+
+    /// What lies over it takes nothing away.
+    func testAPageUnderAnotherStays() async throws {
+        try await openRoom()
+        let page = try await openPage("20")
+        let over = UIViewController()
+        over.modalPresentationStyle = .fullScreen
+        page.present(over, animated: false)
+        try await waitUntil("it lies over it") { page.view.window == nil }
+        XCTAssertNotNil(stage.model?.selecting)
+        page.dismiss(animated: false)
+        try await waitUntil("back") { page.view.window != nil }
+        XCTAssertNotNil(stage.model?.selecting)
+    }
+
+    /// The system takes no word to go while a finger pulls at the sheet, and says nothing when it lets go.
+    private final class PulledSheet: UINavigationController {
+        var isPulled = false
+        override var isBeingDismissed: Bool { isPulled || super.isBeingDismissed }
+    }
+
+    func testAPageThatIsPulledAtGoesOnceItIsLetGoOf() async throws {
+        try await openRoom()
+        let text = try XCTUnwrap(stage.model?.copy("20"))
+        let page = TextPage(text, in: controller.drawing.texts, isWanted: { true }, closed: {})
+        let pulled = PulledSheet(rootViewController: page)
+        try XCTUnwrap(stage.page).present(pulled, animated: false)
+        try await waitUntil("the page") { page.view.window != nil }
+        pulled.isPulled = true
+        page.goes()
+        page.goes()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNotNil(sheet)
+        pulled.isPulled = false
+        try await expectGone("let go of")
     }
 
     /// A menu of the list was open: its end, told late, hides nothing of the page.

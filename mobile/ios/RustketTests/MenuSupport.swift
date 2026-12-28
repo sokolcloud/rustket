@@ -27,6 +27,8 @@ final class MadeMenu {
     private weak var list: TimelineController?
     private var page: UIViewController?
     private let going = Way()
+    /// The app has told it to close.
+    private(set) var isClosed = false
 
     /// Nil: a long press there opens none.
     init?(_ list: TimelineController, at place: CGPoint) throws {
@@ -62,6 +64,7 @@ final class MadeMenu {
     /// `comes`: it is told that all of it is on screen.
     func open(over: UIViewController? = nil, comes: Bool = true) async throws {
         let way = Way()
+        menu.closing = { [weak self] in self?.isClosed = true }
         menu.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: way)
         if let over {
             let page = UIViewController()

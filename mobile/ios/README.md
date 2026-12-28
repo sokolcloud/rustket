@@ -355,10 +355,19 @@ there are and what stays in place, the views only draw.
   elsewhere): so a line counts by the last number it was told with, and a gap is a message between two that were both
   told with a later one.
 - Whether the list is before the person's eyes is asked anew with each frame that is told: the key window, the page
-  has appeared, no push or swipe back, nothing presented over it. The system tells nobody of its menus and sheets, so a
-  list at rest is looked at twice a second. Looked at in the simulator (iOS 27.2): the opened menu of a selected
-  text, "Look Up", "Translate" and "Share" are presented, as are alerts and sheets; the small bar of the edit menu
-  is not, and what stands under it counts as seen. On iOS 26 that bar has "Copy" alone and opens nothing.
+  has appeared, no push or swipe back, nothing presented over it but the menu of a message. The system tells nobody of
+  its sheets, so a list at rest is looked at twice a second.
+- **The menu of a message** (`RowMenu`) is a pause and no end: nothing counts as read under it, the room stays shown, and
+  the divider stays (`ReadingModel.menu`). It ends every way of the list, as a finger does. The system takes the keyboard
+  away for it and brings it back. A list at its end goes along with that; any other keeps what was covered of it
+  (`WritingController.kept`) until neither the menu nor the page of "Select text…" is there: near
+  its end it would else be moved to it and stay there. Below the last message it is empty meanwhile, as high as the
+  keyboard at most.
+- The menu holds its message's id and time. When the message is deleted under it, it stays, and a choice says that the
+  message no longer exists; that is said of no other (`RoomModel.isDeleted`). When the message is only not loaded any
+  more, as after a gap in the connection, the menu closes (`RowMenu.linesChanged`); a "Quote" that still comes takes it by
+  id and time, as after a new start, and the other two do nothing. A link from outside to the room on screen opens that
+  room anew under a menu, as under a sheet: a list under a menu goes nowhere.
 - A room of which the server says that it has no message has no list: `EmptyRoomWitness` tells that it is open, and
   nothing as seen. Without that a new group would stay unread for good.
 - A room is told as shown only once its first page is drawn (`ReadingModel.hasPage`): the core marks a group that
@@ -380,8 +389,7 @@ there are and what stays in place, the views only draw.
   a site 300) and there are 32 attachments at most. An address is shown with the whole of its place, whose end says
   where it leads: a card whose place is longer than 512 characters, or whose address the budget has no room for, has
   no link, and the row's note says that something is missing. VoiceOver offers no link whose name would be such a
-  place. In the views: all the bars of a quote are one shape; a text of more than 60 blocks cannot be selected, since
-  selection doubles its work; a row clips.
+  place. In the views: all the bars of a quote are one shape, and a row clips.
 - **Where a link leads** the facade says when its words read as another place: a run "(host)" behind or before them
   (`RunRole.linkHost`), a line under a quote's author or a card's title, the beginning of a preview's `site`. It is
   quiet and whole, and no words of the link are drawn without it. The words of a link end where a spoiler begins or
@@ -401,7 +409,7 @@ there are and what stays in place, the views only draw.
   id leads to its own message. The outermost quote alone takes the taps and finds the innermost one under the finger
   (`QuoteTaps`): a button or a tap gesture within another one takes what is close above it too. It is the one where
   the finger came down, for a new message can move the row before the finger is up. The quote takes none while a
-  spoiler of the row is covered. The words of such a quote cannot be selected.
+  spoiler of the row is covered.
 - To VoiceOver a quote is an action of the row, named by its author, else by its time; two of one author by both, and
   what is still called the same, a link too, has a number after it. The name of a link begins with "Link:", since its
   words are anybody's and could sound like another action; the host that the facade names is said behind them, and
@@ -433,11 +441,10 @@ there are and what stays in place, the views only draw.
   drawing it can take 0.15 s at once.
 - Two rows of a group stand apart by twice a space that grows with the text: the marks above and below the letters
   of Thai or Arabic are drawn into it, and a row clips behind it.
-- **A block of text with a link cannot be selected**: SwiftUI's selection takes every tap for itself, and the link
-  would lead nowhere. Nor can a text of a row while a spoiler of it is covered: there a tap anywhere on the row shows
-  it, but for a tap on a link.
-- Known: to copy words that stand beside a link in the same block there is no way yet.
-- Known: a long press on a link opens it when the finger is lifted.
+- **No text can be selected in the list**: a long press anywhere on a row, on a link too, opens its menu. "Copy text"
+  copies all of it, "Select text…" shows it on a page of its own (`TextPage`), where any part can be selected and links
+  are words. Neither is there while a spoiler of the row is covered: a tap anywhere on the row shows it, but for a tap on a
+  link.
 
 **The page around the list** (`Screens/RoomScreen.swift`, `RoomParts.swift`, `RoomTimeline.swift`):
 
@@ -1224,9 +1231,6 @@ the rules below that can be read there.
 - A line of code that is too long is wrapped. Android scrolls it sideways.
 - Which message goes on with the one above it is the facade's word (`followsPrevious`), with the time that the server
   sets. Android counts five minutes itself.
-- The words of a message can be selected where they stand, block by block, but not in a block with a link. Before
-  iOS 27 a long press offers the whole block alone (SwiftUI's `textSelection`): "Copy", no part of it. In list
-  items, quotes and an opened spoiler the simulator showed no menu for it; why is not known.
 - Until the rooms are loaded a link in a message to its own server opens in the browser, as does one to a room without
   a message.
 - A link to a room that lies under the one on screen goes back to it, and the pages over it are gone.

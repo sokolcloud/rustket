@@ -55,6 +55,8 @@ final class ShownReporter {
 
     var isOpen: Bool { calls != nil }
 
+    func isPaused(_ why: Pause) -> Bool { pauses.contains(why) }
+
     func begin(_ calls: any RoomCalls) { self.calls = calls }
 
     /// The room is closed or given away.

@@ -70,6 +70,39 @@ final class RoomQuotesTests: WritingAppTestCase {
         XCTAssertTrue(model.writing.composer.quotes.isEmpty)
     }
 
+    /// The timeline has begun anew with its newest page: what the menu was opened on is only not loaded any more.
+    func testAMessageThatIsNotLoadedAnyMore() async throws {
+        let (model, room) = try await opened(message("a", "hello"), message("b", "hello", at: 9000), more: true)
+        for epoch in [UInt64(1), 2] {
+            let version = room.snapshot().version + 1
+            try room.publish(
+                Records.timeline(
+                    [message("b", "hello", at: 9000)], epoch: epoch, more: true, version: version, from: 9000))
+            try await waitUntil("drawn") { model.newest?.version == version && model.view.epoch == epoch }
+            try await waitUntil("its line has gone") { !model.view.lines.contains { $0.id == "m:a" } }
+            XCTAssertFalse(model.isDeleted("a", atMs: 5000))
+            XCTAssertTrue(model.copy("a", atMs: 5000) == nil)
+            model.selectText("a", atMs: 5000)
+            XCTAssertNil(model.selecting)
+            XCTAssertNil(app.messages.current)
+            XCTAssertEqual(model.quote("a", atMs: 5000), .added)
+            XCTAssertNil(app.messages.current)
+            let quote = try XCTUnwrap(model.writing.composer.quotes.first)
+            XCTAssertTrue(quote == Quote(id: "a", atMs: 5000, words: nil))
+            model.writing.composer.removeQuote("a")
+            // Everything later than 9000 is loaded, and it is not there.
+            XCTAssertTrue(model.isDeleted("c", atMs: 9500))
+            XCTAssertNil(model.quote("c", atMs: 9500))
+            XCTAssertEqual(try said(), L10n.mobile_refusal_message_gone)
+            XCTAssertTrue(model.copy("c", atMs: 9500) == nil)
+            XCTAssertEqual(try said(), L10n.mobile_refusal_message_gone)
+        }
+        // Before the first page nothing is known.
+        try room.publish(Records.timeline([], epoch: 3, loaded: false, version: 90))
+        try await waitUntil("held") { model.isHeld || model.newest?.epoch == 3 }
+        XCTAssertFalse(model.isDeleted("a", atMs: 5000))
+    }
+
     func testNothingIsQuotedWhereNobodyWrites() async throws {
         let (model, room) = try await opened(message("a", "hello"))
         try await publish([message("a", "hello")], encrypted: true, model, room)

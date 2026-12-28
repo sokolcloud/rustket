@@ -321,7 +321,7 @@ final class RowMenuTests: RoomReadingTestCase {
         let quote = acts.quote
         acts.quote = {
             chosen.append($0)
-            quote($0)
+            quote($0, $1)
         }
         try await menu.open(over: stage.page)
         room.onOlder([Records.timeline(rows(0..<110), version: 5)], at: gate)
@@ -338,11 +338,212 @@ final class RowMenuTests: RoomReadingTestCase {
         let left = rows(0..<110).filter { $0.id != "\(number)" }
         try await stage.publish(Records.timeline(left, version: 9), in: room)
         try await stage.frames(5)
+        XCTAssertFalse(menu.isClosed, "it is to say that the message is gone")
         try menu.choose(0)
         XCTAssertEqual(chosen, ["\(number)", "\(number)"])
         XCTAssertEqual(composer.quotes.count, 0)
         XCTAssertEqual(stage.app.messages.current?.text, L10n.mobile_refusal_message_gone)
         try await menu.close()
+    }
+
+    // Its message is not loaded any more
+
+    /// The timeline begins anew with its newest page, as after a gap in the connection.
+    func testTheMenuGoesWithAMessageThatIsNotLoadedAnyMore() async throws {
+        for isAnother in [true, false] {
+            try await open(Records.timeline(rows(0..<60), more: true))
+            try await goToTheMiddle()
+            let menu = try menu(try XCTUnwrap(Int(try anchor().line.dropFirst(2))))
+            try await menu.open(over: stage.page)
+            try await stage.publish(
+                Records.timeline(
+                    rows(50..<61), epoch: isAnother ? 2 : 1, more: true, version: room.snapshot().version + 1,
+                    from: 50_000), in: room)
+            XCTAssertTrue(menu.isClosed, "it offers what does nothing")
+            // The system has taken the choice already.
+            var copies = 0
+            Clipboard.heard = { _, _ in copies += 1 }
+            defer { Clipboard.heard = nil }
+            try menu.choose(1)
+            try menu.choose(2)
+            XCTAssertEqual(copies, 0)
+            XCTAssertNil(stage.model?.selecting)
+            XCTAssertNil(stage.app.messages.current, "it is not gone")
+            try menu.choose(0)
+            XCTAssertNil(stage.app.messages.current)
+            let quote = try XCTUnwrap(stage.model?.writing.composer.quotes.first)
+            XCTAssertNotNil(quote.atMs)
+            XCTAssertNil(quote.words)
+            try await menu.close()
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// Between the press and the menu.
+    func testAMenuThatComesForAMessageThatIsNotLoadedAnyMore() async throws {
+        try await open(Records.timeline(rows(0..<60), more: true))
+        try await goToTheMiddle()
+        let menu = try menu(try XCTUnwrap(Int(try anchor().line.dropFirst(2))))
+        try await stage.publish(Records.timeline(rows(50..<60), more: true, version: 5, from: 50_000), in: room)
+        try await menu.open()
+        XCTAssertTrue(menu.isClosed)
+    }
+
+    func testAnOpeningPrintsNothing() async throws {
+        try await open(Records.timeline(rows(0..<30) + rows(7_654_321..<7_654_322)))
+        let opening = try XCTUnwrap(menu(7_654_321).configuration.identifier as? RowMenu.Opening)
+        var text = "\(opening)" + String(reflecting: opening)
+        dump(opening, to: &text)
+        XCTAssertFalse(text.contains("7654321"))
+    }
+
+    // The keyboard goes for the menu and comes back
+
+    private var isKeyboardUp: Bool {
+        stage.page.map { $0.view.keyboardLayoutGuide.layoutFrame.height > $0.view.safeAreaInsets.bottom + 100 } ?? false
+    }
+
+    private func keyboard(_ isUp: Bool) async throws {
+        let field = try XCTUnwrap(stage.page?.field)
+        if isUp { XCTAssertTrue(field.becomeFirstResponder()) } else { field.resignFirstResponder() }
+        try await waitUntil("the keyboard") { self.isKeyboardUp == isUp && self.stage.page?.isUnderWay == false }
+        try await stage.frames(10)
+    }
+
+    /// With the keyboard, 120 pt above its end, and message 60 comes below.
+    private func openNearTheEnd() async throws -> (line: String, place: CGFloat) {
+        try await openRoom()
+        try await stage.openKeyboard()
+        controller.scrollViewWillBeginDragging(list)
+        list.contentOffset.y -= 120
+        letGo()
+        try await publish(0..<61)
+        try await rest()
+        XCTAssertFalse(controller.followsNewest)
+        XCTAssertFalse(try seen().contains("60"))
+        return try anchor()
+    }
+
+    /// The list would be moved to its end, and go on with it when the keyboard is back.
+    func testNearItsEndTheListKeepsItsPlace() async throws {
+        for (what, entry, isMore) in [
+            ("no choice", nil, false), ("a message comes", nil, true),
+            ("Quote", 0, false), ("Quote, a message", 0, true),
+            ("Copy text", 1, false), ("Copy text, a message", 1, true),
+        ] as [(String, Int?, Bool)] {
+            let before = try await openNearTheEnd()
+            let menu = try menu(try XCTUnwrap(Int(before.line.dropFirst(2))))
+            try await menu.open(over: stage.page)
+            try await keyboard(false)
+            try expectStill(before, "\(what): under the menu")
+            if isMore { try await publish(0..<62) }
+            if let entry { try menu.choose(entry) }
+            try await menu.fades()
+            try await keyboard(true)
+            try expectStill(before, "\(what): the keyboard is back")
+            menu.ends()
+            try await expectTold(what)
+            try expectStill(before, what)
+            XCTAssertFalse(controller.followsNewest, what)
+            XCTAssertTrue(toldEver.isDisjoint(with: ["60", "61"]), "\(what): told, and nobody saw it")
+            if entry == 0 { XCTAssertEqual(stage.page?.composer.value.quotes.count, 1) }
+            stage.page?.field.resignFirstResponder()
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// The keyboard is back for a moment, and the page of "Select text…" takes it away again.
+    func testThePageOfAChoiceTakesTheKeyboardAgain() async throws {
+        let before = try await openNearTheEnd()
+        let menu = try menu(try XCTUnwrap(Int(before.line.dropFirst(2))))
+        try await menu.open(over: stage.page)
+        try await keyboard(false)
+        try await menu.fades()
+        try await keyboard(true)
+        let sheet = UIViewController()
+        try XCTUnwrap(stage.page).present(sheet, animated: false)
+        try await keyboard(false)
+        menu.ends()
+        try await wait()
+        try expectStill(before, "under the page of a choice")
+        // The keyboard comes with the page's way off the screen.
+        sheet.dismiss(animated: true)
+        try await keyboard(true)
+        try await waitUntil("the page is gone") { sheet.presentingViewController == nil }
+        try await expectTold("the page is gone")
+        try expectStill(before, "the keyboard is back")
+        XCTAssertFalse(controller.followsNewest)
+        XCTAssertFalse(toldEver.contains("60"), "told, and nobody saw it")
+        stage.page?.field.resignFirstResponder()
+    }
+
+    /// Nothing stays empty where it was.
+    func testWithoutAKeyboardAfterTheMenuTheListTakesItsPlace() async throws {
+        for isSheet in [false, true] {
+            let before = try await openNearTheEnd()
+            let covered = list.contentInset.bottom
+            let menu = try menu(try XCTUnwrap(Int(before.line.dropFirst(2))))
+            // Over no page: with its end UIKit would give the field the keyboard back.
+            try await menu.open()
+            try await keyboard(false)
+            XCTAssertEqual(list.contentInset.bottom, covered)
+            try await menu.fades()
+            let sheet = UIViewController()
+            if isSheet { try XCTUnwrap(stage.page).present(sheet, animated: false) }
+            menu.ends()
+            if isSheet {
+                try await wait()
+                try expectStill(before, "under the page of a choice")
+                sheet.dismiss(animated: false)
+            }
+            try await waitUntil("its place") { self.list.contentInset.bottom < covered - 100 }
+            try await expectTold("at its end")
+            XCTAssertTrue(controller.followsNewest)
+            XCTAssertTrue(told.contains("60"))
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// At its end it goes with the composer, as without a menu.
+    func testAtItsEndTheListGoesWithTheKeyboard() async throws {
+        try await openRoom()
+        try await stage.openKeyboard()
+        try await rest()
+        let covered = list.contentInset.bottom
+        let menu = try menu(59)
+        try await menu.open(over: stage.page)
+        try await keyboard(false)
+        XCTAssertLessThan(list.contentInset.bottom, covered - 100)
+        XCTAssertTrue(controller.followsNewest)
+        try await menu.fades()
+        try await keyboard(true)
+        menu.ends()
+        XCTAssertEqual(list.contentInset.bottom, covered)
+        XCTAssertTrue(controller.followsNewest)
+        stage.page?.field.resignFirstResponder()
+    }
+
+    // A link from outside
+
+    /// The person went to another app with the menu open and taps a link to a message of this very room.
+    func testALinkToThisRoomUnderTheMenu() async throws {
+        try await openRoom()
+        let menu = try menu(59)
+        try await menu.open(over: stage.page)
+        let (old, model) = (room, stage.model)
+        stage.core.onLink { _ in .openRoom(serverId: "a", rid: RoomStage.rid, path: nil, messageId: "5") }
+        stage.app.handleLink("rocketchat://room")
+        try await waitUntil("opened anew") { self.stage.account.opened.last !== old && self.stage.model !== model }
+        try await waitUntil("told to close") { menu.isClosed }
+        try await menu.close()
+        room = try XCTUnwrap(stage.account.opened.last)
+        try await waitUntil("open") { self.stage.model?.phase == .open }
+        try await stage.publish(Records.timeline(rows(0..<60)), in: room)
+        try await waitUntil("the list is there") { (try? self.seen().contains("5")) == true }
+        try await waitUntil("read") { self.told.contains("5") }
     }
 
     /// What is lifted is a picture of what is on screen: the cell may be another message's in a moment, and all of a

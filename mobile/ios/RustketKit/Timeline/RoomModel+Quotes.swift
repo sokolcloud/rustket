@@ -14,19 +14,22 @@ public struct MessageText: Equatable, Sendable, Unprinted {
 }
 
 extension RoomModel {
-    /// The person's choice "Quote" on a row that is drawn. Nil: nothing was chosen, and the page or a message says why.
+    /// The person's choice "Quote" on a row. `atMs`: the message's time, by whoever offered the choice: the row may be
+    /// drawn no more. Nil: nothing was chosen, and the page or a message says why.
     @discardableResult
-    public func quote(_ id: String) -> ComposerModel.Choice? {
-        guard ComposerLine.of(newest?.header) == .field, let row = chosen(id) else { return nil }
+    public func quote(_ id: String, atMs: Int64? = nil) -> ComposerModel.Choice? {
+        let row = drawnRow(id)
+        let atMs = row?.atMs ?? atMs
+        guard ComposerLine.of(newest?.header) == .field, !saysGone(id, atMs: atMs) else { return nil }
         let anyway = shownAnyway.contains(id)
-        // As it was drawn, and as it is now.
-        guard row.face(startsGroup: true, showsAnyway: anyway).choices.quote,
+        // As it was drawn, and as it is now. One that is not loaded any more is quoted like one from the file.
+        guard row?.face(startsGroup: true, showsAnyway: anyway).choices.quote ?? true,
             newest?.rows.first(where: { $0.id == id }).map({ QuoteRules.canQuote($0, .field) }) ?? true
         else { return nil }
-        let words = row.quoteWords(showsAnyway: anyway)
-        let choice = writing.composer.choose(Quote(id: id, atMs: row.atMs, words: words))
+        let words = row?.quoteWords(showsAnyway: anyway)
+        let choice = writing.composer.choose(Quote(id: id, atMs: atMs, words: words))
         switch choice {
-        case .added, .there: writing.quoted(name(words, atMs: row.atMs))
+        case .added, .there: writing.quoted(name(words, atMs: atMs))
         case .full: around.tell(L10n.mobile_composer_quote_limit(count: Int64(QuoteRules.most)))
         case nil: break
         }
@@ -55,9 +58,11 @@ extension RoomModel {
         return setting?.rows(newest.header).recent(atMs)
     }
 
-    /// "Copy text". Nil: there is none to be copied.
-    public func copy(_ id: String) -> MessageText? {
-        guard let row = chosen(id), let line = view.lines.last(where: { $0.id == TimelineLines.id(ofMessage: id) })
+    /// "Copy text"; `atMs` as in `quote`. Nil: there is none to be copied.
+    public func copy(_ id: String, atMs: Int64? = nil) -> MessageText? {
+        let row = drawnRow(id)
+        guard newest != nil, !saysGone(id, atMs: row?.atMs ?? atMs), let row,
+            let line = view.lines.last(where: { $0.id == TimelineLines.id(ofMessage: id) })
         else { return nil }
         let face = row.face(startsGroup: true, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers)
         guard face.choices.copy else { return nil }
@@ -67,7 +72,7 @@ extension RoomModel {
     }
 
     /// "Select text…": the page of the message, in place of another one.
-    public func selectText(_ id: String) { selecting = copy(id) }
+    public func selectText(_ id: String, atMs: Int64? = nil) { selecting = copy(id, atMs: atMs) }
 
     /// The person has closed the page.
     public func endSelecting() { selecting = nil }
@@ -77,23 +82,17 @@ extension RoomModel {
         if let selecting, isDeleted(selecting.id, atMs: selecting.atMs) { self.selecting = nil }
     }
 
-    /// The row as it is drawn. Nil: the message was deleted since the menu opened, and that is said.
-    private func chosen(_ id: String) -> RowValue? {
-        guard newest != nil else { return nil }
-        let row = drawnRow(id)
-        if isDeleted(id, atMs: row?.atMs) {
-            around.tell(L10n.mobile_refusal_message_gone)
-            return nil
-        }
-        return row
+    /// The message was deleted since it was drawn, and that is said.
+    private func saysGone(_ id: String, atMs: Int64?) -> Bool {
+        guard isDeleted(id, atMs: atMs) else { return false }
+        around.tell(L10n.mobile_refusal_message_gone)
+        return true
     }
 
     /// Not when it may only stand above the loaded messages: a timeline that begins anew has not lost it.
-    private func isDeleted(_ id: String, atMs: Int64?) -> Bool {
+    public func isDeleted(_ id: String, atMs: Int64?) -> Bool {
         guard let newest else { return false }
         if let row = newest.rows.first(where: { $0.id == id }) { return row.body == .removed }
-        // It was drawn when it was chosen, and nothing of it is known now.
-        guard let atMs else { return newest.firstPageLoaded }
         return QuoteRules.place(Quote(id: id, atMs: atMs, words: nil), in: newest) == .gone
     }
 

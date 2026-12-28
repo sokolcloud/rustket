@@ -34,9 +34,9 @@ final class MenuEarTests: WritingTestCase {
         try await open(100_000..<100_050) { $0.isRich = true }
         var done: [String] = []
         let acts = room.controller.drawing.acts
-        acts.quote = { done.append("quote \($0)") }
-        acts.copy = { done.append("copy \($0)") }
-        acts.selectText = { done.append("select \($0)") }
+        acts.quote = { id, _ in done.append("quote \(id)") }
+        acts.copy = { id, _ in done.append("copy \(id)") }
+        acts.selectText = { id, _ in done.append("select \(id)") }
         let row = try XCTUnwrap(rows.last)
         XCTAssertEqual(row.actions.map(\.name).prefix(3), ["Quote", "Copy text", "Select text…"])
         XCTAssertGreaterThan(row.actions.count, 3, "it has a link")

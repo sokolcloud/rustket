@@ -272,11 +272,13 @@ final class QuoteFlowTests: WritingFlowTestCase {
     func testAMessageThatIsDeletedUnderTheMenu() async throws {
         try await enterRoom(Self.long)
         room.reading.menu(isOpen: true)
+        // The menu keeps it.
+        let at = try XCTUnwrap(now?.rows.first { $0.id == h(390) }?.tsMs)
         try await mock.delete(h(390), in: Self.long)
         try await deleted(h(390))
-        XCTAssertNil(room.quote(h(390)))
+        XCTAssertNil(room.quote(h(390), atMs: at))
         try await said(L10n.mobile_refusal_message_gone)
-        XCTAssertNil(room.copy(h(390)))
+        XCTAssertNil(room.copy(h(390), atMs: at))
         try await said(L10n.mobile_refusal_message_gone)
         room.reading.menu(isOpen: false)
         XCTAssertEqual(quotes, [])

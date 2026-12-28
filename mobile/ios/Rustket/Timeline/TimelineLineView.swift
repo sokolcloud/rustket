@@ -17,10 +17,12 @@ final class TimelineActs {
     var retry: (String) -> Void = { _ in }
     /// Takes it away, by its id.
     var discard: (String) -> Void = { _ in }
-    /// "Quote", "Copy text" and "Select text…" of a message, by its id.
-    var quote: (String) -> Void = { _ in }
-    var copy: (String) -> Void = { _ in }
-    var selectText: (String) -> Void = { _ in }
+    /// "Quote", "Copy text" and "Select text…" of a message, by its id and its time.
+    var quote: (String, Int64) -> Void = { _, _ in }
+    var copy: (String, Int64) -> Void = { _, _ in }
+    var selectText: (String, Int64) -> Void = { _, _ in }
+    /// The same two of a message whose line has gone: whether it was deleted, or is only not loaded any more.
+    var isDeleted: (String, Int64) -> Bool = { _, _ in true }
     /// Whether a ring stands in place of its buttons. Asked while a failed row is drawn, which is drawn anew with the
     /// answer.
     var isRetrying: (String) -> Bool = { _ in false }
@@ -42,11 +44,11 @@ final class TimelineActs {
     func linesMove() { movedAt = now() }
 
     /// Of the menu of a message, and the same by ear.
-    func choose(_ kind: RowAction.Kind, _ id: String) {
+    func choose(_ kind: RowAction.Kind, _ id: String, atMs: Int64) {
         switch kind {
-        case .quote: quote(id)
-        case .copy: copy(id)
-        case .selectText: selectText(id)
+        case .quote: quote(id, atMs)
+        case .copy: copy(id, atMs)
+        case .selectText: selectText(id, atMs)
         case .open, .goToQuoted, .show, .uncover, .failed: break
         }
     }

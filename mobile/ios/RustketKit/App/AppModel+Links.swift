@@ -118,7 +118,7 @@ extension AppModel {
     /// goes on. False: it is another room, or not known to be this one.
     func stays(for request: RoomRequest) -> Bool {
         guard case .home(request.server) = screen, case .room(let rid)? = places.last, let model = openRooms.model(rid),
-            let account = account(request.server), !model.reading.isPresentedOver, leave.ask == nil, warning == nil
+            let account = account(request.server), !model.reading.isUnderSomething, leave.ask == nil, warning == nil
         else { return false }
         // One that did not open is opened anew.
         guard model.phase == .open || model.phase == .opening else { return false }

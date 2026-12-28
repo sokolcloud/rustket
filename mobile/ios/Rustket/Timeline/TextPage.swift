@@ -10,8 +10,10 @@ final class TextPage: UIViewController, UIAdaptivePresentationControllerDelegate
     private let closeTitle: String
     /// Whether its message is still there, and nobody has closed it.
     private let isWanted: () -> Bool
-    /// The person has closed it.
+    /// It has gone, or the person has closed it.
     private let closed: () -> Void
+    /// It is to go once nobody pulls at it.
+    private var waiting: Task<Void, Never>?
 
     init(_ text: MessageText, in texts: Texts, isWanted: @escaping () -> Bool, closed: @escaping () -> Void) {
         words = SelectableText(staysHere: text.staysHere)
@@ -62,6 +64,12 @@ final class TextPage: UIViewController, UIAdaptivePresentationControllerDelegate
         if !isWanted() { goes() }
     }
 
+    /// Also when something else has taken it away, as the question about a link does.
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if navigationController?.isBeingDismissed ?? true || !isShown { closed() }
+    }
+
     /// Over `page`, on a sheet of its own.
     func show(over page: UIViewController) {
         page.present(UINavigationController(rootViewController: self), animated: true)
@@ -74,10 +82,22 @@ final class TextPage: UIViewController, UIAdaptivePresentationControllerDelegate
         goes()
     }
 
-    /// With all that lies over it.
+    /// With all that lies over it. While a finger pulls at the sheet it cannot be told to go, and the finger may let it
+    /// stay: no call of the system's says so for certain, so it is asked again.
     func goes() {
-        guard let sheet = navigationController, !sheet.isBeingDismissed else { return }
-        sheet.presentingViewController?.dismiss(animated: true)
+        guard let sheet = navigationController else { return }
+        guard sheet.isBeingDismissed else {
+            sheet.presentingViewController?.dismiss(animated: true)
+            return
+        }
+        guard waiting == nil else { return }
+        waiting = Task { [weak self] in
+            while self?.navigationController?.isBeingDismissed == true {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            self?.waiting = nil
+            self?.goes()
+        }
     }
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { closed() }

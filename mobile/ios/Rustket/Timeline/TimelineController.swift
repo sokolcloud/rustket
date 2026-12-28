@@ -70,6 +70,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     var isUnderWay: () -> Bool = { false }
     /// The list has gone where its reading wanted it, at once or when the finger was lifted.
     var hasGone: () -> Void = {}
+    /// The menu of a message opens; the keyboard still stands.
+    var menuComes: () -> Void = {}
 
     /// The list or the text has another size, and the lines get their heights only in the layouts that follow:
     /// how they stood before.
@@ -237,6 +239,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         }
         let stop = tapped ?? self.drawing.acts.stop(from: old?.lines, to: lines)
         if let stop, let cell = cell(stop) { Say.changed(cell) }
+        menu?.linesChanged()
         tellTop()
         watch()
     }
@@ -555,6 +558,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     func menuOpens(_ menu: AnyObject) -> Bool {
         guard witness.menuOpens(menu) else { return false }
         held = nil
+        menuComes()
         watch()
         return true
     }

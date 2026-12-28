@@ -88,6 +88,11 @@ final class WritingController: UIViewController {
     private var isFitting = false
     /// The list came just now, and where it stands is not known yet.
     private var hasComeNow = false
+    /// So much of the list was covered when the menu of a message opened. The system takes the keyboard away for the
+    /// menu and brings it back: a list that does not follow its end keeps its place meanwhile, else it would be moved
+    /// to its end, and stay there.
+    private var kept: CGFloat?
+    private var keeping: Task<Void, Never>?
 
     init(_ timeline: TimelineController? = nil) {
         self.timeline = timeline
@@ -218,6 +223,7 @@ final class WritingController: UIViewController {
         hasComeNow = true
         timeline.isUnderWay = { [weak self] in self?.isUnderWay ?? false }
         timeline.hasGone = { [weak self] in self?.listHasGone() }
+        timeline.menuComes = { [weak self] in self?.keepCovered() }
         self.list?.keyboardDismissMode = .interactive
         setContentScrollView(self.list)
     }
@@ -229,6 +235,8 @@ final class WritingController: UIViewController {
         timeline.removeFromParent()
         timeline.isUnderWay = { false }
         timeline.hasGone = {}
+        timeline.menuComes = {}
+        letGo()
         setContentScrollView(nil)
         // The composer's way goes on, for the next one too; what this list had of its own does not.
         if share != nil { share = 1 }
@@ -305,6 +313,7 @@ final class WritingController: UIViewController {
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         isTurning = true
+        letGo()
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             guard let self else { return }
             isTurning = false
@@ -426,8 +435,34 @@ final class WritingController: UIViewController {
     }
 
     /// What composer and keyboard cover of the list, beside the safe area.
-    private var covered: CGFloat {
+    private var covered: CGFloat { max(coveredNow, kept ?? 0) }
+
+    private var coveredNow: CGFloat {
         max(0, view.bounds.height - view.safeAreaInsets.bottom - composer.frame.minY) + bottom
+    }
+
+    // The menu of a message
+
+    /// Until neither the menu nor the page of a choice lies over the list: of the end of either nobody tells for certain.
+    /// That the keyboard is back ends nothing, for the page that comes next takes it away again.
+    private func keepCovered() {
+        guard let timeline, !timeline.followsNewest else { return letGo() }
+        kept = covered
+        keeping?.cancel()
+        keeping = Task { [weak self] in
+            while self?.isUnderMenu == true {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+            self?.letGo()
+            self?.view.setNeedsLayout()
+        }
+    }
+
+    private var isUnderMenu: Bool { timeline?.witness.hasMenu == true || isPresentedOver }
+
+    private func letGo() {
+        keeping?.cancel()
+        (kept, keeping) = (nil, nil)
     }
 
     private var isAnimated: Bool { UIView.areAnimationsEnabled && UIView.inheritedAnimationDuration > 0 }

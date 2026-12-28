@@ -23,10 +23,12 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
         let line: String
         /// The message's own.
         let id: String
+        /// When it was sent: its row can be gone when something is chosen.
+        let atMs: Int64
         let entries: [Entry]
 
-        init(_ line: String, _ id: String, _ entries: [Entry]) {
-            (self.line, self.id, self.entries) = (line, id, entries)
+        init(_ line: String, _ id: String, _ atMs: Int64, _ entries: [Entry]) {
+            (self.line, self.id, self.atMs, self.entries) = (line, id, atMs, entries)
         }
 
         func copy(with zone: NSZone? = nil) -> Any { self }
@@ -36,6 +38,13 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
 
     private weak var list: TimelineController?
     private lazy var interaction = UIContextMenuInteraction(delegate: self)
+    /// Of the menu that is open, until its end is told.
+    private var open: Opening?
+
+    #if DEBUG
+        /// For a test: the system is told to close the menu.
+        var closing: () -> Void = {}
+    #endif
 
     init(_ list: TimelineController) {
         self.list = list
@@ -45,7 +54,21 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
 
     /// Before the list is taken away: by itself an open menu stays, with the message's words, over whatever comes in
     /// the list's place.
-    func close() { interaction.dismissMenu() }
+    func close() {
+        #if DEBUG
+            closing()
+        #endif
+        interaction.dismissMenu()
+    }
+
+    /// Of a message that was deleted the menu stays, and a choice says so. One that is only not loaded any more, as
+    /// after a gap in the connection, takes it along: most of the choices would do nothing without a word.
+    func linesChanged() {
+        guard let list, let open, list.layout.table.index(of: open.line) == nil,
+            !list.drawing.acts.isDeleted(open.id, open.atMs)
+        else { return }
+        close()
+    }
 
     /// What may be done with a message as it is drawn; none: there is no menu.
     static func entries(_ face: RowFace) -> [Entry] {
@@ -54,13 +77,15 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
     }
 
     /// The message may be gone by now, and its line be another one's.
-    func choose(_ entry: Entry, _ opening: Opening) { list?.drawing.acts.choose(entry.kind, opening.id) }
+    func choose(_ entry: Entry, _ opening: Opening) {
+        list?.drawing.acts.choose(entry.kind, opening.id, atMs: opening.atMs)
+    }
 
     func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
         guard let list, let line = list.line(at: location), let message = list.message(line) else { return nil }
-        let opening = Opening(line, message.row.id, Self.entries(message.face))
+        let opening = Opening(line, message.row.id, message.row.atMs, Self.entries(message.face))
         guard !opening.entries.isEmpty else { return nil }
         return UIContextMenuConfiguration(identifier: opening, previewProvider: nil) { [weak self] _ in
             UIMenu(
@@ -94,7 +119,13 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
             animator?.addCompletion { [weak self] in self?.close() }
             return
         }
-        animator?.addCompletion { [weak list] in list?.witness.menuHasCome(opening) }
+        open = opening
+        linesChanged()
+        animator?.addCompletion { [weak self, weak list] in
+            list?.witness.menuHasCome(opening)
+            // On its way it may not have been closed.
+            self?.linesChanged()
+        }
     }
 
     /// Told about a second after a choice.
@@ -103,6 +134,7 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
         guard let list, let opening = configuration.identifier as? Opening else { return }
+        if open === opening { open = nil }
         guard let animator else { return list.witness.menuEnds(opening) }
         animator.addCompletion { [weak list] in list?.witness.menuEnds(opening) }
     }
@@ -121,4 +153,9 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
         let target = UIPreviewTarget(container: view, center: CGPoint(x: seen.midX, y: seen.midY))
         return UITargetedPreview(view: picture, parameters: look, target: target)
     }
+}
+
+extension RowMenu.Opening: CustomReflectable {
+    /// `dump` would print the message's id.
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }

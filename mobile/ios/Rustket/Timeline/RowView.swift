@@ -87,7 +87,7 @@ struct RowView: View, Unprinted {
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)
-        case .quote, .copy, .selectText: acts.choose(kind, row.id)
+        case .quote, .copy, .selectText: acts.choose(kind, row.id, atMs: row.atMs)
         }
     }
 

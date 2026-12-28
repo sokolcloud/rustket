@@ -192,6 +192,9 @@ final class TimelineWitness {
     /// The end of an earlier one, which comes late, ends nothing.
     func menuEnds(_ menu: AnyObject) { if menu === self.menu { endMenu() } }
 
+    /// Its end was not told yet.
+    var hasMenu: Bool { menu != nil }
+
     /// It lies over the list now. After a choice it does no longer, though its end is told later.
     var isMenuUp: Bool {
         guard menu != nil else { return false }

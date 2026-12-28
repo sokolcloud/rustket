@@ -654,6 +654,19 @@ final class MessageLinkTests: XCTestCase {
         try await handOver(rid: "general", message: "m4")
         XCTAssertEqual(app.places, rooms("general"))
         XCTAssertFalse(app.room("general") === general)
+        // Nor under the menu of a message, which goes with its list.
+        let anew = try XCTUnwrap(app.room("general"))
+        anew.reading.menu(isOpen: true)
+        try await handOver(rid: "general", message: "m5")
+        XCTAssertEqual(app.places, rooms("general"))
+        let last = try XCTUnwrap(app.room("general"))
+        XCTAssertFalse(last === anew)
+        try await waitUntil("looked for under no menu") { count("reveal m5", in: "general") == 1 }
+        // Its end is told, and the page stays again.
+        last.reading.menu(isOpen: true)
+        last.reading.menu(isOpen: false)
+        try await handOver(rid: "general")
+        XCTAssertTrue(app.room("general") === last)
         // Nor another room under this one.
         _ = await follow(.room(rid: "random"), in: try XCTUnwrap(app.room("general"))).value
         try await handOver(rid: "general")
