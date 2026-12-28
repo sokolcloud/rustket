@@ -356,7 +356,7 @@ unit_tests() {
             chosen+=("$how:RustketTests/${name}Tests")
         done
     fi
-    run_tests "tests${1:+-$1}" "${chosen[@]}"
+    tell_failure "tests${1:+-$1}" "${chosen[@]}"
 }
 
 # The simulator's present value of a setting, into `answer`.
@@ -392,6 +392,50 @@ runner_did_not_start() {
     ! grep -q "^Test Case '" "$log" && grep -qE "$reasons" "$log"
 }
 
+# The simulator's home screen: its process, how the one before it ended (0: none did since the boot, -11: by a crash) and
+# its name, into `answer`.
+home_screen() {
+    ask simctl spawn "$simulator" launchctl list || return 1
+    answer="$(awk '$3 == "com.apple.SpringBoard" { print $1, $2, $3 }' <<<"$answer")"
+}
+
+# Whether it has crashed since the boot. On iOS 26.5 Apple's automation for tests takes it down at times when a pass
+# begins (`XCTAutomationSession`). The one that comes in its place is told of a turn and does not carry it out.
+home_screen_crashed() {
+    home_screen || return 1
+    case "$answer" in
+    *' -'[0-9]*' '*) ;;
+    *) return 1 ;;
+    esac
+}
+
+# As `run_tests`; after a failure with the home screen's line, which tells a phone that could not turn from an app that
+# did not.
+tell_failure() {
+    run_tests "$@" && return 0
+    home_screen || answer="no answer"
+    echo "    home screen: $answer"
+    return 1
+}
+
+# The tests in the log $1 that failed, by $2: `turn`: for no other reason than that the window did not turn, `else`: the
+# others. As xcodebuild takes them.
+failed_tests() {
+    awk -v which="$2" '
+        /: error: -\[/ {
+            test = $0; sub(/^.*: error: -\[/, "", test); sub(/\].*$/, "", test)
+            if (index($0, "the window does not turn")) turn[test] = 1; else other[test] = 1
+        }
+        /^Test Case .* failed \(/ {
+            test = $0; sub(/^Test Case .-\[/, "", test); sub(/\].*$/, "", test); failed[test] = 1
+        }
+        END {
+            for (test in failed) if ((which == "turn") == (test in turn && !(test in other))) {
+                name = test; sub(/\./, "/", name); sub(/ /, "/", name); print name
+            }
+        }' "$1" | sort
+}
+
 # After a pass with an audit that did not end: the simulator's `testmanagerd` still counts at it, on a core of its
 # own, and would do so until the simulator is shut down. The next test starts that program anew.
 end_audits() {
@@ -406,7 +450,7 @@ end_audits() {
 }
 
 pass() {
-    local name look size walk one language folder old_appearance only=()
+    local name look size walk one language folder old_appearance again only=()
     case "$1" in
     1) name=1-light-en look=light size=large walk=FirstStartWalk language=en ;;
     2) name=2-dark-ru look=dark size=large walk=GalleryWalk language=ru ;;
@@ -458,9 +502,13 @@ pass() {
     fi
     # What the last pass could not put back is not the simulator's own look.
     put_back || return 1
-    rm -rf "$folder" "$build/walks-$name-first.log"
+    rm -rf "$folder" "$build/walks-$name-first.log" "$build/walks-$name-again".*
     mkdir -p "$folder" || return 1
 
+    if home_screen_crashed; then
+        echo "==> The home screen crashed before this pass: the simulator is booted afresh"
+        boot_simulator afresh
+    fi
     if ! setting appearance; then
         echo "walks.sh: the simulator does not tell its appearance" >&2
         return 1
@@ -478,13 +526,24 @@ pass() {
         extra=("TEST_RUNNER_RUSTKET_SHOTS=$shots" "TEST_RUNNER_RUSTKET_PASS=$name"
             "TEST_RUNNER_RUSTKET_LANGUAGE=$language")
         for one in $walk; do only+=("-only-testing:RustketUITests/$one"); done
-        run_tests "$name" "${only[@]}" || code=1
+        tell_failure "$name" "${only[@]}" || code=1
         if [ "$code" -ne 0 ] && runner_did_not_start "$name"; then
             echo "==> $name: a second start, the test runner did not start"
             echo "$name | a second start | the test runner did not start" >>"$folder/audit.txt"
             mv "$build/walks-$name.log" "$build/walks-$name-first.log"
             boot_simulator afresh
-            if take_look "$look" "$size" && run_tests "$name" "${only[@]}"; then code=0; fi
+            if take_look "$look" "$size" && tell_failure "$name" "${only[@]}"; then code=0; fi
+        elif [ "$code" -ne 0 ]; then
+            again="$(failed_tests "$build/walks-$name.log" turn)"
+            if [ -n "$again" ] && home_screen_crashed; then
+                echo "==> $name: the home screen crashed in this pass, once more:" $again
+                echo "$name | once more, the home screen crashed | $answer |" $again >>"$folder/audit.txt"
+                only=()
+                for one in $again; do only+=("-only-testing:$one"); done
+                boot_simulator afresh
+                if take_look "$look" "$size" && tell_failure "$name-again" "${only[@]}" &&
+                    [ -z "$(failed_tests "$build/walks-$name.log" else)" ]; then code=0; fi
+            fi
         fi
         end_audits "$folder"
         # Pictures and checks of another look are worth nothing.

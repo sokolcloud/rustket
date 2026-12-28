@@ -1040,8 +1040,14 @@ has a line `a second try` with how many failures of the first one were left out.
 that hangs in both, or in another test, fails. Such a line is looked at as a failure is: the times in the log tell a slow
 Mac from an app that hung.
 
-On a slow Mac iOS 26.5 at times says that the phone was turned and leaves the window as it is, for good. After 15
-seconds the walk turns the phone back and once more, with a line `turned-twice`. An app that does not turn fails.
+iOS 26.5 at times says that the phone was turned and leaves the window as it is, for good. After 15 seconds the walk
+turns the phone back and once more, with a line `turned-twice`. An app that does not turn fails. One cause is known:
+Apple's automation for tests at times takes the simulator's home screen (SpringBoard) down when a pass begins, by a null
+pointer in `XCTAutomationSession`, and after that no window turns until the simulator is booted afresh. So a failed run
+tells the line of SpringBoard in `launchctl list` as `home screen:`, where `-11` stands for a crash. If that happened in
+this pass, `walks.sh` boots the simulator afresh and runs once more those tests that failed by the turn and nothing
+else, with a line `once more` in `audit.txt`; the first run's log stays, the second one's is `walks-<pass>-again.log`. A
+test that fails again fails the pass. A crash from before the pass only costs a boot.
 
 What lies over something else in the picture of a room is looked at in two snapshots: one can fall into a change of the
 strip. What only the first one had is a line `in one snapshot` with the places.
