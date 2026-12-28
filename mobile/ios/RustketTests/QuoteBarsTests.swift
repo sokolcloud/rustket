@@ -330,9 +330,9 @@ final class QuoteBarsTests: WritingTestCase {
                 if !atEnd { try await goToTheMiddle() }
                 for isOpen in [false, true] {
                     if isOpen { try await openKeyboard() }
-                    // Below what the bars take.
-                    let id = try anchor()
-                    let place = try place(id)
+                    // Below what the bars take. At the end no message need begin there, and the end is what stays.
+                    let held = try atEnd ? nil : anchor()
+                    let place = try held.map { try place($0) }
                     recorder.clear()
                     for step in steps {
                         page.show(step)
@@ -341,10 +341,10 @@ final class QuoteBarsTests: WritingTestCase {
                     try await rest()
                     XCTAssertGreaterThan(Set(recorder.frames.map { $0.composer.lowerBound }).count, 1)
                     let what = "bars come and go, \(size.rawValue), keyboard \(isOpen)"
-                    if atEnd {
-                        try checkEnd(what, moves: false)
+                    if let held, let place {
+                        try checkAnchor(what, held, at: place, moves: false)
                     } else {
-                        try checkAnchor(what, id, at: place, moves: false)
+                        try checkEnd(what, moves: false)
                     }
                 }
             }

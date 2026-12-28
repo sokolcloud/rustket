@@ -94,17 +94,21 @@ extension Walk {
 
     // Moving in the list
 
-    /// With momentum, to older messages.
-    func fling() {
+    /// With momentum; `older`: to what lies above.
+    func fling(older: Bool = true) {
         let (free, whole) = (free, list.frame)
         // A swipe begins in the middle of the list, where at the largest text the bar over unread messages can lie.
-        guard !free.contains(CGPoint(x: whole.midX, y: whole.midY)) else { return list.swipeDown(velocity: 6000) }
+        guard !free.contains(CGPoint(x: whole.midX, y: whole.midY)) else {
+            return older ? list.swipeDown(velocity: 6000) : list.swipeUp(velocity: 6000)
+        }
         let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
         // Between that bar and the field for a message the way is short: a finger that is down for less than a
         // twentieth of a second moves nothing.
         let speed = min(6000, (free.height - 30) * 20)
-        origin.withOffset(CGVector(dx: free.midX, dy: free.minY + 20)).press(
-            forDuration: 0, thenDragTo: origin.withOffset(CGVector(dx: free.midX, dy: free.maxY - 10)),
+        let ends = (upper: free.minY + 20, lower: free.maxY - 10)
+        origin.withOffset(CGVector(dx: free.midX, dy: older ? ends.upper : ends.lower)).press(
+            forDuration: 0,
+            thenDragTo: origin.withOffset(CGVector(dx: free.midX, dy: older ? ends.lower : ends.upper)),
             withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0)
     }
 

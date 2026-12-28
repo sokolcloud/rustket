@@ -23,9 +23,10 @@ final class RoomBlocksWalk: WalkCase {
             // message: it takes longer than all the rest.
             if before.filling == nil || before.filling?.id != filling {
                 let lines = Set((before.lines ?? []).map(\.id))
-                try await walk.shoot(
-                    String(format: "blocks-%03d", number), audited: lines.isSubset(of: audited))
+                let name = String(format: "blocks-%03d", number)
+                try await walk.shoot(name, audited: lines.isSubset(of: audited))
                 audited.formUnion(lines)
+                try await goDownAgain(walk, to: before, after: name, since: mark)
             }
             filling = before.filling?.id
             try await walk.needRest()
@@ -43,11 +44,46 @@ final class RoomBlocksWalk: WalkCase {
             first = now.uppermost?.id
             try await walk.needRest()
         }
-        let seen = Set(try walk.seen(since: mark).flatMap(\.messages).map(\.id))
-        let missing = Mock.blocks.filter { !seen.contains("m:demo-blocks-\($0)") }
-        XCTAssertEqual(missing, [], "never on screen")
+        XCTAssertEqual(try unseen(walk, since: mark, of: Mock.blocks), [], "never on screen")
         // It was read before.
         try await walk.expectOnlyRead(server, [])
+    }
+
+    private static func id(_ block: String) -> String { "m:demo-blocks-\(block)" }
+
+    /// The messages that were in no frame since `mark`.
+    @MainActor
+    private func unseen(_ walk: Walk, since mark: Int, of blocks: some Sequence<String>) throws -> [String] {
+        let seen = Set(try walk.seen(since: mark).flatMap(\.messages).map(\.id))
+        return blocks.filter { !seen.contains(Self.id($0)) }
+    }
+
+    /// The audit leaves the list at the offset from before it, while the lines have got other heights: that can be far
+    /// above, past messages that nobody has seen. Then down again until they were on screen.
+    @MainActor
+    private func goDownAgain(
+        _ walk: Walk, to before: FrameLog.Frame, after name: String, since mark: Int
+    ) async throws {
+        func numbers(_ frame: FrameLog.Frame) -> [Int] {
+            frame.messages.compactMap { line in Mock.blocks.firstIndex { line.id == Self.id($0) } }
+        }
+        guard let oldest = numbers(before).min() else { return }
+        for step in 0..<60 {
+            try await walk.needRest()
+            let now = try walk.frame
+            guard let newest = numbers(now).max(), newest < oldest else { return }
+            let passed = try unseen(walk, since: mark, of: Mock.blocks[newest..<oldest])
+            if passed.isEmpty { return }
+            if step == 0 {
+                try walk.note(name, "went back", "from \(Mock.blocks[newest]) for \(passed.joined(separator: ", "))")
+            }
+            if let free = now.free, let line = now.filling, line.bottom - free.upperBound > 3400 {
+                walk.fling(older: false)
+            } else {
+                walk.scroll(older: false)
+            }
+        }
+        XCTFail("\(name): no way back to \(Mock.blocks[oldest])")
     }
 
     /// Pass 16: the bar over unread messages and the button to the newest.

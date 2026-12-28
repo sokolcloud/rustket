@@ -967,7 +967,10 @@ goes after that is judged by itself, and `audit.txt` counts these flings. A flin
 in the end, or 4 behind it. It cannot tell a shift forward by a frame's way or less in the last frames, which looks
 like a frame that was skipped, nor a shift back where a list met its end. The frames of each start are
 `frames/<test>-<n>.jsonl` beside the pictures: ids and numbers, no words. Lines `frames` in `audit.txt` have what was
-measured. The audit changes the text size and may move the list by that: a walk measures after it, not over it.
+measured. The audit changes the text size and may move the list by that: a walk measures after it, not over it. In the
+end it puts the list back to the offset from before it (`_axAuditDereferenceCells…`), while the lines have got other
+heights: that can be far above, past messages that were never on screen. The walk of all kinds of messages goes down
+again for these, with a line `went back`.
 
 A picture with avatars waits until the server was asked for each one that is seen and its colour and letter are
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
