@@ -21,6 +21,10 @@ final class Composers {
     /// Since the disk refuses: the rooms whose field has said it, and whether `onUnsaved` was told.
     private var said: Set<String> = []
     private var isTold = false
+    /// The person has agreed to the removal of the workspace, with what is typed there.
+    private var isLeaving = false
+    /// The rooms that the server's whole list had the last time, and what came since; nil: it is not known.
+    private var listed: Set<String>?
 
     /// The rooms in which a text of the person's waits are others.
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
@@ -28,8 +32,6 @@ final class Composers {
     var onUnsaved: @MainActor (Bool) -> Void = { _ in }
     /// The room is on top of all pages.
     var isOnTop: @MainActor (String) -> Bool = { _ in true }
-    /// The room is in the list, or it is not known: what belongs to another one nobody could read.
-    var isThere: @MainActor (String) -> Bool = { _ in true }
 
     init(
         clock: ModelClock = .system, time: (any SendingTime)? = nil, store: TextStore? = nil,
@@ -64,22 +66,36 @@ final class Composers {
 
     private func changed() {
         for desk in desks.values { desk.texts.storeChanged() }
-        if !store.isRefused { isSaved() }
+        if isTold || !said.isEmpty, isAllSaved { isSaved() }
         let rooms = store.rooms
         guard rooms != marked else { return }
         marked = rooms
         onMarks(rooms)
     }
 
-    /// After a try that has failed. The field of a room tells of its draft, never of a message.
+    /// After a try that has failed. The field of a room tells of its draft, never of a message. While nobody is signed in
+    /// the page belongs to the sign-in: whoever comes back is told, with the next try.
     private func lookForUnsaved() {
-        guard store.isRefused else { return }
-        let unsaved = store.unsaved(desks.mapValues(\.composer.whole.text))
-        let (drafts, messages) = (unsaved.drafts.filter(isThere), unsaved.messages.filter(isThere))
+        guard store.owners.isKnown, !isLeaving else { return }
+        let (drafts, messages) = unsaved()
         said.formUnion(drafts.filter(saysSo))
         guard !isTold, !messages.isEmpty || !drafts.isSubset(of: said) else { return }
         isTold = true
         onUnsaved(true)
+    }
+
+    /// What belongs to a room that is not in the list any more nobody could read, but for one that is open by a link.
+    private func isThere(_ rid: String) -> Bool { listed?.contains(rid) ?? true || desks[rid]?.texts.isOpen == true }
+
+    private func unsaved(goingToo: Bool = false) -> (drafts: Set<String>, messages: Set<String>) {
+        let all = store.unsaved(desks.mapValues(\.composer.whole.text), goingToo: goingToo)
+        return (all.drafts.filter(isThere), all.messages.filter(isThere))
+    }
+
+    /// Also when the disk refuses still. A message on its way does not count as saved, or each try would tell anew.
+    private var isAllSaved: Bool {
+        let (drafts, messages) = unsaved(goingToo: true)
+        return drafts.isEmpty && messages.isEmpty
     }
 
     /// Nothing is at risk any more.
@@ -113,8 +129,13 @@ final class Composers {
     func take(_ list: RoomListSnapshot) {
         let rows = list.sections.flatMap(\.rooms)
         for row in rows { store.saw(row.rid, rowIsEncrypted: row.encrypted) }
-        guard list.loaded, list.revision > 0, SpokenRules.said(list.filter) == nil else { return }
-        store.forgetMissing(in: Set(rows.map(\.rid))) { desks[$0]?.texts.isOpen == true }
+        let rids = Set(rows.map(\.rid))
+        guard list.loaded, list.revision > 0, SpokenRules.said(list.filter) == nil else {
+            listed?.formUnion(rids)
+            return
+        }
+        listed = rids
+        store.forgetMissing(in: rids) { desks[$0]?.texts.isOpen == true }
     }
 
     func entered() { store.entered() }
@@ -135,8 +156,8 @@ final class Composers {
     }
 
     /// What of the person's would go with a sign-out or a removal: drafts, and messages that failed, wait or are from
-    /// before, also of a session that has ended. In doubt both. `isThere`: the room is still in the list.
-    func lostTexts(_ isThere: (String) -> Bool) -> Set<LeaveLoss> {
+    /// before, also of a session that has ended. In doubt both.
+    func lostTexts() -> Set<LeaveLoss> {
         if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.
         let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole.text) }.keys
@@ -160,15 +181,22 @@ final class Composers {
         store.signedOut()
         isSaved()
         drop()
+        (isLeaving, listed) = (false, nil)
     }
 
     /// Of `signedOut()`; not for long.
     func deleted() async { await store.deleted() }
 
     /// Before the workspace is removed. The texts stay in memory: the removal can fail.
-    func hold() async { await store.hold() }
+    func hold() async {
+        isLeaving = true
+        await store.hold()
+    }
 
-    func release() { store.release() }
+    func release() {
+        isLeaving = false
+        store.release()
+    }
 
     /// The app's model ends; `idle()` ends when all is written.
     func close() {

@@ -44,6 +44,8 @@ public final class AppModel {
     @ObservationIgnored private(set) var answered = 0
     /// The newest link that has led somewhere.
     @ObservationIgnored private var led = 0
+    /// Of the workspaces with something that the disk has refused: the message that says so.
+    @ObservationIgnored private var unsavedTold: [String: Int] = [:]
     /// The ids of the servers being removed.
     public private(set) var removing: Set<String> = []
 
@@ -415,10 +417,16 @@ public final class AppModel {
             onLink: { [weak self] in self?.handleLink($0, from: .window(serverId: id, number: $1)) },
             // What a workspace says while it is being removed is of no use any more.
             tell: { [weak self] in if self?.removing.contains(id) == false { self?.messages.post($0) } },
-            takeBack: { [weak self] in self?.messages.takeBack($0) },
+            onUnsaved: { [weak self] in self?.unsaved($0, in: id) },
             log: log)
         account.scene(inFront: scenes.inFront)
         return account
+    }
+
+    /// Each workspace takes back its own message, also when another one's stands there.
+    private func unsaved(_ on: Bool, in id: String) {
+        if let told = unsavedTold.removeValue(forKey: id) { messages.close(told) }
+        if on, !removing.contains(id) { unsavedTold[id] = messages.post(L10n.mobile_composer_unsaved) }
     }
 
     private func noticed(_ notice: AccountNotice, from id: String) {

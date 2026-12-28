@@ -118,8 +118,6 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         unsent?.end()
         unsent = nil
         if composer.isUnconfirmed { composer.isUnconfirmed = false }
-        // No field tells of it from now on.
-        if !isDropped { store.tryAgain() }
     }
 
     func giveDraft() { coreDraft.give() }

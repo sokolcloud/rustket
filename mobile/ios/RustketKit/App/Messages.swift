@@ -27,11 +27,6 @@ public final class Messages {
         waiting.removeAll { $0.id == id }
     }
 
-    /// What it says is not so any more. One of them, as it was posted once by whoever takes it back.
-    func takeBack(_ text: LocalizedText) {
-        if let index = waiting.firstIndex(where: { $0.text == text }) { waiting.remove(at: index) }
-    }
-
     /// How long the message on screen stays; nil: while the app is not in front, and with VoiceOver, which
     /// may still be busy elsewhere, until it is closed by hand or another one waits behind it.
     public func stays(voiceOver: Bool, inFront: Bool) -> Duration? {
@@ -39,10 +34,14 @@ public final class Messages {
         return .seconds(10)
     }
 
-    public func post(_ text: LocalizedText) {
-        waiting.append(ShownMessage(id: nextId, text: text))
+    /// The number is for `close`, when what the message says is not so any more.
+    @discardableResult
+    public func post(_ text: LocalizedText) -> Int {
+        let message = ShownMessage(id: nextId, text: text)
+        waiting.append(message)
         nextId += 1
         if waiting.count > Self.most { waiting.removeFirst() }
+        return message.id
     }
 }
 

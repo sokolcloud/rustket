@@ -167,6 +167,14 @@ final class TimelineAnchorTests: XCTestCase {
         XCTAssertEqual(
             TimelineAnchor.hold(standing(day), new: [day[0]] + lines(5..<10) + day[1...], resized: true),
             .line(id: "11", edge: .top, at: 140))
+        // Under the day and the top line, both of which are in sight.
+        let first = [line(9, message: false)] + day
+        XCTAssertEqual(
+            TimelineAnchor.hold(standing(first), new: first[..<2] + lines(5..<9) + first[2...], resized: true),
+            .line(id: "11", edge: .top, at: 200))
+        XCTAssertEqual(
+            TimelineAnchor.hold(standing(first), new: first + lines(15..<17), resized: true),
+            .line(id: "9", edge: .top, at: 80))
         // Below the newest message.
         let end = lines(9..<10) + [line(10, message: false)]
         XCTAssertEqual(

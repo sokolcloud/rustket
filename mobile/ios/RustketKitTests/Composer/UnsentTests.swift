@@ -99,8 +99,7 @@ final class UnsentTests: KeptTextsTestCase {
         XCTAssertEqual(log.taken().count, 1, "once, not with each try")
         disk.refuseWrites(nil)
         try room.settle("own-2")
-        try await written()
-        XCTAssertEqual(disk.names, [])
+        try await waitUntil("settled") { disk.names.isEmpty }
     }
 
     /// "Send", Back, and only then the disk: one message, and nobody is asked anything.

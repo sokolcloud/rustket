@@ -5,17 +5,15 @@ import XCTest
 
 @MainActor
 final class MessagesTests: XCTestCase {
-    /// Of two that say the same one stays: each was posted by somebody else.
+    /// Of two that say the same the other one stays: each was posted by somebody else.
     func testOneThatIsNotSoAnyMore() async {
         let messages = Messages()
-        let (saved, other) = (L10n.mobile_composer_unsaved, L10n.app_token_not_saved)
-        for text in [saved, other, saved] { messages.post(text) }
-        messages.takeBack(saved)
-        XCTAssertEqual(messages.current?.text, other)
-        messages.takeBack(saved)
-        messages.takeBack(saved)
-        messages.close(messages.current!.id)
-        XCTAssertNil(messages.current)
+        let numbers = [text(1), text(2), text(1)].map { messages.post($0) }
+        messages.close(numbers[2])
+        XCTAssertEqual(messages.current?.id, numbers[0])
+        messages.close(numbers[0])
+        messages.close(numbers[0])
+        XCTAssertEqual(messages.current?.id, numbers[1])
     }
 
     private func text(_ number: Int) -> LocalizedText { LocalizedText(key: "text.\(number)", args: []) }

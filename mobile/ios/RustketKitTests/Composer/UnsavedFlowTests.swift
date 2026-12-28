@@ -146,6 +146,66 @@ final class UnsavedFlowTests: KeptTextsTestCase {
         XCTAssertEqual(meanwhile + messages(), [unsaved])
     }
 
+    /// Another workspace has a room of the same id on top.
+    func testTheRoomOfAnotherWorkspaceLiesOverIt() async throws {
+        let (model, _) = try await enter("general")
+        type("Walnuts", model.writing.composer)
+        app.select("b")
+        app.open(.room(rid: "general"))
+        XCTAssertEqual(app.places, [.room(rid: "general")])
+        disk.refuseWrites(full)
+        try await written()
+        XCTAssertEqual(messages(), [unsaved])
+    }
+
+    /// The message was written before its call, and comes back while the disk refuses: a new start has it.
+    func testAMessageThatComesBackFromTheFile() async throws {
+        let (model, room) = try await enter("general")
+        let composer = model.writing.composer
+        let gate = hold(room, .Refused(refusal: .messageGone))
+        tap("Hazelnuts", composer)
+        try await waitUntil("called") { room.count("send") == 1 }
+        has("Hazelnuts")
+        disk.refuseWrites(full)
+        gate.open()
+        try await waitUntil("back") { composer.text == "Hazelnuts" }
+        try await written()
+        XCTAssertNil(composer.keptNote)
+        leave()
+        try await written()
+        XCTAssertEqual(messages(), [])
+        try await restart()
+        try await waitUntil("marked") { isMarked() }
+        let after = try await enter("general").model.writing.composer
+        try await waitUntil("in the field") { after.text == "Hazelnuts" }
+        _ = log.taken()
+    }
+
+    /// The message of the first workspace was closed, the one of the second stands there, and the first signs out.
+    func testTheMessageOfAnotherWorkspaceStays() async throws {
+        disk.refuseWrites(full)
+        for id in ["a", "b"] {
+            app.select(id)
+            let fake = try XCTUnwrap(core.fake(id))
+            app.open(.room(rid: "general"))
+            let model = try XCTUnwrap(app.room("general"))
+            try await waitUntil("open") { model.phase == .open && fake.opened.count == 1 }
+            let room = try XCTUnwrap(fake.opened.last)
+            try room.publish(Records.timeline([], version: 2))
+            try await waitUntil("its header") { model.writing.composer.state == .ready }
+            tap("Hazelnuts", model.writing.composer)
+            try await waitUntil("a row") { room.snapshot().onItsWay.count == 1 }
+            try room.settle("own-1", .waiting(reason: .connection))
+            try await waitUntil("told") { app.messages.current?.text == unsaved }
+            if id == "a" { app.messages.close(app.messages.current!.id) }
+        }
+        await account.signOut()
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [unsaved])
+        XCTAssertEqual(app.accounts[1].lostTexts(), [.messages])
+        _ = log.taken()
+    }
+
     /// The disk was full at the tap and has room by now: nobody has tried again.
     func testTheDiskIsTriedBeforeItIsTold() async throws {
         let (model, room) = try await enter("general")

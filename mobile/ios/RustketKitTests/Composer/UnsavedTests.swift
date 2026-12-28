@@ -52,6 +52,26 @@ final class UnsavedTests: XCTestCase {
         told = 0
     }
 
+    private let failed = Delivery.failed(error: ErrorInfo(kind: .network, reason: nil))
+
+    /// A message of "r1" that is on its way; its row.
+    private func took(_ text: String) throws -> String {
+        let number = try XCTUnwrap(store.took("r1", Written(text), rest: .none))
+        store.noted(number, "own-\(number)", isWatched: true)
+        return "own-\(number)"
+    }
+
+    private func settle(_ id: String, _ delivery: Delivery) {
+        store.saw("r1", [Records.message(id, mine: true, delivery: delivery)])
+    }
+
+    private func list(_ rids: String..., filter: String = "") -> RoomListSnapshot {
+        let rooms = rids.map { Records.row($0) }
+        return RoomListSnapshot(
+            revision: 1, filter: filter, loaded: true,
+            sections: [RoomSection(id: "x", kind: nil, title: .verbatim(text: "x"), rooms: rooms, folded: nil)])
+    }
+
     /// Whoever leaves a room within the pause has not read its note.
     func testADraftOfARoomThatWasLeft() async {
         open()
@@ -192,6 +212,149 @@ final class UnsavedTests: XCTestCase {
         type("Pecans", "r2")
         await save()
         isTold(1, "the one before was told, not this one")
+    }
+
+    /// It refuses at once, not only after a while.
+    func testARemovalWithADiskThatRefuses() async {
+        type("Walnuts")
+        files.refuse(true)
+        await composers.hold()
+        await store.idle()
+        isTold(0)
+        composers.signedOut()
+        await store.idle()
+        isTold(0)
+    }
+
+    /// The page belongs to the sign-in: whoever comes back is told.
+    func testASessionThatHasEnded() async {
+        open()
+        type("Walnuts")
+        files.refuse(true)
+        composers.sessionEnded()
+        await store.idle()
+        isTold(0)
+        composers.entered()
+        composers.signedIn("alice")
+        await store.idle()
+        isTold(1)
+        composers.sessionEnded()
+        await store.idle()
+        XCTAssertEqual(takenBack, 0, "it is at risk still")
+        composers.entered()
+        composers.signedIn("bob")
+        await store.idle()
+        XCTAssertEqual(takenBack, 1, "it is not bob's")
+        type("Pecans", "r2")
+        await save()
+        isTold(1, "of bob's")
+    }
+
+    /// What was told of is at the server by now, and the rest is on the disk, which refuses still.
+    func testAMessageThatWasSentMeanwhile() async throws {
+        type("Pecans", "r2")
+        await save()
+        files.refuse(true)
+        let message = try took("Walnuts")
+        settle(message, failed)
+        await store.idle()
+        isTold(1)
+        for _ in 0..<3 {
+            settle(message, .sending)
+            settle(message, failed)
+            await store.idle()
+        }
+        isTold(0, "not with each try")
+        XCTAssertEqual(takenBack, 0)
+        settle(message, .sent)
+        XCTAssertEqual(takenBack, 1)
+        let next = try took("Almonds")
+        settle(next, failed)
+        await store.idle()
+        isTold(1, "another one")
+    }
+
+    /// Nobody hears of its end any more: it may come back.
+    func testAMessageThatWasLeft() async throws {
+        files.refuse(true)
+        _ = try took("Walnuts")
+        await save()
+        isTold(0)
+        store.unwatched("r1")
+        await store.idle()
+        isTold(1)
+    }
+
+    /// The file goes because another room is encrypted by now, and there is no new one.
+    func testAMessageOfAFileThatHadToGo() async throws {
+        settle(try took("Hazelnuts"), failed)
+        type("Walnuts", "r2")
+        await save()
+        XCTAssertEqual(files.stored?.messages.count, 1)
+        files.refuse(true, [.write])
+        _ = store.saw("r2", Records.header(encrypted: true), isFresh: true)
+        await store.idle()
+        XCTAssertNil(files.stored)
+        isTold(1)
+    }
+
+    /// Nor is a message of an encrypted room ever on the disk.
+    func testAMessageOfAnEncryptedRoom() async throws {
+        _ = store.saw("r1", Records.header(encrypted: true), isFresh: true)
+        settle(try took("Walnuts"), failed)
+        open("r2")
+        files.refuse(true)
+        type("Pecans", "r2")
+        await save()
+        XCTAssertTrue(store.isRefused)
+        isTold(0)
+    }
+
+    /// Its field has said it once: that was another time.
+    func testAFieldThatSaidItBefore() async {
+        open()
+        files.refuse(true)
+        type("Walnuts")
+        await save()
+        files.refuse(false)
+        await save()
+        close()
+        files.refuse(true)
+        type("Pecans")
+        await save()
+        isTold(1)
+    }
+
+    /// The list knows the room no more. A search, whose list lacks most rooms, changes nothing of it.
+    func testARoomThatIsGone() async {
+        composers.take(list("r2"))
+        files.refuse(true)
+        type("Walnuts")
+        await save()
+        isTold(0)
+        composers.take(list(filter: "x"))
+        type("Pecans")
+        await save()
+        isTold(0, "while the person searches")
+        XCTAssertEqual(composers.lostTexts(), [])
+        open()
+        composers.isOnTop = { _ in false }
+        await save()
+        isTold(1, "a link has opened it")
+        close()
+        composers.take(list("r1", filter: "x"))
+        XCTAssertEqual(composers.lostTexts(), [.drafts], "it is there again")
+    }
+
+    /// Its text is at risk also while the list shows only what was searched for.
+    func testARoomThatASearchDoesNotShow() async {
+        composers.take(list("r1", "r2"))
+        composers.take(list("r2", filter: "x"))
+        files.refuse(true)
+        type("Walnuts")
+        await save()
+        isTold(1)
+        XCTAssertEqual(composers.lostTexts(), [.drafts])
     }
 
     func testNothingTypedIsNothingToTell() async {

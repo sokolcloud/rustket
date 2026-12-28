@@ -160,7 +160,10 @@ extension AppModel {
             arrive(row.rid, message: request.message, of: account, isOver: false)
         case .notFound:
             roomRequest = nil
-            guard let asked = request.asked else { return messages.post(L10n.mobile_link_room_not_found) }
+            guard let asked = request.asked else {
+                messages.post(L10n.mobile_link_room_not_found)
+                return
+            }
             let number = way.begin(on: account.id, for: request)
             Task { await go(to: asked, message: request.message, of: account, number, isOver: false) }
         }

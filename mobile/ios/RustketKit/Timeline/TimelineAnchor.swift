@@ -107,15 +107,17 @@ public enum TimelineAnchor {
         return new.last(where: \.isMessage).map { .line(id: $0.id, edge: .bottom, at: anchor.top) }
     }
 
-    /// The same line comes after it as before. An older page can come in under a day and the top line: held by them it
-    /// would push down what one reads.
+    /// The same line comes after it as before, and the same message. An older page can come in under a day and the top
+    /// line: held by them it would push down what one reads.
     private static func isFollowed(
         _ old: TimelineStanding.Line, _ standing: TimelineStanding, _ new: [TimelineLine]
     ) -> Bool {
         guard let place = standing.lines.firstIndex(of: old), let now = new.firstIndex(where: { $0.id == old.line.id })
         else { return false }
-        let next = standing.lines[(place + 1)...].first?.line.id
-        return next == new[(now + 1)...].first?.id
+        let (before, after) = (standing.lines[(place + 1)...].map(\.line), new[(now + 1)...])
+        guard before.first?.id == after.first?.id else { return false }
+        guard let message = before.first(where: \.isMessage) else { return true }
+        return message.id == after.first(where: \.isMessage)?.id
     }
 
     /// Below the newest message, or without any message: what lies in the free area stays. When the first messages

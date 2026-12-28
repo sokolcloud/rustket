@@ -187,22 +187,31 @@ final class TextStore {
     }
 
     /// The rooms with something that goes with the process, since the disk refuses: a draft, or a message that failed,
-    /// waits or was left behind. `typed`: what stands in the composers, which is not here before the file was read. What
-    /// an encrypted room has is in memory only anyway.
-    func unsaved(_ typed: [String: String]) -> (drafts: Set<String>, messages: Set<String>) {
-        guard isRefused, !owners.isHeld else { return ([], []) }
+    /// waits or was left behind; with `goingToo` also one that is on its way, which can still come back. `typed`: what
+    /// stands in the composers, which is not here before the file was read. What an encrypted room has is in memory only
+    /// anyway.
+    func unsaved(_ typed: [String: String], goingToo: Bool = false) -> (drafts: Set<String>, messages: Set<String>) {
+        guard isRefused else { return ([], []) }
         let texts = drafts.mapValues(\.text).merging(typed) { $1 }.filter { rid, text in
             !FieldRules.isBlank(text) && secrecy(rid) == .plain && !isOnDisk(rid, text)
         }
-        // Also one whose text the file has as the draft that it was: it is in the field after a new start.
         let waiting = messages.filter {
-            states[$0.number] != .going && secrecy($0.rid) == .plain && stays.messages[$0.number]?.text != $0.text
+            (goingToo || states[$0.number] != .going) && secrecy($0.rid) == .plain && !isOnDisk($0)
         }
         return (Set(texts.keys), Set(waiting.map(\.rid)))
     }
 
-    /// The file has this text as the room's draft, as far as is known.
-    func isOnDisk(_ rid: String, _ text: String) -> Bool { onDisk?.drafts[rid]?.text == text }
+    /// The file has this text of the room, as far as is known: as its draft, or as the message that has come back. It is
+    /// in the field after a new start.
+    func isOnDisk(_ rid: String, _ text: String) -> Bool {
+        guard let onDisk else { return false }
+        return onDisk.drafts[rid]?.text == text || stays.drafts[rid]?.text == text
+    }
+
+    /// Also as the draft that it was.
+    private func isOnDisk(_ message: Message) -> Bool {
+        onDisk != nil && stays.messages[message.number]?.text == message.text
+    }
 
     /// The file may hold texts that are not in memory. In doubt it does.
     var isUnread: Bool { !owners.isRead && (owners.isKnown || hasFile != false) }
@@ -552,7 +561,6 @@ final class TextStore {
             } catch {
                 store.failed("looked for", error)
                 store.refuses(true)
-                store.refused()
             }
         }
     }

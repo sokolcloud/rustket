@@ -215,6 +215,10 @@ final class QuotedMessageTests: XCTestCase {
         // A second tap changes nothing.
         field.send()
         XCTAssertEqual(model.state, .loading)
+        // That it is on no disk nobody sees now.
+        model.isRefusedByDisk = true
+        XCTAssertNotNil(model.keptNote)
+        XCTAssertFalse(model.saysKept)
         gate.open()
         try await waitUntil("sent") { model.sent == 1 }
         XCTAssertEqual(out.room.count("older"), 2)
