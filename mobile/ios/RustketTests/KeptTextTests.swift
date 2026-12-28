@@ -685,31 +685,22 @@ final class KeptTextTests: XCTestCase {
             try await Task.sleep(for: Self.moment)
             XCTAssertEqual(told.all.count, count, what, line: line)
         }
-        field.insertText("a")
-        try await waitUntil("the note") { self.part("composer.line")?.label == kept }
-        // On a slow Mac it may have been told by now.
-        try await appears(.inactive)
-        try await expectNothingMore("nobody looks")
-        try await appears(.active)
-        try await waitUntil("told") { !told.all.isEmpty }
-        try await expectNothingMore("told again")
-        XCTAssertEqual(told.all, [kept])
-        field.deleteBackward()
-        try await waitUntil("no note") { self.part("composer.line") == nil }
-        // It goes again while nobody looks, and another one stays.
-        for count in [1, 2] {
+        // It goes again while nobody looks; another one stays; and of the next it is known.
+        for (number, count) in [0, 1, 1].enumerated() {
             try await appears(.inactive)
             field.insertText("a")
             try await waitUntil("the note") { self.part("composer.line")?.label == kept }
-            if count == 1 {
+            func empties() async throws {
                 field.deleteBackward()
                 try await waitUntil("no note") { self.part("composer.line") == nil }
             }
-            try await expectNothingMore("nobody looks, \(count)")
+            if number == 0 { try await empties() }
+            try await expectNothingMore("nobody looks, \(number)")
             try await appears(.active)
-            if count == 2 { try await waitUntil("told") { told.all.count == 2 } }
-            try await expectNothingMore("seen again, \(count)")
-            XCTAssertEqual(told.all.count, count)
+            if number == 1 { try await waitUntil("told") { !told.all.isEmpty } }
+            try await expectNothingMore("seen again, \(number)")
+            XCTAssertEqual(told.all, Array(repeating: kept, count: count))
+            if number == 1 { try await empties() }
         }
     }
 

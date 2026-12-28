@@ -387,6 +387,9 @@ public final class AppModel {
             isOpen: { [weak self] in
                 self?.navigator.path?.holds(room: $0, of: id) == true && self?.openRooms.model($0)?.phase == .open
             },
+            isOnTop: { [weak self] in
+                self?.navigator.path?.server == id && self?.places.last == .room(rid: $0)
+            },
             onShow: { [weak self] in
                 self?.leave.screenChanged()
                 self?.settle()
@@ -404,6 +407,7 @@ public final class AppModel {
             onNotice: { [weak self] in self?.noticed($0, from: id) },
             onLink: { [weak self] in self?.handleLink($0, from: .window(serverId: id, number: $1)) },
             tell: { [weak self] in self?.messages.post($0) },
+            takeBack: { [weak self] in self?.messages.takeBack($0) },
             log: log)
         account.scene(inFront: scenes.inFront)
         return account

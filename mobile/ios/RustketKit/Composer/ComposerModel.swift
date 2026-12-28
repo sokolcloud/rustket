@@ -161,6 +161,9 @@ public final class ComposerModel {
         return isInMemoryOnly ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
     }
 
+    /// The note stands there: nothing that goes before it does (`ComposerNote`).
+    var saysKept: Bool { keptNote != nil && error == nil && loading == nil }
+
     /// Whatever is typed here goes with the process.
     public var isKeptNowhere: Bool { isInMemoryOnly || isRefusedByDisk }
 

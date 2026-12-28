@@ -17,6 +17,7 @@ final class UnsavedTests: XCTestCase {
     private var store: TextStore!
     private var composers: Composers!
     private var told = 0
+    private var takenBack = 0
 
     override func setUp() async throws {
         await start()
@@ -25,7 +26,7 @@ final class UnsavedTests: XCTestCase {
     private func start() async {
         store = TextStore(server: "a", files: files, clock: clock.model, log: { _ in })
         composers = Composers(clock: clock.model, store: store, log: { _ in })
-        composers.onUnsaved = { [unowned self] in told += 1 }
+        composers.onUnsaved = { [unowned self] in if $0 { told += 1 } else { takenBack += 1 } }
         composers.signedIn("alice")
         await store.idle()
     }
@@ -65,9 +66,11 @@ final class UnsavedTests: XCTestCase {
         await save()
         isTold(0)
         // Until the disk has taken something.
+        XCTAssertEqual(takenBack, 0)
         files.refuse(false)
         await save()
         isTold(0)
+        XCTAssertEqual(takenBack, 1, "it is not so any more")
         files.refuse(true)
         type("Almonds", "r2")
         await save()
@@ -101,6 +104,8 @@ final class UnsavedTests: XCTestCase {
         isTold(0, "it is on its way")
         let failed = Delivery.failed(error: ErrorInfo(kind: .network, reason: nil))
         store.saw("r1", [Records.message("own", mine: true, delivery: failed)])
+        isTold(0, "the disk is tried first")
+        await store.idle()
         isTold(1, "also in an open room, whose field is empty")
     }
 
@@ -116,6 +121,7 @@ final class UnsavedTests: XCTestCase {
         await save()
         isTold(0)
         type("Pecans, almonds", "r2")
+        await save()
         isTold(1)
     }
 
@@ -148,7 +154,7 @@ final class UnsavedTests: XCTestCase {
         files.refuse(true, [.read])
         store = TextStore(server: "a", files: files, clock: clock.model, log: { _ in })
         composers = Composers(clock: clock.model, store: store, log: { _ in })
-        composers.onUnsaved = { [unowned self] in told += 1 }
+        composers.onUnsaved = { [unowned self] in if $0 { told += 1 } else { takenBack += 1 } }
         type("Walnuts")
         composers.signedIn("alice")
         await store.idle()
@@ -173,6 +179,19 @@ final class UnsavedTests: XCTestCase {
         composers.signedOut()
         await store.idle()
         isTold(0, "a sign-out")
+        XCTAssertEqual(takenBack, 1, "nothing is at risk any more")
+        // Somebody else.
+        composers.entered()
+        composers.signedIn("bob")
+        open()
+        type("Pecans")
+        await save()
+        isTold(0, "the field says it")
+        close()
+        composers.isOnTop = { _ in false }
+        type("Pecans", "r2")
+        await save()
+        isTold(1, "the one before was told, not this one")
     }
 
     func testNothingTypedIsNothingToTell() async {

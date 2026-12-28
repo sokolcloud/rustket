@@ -63,6 +63,8 @@ final class TextStore {
     /// The texts of whoever is signed in are here now: the composers take theirs.
     var opened: @MainActor () -> Void = {}
     var changed: @MainActor () -> Void = {}
+    /// The disk has refused just now, or refuses still when somebody has asked for another try.
+    var refused: @MainActor () -> Void = {}
 
     init(
         server: String = "", files: (any TextFiles)? = nil, clock: ModelClock = .system,
@@ -154,7 +156,7 @@ final class TextStore {
             }
         }
         if isSent || isOther { change() }
-        if isSent { save() }
+        if isSent { save() } else if isOther { tryAgain() }
     }
 
     /// Nobody hears of the room's rows any more.
@@ -163,7 +165,9 @@ final class TextStore {
         for message in messages where message.rid == rid && message.id != nil && states[message.number] != .left {
             (states[message.number], isOther) = (.left, true)
         }
-        if isOther { changed() }
+        guard isOther else { return }
+        changed()
+        tryAgain()
     }
 
     /// Those that nobody waits for, the newest first: each comes back in front of the one before.
@@ -190,9 +194,9 @@ final class TextStore {
         let texts = drafts.mapValues(\.text).merging(typed) { $1 }.filter { rid, text in
             !FieldRules.isBlank(text) && secrecy(rid) == .plain && !isOnDisk(rid, text)
         }
-        let there = Set(onDisk?.messages.map(\.number) ?? [])
+        // Also one whose text the file has as the draft that it was: it is in the field after a new start.
         let waiting = messages.filter {
-            states[$0.number] != .going && secrecy($0.rid) == .plain && !there.contains($0.number)
+            states[$0.number] != .going && secrecy($0.rid) == .plain && stays.messages[$0.number]?.text != $0.text
         }
         return (Set(texts.keys), Set(waiting.map(\.rid)))
     }
@@ -318,6 +322,12 @@ final class TextStore {
     func readAgain() {
         if owners.isKnown, !owners.isRead { read() }
         if hasToDelete { deleteAgain() } else { save() }
+    }
+
+    /// Something is at risk that was not before: whether the disk takes it by now is seen before anybody is told.
+    func tryAgain() {
+        guard isRefused else { return }
+        if written < revision, latest.value != nil { save() } else { refused() }
     }
 
     private func open() {
@@ -470,7 +480,9 @@ final class TextStore {
 
     private func notWritten() {
         // With nothing to keep it was a deletion that failed. What `open()` has called written meanwhile is there.
-        if written < revision, let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) { refuses(true) }
+        guard written < revision, let texts = latest.value?.texts, texts != KeptTexts(user: texts.user) else { return }
+        refuses(true)
+        refused()
     }
 
     private func refuses(_ on: Bool) {
@@ -540,6 +552,7 @@ final class TextStore {
             } catch {
                 store.failed("looked for", error)
                 store.refuses(true)
+                store.refused()
             }
         }
     }
@@ -561,6 +574,7 @@ final class TextStore {
                 // The file stays as it is, and nothing is written over it.
                 store.failed("read", error)
                 store.refuses(true)
+                store.refused()
             }
         }
     }

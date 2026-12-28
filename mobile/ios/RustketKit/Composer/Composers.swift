@@ -18,14 +18,18 @@ final class Composers {
     private let time: (any SendingTime)?
     private let log: @Sendable (String) -> Void
     private var marked: Set<String> = []
-    /// Since the disk refuses: the rooms whose field has said it, and whether `onUnsaved` has.
+    /// Since the disk refuses: the rooms whose field has said it, and whether `onUnsaved` was told.
     private var said: Set<String> = []
     private var isTold = false
 
     /// The rooms in which a text of the person's waits are others.
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
-    /// The disk refuses, and something would go with the process of which no field tells. Once until it takes something.
-    var onUnsaved: @MainActor () -> Void = {}
+    /// True: the disk refuses, and something would go with the process of which no field tells. False: that is over.
+    var onUnsaved: @MainActor (Bool) -> Void = { _ in }
+    /// The room is on top of all pages.
+    var isOnTop: @MainActor (String) -> Bool = { _ in true }
+    /// The room is in the list, or it is not known: what belongs to another one nobody could read.
+    var isThere: @MainActor (String) -> Bool = { _ in true }
 
     init(
         clock: ModelClock = .system, time: (any SendingTime)? = nil, store: TextStore? = nil,
@@ -38,6 +42,7 @@ final class Composers {
         self.store = store
         store.opened = { [weak self] in self?.opened() }
         store.changed = { [weak self] in self?.changed() }
+        store.refused = { [weak self] in self?.lookForUnsaved() }
     }
 
     /// The same one until the texts are taken away.
@@ -59,24 +64,36 @@ final class Composers {
 
     private func changed() {
         for desk in desks.values { desk.texts.storeChanged() }
-        lookForUnsaved()
+        if !store.isRefused { isSaved() }
         let rooms = store.rooms
         guard rooms != marked else { return }
         marked = rooms
         onMarks(rooms)
     }
 
-    /// The field of an open room tells of its draft (`ComposerModel.keptNote`), never of a message.
+    /// After a try that has failed. The field of a room tells of its draft, never of a message.
     private func lookForUnsaved() {
-        guard store.isRefused else {
-            (said, isTold) = ([], false)
-            return
-        }
+        guard store.isRefused else { return }
         let unsaved = store.unsaved(desks.mapValues(\.composer.whole.text))
-        said.formUnion(unsaved.drafts.filter { desks[$0]?.texts.isOpen == true })
-        guard !isTold, !unsaved.messages.isEmpty || !unsaved.drafts.isSubset(of: said) else { return }
+        let (drafts, messages) = (unsaved.drafts.filter(isThere), unsaved.messages.filter(isThere))
+        said.formUnion(drafts.filter(saysSo))
+        guard !isTold, !messages.isEmpty || !drafts.isSubset(of: said) else { return }
         isTold = true
-        onUnsaved()
+        onUnsaved(true)
+    }
+
+    /// Nothing is at risk any more.
+    private func isSaved() {
+        said = []
+        guard isTold else { return }
+        isTold = false
+        onUnsaved(false)
+    }
+
+    /// Over the field stands that its text goes with the app, and somebody can see it.
+    private func saysSo(_ rid: String) -> Bool {
+        guard let desk = desks[rid], desk.texts.isOpen, isOnTop(rid) else { return false }
+        return desk.composer.saysKept
     }
 
     // What the account tells
@@ -141,6 +158,7 @@ final class Composers {
     /// The person has signed out: nothing stays, and nothing is written until somebody signs in.
     func signedOut() {
         store.signedOut()
+        isSaved()
         drop()
     }
 

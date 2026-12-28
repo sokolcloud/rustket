@@ -44,18 +44,20 @@ public final class AccountModel: Identifiable {
     /// `onLeft` when whoever was signed in no longer is, `onReachable` when somebody has signed in or the
     /// connection is back, `onList` after each list of rooms, `onSearch` when the person opens the search;
     /// `onNotice` gets the notices once the state from before each is shown; `onLink` the address that the
-    /// account's browser window gave back, with the window's number; `tell` posts a message; `isOpen`: a page
-    /// has this room open.
+    /// account's browser window gave back, with the window's number; `tell` posts a message, `takeBack` takes one
+    /// away that is not true any more; `isOpen`: a page has this room open; `isOnTop`: and nothing lies over it.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
         isOpen: @escaping @MainActor (String) -> Bool = { _ in false },
+        isOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
         onReachable: @escaping @MainActor () -> Void = {}, onList: @escaping @MainActor () -> Void = {},
         onSearch: @escaping @MainActor () -> Void = {},
         onSignedIn: @escaping @MainActor () -> Void,
         onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
         tell: @escaping @MainActor (LocalizedText) -> Void,
+        takeBack: @escaping @MainActor (LocalizedText) -> Void = { _ in },
         log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
@@ -84,7 +86,9 @@ public final class AccountModel: Identifiable {
         self.strip = strip
         self.rooms = rooms
         composers.onMarks = { [weak rooms] in rooms?.offer(texts: $0) }
-        composers.onUnsaved = { tell(L10n.mobile_composer_unsaved) }
+        composers.onUnsaved = { $0 ? tell(L10n.mobile_composer_unsaved) : takeBack(L10n.mobile_composer_unsaved) }
+        composers.isOnTop = isOnTop
+        composers.isThere = { [weak rooms] in rooms?.place($0) != .gone }
         login = LoginModel(
             calls: calls, tracker: tracker, windows: browser, state: state,
             address: { owner.account?.info.url ?? "" }, readState: { owner.account?.readState() }, onLink: onLink,
