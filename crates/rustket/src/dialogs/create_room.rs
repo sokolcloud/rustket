@@ -550,6 +550,15 @@ impl CreateRoom {
                     self.error = Some(t!("room_composer.cannot_send_too_long").into_owned());
                     return Action::none();
                 }
+                // Whether the parent is encrypted is known once the server's
+                // rooms are there.
+                if let Request::Discussion { reply: Some(_), .. } = &req
+                    && !crate::e2e::outgoing::typed_may_leave(ctx.workspace)
+                {
+                    self.busy = false;
+                    self.error = Some(t!("room_composer.not_loaded").into_owned());
+                    return Action::none();
+                }
                 let encrypted = asks_encrypted(ctx.workspace, &req);
                 Action::task(ctx.rest_task(
                     move |rest| create(rest, req),
@@ -1007,8 +1016,17 @@ mod tests {
     use rocketchat::models::{Permission, Setting, User};
     use rustket_core::Change;
 
+    /// A workspace whose rooms are loaded.
     fn ws(perms: &[&str]) -> Workspace {
         let mut ws = Workspace::new();
+        ws.apply_initial(rustket_core::sync::InitialData {
+            next_since: rocketchat::RcDate::from_millis(1),
+            ..Default::default()
+        });
+        with_perms(ws, perms)
+    }
+
+    fn with_perms(mut ws: Workspace, perms: &[&str]) -> Workspace {
         ws.apply_me(User {
             id: "me".into(),
             username: Some("me".into()),
@@ -1489,6 +1507,36 @@ mod tests {
         );
         assert_eq!(c.first_message, big);
         c.first_message = "hello".into();
+        with_ctx(&mut w, |ctx| {
+            let _ = c.update(Message::Submit, ctx);
+        });
+        assert!(c.busy && c.error.is_none());
+    }
+
+    /// Over saved rooms a first message is refused and stays; a discussion
+    /// without one is created.
+    #[test]
+    fn a_first_message_waits_for_the_rooms() {
+        let mut w = with_perms(Workspace::new(), &["start-discussion"]);
+        w.apply_room(
+            Change::Inserted,
+            rocketchat::models::Room {
+                id: "P".into(),
+                t: RoomType::Channel,
+                ..Default::default()
+            },
+        );
+        let mut c = CreateRoom::discussion_in("P", "parent");
+        c.name = "disc".into();
+        c.first_message = "hello".into();
+        with_ctx(&mut w, |ctx| {
+            let _ = c.update(Message::Submit, ctx);
+        });
+        assert!(!c.busy);
+        let loading = t!("room_composer.not_loaded");
+        assert_eq!(c.error.as_deref(), Some(loading.as_ref()));
+        assert_eq!(c.first_message, "hello");
+        c.first_message.clear();
         with_ctx(&mut w, |ctx| {
             let _ = c.update(Message::Submit, ctx);
         });

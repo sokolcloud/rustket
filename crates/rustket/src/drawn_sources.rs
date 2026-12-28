@@ -271,6 +271,7 @@ const PROSE: &[(&str, &str, &str)] = &[
         "tail_text(&state.text, at, info.rtl)",
     ),
     ("rustket/src/room/header.rs", "prose_line", "text_"),
+    ("rustket/src/room/composer/edits.rs", "prose_line", "first"),
     (
         "rustket/src/room/panel/user_info.rs",
         "prose",

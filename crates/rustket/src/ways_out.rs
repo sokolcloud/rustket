@@ -2,6 +2,8 @@
 //! files that may take it. All of them ask `outgoing::mode` first
 //! (docs/e2e.md §7.6.1); what each does while the question is open is tested
 //! with the composer (`every_way_out_is_closed_while_the_question_is_open`).
+//! Over saved rooms the answer may be an old one: what a person typed waits in
+//! the queue then, or is refused (`outgoing::typed_may_leave`).
 //!
 //! A test over the sources. A public function of the `rocketchat` crate with a
 //! parameter that is not known as an id, a number or the like has to be named

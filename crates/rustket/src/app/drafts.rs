@@ -24,15 +24,21 @@ pub(crate) struct Lost {
     pub messages: usize,
     pub scheduled: usize,
     pub drafts: usize,
+    pub edits: usize,
+    /// Failed and running uploads.
+    pub files: usize,
 }
 
 impl Lost {
-    pub fn of(ws: &rustket_core::Workspace) -> Self {
+    /// What server `sid` holds now, its rooms closed.
+    pub fn of(ws: &rustket_core::Workspace, sid: &ServerId) -> Self {
         Self {
             messages: ws.outbox_items().count(),
             scheduled: ws.scheduled().len(),
             // Those the list shows.
             drafts: crate::drafts::drafts(ws).len(),
+            edits: ws.kept_edits(),
+            files: crate::room::upload::running_names(sid.as_str()).len(),
         }
     }
 
@@ -42,6 +48,8 @@ impl Lost {
             (self.messages, "scheduled.lost_messages"),
             (self.scheduled, "scheduled.lost_scheduled"),
             (self.drafts, "scheduled.lost_drafts"),
+            (self.edits, "scheduled.lost_edits"),
+            (self.files, "scheduled.lost_files"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)

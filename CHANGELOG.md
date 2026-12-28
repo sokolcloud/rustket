@@ -192,6 +192,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: many changes at once, such as "Mark all as read" in an account with
   thousands of rooms or a reconnect, no longer freeze the window: they are applied
   together.
+- Desktop app: a message written before the rooms are loaded waits for them, and goes
+  out encrypted if its room is encrypted. Edits and commands ask you to try again in a
+  moment.
+- Desktop app: an edit that could not be saved keeps its text, and an open edit is still
+  there when you come back to its room. If the message can no longer be edited, the text
+  is in the message field or can be copied below the messages. A reopened edit says when
+  its message was changed elsewhere meanwhile.
+- Desktop app: a failed upload stays with its file, name, description and message, with
+  "Retry" and "Discard". "Retry" never sends a file readable that was to go out
+  encrypted, and says when the file has changed.
+- Desktop app: a slash command that fails gives its text back.
+- Desktop app: when you are no longer in a room, Rustket says how many unsent messages
+  were dropped.
 
 ## [0.6.0] - 2026-12-25
 

@@ -8,6 +8,7 @@
 pub mod autocomplete;
 pub(crate) mod broad;
 mod cache;
+mod edits;
 mod history;
 pub(crate) mod poll;
 mod popup;
@@ -44,6 +45,7 @@ pub(crate) use self::cache::{
     outbox_start, outbox_task, poll_reactions_forget, poll_reactions_forget_all,
     poll_reactions_ids, poll_reactions_peek, poll_reactions_restore, poll_reactions_take,
 };
+pub(crate) use self::edits::in_front;
 pub(crate) use self::send::add_reactions;
 pub(crate) use self::send::expand_groups;
 pub use self::send::orphan_result;
@@ -109,8 +111,15 @@ pub enum Message {
     CommandsLoaded(Res<Vec<SlashCommand>>, Option<String>),
     /// A message fetched for an edit or quote intent.
     Fetched(FetchFor, Res<Box<rocketchat::models::Message>>),
+    /// Message `.0`, whose kept edit is open again, as the server has it.
+    KeptChecked(String, Res<Box<rocketchat::models::Message>>),
     Sent(String, Res<Box<rocketchat::models::Message>>),
-    Updated(Res<Box<rocketchat::models::Message>>),
+    /// The buttons of the line of a kept edit: its text to the clipboard, or
+    /// dropped.
+    CopyKept(String),
+    DiscardKept(String),
+    /// The answer to request `.0`, which saves an edit.
+    Updated(u64, Res<Box<rocketchat::models::Message>>),
     /// "Write unencrypted" under the question of a room that was encrypted,
     /// for the reason it was shown with.
     WriteReadable(rustket_core::e2e::memory::Why),
@@ -185,6 +194,10 @@ struct Editing {
     stash: String,
     /// The message as shown when the edit started (encrypted edits need it).
     message: Box<rocketchat::models::Message>,
+    /// The request that saves it: the text stands still until its answer.
+    saving: Option<u64>,
+    /// See [`rustket_core::workspace::KeptEdit::maybe_saved`].
+    maybe_saved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +238,9 @@ pub struct Composer {
     history: history::History,
     editor_id: iced::widget::Id,
     editing: Option<Editing>,
+    /// The kept edit that was opened again, until the server's copy of its
+    /// message is there.
+    reopened: Option<edits::Reopened>,
     quotes: Vec<Quote>,
     typing: TypingThrottle,
     draft_stamp: u64,
@@ -281,6 +297,7 @@ impl Composer {
             history: history::History::default(),
             editor_id,
             editing: None,
+            reopened: None,
             quotes: Vec::new(),
             typing: TypingThrottle::new(),
             draft_stamp: 0,
@@ -397,6 +414,9 @@ impl Composer {
     /// Whether the Send button is enabled: there is text, an edit to save,
     /// or forwarded quotes (which may go without a comment).
     pub(crate) fn can_send(&self) -> bool {
+        if self.is_saving() {
+            return false;
+        }
         !self.content.is_empty()
             || self.editing.is_some()
             || self.quotes.iter().any(|q| q.forwarded)
@@ -412,7 +432,11 @@ impl Composer {
     pub fn on_open(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         self.settle_outbox(ctx);
         self.show_draft(ctx.workspace);
-        Action::task(Task::batch([self.focus(), self.load_peer(ctx)]))
+        let kept = self.reopen_kept(ctx);
+        Action {
+            task: Task::batch([kept.task, self.focus(), self.load_peer(ctx)]),
+            effects: kept.effects,
+        }
     }
 
     /// Puts the stored draft into an empty editor; while an edit is open,
@@ -589,6 +613,9 @@ impl Composer {
 
     /// A change the app makes: a step of its own.
     fn apply_edit(&mut self, e: text::Edited) {
+        if self.is_saving() {
+            return;
+        }
         let before = self.state();
         if before.text == e.text {
             self.history.end_run();
@@ -632,6 +659,9 @@ impl Composer {
             self.content.perform(action);
             return;
         };
+        if self.is_saving() {
+            return;
+        }
         let now = self.history.now();
         let selected = self.content.cursor().selection.is_some();
         let kind = history::Kind::of(edit, selected);
@@ -658,6 +688,9 @@ impl Composer {
 
     /// Undo (or redo): the text and selection of the step.
     fn undo_redo(&mut self, redo: bool, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        if self.is_saving() {
+            return Action::none();
+        }
         let current = self.state();
         let back = if redo {
             self.history.redo(current)
@@ -915,17 +948,14 @@ impl Composer {
                     e.user_text(),
                 )),
             },
-            Message::Updated(r) => match r {
-                Ok(m) => {
-                    ctx.workspace.apply_message(*m);
-                    Action::none()
-                }
-                Err(e) => Action::effect(Effect::Toast(
-                    BannerKind::Error,
-                    t!("room_composer.edit_failed").into_owned(),
-                    e.user_text(),
-                )),
-            },
+            Message::KeptChecked(mid, r) => self.kept_checked(&mid, r, ctx),
+            Message::CopyKept(mid) => self.copy_kept(&mid, ctx.workspace),
+            Message::DiscardKept(mid) => {
+                let tmid = self.tmid.as_deref();
+                ctx.workspace.take_kept_edit(&self.rid, tmid, &mid);
+                Action::none()
+            }
+            Message::Updated(number, r) => self.edit_answered(number, r, ctx.workspace),
             Message::Held(action) => {
                 if !action.is_edit() {
                     self.perform(action);
@@ -937,6 +967,15 @@ impl Composer {
                 Action::task(self.focus())
             }
             Message::UiKit(mut m) => {
+                if let crate::uikit::UiKitMsg::Button {
+                    message: Some(text),
+                    ..
+                } = &*m
+                    && !text.trim().is_empty()
+                    && !crate::e2e::outgoing::typed_may_leave(ctx.workspace)
+                {
+                    return Action::effect(send::not_loaded());
+                }
                 // The menu was built before: the room may ask or encrypt now.
                 if let crate::uikit::UiKitMsg::Button { message, .. } = &mut *m
                     && !crate::e2e::outgoing::takes_readable_text(ctx.workspace, &self.rid)
@@ -1422,47 +1461,6 @@ impl Composer {
             },
             Message::Typed,
         )
-    }
-
-    /// Opens the edit of `m`. Every edit starts here; `check_edit` refuses a
-    /// message the gate shortened (`room_composer.cannot_edit_too_long`).
-    fn start_edit(
-        &mut self,
-        m: &rocketchat::models::Message,
-        ws: &mut Workspace,
-    ) -> Action<Message> {
-        if !permissions::can_edit_message(ws, m, chrono::Utc::now()) {
-            return Action::effect(error_toast(t!("room_composer.cannot_edit").into_owned()));
-        }
-        if let Err(e) = crate::e2e::room::check_edit(ws, m) {
-            return Action::effect(error_toast(e));
-        }
-        let stash = match self.editing.take() {
-            Some(e) => e.stash,
-            None => self.content.text(),
-        };
-        // What the server replaces: a file's description when it has one.
-        let source = rustket_core::actions::edit_source(m).to_owned();
-        self.editing = Some(Editing {
-            mid: m.id.clone(),
-            original: source.clone(),
-            stash,
-            message: Box::new(m.clone()),
-        });
-        // The text that waits behind the edit is not stored by the pause.
-        self.on_close(ws);
-        self.popup = None;
-        self.picker = None;
-        let end = source.len();
-        self.reset_text(&source, end..end);
-        Action::task(self.focus())
-    }
-
-    fn cancel_edit(&mut self) {
-        if let Some(e) = self.editing.take() {
-            let end = e.stash.len();
-            self.reset_text(&e.stash, end..end);
-        }
     }
 
     fn add_quote(&mut self, m: &rocketchat::models::Message) {

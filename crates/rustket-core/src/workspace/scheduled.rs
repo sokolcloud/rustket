@@ -141,6 +141,12 @@ impl Workspace {
         std::mem::take(&mut self.dropped_scheduled)
     }
 
+    /// Messages that waited or had failed, dropped because their room went:
+    /// `(room name, count)`, once.
+    pub fn take_dropped_unsent(&mut self) -> Vec<(String, usize)> {
+        std::mem::take(&mut self.dropped_unsent)
+    }
+
     /// Keeps entry `id` (one with an open edit or reschedule dialog) from
     /// going out; every other entry is released.
     pub fn hold_scheduled(&mut self, id: Option<&str>) {
@@ -223,6 +229,7 @@ mod tests {
     use rocketchat::models::{Room, Subscription, UserStatus};
 
     use crate::sync::InitialData;
+    use crate::timeline::WaitFor;
     use crate::workspace::{Change, Workspace};
 
     #[test]
@@ -292,12 +299,23 @@ mod tests {
         });
         let m = ws.new_local_message("R1", "a", None, false);
         ws.schedule_message(m, 1_000);
+        for (id, waits) in [("w", true), ("s", false)] {
+            let mut m = ws.new_local_message("R1", "b", None, false);
+            m.id = id.into();
+            ws.add_pending(m);
+            if waits {
+                ws.mark_pending_waiting("R1", None, id, WaitFor::Connection);
+            }
+        }
         ws.apply_initial(InitialData {
             me,
             ..Default::default()
         });
         assert!(ws.scheduled().is_empty());
         assert_eq!(ws.take_dropped_scheduled(), [("general".to_owned(), 1)]);
+        // One on its way is not told: it may arrive.
+        assert_eq!(ws.take_dropped_unsent(), [("general".to_owned(), 1)]);
+        assert!(ws.take_dropped_unsent().is_empty());
     }
 
     #[test]

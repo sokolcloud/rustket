@@ -39,6 +39,7 @@ impl Env {
                 room("R1", "general", RoomType::Channel),
                 room("R2", "random", RoomType::Channel),
             ],
+            next_since: RcDate::from_millis(1),
             ..Default::default()
         });
         ws.open_room("R1");
@@ -135,6 +136,13 @@ fn names(ms: &[Message]) -> Vec<String> {
             s.split(['(', ' ']).next().unwrap_or_default().to_owned()
         })
         .collect()
+}
+
+/// The server takes the edit being saved in `c`.
+fn saved(c: &mut Composer, env: &mut Env) {
+    let e = c.editing.clone().expect("an edit");
+    let number = e.saving.expect("being saved");
+    let _ = c.update(Message::Updated(number, Ok(e.message)), &mut env.ctx());
 }
 
 fn type_text(c: &mut Composer, env: &mut Env, s: &str) {
@@ -675,6 +683,8 @@ fn edit_intent_and_up_edit_the_last_own_message() {
     assert_eq!(c.text(), "first");
     type_text(&mut c, &mut env, "!");
     let _ = c.update(Message::Send, &mut env.ctx());
+    assert_eq!((c.is_editing(), c.text().as_str()), (true, "first!"));
+    saved(&mut c, &mut env);
     assert!(!c.is_editing());
     assert_eq!(c.text(), "draft");
     assert!(
@@ -721,8 +731,9 @@ fn editing_a_file_with_a_description_starts_from_it() {
     assert_eq!(c.text(), "the description");
     type_text(&mut c, &mut env, " new");
     let a = c.update(Message::Send, &mut env.ctx());
-    assert!(!c.is_editing());
     assert_eq!(names(&outputs(a.task)), ["Updated"]);
+    saved(&mut c, &mut env);
+    assert!(!c.is_editing());
     assert!(env.ws.pending_messages("R1").is_empty());
 }
 
@@ -950,6 +961,8 @@ fn a_late_draft_waits_behind_an_edit() {
         original: "sent".into(),
         stash: String::new(),
         message: Box::default(),
+        saving: None,
+        maybe_saved: false,
     });
     c.set_text("sent, edited", 0..0);
     env.ws.set_draft("R1", None, "stored");
@@ -1539,7 +1552,7 @@ fn broad_mentions_send_directly_when_not_needed() {
     let _ = c.update(Message::EditLast, &mut env.ctx());
     type_text(&mut c, &mut env, " @all");
     let _ = c.update(Message::Send, &mut env.ctx());
-    assert!(c.confirm_broad.is_none() && !c.is_editing());
+    assert!(c.confirm_broad.is_none() && c.edit_is_saving());
 }
 
 #[test]
@@ -1777,7 +1790,7 @@ fn edits_expand_groups_once_and_say_nobody_is_notified() {
     let _ = c.update(Message::EditLast, &mut env.ctx());
     type_text(&mut c, &mut env, " @backend");
     let a = c.update(Message::Send, &mut env.ctx());
-    assert!(!c.is_editing());
+    assert!(c.edit_is_saving());
     assert!(matches!(
         a.effects.as_slice(),
         [Effect::Toast(BannerKind::Info, _, _)]
@@ -2499,6 +2512,9 @@ fn editing_a_message_has_its_own_history() {
     let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
     type_text(&mut c, &mut env, "?");
     let _ = c.update(Message::Send, &mut env.ctx());
+    undo(&mut c, &mut env);
+    assert_eq!(c.text(), "first?", "it stands still while it is saved");
+    saved(&mut c, &mut env);
     assert!(!c.is_editing());
     assert_eq!(c.text(), "stash");
     undo(&mut c, &mut env);
@@ -3372,6 +3388,8 @@ fn an_edit_of_a_swapped_message_is_refused() {
         original: "my secret".into(),
         stash: String::new(),
         message: Box::new(encrypted),
+        saving: None,
+        maybe_saved: false,
     });
     set_text(&mut c, "my secret, longer");
     let a = c.update(Message::Send, &mut env.ctx());
@@ -3384,7 +3402,7 @@ fn an_edit_of_a_swapped_message_is_refused() {
     set_text(&mut c, "planted, longer");
     let a = c.update(Message::Send, &mut env.ctx());
     assert!(a.effects.is_empty(), "{:?}", a.effects);
-    assert!(!c.is_editing());
+    assert!(c.edit_is_saving());
 }
 
 /// The message field after `event` in a window as wide as `width`: the cursor
@@ -3512,4 +3530,135 @@ fn a_long_message_is_seen_while_it_is_typed() {
         }
         assert_eq!(c.content.text(), text);
     }
+}
+
+/// A kept edit of message `M1`, refused when the room was opened.
+fn keep_refused(env: &mut Env, text: &str) {
+    env.ws.keep_edit(rustket_core::workspace::KeptEdit {
+        rid: "R1".into(),
+        tmid: None,
+        mid: "M1".into(),
+        text: text.into(),
+        sent: None,
+        original: "first".into(),
+        message: Box::new(msg("M1", "me", "first")),
+        saving: None,
+        maybe_saved: false,
+        asked: false,
+        told: true,
+    });
+}
+
+/// What did not go out stands above the message field and above the notice in
+/// its place, with what can be done with it.
+#[test]
+fn what_did_not_go_out_is_shown_where_nothing_can_be_written() {
+    const SID: &str = "t-kept-lines";
+    for archived in [false, true] {
+        let mut env = Env::new(SID);
+        let c = Composer::new("R1");
+        let mut r = room("R1", "general", RoomType::Channel);
+        r.archived = Some(archived);
+        env.ws.apply_room(rustket_core::Change::Updated, r);
+        keep_refused(&mut env, "first more\nsecond line");
+        upload::register_failed(SID, "R1", "notes.txt", "no way", "typed");
+        let shown = crate::tree_probe::texts(c.view(&view_ctx(&env)));
+        upload::cancel_server(SID);
+        let has = |what: &str| shown.iter().any(|t| t.contains(what));
+        assert_eq!(has(&t!("room_composer.block.archived")), archived);
+        for what in ["first more", "notes.txt", "no way"] {
+            assert!(has(what), "{archived} {what}: {shown:?}");
+        }
+        let copy = t!("room_timeline.act_copy_text");
+        assert_eq!(shown.iter().filter(|t| **t == *copy).count(), 2);
+    }
+}
+
+/// "Retry" where nothing may be written opens no dialog that nobody sees.
+#[test]
+fn a_failed_upload_is_not_retried_in_an_archived_room() {
+    const SID: &str = "t-kept-retry";
+    let mut env = Env::new(SID);
+    let mut c = Composer::new("R1");
+    let mut r = room("R1", "general", RoomType::Channel);
+    r.archived = Some(true);
+    env.ws.apply_room(rustket_core::Change::Updated, r);
+    upload::register_failed(SID, "R1", "notes.txt", "no way", "typed");
+    let id = upload::failed(SID, "R1", None)[0].id;
+    let retry = Message::Upload(upload::Message::Retry(id));
+    let a = c.update(retry, &mut env.ctx());
+    assert!(matches!(&a.effects[..], [Effect::Toast(_, _, why)]
+        if *why == t!("room_composer.upload.disabled")));
+    assert_eq!(upload::failed(SID, "R1", None).len(), 1);
+    upload::cancel_server(SID);
+}
+
+/// The line of a kept edit fits a narrow composer in every language.
+#[test]
+fn the_line_of_a_kept_edit_fits() {
+    let mut ws = Env::new("t-kept-fit");
+    let long = "Рядом вторая задача: ранбук по снапшотам и ещё много слов до конца строки";
+    keep_refused(&mut ws, long);
+    let k = ws.ws.kept_edits_of("R1", None).next().unwrap();
+    for locale in ["en", "ru", "es", "th", "zh"] {
+        for width in [120.0, 200.0, 400.0] {
+            let o = crate::tree_probe::overflow(super::edits::kept_line(k, locale), width, 900.0);
+            assert!(
+                o.overdrawn.is_empty(),
+                "{locale} {width}: {:?}",
+                o.overdrawn
+            );
+            assert_eq!(o.ink_beyond, 0, "{locale} {width}");
+        }
+    }
+}
+
+/// Pictures of an edit being saved and of failed uploads.
+#[test]
+#[ignore = "writes PNG files; run with RUSTKET_SHOT_DIR set"]
+fn shots_of_what_is_kept() {
+    use rustket_ui::theme::Mode;
+    let dir = std::path::PathBuf::from(std::env::var_os("RUSTKET_SHOT_DIR").unwrap());
+    let mut env = Env::new("t-shots-kept");
+    env.ws
+        .apply_message(msg("M1", "me", "The meeting is at ten"));
+    let mut c = Composer::new("R1");
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    type_text(&mut c, &mut env, ", in the large room");
+    let _ = c.update(Message::Send, &mut env.ctx());
+    assert!(c.edit_is_saving());
+    let mut plain = Composer::new("R1");
+    type_text(&mut plain, &mut env, "typed since");
+    for locale in ["en", "ru", "es", "th", "zh"] {
+        rust_i18n::set_locale(locale);
+        upload::cancel_server("t-shots-kept");
+        let gone = t!("room_composer.upload.file_gone");
+        for (name, why) in [
+            ("report-2026-12.pdf", &*gone),
+            ("photo.jpg", &*t!("errors.timeout")),
+        ] {
+            upload::register_failed("t-shots-kept", "R1", name, why, "typed");
+        }
+        // The picture of the notice: an archived room.
+        let mut closed = Env::new("t-shots-kept");
+        let mut r = room("R1", "general", RoomType::Channel);
+        r.archived = Some(true);
+        closed.ws.apply_room(rustket_core::Change::Updated, r);
+        keep_refused(&mut closed, "The meeting is at ten, in the large room");
+        for (what, c, env) in [
+            ("saving", &c, &env),
+            ("failed", &plain, &env),
+            ("closed", &plain, &closed),
+        ] {
+            for (mode, m) in [(Mode::Light, "light"), (Mode::Dark, "dark")] {
+                for width in [560.0, 260.0] {
+                    let file = format!("{what}-{locale}-{m}-{width}.png");
+                    let view = c.view(&view_ctx(env));
+                    crate::tree_probe::shoot_in(view, width, 330.0, &dir, &file, mode, None);
+                }
+            }
+        }
+    }
+    upload::cancel_server("t-shots-kept");
+    rust_i18n::set_locale("en");
 }

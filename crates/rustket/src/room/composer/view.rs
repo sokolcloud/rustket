@@ -46,7 +46,11 @@ impl Composer {
             // What was typed stays in sight above the question.
             let held = crate::e2e::outgoing::open_question(ctx.workspace, &self.rid)
                 .and_then(|_| self.held_text());
-            let body = container(column![].push(held).push(n).spacing(SPACE_1))
+            // An upload that failed for the same reason too.
+            let uploads = self.transfers_view(ctx);
+            let kept = self.kept_lines(ctx.workspace);
+            let lines = column![].push(uploads).push(kept).push(held).push(n);
+            let body = container(lines.spacing(SPACE_1))
                 .padding([SPACE_2, SPACE_4])
                 .width(Length::Fill);
             // Files dropped now: their dialog says what becomes of them.
@@ -79,19 +83,24 @@ impl Composer {
                     .into(),
             );
         }
-        if let Some(t) =
-            self.uploads
-                .transfers_view(ctx.server_id.as_str(), &self.rid, self.tmid.as_deref())
-        {
-            bars.push(t.map(Message::Upload));
+        if let Some(t) = self.transfers_view(ctx) {
+            bars.push(t);
+        }
+        if let Some(k) = self.kept_lines(ctx.workspace) {
+            bars.push(k);
         }
         if let Some(h) = self.scheduled_bar(ctx) {
             bars.push(h);
         }
         if let Some(e) = &self.editing {
+            let (glyph, title) = if self.is_saving() {
+                (Icon::LoaderCircle, t!("room_composer.saving_edit"))
+            } else {
+                (Icon::Pencil, t!("room_composer.editing"))
+            };
             bars.push(bar(
-                Icon::Pencil,
-                t!("room_composer.editing").into_owned(),
+                glyph,
+                title.into_owned(),
                 e.original.lines().next().unwrap_or_default().to_owned(),
                 Message::CancelEdit,
             ));
@@ -188,6 +197,12 @@ impl Composer {
             );
         }
         self.upload_modal(body, ctx, false)
+    }
+
+    fn transfers_view<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<Element<'a, Message>> {
+        let (server, tmid) = (ctx.server_id.as_str(), self.tmid.as_deref());
+        let rows = self.uploads.transfers_view(server, &self.rid, tmid)?;
+        Some(rows.map(Message::Upload))
     }
 
     /// `base` with the emoji picker popover above it (while open).
@@ -568,7 +583,11 @@ impl Composer {
             .width(Length::Fill)
             .style(style::container_card);
         // Reactions stay possible in archived rooms and with reactWhenReadOnly.
-        container(self.with_picker(card, ctx))
+        let lines = column![]
+            .push(self.transfers_view(ctx))
+            .push(self.kept_lines(ctx.workspace))
+            .push(card);
+        container(self.with_picker(lines.spacing(SPACE_1), ctx))
             .padding([SPACE_2, SPACE_4])
             .width(Length::Fill)
             .into()

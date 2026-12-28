@@ -7,7 +7,7 @@ use rocketchat::models::{
 };
 
 use crate::e2e::memory::Why;
-use crate::timeline::Timeline;
+use crate::timeline::{DeliveryState, Timeline};
 use crate::uikit::UiKitStore;
 
 use super::{Change, ConnectionState, Dirty, NEW_MESSAGE_WINDOW_MS, Workspace, is_older};
@@ -386,7 +386,17 @@ impl Workspace {
             self.mark(Dirty::FEEDS);
         }
         self.later_forget_room(rid);
-        self.outbox.retain(|_, i| i.message.rid != rid);
+        let mut unsent = 0;
+        self.outbox.retain(|_, i| {
+            let gone = i.message.rid == rid;
+            // One on its way may arrive all the same.
+            unsent += usize::from(gone && !matches!(i.state, DeliveryState::Sending));
+            !gone
+        });
+        if unsent > 0 {
+            // The app tells the user (`take_dropped_unsent`).
+            self.dropped_unsent.push((name.clone(), unsent));
+        }
         let before = self.scheduled.len();
         let dropped = self.scheduled.retain_rooms(|r| r != rid);
         let (outbox, scheduled) = (&self.outbox, &self.scheduled);
@@ -581,6 +591,7 @@ impl Workspace {
     pub fn apply_message_deleted(&mut self, rid: &str, id: &str) {
         self.forget_ephemeral(rid, id);
         self.later_remove(id);
+        self.forget_kept_edits(rid, id);
         if self.feeds.remove(rid, id) {
             self.mark(Dirty::FEEDS);
         }

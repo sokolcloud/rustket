@@ -31,9 +31,11 @@ use crate::uikit::UiKitStore;
 
 mod catch_up;
 mod encryption;
+mod kept_edits;
 mod later;
 mod load;
 
+pub use kept_edits::{KeptEdit, MAX_KEPT_EDITS, SaveEnd};
 pub use later::{LaterRow, LaterTab};
 mod mention_groups;
 mod realtime;
@@ -340,6 +342,8 @@ pub struct Workspace {
     emoji: EmojiRegistry,
     custom_statuses: HashMap<String, CustomUserStatus>,
     drafts: HashMap<DraftKey, String>,
+    /// The oldest first.
+    kept_edits: Vec<KeptEdit>,
     /// Local messages not yet confirmed by the server, by `_id`; kept while their
     /// timelines are closed and merged back on open.
     outbox: HashMap<String, TimelineItem>,
@@ -350,6 +354,8 @@ pub struct Workspace {
     scheduled: crate::scheduled::ScheduledQueue,
     /// Scheduled messages dropped with their room: (room name, count).
     dropped_scheduled: Vec<(String, usize)>,
+    /// The same of messages not sent yet ([`Self::take_dropped_unsent`]).
+    dropped_unsent: Vec<(String, usize)>,
     /// Scheduled messages are kept on disk (the app's offline cache works):
     /// only then may new ones be scheduled.
     scheduled_storage: bool,

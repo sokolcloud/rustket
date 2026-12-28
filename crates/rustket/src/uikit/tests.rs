@@ -840,6 +840,7 @@ fn commands_run_at_app_level() {
         None,
         "poll".into(),
         "x".into(),
+        "/poll x".into(),
         Some("app1".into()),
     ));
     assert!(out.effects.is_empty());
@@ -988,6 +989,7 @@ fn failed_slash_commands_leave_a_local_message() {
         command: "poll".into(),
         rid: "r1".into(),
         tmid: None,
+        typed: "/poll".into(),
         result: Err(Failure::from(rocketchat::Error::Protocol("boom".into()))),
     };
     commands::finished(&mut fx.ws, &ran);

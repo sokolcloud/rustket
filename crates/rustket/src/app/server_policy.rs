@@ -253,12 +253,16 @@ impl App {
             .iter()
             .map(|((rid, tmid), text)| (rid.clone(), tmid.clone(), text.clone()))
             .collect();
+        let edits = s.workspace.take_kept_edits();
         // The cache gets what quitting writes, then closes after its queued
         // writes; it opens again (with the outbox) when the server resumes.
         crate::cache::close(s);
         s.reset();
         for (rid, tmid, text) in drafts {
             s.workspace.set_draft(&rid, tmid.as_deref(), &text);
+        }
+        for e in edits {
+            s.workspace.keep_edit(e);
         }
         if let Some(l) = s.login.as_mut() {
             l.suspend();

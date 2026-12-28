@@ -23,17 +23,20 @@ pub struct Ran {
     pub command: String,
     pub rid: String,
     pub tmid: Option<String>,
+    /// The whole line as typed.
+    pub typed: String,
     pub result: Res<()>,
 }
 
 /// The request a composer hands to the controller (`Effect::UiKit`) to run
-/// `/command params` in `rid` (thread `tmid`); `app_id` from `commands.list`
+/// `/command params` (`typed` in the editor) in `rid` (thread `tmid`); `app_id` from `commands.list`
 /// (`None` for built-in commands).
 pub fn request(
     rid: &str,
     tmid: Option<&str>,
     command: String,
     params: String,
+    typed: String,
     app_id: Option<String>,
 ) -> UiKitMsg {
     UiKitMsg::Command {
@@ -41,11 +44,14 @@ pub fn request(
         tmid: tmid.map(str::to_owned),
         command,
         params,
+        typed,
         app_id,
     }
 }
 
-/// Runs the command with a trigger registered in the store.
+/// Runs the command with a trigger registered in the store. `typed`: the whole
+/// line, for its end.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     ws: &mut Workspace,
     rest: Option<RestClient>,
@@ -53,6 +59,7 @@ pub fn run(
     tmid: Option<String>,
     command: String,
     params: String,
+    typed: String,
     app_id: Option<String>,
 ) -> Task<Ran> {
     let trigger = ws.uikit_mut().slash_command_trigger(
@@ -67,6 +74,7 @@ pub fn run(
             command,
             rid,
             tmid,
+            typed,
             result: Err(Failure::from(rocketchat::Error::Unauthorized {
                 message: None,
                 code: None,
@@ -84,6 +92,7 @@ pub fn run(
                 command,
                 rid,
                 tmid,
+                typed,
                 result,
             }
         },
@@ -92,7 +101,9 @@ pub fn run(
 }
 
 /// The call ended: settles the trigger; a failure is shown as a local
-/// ephemeral message in the room (or thread).
+/// ephemeral message in the room (or thread). The server answers a command that
+/// ran with success, also one that told the person itself what it refused; an
+/// error says that it was not carried out, or that nobody knows.
 pub fn finished(ws: &mut Workspace, ran: &Ran) {
     ws.uikit_mut().finish_command(&ran.trigger, Instant::now());
     if let Err(e) = &ran.result {

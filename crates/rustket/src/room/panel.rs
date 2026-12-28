@@ -306,6 +306,21 @@ impl Panel {
         }
     }
 
+    fn threads_mut(&mut self) -> impl Iterator<Item = &mut thread::Thread> {
+        let stashed = self.stash.as_mut().map(|s| &mut s.body);
+        let bodies = self.body.as_mut().into_iter().chain(stashed);
+        bodies.filter_map(|b| match b {
+            Body::Thread(t) => Some(&mut **t),
+            _ => None,
+        })
+    }
+
+    /// See [`super::RoomView::give_back`].
+    pub fn give_back(&mut self, tmid: &str, text: &str, ws: &mut Workspace) -> bool {
+        let thread = self.threads_mut().find(|t| t.tmid() == tmid);
+        thread.is_some_and(|t| t.give_back(text, ws))
+    }
+
     /// The open thread, if the panel shows one.
     pub fn thread_tmid(&self) -> Option<&str> {
         match &self.body {
@@ -567,6 +582,9 @@ impl Panel {
     pub fn update(&mut self, msg: Message, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         let before = self.retire(ctx.workspace, ctx.session);
         let mut a = self.update_inner(msg, ctx);
+        for t in self.threads_mut() {
+            t.settle_edit(ctx.workspace);
+        }
         // Back to a stashed panel retires the thread it leaves.
         let after = self.retire(ctx.workspace, ctx.session);
         a.task = Task::batch([before, a.task, after]);

@@ -169,6 +169,17 @@ pub fn takes_readable_text(ws: &Workspace, rid: &str) -> bool {
     ws.room(rid).is_some_and(|e| e.room.is_some()) && matches!(mode(ws, rid), Mode::Plain)
 }
 
+/// Whether something typed that cannot wait may leave now: the saving of an
+/// edit, a slash command, a discussion's first message, the text beside an
+/// app's button. Asked beside [`mode`] and what is built on it, for no room in
+/// particular: while the workspace shows only what was saved, a room may have
+/// been encrypted since, and these have no queue that waits for the server's
+/// rooms as a message has ([`crate::send_queue`]) and no question of their own
+/// to the server as a file has ([`plain_next`]).
+pub fn typed_may_leave(ws: &Workspace) -> bool {
+    crate::cache::account::live(ws)
+}
+
 /// Why sending to a room is refused ([`Mode::Blocked`]), checked in this
 /// order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

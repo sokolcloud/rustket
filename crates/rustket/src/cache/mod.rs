@@ -1038,6 +1038,9 @@ fn lost_with(o: &Opened) -> Lost {
         messages: o.outbox.len() - scheduled,
         scheduled,
         drafts: o.drafts.iter().filter(|d| listed(&d.rid)).count(),
+        // Neither is ever on the disk.
+        edits: 0,
+        files: 0,
     }
 }
 

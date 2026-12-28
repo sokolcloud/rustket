@@ -608,7 +608,7 @@ impl App {
             // What was typed and not sent goes with the offline cache purged
             // below; the composers' texts are taken in to be counted.
             let _ = s.close_rooms();
-            lost = Lost::of(&s.workspace);
+            lost = Lost::of(&s.workspace, sid);
             // Any rejected token also drops the cached E2E key (an unsaved
             // generated passphrase is kept), as the web does on every logout:
             // an E2E key reset closes the connections before its

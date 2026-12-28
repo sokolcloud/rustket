@@ -73,6 +73,13 @@ pub enum Effect {
     Relogin,
     /// Focus the text input with this id (scratch key).
     Focus(String),
+    /// The line `typed` in room `rid` (thread `tmid`) was a command that
+    /// failed: it goes back into the composer there.
+    GiveBack {
+        rid: String,
+        tmid: Option<String>,
+        typed: String,
+    },
     /// Ask before a click goes to an app ([`ask`]).
     Ask(Box<ask::Question>),
     /// A `@user` / `#channel` in a view.
@@ -149,7 +156,14 @@ pub fn update(ctx: &mut Ctx<'_>, msg: Msg) -> Out {
         Msg::CommandRan(ran) => {
             super::commands::finished(ctx.ws, &ran);
             ctx.ws.uikit_mut().prune(now);
-            Out::none()
+            match ran.result {
+                Ok(()) => Out::none(),
+                Err(_) => Out::effect(Effect::GiveBack {
+                    rid: ran.rid,
+                    tmid: ran.tmid,
+                    typed: ran.typed,
+                }),
+            }
         }
         Msg::Finished { trigger, result } => {
             ctx.ws.uikit_mut().scratch_mut().settle(&trigger);
@@ -586,10 +600,20 @@ fn ui(ctx: &mut Ctx<'_>, msg: UiKitMsg) -> Out {
             tmid,
             command,
             params,
+            typed,
             app_id,
         } => Out::task(
-            super::commands::run(ctx.ws, ctx.rest.clone(), rid, tmid, command, params, app_id)
-                .map(Msg::CommandRan),
+            super::commands::run(
+                ctx.ws,
+                ctx.rest.clone(),
+                rid,
+                tmid,
+                command,
+                params,
+                typed,
+                app_id,
+            )
+            .map(Msg::CommandRan),
         ),
         UiKitMsg::Render(r) => match *r {
             RenderMsg::OpenUrl(u) => Out::effect(Effect::OpenUrl(u.to_string())),

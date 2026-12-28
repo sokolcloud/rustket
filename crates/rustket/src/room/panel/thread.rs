@@ -286,9 +286,23 @@ impl Thread {
     pub fn on_close(&mut self, ws: &mut Workspace) {
         if self.opened {
             self.composer.on_close(ws);
+            self.composer.keep_edit(ws);
             ws.close_thread(&self.tmid);
             self.opened = false;
         }
+    }
+
+    /// See [`crate::room::RoomView::give_back`]; an activated view only.
+    pub fn give_back(&mut self, text: &str, ws: &mut Workspace) -> bool {
+        if self.opened {
+            self.composer.give_back(text, ws);
+        }
+        self.opened
+    }
+
+    /// The answer to an edit begun in an earlier view of this thread is in.
+    pub fn settle_edit(&mut self, ws: &mut Workspace) {
+        self.composer.settle_edit(ws);
     }
 
     pub fn focus_composer(&self) -> Task<Msg> {

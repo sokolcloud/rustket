@@ -1045,6 +1045,12 @@ encrypted room (`E2E_Enable_Encrypt_Files` off and unencrypted messages allowed,
 the yes) needs a warning and its own button in the upload dialog, for each file; Enter does not press
 it.
 
+**A file that failed.** One that was to go out encrypted, at first or at a later attempt, never goes
+out readable by "Retry": neither the yes to the question nor an earlier "Send unencrypted" changes
+that. Where files are not encrypted now, "Retry" is refused with the reason and the failed file
+stays; once they are again, it goes out encrypted. Any other failed file follows the room as it is at
+the "Retry": readable from an encrypted room only after the warning above.
+
 **Where the memory lives.** In `<config dir>/encrypted-rooms/<server id>.json` (mode 0600; no name
 and no text), not in the offline cache: the cache may be switched off or damaged, and signing out
 deletes it. The file is read before an account's workspace can send anything, written by a thread of

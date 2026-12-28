@@ -79,6 +79,10 @@ impl App {
             Effect::OpenUrl(url) => self.open_url(url),
             Effect::Relogin => self.logged_out(sid, Some(String::from("rejected"))),
             Effect::Focus(id) => iced::widget::operation::focus(iced::widget::Id::from(id)),
+            Effect::GiveBack { rid, tmid, typed } => {
+                self.give_back(sid, &rid, tmid.as_deref(), &typed);
+                Task::none()
+            }
             Effect::Ask(question) => self.ask_app(sid, *question),
             Effect::ShowBar { rid, view_id } => {
                 self.panel_message(sid, &rid, room::panel::Message::ShowApp(view_id))
@@ -132,6 +136,22 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A line that was not carried out is the draft of its room (or thread)
+    /// again, in front of what was typed since; an open composer shows it.
+    fn give_back(&mut self, sid: &ServerId, rid: &str, tmid: Option<&str>, typed: &str) {
+        let Some(s) = self.servers.get_mut(sid).filter(|s| s.is_logged_in()) else {
+            return;
+        };
+        let ws = &mut s.workspace;
+        let open = s.rooms.get_mut(rid);
+        if open.is_some_and(|rv| rv.give_back(tmid, typed, ws)) || ws.room(rid).is_none() {
+            return;
+        }
+        let now = ws.draft(rid, tmid).unwrap_or_default();
+        let text = room::composer::in_front(typed, now);
+        ws.set_draft(rid, tmid, &text);
     }
 
     /// Shows the question about a click, like the confirmation of a sign-in

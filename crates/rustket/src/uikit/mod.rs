@@ -131,6 +131,8 @@ pub enum UiKitMsg {
         tmid: Option<String>,
         command: String,
         params: String,
+        /// The whole line as typed.
+        typed: String,
         app_id: Option<String>,
     },
     /// A link or mention inside a text object.

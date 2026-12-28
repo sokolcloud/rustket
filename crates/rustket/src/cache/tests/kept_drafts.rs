@@ -109,7 +109,7 @@ impl Env {
     }
 
     /// The files of the cache that hold `needle`.
-    fn files_with(&self, needle: &str) -> Vec<PathBuf> {
+    pub(super) fn files_with(&self, needle: &str) -> Vec<PathBuf> {
         let files = std::fs::read_dir(&self.dir).unwrap();
         files
             .map(|f| f.unwrap().path())
@@ -567,4 +567,57 @@ async fn a_window_left_stores_the_text() {
     let _ = e.app.update(Message::WindowFocused(false));
     let now = e.s().workspace.revision(rustket_core::Dirty::DRAFTS);
     assert_eq!(now, written, "nothing changed, nothing is written");
+}
+
+/// An edit in a thread waits for its thread, apart from the room, and the
+/// answer that comes to an earlier view of the thread reaches the later one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_in_a_thread_waits_for_the_thread() {
+    for saved in [false, true] {
+        let mut e = Env::new();
+        e.open().await;
+        load_initial(e.ws(), &["a"]);
+        e.open_room("a");
+        e.open_thread("a", "t1");
+        let mut m = reply("r1", "a", "t1", chrono::Utc::now().timestamp_millis());
+        m.u.id = UID.into();
+        m.msg = "first".into();
+        e.ws().apply_message(m.clone());
+        let kept = |e: &Env, tmid| -> Vec<(String, Option<u64>)> {
+            let all = e.s().workspace.kept_edits_of("a", tmid);
+            all.map(|k| (k.text.clone(), k.saving)).collect()
+        };
+        let whole = "first more".to_owned();
+
+        e.compose("a", true, Cm::EditLast);
+        e.paste("a", true, " more");
+        assert!(kept(&e, THREAD).is_empty());
+        e.open_thread("a", "t2");
+        assert_eq!(kept(&e, THREAD), [(whole.clone(), None)]);
+        assert!(kept(&e, None).is_empty());
+
+        e.open_thread("a", "t1");
+        assert!(kept(&e, THREAD).is_empty(), "open again");
+        e.compose("a", true, Cm::Send);
+        let number = kept(&e, THREAD)[0].1.expect("a request");
+        let generation = e.s().rooms["a"].panel.generation();
+        e.open_thread("a", "t2");
+        e.open_thread("a", "t1");
+        assert_eq!(kept(&e, THREAD), [(whole.clone(), Some(number))]);
+        m.msg.clone_from(&whole);
+        let r = if saved {
+            Ok(Box::new(m))
+        } else {
+            Err(rocketchat::Error::Timeout("test").into())
+        };
+        let answer = panel::thread::Msg::Composer(Cm::Updated(number, r));
+        let answer = panel::Message::Body(generation, panel::BodyMsg::Thread(answer));
+        e.room_message("a", crate::room::Message::Panel(answer));
+        assert!(kept(&e, THREAD).is_empty(), "{saved}");
+        e.open_thread("a", "t2");
+        let left = if saved { vec![] } else { vec![(whole, None)] };
+        assert_eq!(kept(&e, THREAD), left, "{saved}");
+        assert!(e.s().workspace.draft("a", THREAD).is_none());
+        assert!(e.files_with("first more").is_empty() || saved);
+    }
 }

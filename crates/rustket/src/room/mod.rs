@@ -682,6 +682,7 @@ impl RoomView {
     /// calls (their results are not needed).
     pub fn close(mut self, ws: &mut Workspace, session: Option<&SessionHandle>) -> Task<Message> {
         self.composer.on_close(ws);
+        self.composer.keep_edit(ws);
         let typing = self.composer.leave(session).map(Message::Composer);
         let panel = self.panel.leave(ws, session).map(Message::Panel);
         ws.close_room(&self.rid);
@@ -695,6 +696,19 @@ impl RoomView {
     pub fn store_drafts(&self, ws: &mut Workspace) {
         self.composer.on_close(ws);
         self.panel.store_draft(ws);
+    }
+
+    /// `text`, typed in the room or in thread `tmid`, was not carried out: it
+    /// stands again in the composer there, in front of what was typed since.
+    /// `false`: no such composer is open.
+    pub fn give_back(&mut self, tmid: Option<&str>, text: &str, ws: &mut Workspace) -> bool {
+        match tmid {
+            None => {
+                self.composer.give_back(text, ws);
+                true
+            }
+            Some(tmid) => self.panel.give_back(tmid, text, ws),
+        }
     }
 
     /// Shows the stored drafts in the open composers that hold no text (they

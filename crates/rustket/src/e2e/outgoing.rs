@@ -11,7 +11,7 @@ use rustket_core::e2e::outgoing::{self, Blocked, EditRefusal, SendRefusal, Uploa
 pub use rustket_core::e2e::outgoing::{
     Mode, PlainNext, PlainStep, RoomSaid, SearchBlock, ask_plain, file_goes_readable, held_by_seal,
     held_for, is_group, message_mode, mode, open_question, room_known, room_search_block, settings,
-    settings_loaded, slash_commands_blocked, takes_readable_text,
+    settings_loaded, slash_commands_blocked, takes_readable_text, typed_may_leave,
 };
 use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
 
@@ -262,12 +262,13 @@ fn image_dimensions(mime: &str, data: &[u8]) -> Option<(u32, u32)> {
     crate::images::shown_size(data)
 }
 
-/// The text of an [`UploadError`].
-fn upload_error_text(e: UploadError) -> String {
+/// An [`UploadError`] with its text; the server's or the connection's as it
+/// came.
+fn upload_error(e: UploadError) -> rocketchat::Error {
     match e {
-        UploadError::Encrypt(e) => super::error_text(&e),
-        UploadError::Internal => t!("e2e.err_internal").into_owned(),
-        UploadError::Rest(e) => crate::error::user_text(&e),
+        UploadError::Encrypt(e) => local_error(super::error_text(&e)),
+        UploadError::Internal => local_error(t!("e2e.err_internal").into_owned()),
+        UploadError::Rest(e) => e,
     }
 }
 
@@ -286,20 +287,19 @@ pub async fn upload(
     caption: String,
     alt: Option<String>,
     progress: Option<rocketchat::rest::ProgressFn>,
-) -> Result<Message, String> {
+) -> rocketchat::Result<Message> {
     let dims = image_dimensions(&mime, &data);
     let mut prepared = mgr
         .prepare_upload_async(&rid, name, mime, data)
         .await
-        .map_err(|e| super::error_text(&e))?;
-    files::finish_upload(&mgr, &rid, &mut prepared, alt, &caption, dims)
-        .map_err(upload_error_text)?;
+        .map_err(|e| local_error(super::error_text(&e)))?;
+    files::finish_upload(&mgr, &rid, &mut prepared, alt, &caption, dims).map_err(upload_error)?;
     let source = rocketchat::rest::UploadSource::Bytes(prepared.encrypted.clone());
     files::send_upload(
         &mgr, &rest, &rid, tmid, &prepared, source, &caption, dims, progress,
     )
     .await
-    .map_err(upload_error_text)
+    .map_err(upload_error)
 }
 
 #[cfg(test)]
@@ -747,8 +747,12 @@ mod tests {
                 None,
             )
         };
-        assert_eq!(up("a".repeat(800_000)).await.err(), Some(refused.clone()));
-        let sent = up("short".into()).await.err();
+        let text_of = |r: rocketchat::Result<Message>| r.err().map(|e| crate::error::user_text(&e));
+        assert_eq!(
+            text_of(up("a".repeat(800_000)).await),
+            Some(refused.clone())
+        );
+        let sent = text_of(up("short".into()).await);
         assert!(sent.is_some() && sent != Some(refused), "{sent:?}");
     }
 }

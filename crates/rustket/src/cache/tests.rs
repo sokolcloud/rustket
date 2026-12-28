@@ -9,6 +9,7 @@ use rustket_core::e2e::E2eManager;
 use super::*;
 
 mod kept_drafts;
+mod text_kept;
 
 /// A blip at the due time of an unattended message (scheduled, written
 /// offline) is tried again with a growing wait; a refusal is not.
@@ -1675,6 +1676,8 @@ enum Look {
     BadGateway,
     /// The message was deleted, and the server keeps such messages.
     Hidden,
+    /// The message as stored, at [`Live::release`].
+    Late,
 }
 
 #[derive(Default)]
@@ -1695,6 +1698,18 @@ struct Chat {
     calls: Vec<String>,
     /// The bodies of the sends.
     bodies: Vec<String>,
+    /// The answers to the next `chat.update`, `commands.run` and
+    /// `rooms.media`; [`Answer::Store`] once empty.
+    edits: std::collections::VecDeque<Answer>,
+    commands: std::collections::VecDeque<Answer>,
+    files: std::collections::VecDeque<Answer>,
+}
+
+/// What an [`Answer`] is to a request that is neither a send nor a look-up.
+enum Planned {
+    Done,
+    Broken,
+    Error(u16, &'static str),
 }
 
 impl Chat {
@@ -1707,6 +1722,18 @@ impl Chat {
 
     fn count(&self, call: &str) -> usize {
         self.calls.iter().filter(|c| c.starts_with(call)).count()
+    }
+
+    fn planned(&mut self, plan: Option<Answer>) -> Planned {
+        let plan = plan.unwrap_or(Answer::Store);
+        self.hang = matches!(plan, Answer::Hang | Answer::Late | Answer::LateRefuse);
+        match plan {
+            Answer::Reset | Answer::Hang => Planned::Broken,
+            Answer::BadGateway => Planned::Error(502, "<html></html>"),
+            Answer::Refuse | Answer::LateRefuse => Planned::Error(400, "error-not-allowed"),
+            Answer::Limit => Planned::Error(429, "error-too-many-requests"),
+            _ => Planned::Done,
+        }
     }
 
     /// The body of an answer (`None`: the connection breaks) and whether it
@@ -1755,12 +1782,74 @@ impl Chat {
                 _ => Some((200, ok, false)),
             };
         }
+        if path.contains("chat.update") {
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            let text = v["text"].as_str().unwrap_or_default();
+            self.calls.push(format!("update {text}"));
+            let plan = self.edits.pop_front();
+            return match self.planned(plan) {
+                Planned::Broken => None,
+                Planned::Error(status, e) => error(status, e),
+                Planned::Done => {
+                    let m = self.stored.iter_mut().find(|m| m["_id"] == v["msgId"]);
+                    let Some(m) = m else {
+                        return error(400, "error-invalid-message");
+                    };
+                    m["msg"] = v["text"].clone();
+                    m["_updatedAt"] = serde_json::json!(RcDate::now().to_iso());
+                    let ok = serde_json::json!({"success": true, "message": m});
+                    Some((200, ok.to_string(), false))
+                }
+            };
+        }
+        if path.contains("commands.list") {
+            let ok = r#"{"success":true,"commands":[{"command":"topic"}],"offset":0,"count":1,"total":1}"#;
+            return Some((200, ok.into(), false));
+        }
+        if path.contains("commands.run") {
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            self.calls
+                .push(format!("command {}", v["params"].as_str().unwrap()));
+            let plan = self.commands.pop_front();
+            return match self.planned(plan) {
+                Planned::Broken => None,
+                Planned::Error(status, e) => error(status, e),
+                Planned::Done => Some((200, r#"{"success":true}"#.into(), false)),
+            };
+        }
+        if path.contains("rooms.mediaConfirm") {
+            self.calls.push(format!("confirm {body}"));
+            let (rid, file) = path
+                .split_once("rooms.mediaConfirm/")
+                .unwrap()
+                .1
+                .split_once('/')
+                .unwrap();
+            let m = serde_json::json!({"_id": format!("m-{file}"), "rid": rid, "msg": "",
+                "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID}});
+            let ok = serde_json::json!({"success": true, "message": m});
+            return Some((200, ok.to_string(), false));
+        }
+        if path.contains("rooms.media/") {
+            self.calls.push(format!("file {body}"));
+            let id = format!("f{}", self.count("file"));
+            let plan = self.files.pop_front();
+            return match self.planned(plan) {
+                Planned::Broken => None,
+                Planned::Error(status, e) => error(status, e),
+                Planned::Done => {
+                    let ok = serde_json::json!({"success": true, "file": {"_id": id, "url": "/f"}});
+                    Some((200, ok.to_string(), false))
+                }
+            };
+        }
         if let Some((_, id)) = path.split_once("chat.getMessage?msgId=") {
             self.calls.push(format!("get {id}"));
             let look = self.looks.pop_front();
             if let Some(Look::BadGateway) = look {
                 return Some((502, "<html></html>".into(), false));
             }
+            self.hang = matches!(look, Some(Look::Late));
             return match self.stored.iter().find(|m| m["_id"] == id) {
                 Some(m) => {
                     let mut m = m.clone();

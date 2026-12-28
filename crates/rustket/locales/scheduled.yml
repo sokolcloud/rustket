@@ -197,6 +197,18 @@ scheduled.lost_drafts:
   es: "borradores (%{count})"
   th: "ฉบับร่าง (%{count})"
   zh: "草稿（%{count}）"
+scheduled.lost_edits:
+  en: "edited messages (%{count})"
+  ru: "правки сообщений (%{count})"
+  es: "mensajes editados (%{count})"
+  th: "ข้อความที่แก้ไข (%{count})"
+  zh: "已编辑的消息（%{count}）"
+scheduled.lost_files:
+  en: "files (%{count})"
+  ru: "файлы (%{count})"
+  es: "archivos (%{count})"
+  th: "ไฟล์ (%{count})"
+  zh: "文件（%{count}）"
 scheduled.lost_separator:
   en: ", "
   ru: ", "
@@ -251,3 +263,15 @@ scheduled.dropped_body:
   es: "Ya no estás en %{room}: %{count} mensaje(s) programado(s) allí no se enviarán."
   th: "คุณไม่ได้อยู่ใน %{room} แล้ว ข้อความที่ตั้งเวลาไว้ %{count} รายการจะไม่ถูกส่ง"
   zh: "你已不在 %{room}：那里的 %{count} 条定时消息不会发送。"
+scheduled.unsent_dropped_title:
+  en: "Unsent messages removed"
+  ru: "Неотправленные сообщения удалены"
+  es: "Mensajes sin enviar eliminados"
+  th: "ลบข้อความที่ยังไม่ได้ส่งแล้ว"
+  zh: "未发送的消息已移除"
+scheduled.unsent_dropped_body:
+  en: "You are no longer in %{room}: %{count} unsent message(s) there will not be sent."
+  ru: "Вы больше не в %{room}: неотправленных сообщений, которые не будут отправлены: %{count}."
+  es: "Ya no estás en %{room}: %{count} mensaje(s) sin enviar allí no se enviarán."
+  th: "คุณไม่ได้อยู่ใน %{room} แล้ว ข้อความที่ยังไม่ได้ส่ง %{count} รายการจะไม่ถูกส่ง"
+  zh: "你已不在 %{room}：那里的 %{count} 条未发送的消息不会发送。"

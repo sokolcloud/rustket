@@ -22,6 +22,9 @@ use crate::room::{Action, Effect, UpdateCtx, upload};
 impl Composer {
     /// Enter: saves an edit, runs a slash command or sends the message.
     pub(super) fn send(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+        if self.is_saving() {
+            return Action::none();
+        }
         let raw = self.content.text();
         let typed = text::close_code_block(raw.trim());
         // Mention groups expand before anything else looks at the text
@@ -47,9 +50,15 @@ impl Composer {
                 self.confirm_delete = Some(ed.mid);
                 return Action::none();
             }
+            // The message may have been changed elsewhere since: the answer
+            // goes on here.
+            if self.save_after_check() {
+                return Action::none();
+            }
             // Unchanged as typed: no edit, even where a group would expand
-            // now (a message sent elsewhere, or before the group existed).
-            if typed == ed.original.trim() {
+            // now (a message sent elsewhere, or before the group existed). An
+            // edit whose answer was lost is taken back by a request.
+            if typed == ed.original.trim() && !ed.maybe_saved {
                 self.cancel_edit();
                 return Action::task(self.focus());
             }
@@ -72,20 +81,23 @@ impl Composer {
             if text::too_many_bytes(&text) {
                 return Action::effect(too_many_bytes());
             }
+            if !crate::e2e::outgoing::typed_may_leave(ctx.workspace) {
+                return Action::effect(not_loaded());
+            }
             let rid = self.rid.clone();
-            // Encrypted messages are edited encrypted (never with plaintext);
-            // on failure the edit stays open with the text.
+            // Encrypted messages are edited encrypted (never with plaintext).
+            // The edit stays open with the text until the server has answered.
             let enc =
                 match crate::e2e::outgoing::prepare_edit(ctx.workspace, &rid, &ed.message, &text) {
                     Some(Err(e)) => return Action::effect(error_toast(e)),
                     Some(Ok(enc)) => Some(enc),
                     None => None,
                 };
-            self.cancel_edit();
+            let number = self.saving(raw, text.clone(), ctx.workspace);
             let task = Task::batch([
                 ctx.rest_task(
                     move |rest| crate::e2e::outgoing::update_message(rest, rid, ed.mid, text, enc),
-                    |r| Message::Updated(r.map(Box::new)),
+                    move |r| Message::Updated(number, r.map(Box::new)),
                 ),
                 self.focus(),
             ]);
@@ -121,6 +133,10 @@ impl Composer {
         let is_command = self.quotes.is_empty()
             && text::parse_slash(&text).is_some()
             && !crate::e2e::outgoing::slash_commands_blocked(ctx.workspace, &self.rid);
+        if is_command && !crate::e2e::outgoing::typed_may_leave(ctx.workspace) {
+            self.schedule_at = None;
+            return Action::effect(not_loaded());
+        }
         if is_command && self.schedule_at.is_some() {
             // A command runs now or not at all; the text stays.
             self.schedule_at = None;
@@ -190,7 +206,7 @@ impl Composer {
         let mut action = if let Some(at) = self.schedule_at.take() {
             self.schedule_text(full, at, ctx)
         } else if is_command {
-            self.dispatch_text(full, ctx)
+            self.dispatch_text(full, raw, ctx)
         } else {
             Action::task(self.send_text(full, ctx))
         };
@@ -208,18 +224,30 @@ impl Composer {
     }
 
     /// Runs `/command` when the server knows it, otherwise sends the text.
-    fn dispatch_text(&mut self, text: String, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
+    /// `raw`: the line as typed, given back when the command fails.
+    fn dispatch_text(
+        &mut self,
+        text: String,
+        raw: String,
+        ctx: &mut UpdateCtx<'_>,
+    ) -> Action<Message> {
         if let Some((name, params)) = text::parse_slash(&text)
             && cached_commands(ctx.server_id).is_some_and(|c| c.iter().any(|c| c.command == name))
         {
-            return Action::effect(self.run_command(name, params, ctx));
+            return Action::effect(self.run_command(name, params, raw, ctx));
         }
         Action::task(self.send_text(text, ctx))
     }
 
     /// `commands.run`, run by the UIKit controller at app level (§7) so its
     /// result does not depend on this view staying open.
-    fn run_command(&self, name: String, params: String, ctx: &UpdateCtx<'_>) -> Effect {
+    fn run_command(
+        &self,
+        name: String,
+        params: String,
+        typed: String,
+        ctx: &UpdateCtx<'_>,
+    ) -> Effect {
         let app_id = cached_commands(ctx.server_id).and_then(|c| {
             c.iter()
                 .find(|c| c.command == name)
@@ -230,6 +258,7 @@ impl Composer {
             self.tmid.as_deref(),
             name,
             params,
+            typed,
             app_id,
         )))
     }
@@ -419,6 +448,16 @@ pub(super) fn error_toast(body: String) -> Effect {
     )
 }
 
+/// Something typed that cannot wait, before the server's rooms are there
+/// (`outgoing::typed_may_leave`): its text stays where it is.
+pub(super) fn not_loaded() -> Effect {
+    Effect::Toast(
+        BannerKind::Warning,
+        t!("room_composer.not_loaded").into_owned(),
+        String::new(),
+    )
+}
+
 fn too_long(max: usize) -> Effect {
     Effect::Toast(
         BannerKind::Error,
@@ -491,7 +530,7 @@ pub(super) fn apply_send_result(
 
 /// Results for a composer that is gone (a thread view closed or replaced,
 /// or the room closed, while a message or an upload was running): the message
-/// settles in the workspace, the upload reports its outcome.
+/// settles in the workspace, the upload and the edit report their outcome.
 pub fn orphan_result(m: Message, server: &ServerId, rid: &str, ws: &mut Workspace) -> Vec<Effect> {
     match m {
         Message::Sent(id, r) => {
@@ -505,6 +544,8 @@ pub fn orphan_result(m: Message, server: &ServerId, rid: &str, ws: &mut Workspac
             Vec::new()
         }
         Message::Upload(u) => upload::orphan_result(u, ws).into_iter().collect(),
+        Message::Updated(number, r) => super::edits::settle(number, r, ws).into_iter().collect(),
+        Message::KeptChecked(mid, _) => super::edits::not_asked(&mid, ws).into_iter().collect(),
         Message::PollReacted(Err(e)) => vec![Effect::Toast(
             BannerKind::Error,
             t!("poll.reactions_failed").into_owned(),
@@ -515,15 +556,19 @@ pub fn orphan_result(m: Message, server: &ServerId, rid: &str, ws: &mut Workspac
 }
 
 /// Adds a new message to the outbox and sends it. It waits in the queue of
-/// unsent messages (`crate::cache`) while there is no session to send it with,
-/// and behind an earlier message of its room that is there or on its way, so
-/// that one whose connection breaks does not arrive after it; behind one on its
-/// way it goes out as soon as that one is sent ([`Workspace::note_behind`]).
+/// unsent messages (`crate::cache`) while there is no session to send it with
+/// or only the saved rooms are there (one may have been encrypted since), and
+/// behind an earlier message of its room that is there or on its way, so that
+/// one whose connection breaks does not arrive after it; behind one on its way
+/// it goes out as soon as that one is sent ([`Workspace::note_behind`]).
 fn send_new(ctx: &mut UpdateCtx<'_>, m: rocketchat::models::Message) -> Task<Message> {
     let sid = ctx.server_id;
     let last = send_queue::ahead_of(ctx.workspace, &m, |id| outbox_sending(sid, id));
     ctx.workspace.add_pending(m.clone());
-    if last.is_some() || ctx.session.is_none() {
+    if last.is_some()
+        || ctx.session.is_none()
+        || !crate::e2e::outgoing::typed_may_leave(ctx.workspace)
+    {
         let waiting = if let Some(last) = last {
             ctx.workspace.note_behind(&m.id, &last);
             WaitFor::InFlight

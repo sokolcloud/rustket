@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::e2e::outgoing::{PlainNext, PlainStep, RoomSaid};
@@ -14,7 +14,7 @@ use crate::i18n::t;
 use futures::StreamExt;
 use futures::channel::oneshot;
 use futures::stream::BoxStream;
-use iced::widget::{column, container, image, progress_bar, row, text_input};
+use iced::widget::{column, container, image, progress_bar, row, scrollable, text_input};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::RestClient;
 use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
@@ -64,6 +64,9 @@ pub struct Dialog {
     /// "Send unencrypted" was pressed for the current file.
     readable_ok: bool,
     broad_seq: u64,
+    /// The current file is the one of this failed upload, whose line stays
+    /// until the file goes out, and the file as its last attempt found it.
+    failed: Option<(u64, Option<Stamp>)>,
 }
 
 impl Dialog {
@@ -77,6 +80,7 @@ impl Dialog {
             broad_ok: false,
             readable_ok: false,
             broad_seq: 0,
+            failed: None,
         };
         d.reset_fields();
         (!d.queue.is_empty()).then_some(d)
@@ -93,6 +97,7 @@ impl Dialog {
         self.confirm = None;
         self.broad_ok = false;
         self.readable_ok = false;
+        self.failed = None;
     }
 
     pub fn current(&self) -> Option<&PendingFile> {
@@ -116,19 +121,84 @@ pub struct Transfer {
     pub total: u64,
 }
 
+/// Bytes of failed uploads (pasted pictures) kept in memory at most, of all
+/// accounts together.
+const MAX_KEPT_BYTES: usize = 100 * 1024 * 1024;
+
+/// Height of the lines of running and failed uploads; more of them scroll.
+const MAX_STRIP_HEIGHT: f32 = 180.0;
+
+/// Size and change time of a file on the disk.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+/// What an upload was started with (its name stands in the [`Transfer`]).
+#[derive(Clone)]
+struct Kept {
+    file: PendingFile,
+    description: Option<String>,
+    /// As sent: mention groups expanded.
+    message: Option<String>,
+    /// "Send unencrypted" was pressed for it.
+    readable: bool,
+    /// An attempt was to go out encrypted: whatever the room is now, it goes
+    /// out encrypted or not at all.
+    sealed: bool,
+    /// The file as an attempt found it on the disk.
+    stamp: Option<Stamp>,
+}
+
+impl Kept {
+    /// What was typed with the file.
+    fn texts(&self) -> Option<String> {
+        let texts: Vec<&str> = [&self.message, &self.description]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
+    }
+}
+
+/// Why an upload failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failed {
+    why: String,
+    /// The failure came while the message was being posted, and nobody knows
+    /// whether it was.
+    maybe_there: bool,
+    /// The pasted picture is not kept any more.
+    no_picture: bool,
+}
+
+/// The line of a failed upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedLine {
+    pub id: u64,
+    pub name: String,
+    pub reason: String,
+    pub can_retry: bool,
+    pub has_texts: bool,
+}
+
 struct Running {
     server: String,
     rid: String,
     tmid: Option<String>,
     transfer: Transfer,
     handle: iced::task::Handle,
+    /// `None`: an upload of a test.
+    kept: Option<Kept>,
+    /// The upload ended in this: kept until the person sends it again or
+    /// drops it.
+    failed: Option<Failed>,
 }
 
-/// Running uploads of every composer by transfer id. Like the text outbox
+/// Running and failed uploads of every composer by transfer id. Like the text outbox
 /// they outlive the room and thread views: switching rooms does not cancel
 /// an upload, a reopened composer shows its progress again, and a result
 /// that arrives while the view is gone is reported by
-/// [`orphan_result`]. Entries are removed by the upload task itself.
+/// [`orphan_result`]. The upload task itself removes its entry, or marks it
+/// failed. In memory only: the texts may be ones of an encrypted room.
 static RUNNING: LazyLock<Mutex<BTreeMap<u64, Running>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
@@ -142,13 +212,61 @@ fn running() -> std::sync::MutexGuard<'static, BTreeMap<u64, Running>> {
 pub fn transfers(server: &str, rid: &str, tmid: Option<&str>) -> Vec<Transfer> {
     running()
         .values()
-        .filter(|r| r.server == server && r.rid == rid && r.tmid.as_deref() == tmid)
+        .filter(|r| r.failed.is_none() && r.is_of(server, rid, tmid))
         .map(|r| r.transfer.clone())
         .collect()
 }
 
-/// File names of every running upload of `server`, to be shown now. What is
-/// written down is [`running_names_for_disk`].
+/// The failed uploads of a composer (server, room, thread).
+pub fn failed(server: &str, rid: &str, tmid: Option<&str>) -> Vec<FailedLine> {
+    running()
+        .values()
+        .filter(|r| r.is_of(server, rid, tmid))
+        .filter_map(|r| {
+            let f = r.failed.as_ref()?;
+            let mut reason = f.why.clone();
+            let mut say = |s: std::borrow::Cow<'_, str>| {
+                if !reason.is_empty() {
+                    reason.push(' ');
+                }
+                reason.push_str(&s);
+            };
+            if f.maybe_there {
+                say(t!("room_composer.upload.maybe_there"));
+            }
+            if f.no_picture {
+                say(t!("room_composer.upload.picture_dropped"));
+            }
+            Some(FailedLine {
+                id: r.transfer.id,
+                name: r.transfer.name.clone(),
+                reason,
+                can_retry: !f.no_picture,
+                has_texts: r.kept.as_ref().is_some_and(|k| k.texts().is_some()),
+            })
+        })
+        .collect()
+}
+
+impl Running {
+    fn is_of(&self, server: &str, rid: &str, tmid: Option<&str>) -> bool {
+        self.server == server && self.rid == rid && self.tmid.as_deref() == tmid
+    }
+
+    /// Bytes this entry holds only to be sent again.
+    fn kept_bytes(&self) -> usize {
+        match (&self.failed, &self.kept) {
+            (Some(_), Some(k)) => match &k.file.source {
+                Source::Bytes(b) => b.len(),
+                Source::Path(_) => 0,
+            },
+            _ => 0,
+        }
+    }
+}
+
+/// File names of every running or failed upload of `server`, to be shown
+/// now. What is written down is [`running_names_for_disk`].
 pub fn running_names(server: &str) -> Vec<String> {
     running()
         .values()
@@ -163,7 +281,7 @@ pub fn running_names(server: &str) -> Vec<String> {
 pub fn running_names_for_disk(ws: &rustket_core::Workspace, server: &str) -> Vec<String> {
     running()
         .values()
-        .filter(|r| r.server == server)
+        .filter(|r| r.server == server && r.failed.is_none())
         .map(|r| {
             if crate::cache::room_plaintext_on_disk(ws, &r.rid) == Some(true) {
                 r.transfer.name.clone()
@@ -182,6 +300,7 @@ fn register(
     tmid: Option<&str>,
     transfer: Transfer,
     handle: iced::task::Handle,
+    kept: Option<Kept>,
 ) {
     running().insert(
         transfer.id,
@@ -191,6 +310,8 @@ fn register(
             tmid: tmid.map(str::to_owned),
             transfer,
             handle,
+            kept,
+            failed: None,
         },
     );
 }
@@ -202,9 +323,9 @@ fn set_progress(id: u64, sent: u64, total: u64) {
     }
 }
 
-/// Aborts every running upload of `server` (sign-out, server removed): an
-/// upload must not keep posting with the credentials of a session that is
-/// gone, and its result would be discarded anyway.
+/// Aborts every running upload of `server` and drops the failed ones (sign-out,
+/// server removed): an upload must not keep posting with the credentials of a
+/// session that is gone, and its result would be discarded anyway.
 pub fn cancel_server(server: &str) {
     running().retain(|_, r| {
         if r.server == server {
@@ -237,13 +358,119 @@ pub(crate) fn register_pending_in(server: &str, rid: &str, name: &str) -> iced::
             total: 1,
         },
         handle.clone(),
+        None,
     );
     handle
+}
+
+/// A failed upload of a pasted file of room `rid` for tests.
+#[cfg(test)]
+pub(crate) fn register_failed(server: &str, rid: &str, name: &str, why: &str, message: &str) {
+    let file = load_bytes(
+        name.into(),
+        "text/plain".into(),
+        Arc::new(b"data".to_vec()),
+        &Settings::default(),
+    );
+    let kept = Kept {
+        file,
+        description: None,
+        message: (!message.is_empty()).then(|| message.to_owned()),
+        readable: false,
+        sealed: false,
+        stamp: None,
+    };
+    let (_, handle) = Task::<()>::none().abortable();
+    let transfer = Transfer {
+        id: NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed),
+        name: name.into(),
+        sent: 0,
+        total: 4,
+    };
+    let id = transfer.id;
+    register(server, rid, None, transfer, handle, Some(kept));
+    fail(id, why.into(), false);
 }
 
 /// Removes a finished or cancelled upload; its file name.
 fn finish(id: u64) -> Option<String> {
     running().remove(&id).map(|r| r.transfer.name)
+}
+
+/// An upload failed: what it was started with is kept. Its file name.
+fn fail(id: u64, why: String, maybe_there: bool) -> Option<String> {
+    let mut all = running();
+    let r = all.get_mut(&id)?;
+    let name = r.transfer.name.clone();
+    let Some(k) = &mut r.kept else {
+        all.remove(&id);
+        return Some(name);
+    };
+    k.file.thumb = None;
+    r.failed = Some(Failed {
+        why,
+        maybe_there,
+        no_picture: false,
+    });
+    drop_oldest_bytes(&mut all, MAX_KEPT_BYTES);
+    Some(name)
+}
+
+/// Drops the oldest pasted files of failed uploads until those left fit in
+/// `max` bytes; their lines and texts stay.
+fn drop_oldest_bytes(all: &mut BTreeMap<u64, Running>, max: usize) {
+    let mut held: usize = all.values().map(Running::kept_bytes).sum();
+    for r in all.values_mut() {
+        if held <= max {
+            return;
+        }
+        let bytes = r.kept_bytes();
+        if bytes == 0 {
+            continue;
+        }
+        if let (Some(f), Some(k)) = (&mut r.failed, &mut r.kept) {
+            f.no_picture = true;
+            k.file.source = Source::Bytes(Arc::default());
+            held -= bytes;
+        }
+    }
+}
+
+/// Takes a failed upload that can be sent again.
+fn take_failed(id: u64) -> Option<Kept> {
+    let mut all = running();
+    all.get(&id)
+        .and_then(|r| r.failed.as_ref())
+        .filter(|f| !f.no_picture)?;
+    all.remove(&id)?.kept
+}
+
+/// The name and the parts of a failed upload, left where it is.
+fn peek_failed(id: u64) -> Option<(String, Kept)> {
+    let all = running();
+    let r = all.get(&id).filter(|r| r.failed.is_some())?;
+    Some((r.transfer.name.clone(), r.kept.clone()?))
+}
+
+/// The file of upload `id` as it is on the disk now: an error where it is
+/// gone, or changed since an earlier attempt (the next one sends it as it is).
+async fn check_on_disk(id: u64, path: &Path) -> rocketchat::Result<()> {
+    let error =
+        |text: std::borrow::Cow<'_, str>| Err(crate::e2e::outgoing::local_error(text.into_owned()));
+    let Ok(meta) = tokio::fs::metadata(path).await else {
+        return error(t!("room_composer.upload.file_gone"));
+    };
+    let now: Stamp = (meta.len(), meta.modified().ok());
+    let mut all = running();
+    let Some(k) = all.get_mut(&id).and_then(|r| r.kept.as_mut()) else {
+        return Ok(());
+    };
+    let before = k.stamp.replace(now);
+    k.file.size = now.0;
+    if before.is_some_and(|b| b != now) {
+        return error(t!("room_composer.upload.file_changed"));
+    }
+    Ok(())
 }
 
 /// The outcome of an upload whose composer is gone (room switched, thread
@@ -369,6 +596,12 @@ pub enum Message {
     /// A transfer finished (id, file name, result).
     Done(u64, String, Res<Box<rocketchat::models::Message>>),
     Cancel(u64),
+    /// Sends a failed upload again.
+    Retry(u64),
+    /// Drops a failed upload.
+    Discard(u64),
+    /// Copies what was typed with a failed upload.
+    CopyTexts(u64),
 }
 
 impl Uploads {
@@ -563,39 +796,35 @@ impl Uploads {
                 let description = Some(d.description.trim().to_owned()).filter(|s| !s.is_empty());
                 let message = Some(text).filter(|s| !s.is_empty());
                 let readable = d.readable_ok;
+                let stamp = d.failed.and_then(|(id, stamp)| {
+                    finish(id);
+                    stamp
+                });
                 if !d.advance() {
                     self.dialog = None;
                 }
-                let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
-                let (task, handle) = start(
-                    id,
-                    rest,
-                    ctx.rid.to_owned(),
-                    tmid.map(str::to_owned),
-                    file.clone(),
-                    name.clone(),
+                let kept = Kept {
+                    file,
                     description,
                     message,
-                    e2e,
                     readable,
-                )
-                .abortable();
-                // The task runs only once this update returns: registered
-                // before it can finish (it removes itself).
-                register(
-                    ctx.server_id.as_str(),
-                    ctx.rid,
-                    tmid,
-                    Transfer {
-                        id,
-                        name,
-                        sent: 0,
-                        total: file.size,
-                    },
-                    handle,
-                );
-                Action::task(task)
+                    sealed: false,
+                    stamp,
+                };
+                Action::task(launch(ctx, tmid, rest, name, kept, e2e))
             }
+            Message::Retry(id) => self.retry(id, ctx, tmid),
+            Message::Discard(id) => {
+                let mut all = running();
+                if all.get(&id).is_some_and(|r| r.failed.is_some()) {
+                    all.remove(&id);
+                }
+                Action::none()
+            }
+            Message::CopyTexts(id) => match peek_failed(id).and_then(|(_, k)| k.texts()) {
+                Some(texts) => Action::task(iced::clipboard::write(texts)),
+                None => Action::none(),
+            },
             Message::BroadConfirmed => {
                 let Some(d) = &mut self.dialog else {
                     return Action::none();
@@ -647,7 +876,66 @@ impl Uploads {
         }
     }
 
-    /// Progress rows of the running uploads of this composer.
+    /// A failed upload goes the way of a first one: whether and how its room
+    /// takes it is asked anew. What was confirmed for its text (`@all`) and for
+    /// itself ("Send unencrypted") holds; a file that would go out readable
+    /// without that word is in the dialog again, under the warning. One that was
+    /// to go out encrypted never goes out readable. Refused, or its dialog
+    /// closed, it stays as it is.
+    fn retry(&mut self, id: u64, ctx: &mut UpdateCtx<'_>, tmid: Option<&str>) -> Action<Message> {
+        use crate::e2e::outgoing::UploadMode;
+        let Some((name, kept)) = peek_failed(id) else {
+            return Action::none();
+        };
+        // The dialog is not drawn where the composer is a notice.
+        if !rustket_core::permissions::can_upload(ctx.workspace, ctx.rid) {
+            return Action::effect(toast_error(
+                t!("room_composer.upload.disabled").into_owned(),
+            ));
+        }
+        let mode = crate::e2e::outgoing::upload_mode(ctx.workspace, ctx.rid);
+        let text = kept.message.as_deref().unwrap_or_default();
+        let e2e = match mode {
+            UploadMode::Refused(why) => return Action::effect(toast_error(why)),
+            UploadMode::Plain | UploadMode::Readable if kept.sealed => {
+                return Action::effect(toast_error(
+                    t!("room_composer.upload.only_encrypted").into_owned(),
+                ));
+            }
+            UploadMode::Readable if !kept.readable => {
+                if self.dialog.is_none()
+                    && let Some(mut d) = Dialog::new(vec![kept.file])
+                {
+                    d.name = name;
+                    d.description = kept.description.unwrap_or_default();
+                    d.message = kept.message.unwrap_or_default();
+                    d.broad_ok = true;
+                    d.failed = Some((id, kept.stamp));
+                    self.dialog = Some(d);
+                }
+                return Action::none();
+            }
+            UploadMode::Encrypt(_)
+                if crate::e2e::outgoing::too_large(ctx.workspace, ctx.rid, text) =>
+            {
+                return Action::effect(super::composer::too_many_bytes());
+            }
+            UploadMode::Encrypt(m) => Some(m),
+            UploadMode::Plain | UploadMode::Readable => None,
+        };
+        let Some(rest) = ctx.rest() else {
+            return Action::effect(toast_error(
+                t!("room_composer.upload.not_connected").into_owned(),
+            ));
+        };
+        if take_failed(id).is_none() {
+            return Action::none();
+        }
+        Action::task(launch(ctx, tmid, rest, name, kept, e2e))
+    }
+
+    /// Progress rows of the running uploads of this composer, and the lines of
+    /// the failed ones.
     pub fn transfers_view<'a>(
         &self,
         server: &str,
@@ -655,11 +943,21 @@ impl Uploads {
         tmid: Option<&str>,
     ) -> Option<Element<'a, Message>> {
         let transfers = transfers(server, rid, tmid);
-        if transfers.is_empty() {
+        let failed = failed(server, rid, tmid);
+        if transfers.is_empty() && failed.is_empty() {
             return None;
         }
-        let rows = transfers.into_iter().map(transfer_row);
-        Some(column(rows).spacing(SPACE_1).into())
+        let rows = failed
+            .into_iter()
+            .map(|f| failed_row(f, &rust_i18n::locale()))
+            .chain(transfers.into_iter().map(transfer_row));
+        let rows = column(rows).spacing(SPACE_1);
+        // A whole folder may fail: the message field stays in sight.
+        Some(
+            container(scrollable(rows.width(Length::Fill)).height(Length::Shrink))
+                .max_height(MAX_STRIP_HEIGHT)
+                .into(),
+        )
     }
 
     /// The upload dialog, while open. `seen`: [`crate::room::ViewCtx::uncovered`].
@@ -979,6 +1277,43 @@ pub(super) fn load_bytes(
     }
 }
 
+/// Starts an upload and enters it among the running ones.
+fn launch(
+    ctx: &UpdateCtx<'_>,
+    tmid: Option<&str>,
+    rest: RestClient,
+    name: String,
+    mut kept: Kept,
+    e2e: Option<rustket_core::e2e::E2eManager>,
+) -> Task<Message> {
+    kept.sealed |= e2e.is_some();
+    let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
+    let (task, handle) = start(
+        id,
+        rest,
+        ctx.rid.to_owned(),
+        tmid.map(str::to_owned),
+        kept.file.clone(),
+        name.clone(),
+        kept.description.clone(),
+        kept.message.clone(),
+        e2e,
+        kept.readable,
+    )
+    .abortable();
+    let transfer = Transfer {
+        id,
+        name,
+        sent: 0,
+        total: kept.file.size,
+    };
+    // The task runs only once this update returns: registered before it can
+    // finish (it removes itself).
+    let server = ctx.server_id.as_str();
+    register(server, ctx.rid, tmid, transfer, handle, Some(kept));
+    task
+}
+
 /// Runs one upload, reporting progress (whole percents) and the result.
 #[allow(clippy::too_many_arguments)]
 fn start(
@@ -995,7 +1330,14 @@ fn start(
 ) -> Task<Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded::<(u64, u64)>();
     let last = Arc::new(AtomicU64::new(u64::MAX));
+    // The message may be posted from here on: before the confirm of a file
+    // that goes as it is, once an encrypted one is there whole.
+    let posting = Arc::new(AtomicBool::new(false));
+    let (posting_all, encrypted) = (posting.clone(), e2e.is_some());
     let progress: ProgressFn = Arc::new(move |sent, total| {
+        if encrypted && sent >= total {
+            posting_all.store(true, Ordering::Relaxed);
+        }
         let pct = (sent * 100).checked_div(total).unwrap_or(100);
         if last.swap(pct, Ordering::Relaxed) != pct {
             set_progress(id, sent, total);
@@ -1003,7 +1345,11 @@ fn start(
         }
     });
     let (ask, asked) = futures::channel::mpsc::unbounded();
+    let confirms = posting.clone();
     let upload = async move {
+        if let Source::Path(p) = &file.source {
+            check_on_disk(id, p).await?;
+        }
         if let Some(mgr) = e2e {
             let data = match &file.source {
                 Source::Bytes(b) => b.as_ref().clone(),
@@ -1022,8 +1368,7 @@ fn start(
                 description,
                 Some(progress),
             )
-            .await
-            .map_err(crate::e2e::outgoing::local_error);
+            .await;
         }
         // Before the file leaves, and again before its confirm.
         let may_go = |step| ask_plain(&ask, &rest, &rid, readable, step);
@@ -1045,13 +1390,24 @@ fn start(
         req.msg = message;
         req.tmid = tmid;
         req.progress = Some(progress);
-        rest.upload_file_asking(&rid, req, may_go(PlainStep::Confirm))
-            .await
+        let may_confirm = async {
+            may_go(PlainStep::Confirm).await?;
+            confirms.store(true, Ordering::Relaxed);
+            Ok(())
+        };
+        rest.upload_file_asking(&rid, req, may_confirm).await
     };
     let progress_stream = rx.map(move |(s, t)| Message::Progress(id, s, t));
     let done = futures::stream::once(async move {
         let r = upload.await.map(Box::new).map_err(Failure::from);
-        let name = finish(id).unwrap_or_default();
+        let name = match &r {
+            Ok(_) => finish(id),
+            Err(e) => {
+                let maybe = posting.load(Ordering::Relaxed) && e.error().may_have_arrived();
+                fail(id, e.user_text(), maybe)
+            }
+        };
+        let name = name.unwrap_or_default();
         Message::Done(id, name, r)
     });
 
@@ -1165,6 +1521,70 @@ fn transfer_row<'a>(t: Transfer) -> Element<'a, Message> {
     .into()
 }
 
+/// A failed upload: name, reason, and what can be done with it.
+fn failed_row<'a>(f: FailedLine, locale: &str) -> Element<'a, Message> {
+    let mut actions = Vec::new();
+    if f.can_retry {
+        actions.push((
+            t!("room_timeline.retry", locale = locale).into_owned(),
+            Message::Retry(f.id),
+        ));
+    }
+    if f.has_texts {
+        actions.push((
+            t!("room_timeline.act_copy_text", locale = locale).into_owned(),
+            Message::CopyTexts(f.id),
+        ));
+    }
+    actions.push((
+        t!("room_timeline.discard", locale = locale).into_owned(),
+        Message::Discard(f.id),
+    ));
+    let title = t!(
+        "room_composer.upload.failed",
+        name = f.name,
+        locale = locale
+    );
+    let reason = text(f.reason)
+        .size(TEXT_CAPTION)
+        .style(style::text_danger)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .width(Length::Fill);
+    left_line(title.into_owned(), reason.into(), actions)
+}
+
+/// A line about something that did not go out: what, the text below it, and
+/// what can be done with it.
+pub(super) fn left_line<'a, M: Clone + 'a>(
+    title: String,
+    below: Element<'a, M>,
+    actions: Vec<(String, M)>,
+) -> Element<'a, M> {
+    let links = actions.into_iter().map(|(label, msg)| {
+        let label = text(label)
+            .size(TEXT_CAPTION)
+            .font(rustket_ui::theme::font_semibold());
+        let b = iced::widget::button(label)
+            .padding([0, 4])
+            .style(style::button_link)
+            .on_press(msg.clone());
+        rustket_ui::widget::focus_ring(b, Some(msg)).into()
+    });
+    row![
+        icon(Icon::TriangleAlert)
+            .size(14.0)
+            .style(style::text_danger),
+        column![
+            ellipsis(title).size(TEXT_CAPTION).width(Length::Fill),
+            below,
+            row(links).spacing(SPACE_2).wrap(),
+        ]
+        .width(Length::Fill),
+    ]
+    .spacing(SPACE_2)
+    .into()
+}
+
 /// A file without a thumbnail: its icon, name and type. A name that is one
 /// word wider than the dialog breaks inside the word.
 fn file_preview<'a>(name: &'a str, mime: &'a str) -> Element<'a, Message> {
@@ -1222,6 +1642,7 @@ mod tests {
                 total: 300,
             },
             handle,
+            None,
         );
         drop(composer);
         assert!(!watch.is_aborted(), "the room switch does not cancel it");
@@ -1274,6 +1695,7 @@ mod tests {
                 total: 1,
             },
             handle,
+            None,
         );
         let mut env_ws = rustket_core::Workspace::new();
         let sid = rustket_core::ServerId("srv-outlive".into());
@@ -1314,7 +1736,7 @@ mod tests {
                 sent: 0,
                 total: 1,
             };
-            register(server, rid, None, transfer, handle);
+            register(server, rid, None, transfer, handle, None);
         }
         cancel_server("srv-signout");
         assert!(watches[0].is_aborted() && watches[1].is_aborted());
@@ -1740,7 +2162,7 @@ mod tests {
                 id,
                 ..transfer("a.txt")
             };
-            register("srv-limit", "g", None, transfer, handle);
+            register("srv-limit", "g", None, transfer, handle, None);
             let mut stream = iced_runtime::task::into_stream(task).unwrap();
             let mut ws = offline();
             // The server has refused it twice: it waits.
@@ -1955,6 +2377,94 @@ mod tests {
             load_path(dir.path(), &settings(&[])).is_none(),
             "directories are skipped"
         );
+    }
+
+    /// The pasted files of failed uploads fit in the bound: the oldest go,
+    /// their lines and texts stay.
+    #[test]
+    fn the_oldest_pasted_file_of_a_failed_upload_goes() {
+        let entry = |id: u64, bytes: usize, failed: bool| {
+            let kept = Kept {
+                file: load_bytes(
+                    "a.png".into(),
+                    "text/plain".into(),
+                    Arc::new(vec![0; bytes]),
+                    &settings(&[]),
+                ),
+                description: None,
+                message: Some("typed with it".into()),
+                readable: false,
+                sealed: false,
+                stamp: None,
+            };
+            let r = Running {
+                server: "s".into(),
+                rid: "r".into(),
+                tmid: None,
+                transfer: transfer("a.png"),
+                handle: Task::<()>::none().abortable().1,
+                kept: Some(kept),
+                failed: failed.then(|| Failed {
+                    why: String::new(),
+                    maybe_there: false,
+                    no_picture: false,
+                }),
+            };
+            (id, r)
+        };
+        let mut all = BTreeMap::from([
+            entry(1, 400, true),
+            entry(2, 900, false),
+            entry(3, 500, true),
+            entry(4, 500, true),
+        ]);
+        drop_oldest_bytes(&mut all, 1_000);
+        let gone = |all: &BTreeMap<u64, Running>| -> Vec<u64> {
+            all.iter()
+                .filter(|(_, r)| r.failed.as_ref().is_some_and(|f| f.no_picture))
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        assert_eq!(
+            gone(&all),
+            [1],
+            "a running one is not kept to be sent again"
+        );
+        drop_oldest_bytes(&mut all, 400);
+        assert_eq!(gone(&all), [1, 3, 4]);
+        let texts = |r: &Running| r.kept.as_ref().and_then(Kept::texts);
+        assert!(all.values().all(|r| texts(r).is_some()));
+    }
+
+    /// The line of a failed upload fits a narrow composer in every language,
+    /// with everything it can say.
+    #[test]
+    fn the_line_of_a_failed_upload_fits() {
+        for locale in ["en", "ru", "es", "th", "zh"] {
+            for width in [120.0, 200.0, 400.0] {
+                for can_retry in [true, false] {
+                    let say = |key: &str| crate::i18n::t!(key, locale = locale).into_owned();
+                    let line = FailedLine {
+                        id: 1,
+                        name: "a-rather-long-name-of-a-report-2026-12.pdf".into(),
+                        reason: format!(
+                            "{} {}",
+                            say("room_composer.upload.maybe_there"),
+                            say("room_composer.upload.picture_dropped")
+                        ),
+                        can_retry,
+                        has_texts: true,
+                    };
+                    let o = crate::tree_probe::overflow(failed_row(line, locale), width, 900.0);
+                    assert!(
+                        o.overdrawn.is_empty(),
+                        "{locale} {width}: {:?}",
+                        o.overdrawn
+                    );
+                    assert_eq!(o.ink_beyond, 0, "{locale} {width}");
+                }
+            }
+        }
     }
 
     fn transfer(name: &str) -> Transfer {
