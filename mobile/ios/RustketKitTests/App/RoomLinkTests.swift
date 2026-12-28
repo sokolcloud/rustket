@@ -448,6 +448,43 @@ final class RoomLinkTests: XCTestCase {
         XCTAssertEqual(app.places, [])
     }
 
+    /// What is typed in its room meanwhile would go with the sign-out.
+    func testALinkUnderASignOutWaits() async throws {
+        for isRefused in [false, true] {
+            let gate = Gate()
+            a.onLogout {
+                await gate.pass()
+                if isRefused { throw FfiError.Timeout }
+            }
+            app.open(.account)
+            app.leave.ask(.signOut, serverId: "a")
+            let account = try XCTUnwrap(app.selectedAccount)
+            try await waitUntil("signing out") { account.signingOut }
+            try await open(a, rid: "random")
+            try await publish(a, list(revision + 1, "general", "random"))
+            revision += 1
+            try await quietWindow(0.05)
+            XCTAssertEqual(app.places, [])
+            XCTAssertFalse(app.roomRequest == nil, "it waits")
+            if !isRefused {
+                a.set(Records.state(revision + 1, id: "a", phase: .signedOut(reason: nil)))
+                revision += 1
+            }
+            gate.open()
+            try await waitUntil("its end") { !account.signingOut }
+            if isRefused {
+                try await waitUntil("the room") { app.places == [.room(rid: "random")] }
+                app.messages.close(try XCTUnwrap(app.messages.current).id)
+                XCTAssertEqual(log.taken().count, 1)
+            } else {
+                try await waitUntil("signed out") { app.screen == .login(id: "a") }
+                XCTAssertTrue(app.roomRequest == nil)
+                XCTAssertEqual(app.places, [])
+                try await publish(a, .signedIn, user: "alice")
+            }
+        }
+    }
+
     func testALinkToAnotherWorkspaceEndsTheQuestion() async throws {
         try await publish(b, list(11, "later"))
         try await ask(.remove, of: a)

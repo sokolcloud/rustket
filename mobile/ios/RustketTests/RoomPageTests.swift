@@ -220,6 +220,41 @@ final class RoomPageTests: XCTestCase {
         try await waitUntil("the third failure") { self.stage.model?.failures == 3 }
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(told.sentences.count, 2, "said while the app is not in front")
+        stage.shown.phase = .active
+        try await waitUntil("told at the return") { told.sentences.count == 3 }
+        // Once more on the way to the background, and it has opened by the time of the return.
+        stage.shown.phase = .inactive
+        try await Task.sleep(for: .milliseconds(100))
+        stage.model?.retry()
+        try await waitUntil("the fourth failure") { self.stage.model?.failures == 4 }
+        // The page hears of it.
+        try await Task.sleep(for: .milliseconds(200))
+        stage.account.onOpen { _ in }
+        stage.model?.retry()
+        try await waitUntil("open") { self.stage.model?.phase == .open }
+        try await Task.sleep(for: .milliseconds(100))
+        stage.shown.phase = .active
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(told.sentences.count, 3, "it is over")
+    }
+
+    func testAShortMessageIsToldWhenTheAppIsInFront() async throws {
+        stage = try await RoomStage()
+        try await stage.open(Records.timeline(rows(0..<3)))
+        let told = listen()
+        stage.shown.phase = .inactive
+        try await stage.frames(5)
+        stage.app.messages.post(L10n.mobile_room_no_app_for_link)
+        _ = try await find("message.text")
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(told.sentences, [], "said while the app is not in front")
+        stage.shown.phase = .active
+        try await waitUntil("told") { !told.sentences.isEmpty }
+        stage.shown.phase = .inactive
+        try await stage.frames(5)
+        stage.shown.phase = .active
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(told.sentences, [L10n.mobile_room_no_app_for_link], "once")
     }
 
     func testAPageThatDoesNotComeIsToldEachTime() async throws {
@@ -280,6 +315,9 @@ final class RoomPageTests: XCTestCase {
             try await waitUntil("the third failure") { self.stage.model?.failures == 3 }
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(told.sentences.count, 2, "said while the app is not in front")
+            stage.shown.phase = .active
+            try await waitUntil("told at the return") { told.sentences.count == 3 }
+            XCTAssertTrue(told.sentences.allSatisfy { $0 == Sentences.inRoom(failure) }, "another sentence")
             try await stage.close()
             stage = nil
         }

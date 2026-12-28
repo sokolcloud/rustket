@@ -53,6 +53,8 @@ public final class RoomModel {
     /// The sentence of the last of them. Not to be read off the page: the answer to "Retry" can be ahead of the
     /// timeline that ends the ring.
     @ObservationIgnored public private(set) var lastFailure: LocalizedText?
+    /// The last of them stands on the page.
+    public var isFailing: Bool { if case .failed = phase { true } else { top.isFailed } }
     /// "Load older messages" stands at the top: the last page showed nothing.
     public private(set) var offersOlder = false
     public private(set) var typing: LocalizedText?

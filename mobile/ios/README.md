@@ -110,6 +110,8 @@ Rules:
 - `LeaveGuard` stands before every sign-out and removal. Both delete an encryption password that was
   not saved yet, so the core is asked first (5 s at most); a yes, an error and no answer give the
   warning. A question about a workspace that is no longer on screen goes away.
+- A link to a room of a workspace whose sign-out is under way waits: what is typed there would go with it. It is dropped
+  when the workspace is signed out, and opens its room when it is not. A tap on a row opens the room all the same.
 - A removal runs to its end whatever the screen does and has a screen of its own meanwhile; then the
   first workspace left is shown.
 - Known: the notice that the secrets of a removed workspace could not be deleted yet is lost, since its
@@ -123,7 +125,8 @@ Rules:
   its field, never a password.
 - `Messages` holds what belongs to no screen, one at a time: 10 seconds each while the app is in front.
   With VoiceOver the last one stays until it is closed; one with another behind it goes after 10 seconds. Under the
-  sign-in window and under the page "Select text…" the time stands. A sentence that names a room names its workspace too
+  sign-in window and under the page "Select text…" the time stands, and VoiceOver hears the message only when they are
+  gone. It hears none while the app is not in front (`MessageBar`). A sentence that names a room names its workspace too
   where there are several (`AppModel.named`).
 
 ### In the browser, and links
@@ -517,8 +520,11 @@ there are and what stays in place, the views only draw.
   which calls a room encrypted also while it asks before readable text and after a yes to it. Until the header is there
   the list's row says it. The other marks are always the list's.
 - A room that is gone keeps its messages until its page has slid away. The short message says it.
-- VoiceOver hears once why the room was not opened or a page did not come, while the app is in front, and again when
-  it fails again: the page goes by `RoomModel.failures`, not by the cell of the top line.
+- VoiceOver hears once why the room was not opened or a page did not come, and again when it fails again: the page goes
+  by `RoomModel.failures`, not by the cell of the top line. What failed while nobody saw the page, since the app was not
+  in front or another page lay over it, is told when it is seen again, if it still stands there
+  (`RoomModel.isFailing`). So is why a message came back, and of both at once one announcement tells. Why the field has
+  gone meanwhile is not told late: it stands in its place.
 - Known: "Retry" goes away while it loads, and where the cursor of VoiceOver goes then is left to the system.
 - Nothing that the list keeps may hold the page: the page's state keeps the list's acts, and with them every message
   of the room (`RoomTimeline.open`).
@@ -594,7 +600,8 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   (`WritingEarTests`).
 - An error that has no room above the keyboard closes it, once, when it comes: the person has sent and waits, and the text is
   in the field again. So does the line with "Cancel" while older pages load. Another wait or a note closes nothing.
-  VoiceOver hears each error (`ComposerModel.failures`), and of a page that fails a message only the message's.
+  VoiceOver hears each error (`ComposerModel.failures`) that comes while the page is seen, and of a page that fails a
+  message only the message's.
 - What has no room in the field (`FieldRules.most`) is cut, and `composer.line` and VoiceOver say so each time, with
   `room_composer_cannot_send_too_long`: no text says it better yet. The line with "Cancel" stays all the same. The
   sentence stays until the text is shorter or has gone out, also after a tap that sent nothing. Why a message came back
@@ -718,6 +725,8 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
 - **A room that ends after it was left** takes its messages with it: `mobile.room.left_gone` says so, once, if something
   of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which mostly comes before the
   room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.
+- A text that comes back while its room opens again a short message tells of too, although the field shows it already:
+  the room may not open, or be left before it has.
 - Known: a person who is removed from a room at the moment of the tap may read "Open the room to try again": for a moment
   the core refuses the message as in a room where they may not write, and says only then that the room is gone.
 - `SendingTime` is the system's time in the background, one for each busy line. `App/SystemTime.swift` implements it with a

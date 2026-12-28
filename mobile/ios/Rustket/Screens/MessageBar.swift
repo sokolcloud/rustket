@@ -68,8 +68,8 @@ struct MessageBar: ViewModifier {
 
     func body(content: Content) -> some View {
         let message = messages.current
-        let time = Time(
-            id: message?.id, stays: messages.stays(voiceOver: voiceOver, inFront: phase == .active && !covered))
+        let isSeen = phase == .active && !covered
+        let time = Time(id: message?.id, stays: messages.stays(voiceOver: voiceOver, inFront: isSeen))
         content
             .environment(lowerBars)
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -96,8 +96,8 @@ struct MessageBar: ViewModifier {
             } action: {
                 height = $0
             }
-            .onChange(of: covered ? nil : message?.id, initial: true) {
-                guard !covered, let message, message.id != said else { return }
+            .onChange(of: isSeen ? message?.id : nil, initial: true) {
+                guard isSeen, let message, message.id != said else { return }
                 said = message.id
                 Say.sentence(message.text, in: texts)
             }

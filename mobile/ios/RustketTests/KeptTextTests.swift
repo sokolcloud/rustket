@@ -707,9 +707,107 @@ final class KeptTextTests: XCTestCase {
         gate.open()
         let error = label(L10n.room_composer_too_long(count: 5))
         try await waitUntil("the error") { self.part("composer.line")?.label == error }
+        XCTAssertEqual(told.all, [])
         stage.shown.phase = .active
         try await Task.sleep(for: Self.moment)
-        XCTAssertEqual(told.all, [])
+        XCTAssertEqual(told.all, [error], "and not the note")
+    }
+
+    /// Whoever comes back to the page hears what became of the message, if that still stands there. Of a room under
+    /// another one the short message tells by its name.
+    func testAnErrorIsSaidWhenThePageIsSeen() async throws {
+        for (isCovered, isTypedOver) in [(false, false), (true, false), (true, true)] {
+            try await start()
+            let told = listen()
+            let room = try await stage.open(Records.timeline(rows()))
+            let gate = Gate()
+            room.onSend { _ in
+                await gate.pass()
+                throw FfiError.MessageTooLong(max: 5)
+            }
+            field.insertText("so and so")
+            page.sendButton.sendActions(for: .primaryActionTriggered)
+            try await waitUntil("at the call") { room.texts.count == 1 }
+            let composer = try XCTUnwrap(stage.model).writing.composer
+            if isCovered {
+                stage.app.navigator.path = HomePath(server: "a", places: stage.app.places + [.room(rid: "random")])
+                try await waitUntil("over it") { self.stage.model?.rid == "random" && self.stage.page != nil }
+                try await stage.frames(30)
+            } else {
+                stage.shown.phase = .inactive
+                try await stage.frames(10)
+            }
+            gate.open()
+            try await waitUntil("the error") { composer.error != nil }
+            let error = label(L10n.room_composer_too_long(count: 5))
+            let short = label(L10n.mobile_room_left_not_sent(room: RoomStage.rid))
+            if isCovered { try await waitUntil("the short message") { told.all == [short] } }
+            try await Task.sleep(for: Self.moment)
+            let before = isCovered ? [short] : []
+            XCTAssertEqual(told.all, before, "said where nobody sees it")
+            if isTypedOver { composer.typed("else", base: composer.version) }
+            if isCovered {
+                stage.app.navigator.path = HomePath(server: "a", places: [.room(rid: RoomStage.rid)])
+                try await waitUntil("back") { self.stage.model?.rid == RoomStage.rid && self.stage.page != nil }
+                try await stage.frames(30)
+            } else {
+                stage.shown.phase = .active
+            }
+            if !isTypedOver { try await waitUntil("told") { told.all.count > before.count } }
+            try await Task.sleep(for: Self.moment)
+            XCTAssertEqual(told.all, before + (isTypedOver ? [] : [error]), "covered \(isCovered)")
+            try await end()
+        }
+    }
+
+    /// A page does not come and a message comes back while nobody sees the room: one announcement tells of both.
+    func testTwoFailuresAreToldTogether() async throws {
+        for isCovered in [false, true] {
+            try await start()
+            let told = listen()
+            let failure = ErrorInfo(kind: .network, reason: nil)
+            func timeline(_ version: UInt64, loading: Bool = false, error: ErrorInfo? = nil) -> TimelineSnapshot {
+                Records.timeline(rows(), more: true, loading: loading, loaded: true, error: error, version: version)
+            }
+            let room = try await stage.open(timeline(2))
+            let gate = Gate()
+            room.onSend { _ in
+                await gate.pass()
+                throw FfiError.MessageTooLong(max: 5)
+            }
+            field.insertText("so and so")
+            page.sendButton.sendActions(for: .primaryActionTriggered)
+            try await waitUntil("at the call") { room.texts.count == 1 }
+            let model = try XCTUnwrap(stage.model)
+            if isCovered {
+                stage.app.navigator.path = HomePath(server: "a", places: stage.app.places + [.room(rid: "random")])
+                try await waitUntil("over it") { self.stage.model?.rid == "random" && self.stage.page != nil }
+                try await stage.frames(30)
+            } else {
+                stage.shown.phase = .inactive
+                try await stage.frames(10)
+            }
+            try room.publish(timeline(4, loading: true))
+            try await waitUntil("the ring") { model.top == .loading }
+            try room.publish(timeline(6, error: failure))
+            try await waitUntil("no page") { model.failures == 1 }
+            gate.open()
+            try await waitUntil("the error") { model.writing.composer.error != nil }
+            let before = isCovered ? [label(L10n.mobile_room_left_not_sent(room: RoomStage.rid))] : []
+            if isCovered { try await waitUntil("the short message") { told.all == before } }
+            try await Task.sleep(for: Self.moment)
+            XCTAssertEqual(told.all, before, "said where nobody sees it")
+            if isCovered {
+                stage.app.navigator.path = HomePath(server: "a", places: [.room(rid: RoomStage.rid)])
+            } else {
+                stage.shown.phase = .active
+            }
+            try await waitUntil("told") { told.all.count > before.count }
+            try await Task.sleep(for: Self.moment)
+            let both = [Sentences.inRoom(failure), L10n.room_composer_too_long(count: 5)].map(label)
+            XCTAssertEqual(told.all, before + [both.joined(separator: " ")], "covered \(isCovered)")
+            try await end()
+        }
     }
 
     /// The app is not in front when the note comes, or not any more when it would be told.

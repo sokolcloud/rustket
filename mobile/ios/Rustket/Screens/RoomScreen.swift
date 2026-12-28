@@ -49,6 +49,7 @@ struct RoomPage: View, Unprinted {
     @State private var composer = ComposerPlace(height: 0, topFits: true)
     @State private var fieldEnd = FieldEnd()
     @State private var noteEar = NoteEar()
+    @State private var told: Failures?
 
     /// What the rows are made with. Another one makes them all anew.
     private struct Look: Equatable {
@@ -127,20 +128,8 @@ struct RoomPage: View, Unprinted {
             ToolbarItem(placement: .principal) { RoomTitle(account: account, model: model) }
         }
         .navigationTitle(Text(verbatim: name))
-        .onChange(of: Failures(page: model.failures, composer: model.writing.composer.failures)) { old, new in
-            guard phase == .active else { return }
-            let composer = model.writing.composer
-            // Of two announcements at once one can be lost: of a page that a message waits for the message tells.
-            if new.composer != old.composer, let error = composer.error, fieldEnd.tells(error) {
-                return Say.sentence(error, in: texts)
-            }
-            guard new.page != old.page, let sentence = model.lastFailure else { return }
-            guard composer.state == .loading else { return Say.sentence(sentence, in: texts) }
-            Task { [texts] in
-                // It hears of the page a turn later, or asks for it once more.
-                try? await Task.sleep(for: .milliseconds(100))
-                if composer.failures == new.composer { Say.sentence(sentence, in: texts) }
-            }
+        .onChange(of: Failures(model, isSeen: isSeen), initial: true) { old, new in
+            tell(new, isLate: !old.isSeen)
         }
         .onChange(of: LowerEnd(model), initial: true) { _, end in tell(end) }
         .task(id: Untold(note: noteEar.untold, isSeen: isSeen)) {
@@ -173,9 +162,18 @@ struct RoomPage: View, Unprinted {
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in changes += 1 }
     }
 
+    /// How many there were so far.
     private struct Failures: Equatable {
         let page: Int
         let composer: Int
+        /// One that comes while nobody sees the page waits until somebody does.
+        let isSeen: Bool
+
+        @MainActor
+        init(_ model: RoomModel, isSeen: Bool) {
+            (page, composer) = (model.failures, model.writing.composer.failures)
+            self.isSeen = isSeen
+        }
     }
 
     /// What is told by ear of the place where one writes.
@@ -199,6 +197,31 @@ struct RoomPage: View, Unprinted {
         let isSeen: Bool
     }
 
+    /// `isLate`: the page was not seen until now, and what failed may be over.
+    private func tell(_ now: Failures, isLate: Bool) {
+        // Those from before the page are no news.
+        let old = told ?? now
+        guard now.isSeen || told == nil else { return }
+        told = now
+        let composer = model.writing.composer
+        let page = now.page != old.page && (!isLate || model.isFailing) ? model.lastFailure : nil
+        // Of two announcements at once one can be lost: of a page that a message waits for the message tells, and
+        // another one is told with it.
+        if now.composer != old.composer, let error = composer.error, fieldEnd.tells(error) {
+            guard let page, error != L10n.mobile_composer_quote_not_loaded else {
+                return Say.sentence(error, in: texts)
+            }
+            return Say.words([page, error].map(texts.resolve).joined(separator: " "), in: texts)
+        }
+        guard let sentence = page else { return }
+        guard composer.state == .loading else { return Say.sentence(sentence, in: texts) }
+        Task { [texts] in
+            // It hears of the page a turn later, or asks for it once more.
+            try? await Task.sleep(for: .milliseconds(100))
+            if composer.failures == now.composer { Say.sentence(sentence, in: texts) }
+        }
+    }
+
     private func hear(_ end: LowerEnd) {
         noteEar.next(end.note, isBusy: end.isBusy, isKeptNowhere: end.isKeptNowhere)
     }
@@ -213,8 +236,10 @@ struct RoomPage: View, Unprinted {
         }
     }
 
-    /// The app forgets a room whose page slides away.
-    private var isSeen: Bool { phase == .active && app.room(model.rid) === model }
+    /// The app forgets a room whose page slides away; one under another page it still has.
+    private var isSeen: Bool {
+        phase == .active && app.places.last == .room(rid: model.rid) && app.room(model.rid) === model
+    }
 
     /// Nothing until it is known.
     private var name: String { RoomFacts(account, model)?.name ?? String() }

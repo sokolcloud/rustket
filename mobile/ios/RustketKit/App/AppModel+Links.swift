@@ -140,11 +140,12 @@ extension AppModel {
     }
 
     /// Opens the room a link names once the list has it; the server is asked for one that the list lacks. A link
-    /// that came under the question whether to leave waits for its end, one from before the core goes on for that.
+    /// that came under the question whether to leave waits for its end, one from before the core goes on for that, and
+    /// one under a sign-out for what becomes of it.
     func followRequest() {
         // A newer link that is being looked at may name another room.
         guard !closed, lifecycle.isResumed, answered == links, leave.ask == nil, let request = roomRequest,
-            let account = account(request.server)
+            let account = account(request.server), !account.signingOut
         else { return }
         if stays(for: request) { return }
         let (state, list) = (account.state, account.rooms.latest)
