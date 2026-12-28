@@ -74,6 +74,12 @@ impl Owed {
         self.retry = self.retry.without(part);
     }
 
+    /// `part` is still owed, worth asking again.
+    pub(crate) fn owe(&mut self, part: Parts) {
+        self.parts = self.parts | part;
+        self.retry = self.retry | part;
+    }
+
     pub(super) fn note(&mut self, part: Parts, error: &rocketchat::Error) {
         self.parts = self.parts | part;
         if !is_final(error) {
@@ -93,7 +99,9 @@ fn is_final(error: &rocketchat::Error) -> bool {
         Error::Status { status, .. } | Error::Api { status, .. } => {
             (400..500).contains(status) && *status != 408
         }
-        Error::Unauthorized { .. } | Error::Refused | Error::BodyTooLarge => true,
+        // A gateway's page is no answer of the server.
+        Error::Unauthorized { code, .. } => code.is_some() || error.is_not_logged_in(),
+        Error::Refused | Error::BodyTooLarge => true,
         _ => false,
     }
 }
@@ -322,6 +330,13 @@ mod tests {
             status(404),
             Error::Refused,
             Error::BodyTooLarge,
+            // Rocket.Chat's own 401: without a session, without a permission.
+            Error::from_response(
+                401,
+                None,
+                br#"{"message":"You must be logged in to do this."}"#,
+            ),
+            Error::from_response(401, None, br#"{"error":"unauthorized"}"#),
         ] {
             assert!(!retried(&e), "{e:?}");
         }
@@ -330,6 +345,9 @@ mod tests {
             status(500),
             status(502),
             Error::Timeout("test"),
+            // A gateway's.
+            Error::from_response(401, None, b"<html>sign in</html>"),
+            Error::from_response(401, None, b""),
         ] {
             assert!(retried(&e), "{e:?}");
         }

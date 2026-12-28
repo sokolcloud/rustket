@@ -332,6 +332,92 @@ fn a_snapshot_of_before_a_role_takes_nothing_back() {
     assert!(!maker(&ws));
 }
 
+/// An answer of `/me` that is dropped, as one asked before a role was given,
+/// leaves it owed, whoever asked; one that is taken settles it.
+#[test]
+fn a_dropped_user_stays_owed() {
+    let now = std::time::Instant::now;
+    let owing = |parts| Owed {
+        parts,
+        retry: parts,
+        ..Owed::default()
+    };
+    let by_session: fn(&mut Workspace, User, std::time::Instant) = Workspace::apply_me_read;
+    let data = |user, at| DeltaData {
+        me: Some(user),
+        started_at: Some(at),
+        ..DeltaData::default()
+    };
+    let by_retry = |ws: &mut Workspace, user, at| ws.apply_owed(data(user, at));
+    let by_delta = |ws: &mut Workspace, user, at| ws.apply_delta(data(user, at));
+    let by_load = |ws: &mut Workspace, me, at| {
+        ws.apply_initial(InitialData {
+            me,
+            started_at: Some(at),
+            next_since: Some(ts(1)),
+            ..InitialData::default()
+        });
+    };
+    for (what, answer) in [
+        ("the session", &by_session as &dyn Fn(&mut Workspace, _, _)),
+        ("the retry", &by_retry),
+        ("a delta", &by_delta),
+        ("a load", &by_load),
+    ] {
+        let mut ws = Workspace::new();
+        ws.apply_me(me("u1", "saved"));
+        ws.note_me_unconfirmed();
+        ws.apply_initial(InitialData {
+            owed: owing(Parts::ME),
+            next_since: Some(ts(1)),
+            ..InitialData::default()
+        });
+        let asked = now();
+        ws.apply_user_role_change("u1", "maker", true, None);
+        answer(&mut ws, me("u1", "alice"), asked);
+        assert_eq!(ws.username(), Some("saved"), "{what}");
+        assert!(ws.me_unconfirmed(), "{what}");
+        let from = SyncSince::owed_by(&ws).map(|from| from.owed);
+        assert_eq!(from, Some(Parts::ME), "{what}");
+        answer(&mut ws, me("u1", "alice"), now());
+        assert_eq!(ws.username(), Some("alice"), "{what}");
+        assert!(!ws.me_unconfirmed(), "{what}");
+        assert_eq!(ws.owed(), Owed::default(), "{what}");
+        // Dropped where none is owed: nothing new to ask.
+        let asked = now();
+        ws.apply_user_role_change("u1", "maker", true, None);
+        answer(&mut ws, me("u1", "old"), asked);
+        assert_eq!(ws.username(), Some("alice"), "{what}");
+        assert_eq!(ws.owed(), Owed::default(), "{what}");
+        // Dropped where one is owed, though the user is the session's.
+        ws.apply_initial(InitialData {
+            owed: owing(Parts::ME),
+            next_since: Some(ts(1)),
+            ..InitialData::default()
+        });
+        let asked = now();
+        ws.apply_user_role_change("u1", "maker", true, None);
+        answer(&mut ws, me("u1", "old"), asked);
+        assert!(!ws.me_unconfirmed(), "{what}");
+        assert_eq!(ws.owed().parts, Parts::ME, "{what}");
+        answer(&mut ws, me("u1", "alice"), now());
+        assert_eq!(ws.owed(), Owed::default(), "{what}");
+        // Dropped where none is owed and the session has no user yet. What it
+        // reads itself it reads again after the change.
+        ws.note_me_unconfirmed();
+        let asked = now();
+        ws.apply_user_role_change("u1", "maker", true, None);
+        answer(&mut ws, me("u1", "old"), asked);
+        assert!(ws.me_unconfirmed(), "{what}");
+        let left = if what == "the session" {
+            Parts::default()
+        } else {
+            Parts::ME
+        };
+        assert_eq!(ws.owed().parts, left, "{what}");
+    }
+}
+
 /// Where everyone's presence did not come with a load, only that of the DM
 /// partners is asked again; after a delta whose changes did not come,
 /// everyone's first.

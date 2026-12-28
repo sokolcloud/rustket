@@ -608,7 +608,7 @@ fn apply_to_me(ws: &mut Workspace, data: &Map<String, Value>) {
     if let Some(l) = data.get("language").and_then(Value::as_str) {
         me.language = (!l.is_empty()).then(|| l.to_owned());
     }
-    ws.apply_me(me);
+    ws.edit_me(me);
 }
 
 #[cfg(test)]
@@ -693,7 +693,10 @@ mod tests {
         let mut data = Map::new();
         data.insert("hideRoles".into(), json!(true));
         data.insert("language".into(), json!("de"));
+        ws.note_me_unconfirmed();
         apply_to_me(&mut ws, &data);
+        // The rest of the user is still the one of before.
+        assert!(ws.me_unconfirmed());
         let me = ws.me().unwrap();
         assert_eq!(me.preferences().unwrap()["hideRoles"], json!(true));
         assert_eq!(me.language.as_deref(), Some("de"));

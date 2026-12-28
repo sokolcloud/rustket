@@ -8971,7 +8971,8 @@ again comes with another `viewing`, which asks for the rows on screen
   limit of `/me` costs neither the connection nor the load: the account is online
   with its saved user, in the status they had chosen, until a repeated `/me`
   brings the record. Without a saved user the load waits for it; one
-  that failed before the saved data was read runs again as soon as it is. The data
+  that failed before the saved data was read runs again as soon as it is, also when an
+  event told of a room meanwhile (then only the user is taken from the saved data). The data
   saved for offline reading shows first when the load has not arrived yet,
   and the load replaces it (Offline cache, above).
 - **Downloads.** `suspend` does not stop a download (the system decides how

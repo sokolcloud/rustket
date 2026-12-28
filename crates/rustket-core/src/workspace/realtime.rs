@@ -19,8 +19,15 @@ impl Workspace {
     /// session's own re-reads: [`Self::apply_me_read`]). Its status also
     /// updates the presence cache that [`Self::my_status`] reads.
     pub fn apply_me(&mut self, me: User) {
-        self.me_generation += 1;
         self.me_unconfirmed = false;
+        self.edit_me(me);
+    }
+
+    /// The user's document with what they saved from here. The rest of it, the
+    /// status too, is still as it was, so it is no `/me` of the session
+    /// ([`Self::me_unconfirmed`]).
+    pub fn edit_me(&mut self, me: User) {
+        self.me_generation += 1;
         let m = self.realtime.next();
         self.realtime.me = Some(m);
         if me.status.is_some() {

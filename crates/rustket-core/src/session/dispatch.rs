@@ -816,6 +816,51 @@ mod tests {
         }
     }
 
+    /// Of data saved and read after the server told of a room only the user is
+    /// taken, and only where none is known.
+    #[test]
+    fn a_room_event_before_the_saved_data_leaves_its_user() {
+        use rocketchat::session::ChangeKind;
+        let saved = || crate::cache::CachedState {
+            me: Some(User {
+                status_default: Some(UserStatus::Busy),
+                ..me()
+            }),
+            subscriptions: vec![sub("saved")],
+            ..Default::default()
+        };
+        for known in [None, Some("somebody")] {
+            let mut ws = Workspace::new();
+            if let Some(id) = known {
+                let (id, name) = (id.to_owned(), Some("known".to_owned()));
+                ws.apply_me(User {
+                    id,
+                    username: name,
+                    ..me()
+                });
+            }
+            apply_event(&mut ws, &SessionEvent::ReadyWithoutUser);
+            let told = SessionEvent::SubscriptionChanged {
+                kind: ChangeKind::Inserted,
+                sub: Box::new(sub("told")),
+            };
+            apply_event(&mut ws, &told);
+            ws.take_changes();
+            assert!(!ws.apply_cached(saved()));
+            assert!(ws.room("told").is_some() && ws.room("saved").is_none());
+            assert!(!ws.from_cache() && ws.me_unconfirmed());
+            let changed = ws.take_changes().areas.contains(Dirty::ME);
+            if known.is_none() {
+                assert_eq!(ws.user_id(), Some("me"));
+                assert_eq!(ws.my_status(), UserStatus::Busy);
+                assert!(changed);
+            } else {
+                assert_eq!(ws.user_id(), known);
+                assert!(!changed);
+            }
+        }
+    }
+
     #[test]
     fn dispatcher_applies_events() {
         let mut ws = Workspace::new();

@@ -6,7 +6,7 @@ use rocketchat::models::{Message, Room, Subscription, User, UserStatus};
 
 use crate::e2e::memory::Why;
 use crate::settings::Settings;
-use crate::sync::{DeltaData, InitialData, Parts, RoomSync};
+use crate::sync::{DeltaData, InitialData, Owed, Parts, RoomSync};
 use crate::timeline::{Newest, Timeline, TimelineItem};
 
 use super::{Change, ConnectionState, Dirty, ParentSource, RealtimeMarks, Workspace, is_newer};
@@ -44,10 +44,10 @@ impl Workspace {
             next_since,
             started_at,
             warnings: _,
-            owed,
+            mut owed,
         } = data;
-        if !owed.parts.contains(Parts::ME) {
-            self.snapshot_me(me, started_at);
+        if !owed.parts.contains(Parts::ME) && !self.snapshot_me(me, started_at) {
+            self.keep_me_owed(&mut owed);
         }
         if server_info.is_some() {
             self.server_info = server_info;
@@ -180,11 +180,10 @@ impl Workspace {
     /// session already delivered (`me`, settings) are kept. Presence is not
     /// cached. The initial load then replaces every cached room and
     /// subscription (also on an `_updatedAt` tie) and drops those the server
-    /// no longer lists. Returns whether the cache was applied.
+    /// no longer lists. Returns whether the cache was applied. The saved user
+    /// is taken in any case where none is known: a load that waits for one
+    /// runs again (`SyncDriver::user_came`).
     pub fn apply_cached(&mut self, state: crate::cache::CachedState) -> bool {
-        if self.last_sync.is_some() || !self.rooms.is_empty() {
-            return false;
-        }
         let crate::cache::CachedState {
             me,
             server_info,
@@ -200,7 +199,8 @@ impl Workspace {
             later,
             service_copies,
         } = state;
-        if self.me.is_none() {
+        let user_came = self.me.is_none() && me.is_some();
+        if user_came {
             // Not connected: the own status is not known.
             self.me = me.map(|mut m| {
                 m.status = Some(UserStatus::Offline);
@@ -209,6 +209,15 @@ impl Workspace {
             if self.connection == ConnectionState::Connected {
                 self.take_chosen_status(RcDate::now());
             }
+        }
+        // What the server said of a room or of all of them is newer: saved
+        // rooms beside it would show as current, or bring back what is gone.
+        if self.last_sync.is_some() || !self.rooms.is_empty() {
+            if user_came {
+                self.mark(Dirty::ME);
+                self.refresh_service_data();
+            }
+            return false;
         }
         if self.server_info.is_none() {
             self.server_info = server_info;
@@ -394,8 +403,10 @@ impl Workspace {
     /// [`Self::apply_initial`].
     pub fn apply_delta(&mut self, mut d: DeltaData) {
         let started = d.started_at;
-        if let Some(me) = d.me.take() {
-            self.snapshot_me(me, started);
+        if let Some(me) = d.me.take()
+            && !self.snapshot_me(me, started)
+        {
+            self.keep_me_owed(&mut d.owed);
         }
         for s in std::mem::take(&mut d.subscriptions.update) {
             self.snapshot_subscription(s, started);
@@ -455,8 +466,10 @@ impl Workspace {
     /// Applies the owed parts asked alone (`sync::fetch_owed`): no sync
     /// (rooms, subscriptions and [`Self::last_sync`] stay).
     pub fn apply_owed(&mut self, mut d: DeltaData) {
-        if let Some(me) = d.me.take() {
-            self.snapshot_me(me, d.started_at);
+        if let Some(me) = d.me.take()
+            && !self.snapshot_me(me, d.started_at)
+        {
+            self.keep_me_owed(&mut d.owed);
         }
         // The owed parts not asked now.
         let left = self.owed.parts.without(self.owed.retry);
@@ -604,7 +617,6 @@ impl Workspace {
     pub fn apply_me_read(&mut self, me: User, asked: Instant) {
         self.me_generation += 1;
         self.snapshot_me(me, Some(asked));
-        self.owed.settle(Parts::ME);
     }
 
     /// A login the server accepted, without `/me`: it brings the user from
@@ -632,13 +644,15 @@ impl Workspace {
     /// `me` as asked from the server at `started`: a status the stream or the
     /// user changed since is kept, and so is the whole user when one asked for
     /// later is known, or one of their roles changed since: the session reads
-    /// `/me` after each such change, and this one may be of before.
-    fn snapshot_me(&mut self, mut me: User, started: Option<Instant>) {
+    /// `/me` after each such change, and this one may be of before. One that is
+    /// taken settles the owed `/me`. Returns whether it was.
+    fn snapshot_me(&mut self, mut me: User, started: Option<Instant>) -> bool {
         let same = self.me.as_ref().is_some_and(|m| m.id == me.id);
         if same && self.realtime.after(self.realtime.me.as_ref(), started) {
-            return;
+            return false;
         }
         self.me_unconfirmed = false;
+        self.owed.settle(Parts::ME);
         // The user asked for last stays, whichever answer comes last.
         if let Some(at) = started {
             let seq = self.realtime.next().seq;
@@ -669,6 +683,16 @@ impl Workspace {
             self.mark(Dirty::ME);
             // The user, or the service rooms their preferences bind, changed.
             self.refresh_service_data();
+        }
+        true
+    }
+
+    /// A sync's `/me` was dropped ([`Self::snapshot_me`]): where one was owed,
+    /// or none was read since the session's start, it stays owed by `owed`,
+    /// what that sync leaves.
+    fn keep_me_owed(&self, owed: &mut Owed) {
+        if self.owed.parts.contains(Parts::ME) || self.me_unconfirmed {
+            owed.owe(Parts::ME);
         }
     }
 

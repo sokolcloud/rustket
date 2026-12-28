@@ -301,7 +301,7 @@ pub fn saved(ws: &mut Workspace, user: &User) -> User {
     if user.emails.is_some() {
         me.emails = user.emails.clone();
     }
-    ws.apply_me(me.clone());
+    ws.edit_me(me.clone());
     me
 }
 
@@ -640,6 +640,25 @@ mod tests {
         me.is_oauth_user = Some(true);
         ws.apply_me(me);
         assert_eq!(factor(&ws, &c), Factor::Email);
+    }
+
+    /// The answer of a save is not `/me`: a user that is not confirmed stays
+    /// so, with what was saved; a confirmed one stays confirmed.
+    #[test]
+    fn a_save_confirms_no_user() {
+        let mut ws = ws();
+        let renamed = |name: &str| User {
+            name: Some(name.into()),
+            ..me()
+        };
+        saved(&mut ws, &renamed("One"));
+        assert!(!ws.me_unconfirmed());
+        ws.note_me_unconfirmed();
+        saved(&mut ws, &renamed("Two"));
+        assert!(ws.me_unconfirmed());
+        assert_eq!(ws.me().and_then(|m| m.name.as_deref()), Some("Two"));
+        ws.apply_me_read(renamed("Two"), std::time::Instant::now());
+        assert!(!ws.me_unconfirmed());
     }
 
     /// The own record with `name` 400 characters, `nickname` and `bio`

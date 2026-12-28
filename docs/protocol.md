@@ -141,14 +141,16 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   and before the subscriptions is told by no event. Where the user is known (saved, or from the
   sign-in), a rate limit of that `/me` fails no load: it is owed (`InitialData::me`), and a load
   that began before the saved user was read and failed on it runs again at once when they are known,
-  once (`SyncDriver::user_came`). While the session has had no `/me` since its start the desktop
+  once (`SyncDriver::user_came`). That user is taken from the saved data also when an event told of a
+  room before it was read; the saved rooms are not. While the session has had no `/me` since its start
+  (from the moment it is there, before its "connected"; the answer of a profile save is none) the desktop
   changes no status by itself and writes nothing into the service rooms (`Workspace::me_unconfirmed`). A session that started without the user shows the `statusDefault`
   known instead of "offline", or `online` once its `statusExpiresAt` has passed. It asks `users.presence` without `ids`, beside
   the rest: everyone who is not offline (`full: true`).
 - The session asks `/me` again after a `userData` hint, after a reconnect (once the subscriptions
   are renewed) and after a change of the user's own roles (`roles-change`; the server sends no
   `userData` for it) or name. What it tells since a sync asked its own `/me` is not replaced by
-  that sync's (`Workspace::snapshot_me`).
+  that sync's (`Workspace::snapshot_me`); an owed `/me` whose answer is dropped for it stays owed.
 - A sync (`rustket-core`, `sync.rs`) has essential parts: subscriptions, rooms, at the full load
   the user, and the open rooms' `chat.syncMessages`. Everything else is optional: settings,
   permissions, roles, custom emoji and statuses, the server's version, presence, and `/me` in a
@@ -180,7 +182,8 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   sync, after the server's `retry_after` or 30 s, doubling to 10 min (`sync::OwedDriver`). Where
   everyone's presence did not come (a long list on a slow link), that of the partners of direct
   chats alone is asked then. One the
-  server refused (a 4xx other than 408 and 429, an endpoint it does not have) is owed to the
+  server refused (a 4xx other than 408 and 429, an endpoint it does not have; a gateway's 401 page is
+  no answer of the server and is asked again) is owed to the
   next sync only. The one exception to "what was known stays": the E2E settings are forgotten when
   they do not arrive with a full load, or with a catch-up while E2E is known as off, so that
   encrypted rooms fail closed (`docs/e2e.md`).

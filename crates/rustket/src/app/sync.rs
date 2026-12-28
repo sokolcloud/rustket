@@ -244,6 +244,9 @@ impl App {
                 // needs a session, and a session is ready once): its result
                 // is dropped as stale and never finishes the driver.
                 s.drive_sync(driver::SyncDriver::restart);
+                // Its "connected" comes before its user, and a pass between
+                // them would go by the status of before.
+                s.workspace.note_me_unconfirmed();
                 // Room views opened before the session existed: watch + history.
                 self.for_rooms(&sid, None, |rv, ctx| rv.on_reconnect(ctx))
             }

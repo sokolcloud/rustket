@@ -62,7 +62,7 @@ fn apply_status(ws: &mut Workspace, status: AgentStatus) {
         && me.status_livechat != Some(status)
     {
         me.status_livechat = Some(status);
-        ws.apply_me(me);
+        ws.edit_me(me);
     }
 }
 
@@ -267,6 +267,12 @@ mod tests {
         apply_status(&mut ws, AgentStatus::Available);
         assert_eq!(availability(&ws), Some(AgentStatus::Available));
         assert!(ws.me_generation() > g);
+        // It says nothing of the rest of the user.
+        assert!(!ws.me_unconfirmed());
+        ws.note_me_unconfirmed();
+        apply_status(&mut ws, AgentStatus::NotAvailable);
+        assert!(ws.me_unconfirmed());
+        apply_status(&mut ws, AgentStatus::Available);
         apply_status(&mut ws, AgentStatus::Unknown);
         assert_eq!(availability(&ws), Some(AgentStatus::Available));
     }

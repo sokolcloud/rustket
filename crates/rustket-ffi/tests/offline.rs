@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use support::account::*;
 use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT, fixture};
-use support::rooms::{RoomRec, open, send, shown};
+use support::rooms::{RoomRec, open, send, shown, sub};
 use support::saved::*;
 
 /// The room the second run's load no longer has.
@@ -211,6 +211,8 @@ enum Known {
     BeforeTheSession,
     WhileTheLoadRuns,
     WhileItsRetryWaits,
+    /// As before, and the server told of a room first.
+    AfterARoomEvent,
 }
 
 /// `/me` refused for asking too often holds nothing back, whenever the saved
@@ -220,8 +222,13 @@ enum Known {
 fn a_rate_limited_user_holds_nothing_back() {
     const SEND: &str = "/api/v1/chat.sendMessage";
     const ROOMS: &str = "/api/v1/rooms.get";
-    use Known::{BeforeTheSession, WhileItsRetryWaits, WhileTheLoadRuns};
-    for known in [BeforeTheSession, WhileTheLoadRuns, WhileItsRetryWaits] {
+    use Known::{AfterARoomEvent, BeforeTheSession, WhileItsRetryWaits, WhileTheLoadRuns};
+    for known in [
+        BeforeTheSession,
+        WhileTheLoadRuns,
+        WhileItsRetryWaits,
+        AfterARoomEvent,
+    ] {
         let mock = MockRc::start();
         let mut me: Value = serde_json::from_str(&fixture("me.json")).unwrap();
         me["status"] = json!("busy");
@@ -239,7 +246,7 @@ fn a_rate_limited_user_holds_nothing_back() {
                 let rooms = Reply::fixture(200, "rooms_get.json");
                 mock.route("GET", ROOMS, rooms.held(&gate));
             }
-            WhileItsRetryWaits => {}
+            WhileItsRetryWaits | AfterARoomEvent => {}
         }
 
         let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
@@ -254,9 +261,17 @@ fn a_rate_limited_user_holds_nothing_back() {
         match known {
             BeforeTheSession => {}
             WhileTheLoadRuns => wait_until("the load", || loads() > before),
-            WhileItsRetryWaits => {
+            WhileItsRetryWaits | AfterARoomEvent => {
                 let waits = |s: &AccountSnapshot| matches!(s.sync, SyncStatus::Retrying { .. });
                 assert!(rec.wait_state("the waiting retry", waits).me.is_none());
+                if known == AfterARoomEvent {
+                    mock.stream(
+                        "stream-notify-user",
+                        &format!("{UID}/subscriptions-changed"),
+                        json!(["updated", sub(DROPPED, "c", 0, None)]),
+                    );
+                    rec.wait_list("the room told of", |l| rids(l) == [DROPPED]);
+                }
             }
         }
         rk.release_saved_data_for_tests(&sid);

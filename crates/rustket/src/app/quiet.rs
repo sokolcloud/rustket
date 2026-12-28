@@ -755,9 +755,74 @@ mod tests {
             ..InitialData::default()
         });
         assert!(status_inputs(&ws, false, 0).is_none());
+        // What the user saves meanwhile is no `/me`.
+        crate::screens::account::security::set_factor(&mut ws, None, Some(true));
+        assert!(status_inputs(&ws, false, 0).is_none());
         me_changed(&mut ws, me("online", None, None));
         let inputs = status_inputs(&ws, false, 0).unwrap();
         assert_eq!(inputs.status, Some(UserStatus::Online));
+    }
+
+    /// A new session over loaded rooms: nothing goes out by the status of
+    /// before, neither with "connected", which gets a pass before the user is
+    /// there, nor without `/me`. With it the step is made at once, also
+    /// where the user comes in a lot of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_session_makes_no_step_by_the_status_of_before() {
+        use crate::app::answers::tests::{app_of, live_session, mock_rc};
+        use crate::session::ServerEvent;
+        use mock_rc::{MockRc, TOKEN, UID};
+        use rocketchat::SessionEvent;
+        use rocketchat::session::ConnectionState as Rc;
+        use rustket_core::sync::InitialData;
+        use rustket_core::workspace::ConnectionState;
+
+        let mock = MockRc::start();
+        let (session, _runner) = live_session(&mock).await;
+        let user = |status: &str| rocketchat::models::User {
+            id: UID.into(),
+            ..me(status, None, None)
+        };
+        let event = |e| ServerEvent::Event(Box::new(e));
+        let start = || {
+            let connected = SessionEvent::Connection(Rc::Connected);
+            vec![ServerEvent::Ready(session.clone()), event(connected)]
+        };
+        let ready = |status| {
+            let me = Box::new(user(status));
+            event(SessionEvent::Ready { me })
+        };
+        let after = |lots: Vec<Vec<ServerEvent>>| {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut app, sid) = app_of(dir.path(), &mock.url(), UID, TOKEN);
+            app.config.ui.pause_sets_busy = true;
+            app.config.pause.paused_until = Some(now_ms() + 3_600_000);
+            let s = app.servers.get_mut(&sid).unwrap();
+            s.workspace.apply_initial(InitialData {
+                me: user("online"),
+                next_since: rocketchat::RcDate::from_millis(1),
+                ..InitialData::default()
+            });
+            s.workspace.apply_connection(ConnectionState::Disconnected);
+            let generation = s.generation;
+            lots.into_iter()
+                .map(|lot| {
+                    let _ = app.update(Message::Server(sid.clone(), generation, lot.into()));
+                    app.quiet.inflight.contains(&sid)
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let with = |last| {
+            let mut lot = start();
+            lot.push(last);
+            vec![lot]
+        };
+        assert_eq!(after(with(event(SessionEvent::ReadyWithoutUser))), [false]);
+        // Who is busy by the user's own choice needs no step.
+        assert_eq!(after(with(ready("busy"))), [false]);
+        assert_eq!(after(with(ready("online"))), [true]);
+        assert_eq!(after(vec![start(), vec![ready("online")]]), [false, true]);
     }
 
     /// A step while paused with "Busy while paused".

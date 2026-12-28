@@ -251,7 +251,7 @@ pub fn set_factor(ws: &mut Workspace, totp: Option<bool>, email: Option<bool>) {
     if let Some(on) = email {
         services.email2fa = Some(Enabled { enabled: on });
     }
-    ws.apply_me(me);
+    ws.edit_me(me);
 }
 
 impl Security {
