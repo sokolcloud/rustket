@@ -138,7 +138,7 @@ final class TimelineAnchorTests: XCTestCase {
         XCTAssertEqual(TimelineAnchor.hold(.bottom, from: from, to: from), .bottom)
     }
 
-    /// When all lines get other heights the message stays that lies over the upper end.
+    /// When all lines get other heights the one stays that lies over the upper end.
     func testWhichLineStaysForAnotherSize() {
         let messages = lines(10..<15)
         let day = [line(10, message: false)] + lines(11..<15)
@@ -148,7 +148,8 @@ final class TimelineAnchorTests: XCTestCase {
             ("nothing of it that one sees", messages, 40.3, "11", 100.3),
             ("one begins there", messages, 100, "10", 100),
             ("one begins there but for the rounding", messages, 99.7, "10", 99.7),
-            ("a day lies over it", day, 80, "11", 140),
+            ("a day lies over it", day, 80, "10", 80),
+            ("nothing of the day that one sees", day, 40.3, "11", 100.3),
         ]
         for (what, old, top, id, at) in cases {
             XCTAssertEqual(
@@ -157,15 +158,30 @@ final class TimelineAnchorTests: XCTestCase {
         }
         XCTAssertEqual(TimelineAnchor.hold(standing(messages, atBottom: true), new: messages, resized: true), .bottom)
         // It has gone meanwhile.
+        for old in [messages, day] {
+            XCTAssertEqual(
+                TimelineAnchor.hold(standing(old), new: lines(11..<15), resized: true),
+                .line(id: "11", edge: .top, at: 140))
+        }
+        // An older page has come in under the day.
         XCTAssertEqual(
-            TimelineAnchor.hold(standing(messages), new: lines(11..<15), resized: true),
+            TimelineAnchor.hold(standing(day), new: [day[0]] + lines(5..<10) + day[1...], resized: true),
             .line(id: "11", edge: .top, at: 140))
+        // Below the newest message.
+        let end = lines(9..<10) + [line(10, message: false)]
+        XCTAssertEqual(
+            TimelineAnchor.hold(standing(end, top: 20), new: end, resized: true), .line(id: "10", edge: .top, at: 80))
     }
 
     /// Other sizes and back again: the same lines are where they were, however high they are in between. Only what is left
     /// of a line that is down to half a point on the way, no more than the rounding allows for, can go.
     func testThereAndBackThroughOtherSizes() {
-        let all = lines(0..<8)
+        for days in [[], [1], [0, 3, 4], Set(0..<8)] { thereAndBack(days: days) }
+    }
+
+    /// `days`: these lines are no messages.
+    private func thereAndBack(days: Set<Int>) {
+        let all = (0..<8).map { line($0, message: !days.contains($0)) }
         let heights: [CGFloat] = [60, 40, 700, 60, 90, 300, 60, 60]
         func stands(_ top: CGFloat, _ size: CGFloat) -> TimelineStanding {
             var next = top
@@ -191,13 +207,13 @@ final class TimelineAnchorTests: XCTestCase {
             let first = 100 - hidden
             var (top, size) = (first, CGFloat(1))
             for next in [2, 8, 3, 0.5, 6, 1] as [CGFloat] {
-                guard let place = goOn(top, from: size, to: next) else { return XCTFail("\(hidden) hidden: nothing") }
+                guard let place = goOn(top, from: size, to: next) else { return XCTFail("\(days), \(hidden)") }
                 (top, size) = (place, next)
             }
             let smallest: CGFloat = 0.5
             let left = stands(first, 1).lines.map { $0.bottom - 100 }.first { $0 > 0 } ?? 0
             let isLost = left * smallest <= TimelineAnchor.tolerance
-            XCTAssertEqual(top, first, accuracy: isLost ? left : 0.01, "\(hidden) hidden")
+            XCTAssertEqual(top, first, accuracy: isLost ? left : 0.01, "days \(days), \(hidden) hidden")
         }
     }
 }

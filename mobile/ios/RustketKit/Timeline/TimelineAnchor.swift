@@ -59,6 +59,9 @@ public struct TimelineStanding: Sendable, Unprinted {
         } ?? anchor
     }
 
+    /// The first line of any kind of which something is left below the upper end.
+    var topmost: Line? { lines.first { $0.bottom > free.lowerBound + TimelineAnchor.tolerance } }
+
     func isInSight(_ line: Line) -> Bool { line.bottom > free.lowerBound && line.top < free.upperBound }
 }
 
@@ -70,7 +73,7 @@ public enum TimelineAnchor {
 
     /// What stays while `standing` changes to the lines `new`. `tapped`: the line that a tap opens, whatever
     /// else is on screen. `resized`: all lines get other heights. If the first message that begins in sight stayed
-    /// then, what is left of the one above it would go for good when that message has to move up for its new height.
+    /// then, what is left of the line above it would go for good when that message has to move up for its new height.
     /// Nil: nothing was on screen that could stay.
     public static func hold(
         _ standing: TimelineStanding, new: [TimelineLine], tapped: String? = nil, resized: Bool = false
@@ -81,6 +84,9 @@ public enum TimelineAnchor {
             return .line(id: tapped, edge: .top, at: line.top)
         }
         if standing.isAtBottom { return .bottom }
+        if resized, let line = standing.topmost, !line.line.isMessage, isFollowed(line, standing, new) {
+            return .line(id: line.line.id, edge: .top, at: line.top)
+        }
         guard let anchor = resized ? standing.reading : standing.anchor else { return other(standing, new: new) }
         let wanted = Set(standing.lines.map(\.line.id))
         let staying = Dictionary(new.lazy.filter { wanted.contains($0.id) }.map { ($0.id, $0) }) { first, _ in first }
@@ -99,6 +105,17 @@ public enum TimelineAnchor {
             return .line(id: next.id, edge: .top, at: anchor.top)
         }
         return new.last(where: \.isMessage).map { .line(id: $0.id, edge: .bottom, at: anchor.top) }
+    }
+
+    /// The same line comes after it as before. An older page can come in under a day and the top line: held by them it
+    /// would push down what one reads.
+    private static func isFollowed(
+        _ old: TimelineStanding.Line, _ standing: TimelineStanding, _ new: [TimelineLine]
+    ) -> Bool {
+        guard let place = standing.lines.firstIndex(of: old), let now = new.firstIndex(where: { $0.id == old.line.id })
+        else { return false }
+        let next = standing.lines[(place + 1)...].first?.line.id
+        return next == new[(now + 1)...].first?.id
     }
 
     /// Below the newest message, or without any message: what lies in the free area stays. When the first messages

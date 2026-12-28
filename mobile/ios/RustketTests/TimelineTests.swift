@@ -516,14 +516,14 @@ final class TimelineTests: XCTestCase {
     private func reading() throws -> (id: String, top: CGFloat) {
         let frame = try now()
         let line = try XCTUnwrap(
-            frame.lines.filter { $0.key.hasPrefix("m:") && $0.value.upperBound > frame.free.lowerBound + 1 }.min {
+            frame.lines.filter { $0.value.upperBound > frame.free.lowerBound + 1 }.min {
                 $0.value.lowerBound < $1.value.lowerBound
             })
         return (line.key, line.value.lowerBound - frame.free.lowerBound)
     }
 
-    /// Another text size and back, or another width: what lay over the upper edge does so again. On the way the lines
-    /// can be higher than the list.
+    /// Another text size and back: what lay over the upper edge does so again. On the way the lines can be higher than
+    /// the list.
     func testAnotherSizeAndBack() async throws {
         let sizes: [(at: UIContentSizeCategory, between: UIContentSizeCategory)] = [
             (.accessibilityExtraExtraExtraLarge, .extraSmall), (.large, .accessibilityExtraExtraExtraLarge),
@@ -546,6 +546,47 @@ final class TimelineTests: XCTestCase {
                 print("timeline: 7 there and back, \(at.rawValue), \(round): \(old) to \(new)")
                 XCTAssertEqual(new.id, old.id, "\(at.rawValue), \(round)")
                 XCTAssertEqual(new.top, old.top, accuracy: 3, "\(at.rawValue), \(round)")
+            }
+        }
+    }
+
+    /// The same when a day lies over the edge, and with another width.
+    func testAnotherSizeAndBackWithADayAtTheEdge() async throws {
+        func size(_ size: UIContentSizeCategory) -> () async throws -> Void {
+            { self.window.traitOverrides.preferredContentSizeCategory = size }
+        }
+        let ways: [(what: String, there: () async throws -> Void, back: () async throws -> Void)] = [
+            ("the largest text", size(.accessibilityExtraExtraExtraLarge), size(.large)),
+            ("the smallest", size(.extraSmall), size(.large)),
+            ("turned", { try await self.turn(.landscapeRight) }, { try await self.turn(.portrait) }),
+        ]
+        try await open()
+        room.hasDays = true
+        window.traitOverrides.preferredContentSizeCategory = .large
+        try await frames(70)
+        let middle = room.rows[room.rows.count / 2].number / 5 * 5
+        for (number, over) in [("d:\(middle)", true), ("d:\(middle + 10)", true), ("m:\(middle + 3)", false)] {
+            for way in ways {
+                let item = try XCTUnwrap(
+                    (0..<list.numberOfItems(inSection: 0)).first { room.controller.line($0)?.id == number })
+                // The lines that come on screen by this get their height only then.
+                for _ in 1...6 {
+                    let place = IndexPath(item: item, section: 0)
+                    let line = try XCTUnwrap(list.layoutAttributesForItem(at: place)).frame
+                    list.contentOffset.y = (over ? line.midY : line.minY) - list.adjustedContentInset.top
+                    list.layoutIfNeeded()
+                }
+                try await frames(5)
+                let old = try reading()
+                XCTAssertEqual(old.id, number)
+                for step in [way.there, way.back] {
+                    try await step()
+                    try await frames(70)
+                }
+                let new = try reading()
+                print("timeline: 7 there and back, \(way.what), \(number): \(old) to \(new)")
+                XCTAssertEqual(new.id, old.id, "\(way.what), \(number)")
+                XCTAssertEqual(new.top, old.top, accuracy: 3, "\(way.what), \(number)")
             }
         }
     }

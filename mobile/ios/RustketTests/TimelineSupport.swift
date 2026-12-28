@@ -104,6 +104,8 @@ final class MadeRoom {
     var epoch: UInt64 = 1
     var top = TopState.more { didSet { topRevision += 1 } }
     var end: RoomEnd?
+    /// A day over every fifth message.
+    var hasDays = false { didSet { show() } }
     private var topRevision: UInt64 = 0
     private var values: [String: (revision: UInt64, isOpen: Bool, value: RowValue)] = [:]
     let controller: TimelineController
@@ -127,11 +129,17 @@ final class MadeRoom {
     }
 
     func show(tapped: String? = nil) {
-        let items = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, TimelineItem.message(value($0))) })
+        var items = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, TimelineItem.message(value($0))) })
+        let lines = rows.flatMap { row in
+            guard hasDays, row.number % 5 == 0 else { return [row.line] }
+            let day = TimelineLine(id: "d:\(row.number)", atMs: row.line.atMs, isMessage: false)
+            items[day.id] = .day(.today)
+            return [day, row.line]
+        }
         view = RustketKit.TimelineView(
             epoch: epoch, number: view.number + 1, viewing: 1,
             lines: [TimelineLine(id: TimelineLines.top, revision: topRevision, atMs: 0, isMessage: false)]
-                + rows.map(\.line),
+                + lines,
             items: items, top: (top, false), tapped: tapped)
         controller.show(view, drawing, end: end)
     }
