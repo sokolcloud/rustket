@@ -232,7 +232,7 @@ class EncryptedWritingTest {
         assertTrue(activity.contains("val mine = nav.room != null && core.restoresDrafts(nav.room.serverId, nav.user)"))
         assertTrue(activity.contains("user = state.getString(KEY_DRAFT_USER),"))
         val core = SourceGuard.stripComments(source("${main}app/AppCore.kt"))
-        assertTrue(core.contains(".let { it.copy(user = it.owned?.let(::draftsOwner)) }"))
+        assertTrue(core.contains(".let { it.copy(user = it.owned?.let(::draftsOwner), formUser = it.create?.serverId?.let(::draftsOwner)) }"))
         assertTrue(activity.contains("if (nav.room != null && mine) {") && activity.contains("nav.thread?.takeIf { mine }?.let"))
         assertTrue(activity.contains("outState.putBoolean(KEY_DRAFT_TOLD, nav.room?.let(core::draftTold) == true)"))
         assertTrue(activity.contains("outState.putBoolean(KEY_THREAD_DRAFT_TOLD, nav.thread?.let(core::threadDraftTold) == true)"))

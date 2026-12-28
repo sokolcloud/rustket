@@ -62,7 +62,11 @@ class SignedInTest {
             assertEquals(AccountPhase.SignedIn, state.phase)
             // The reason says the WebSocket was refused with the stub's 404.
             val refused = ErrorInfo(ErrorKind.Server, "WebSocket handshake answered with HTTP 404")
-            assertEquals(Connection.Reconnecting(1u, 2_000uL, refused), state.connection)
+            val retry = state.connection as Connection.Reconnecting
+            assertEquals(1u, retry.attempt)
+            assertEquals(refused, retry.reason)
+            // Two seconds and up to half as much more: clients refused together do not come back together.
+            assertTrue("${retry.retryInMs}", checkNotNull(retry.retryInMs) in 2_000uL..3_000uL)
             assertEquals(SyncStatus.Idle, state.sync)
             assertNull(state.login)
             val me = checkNotNull(state.me)
