@@ -3601,7 +3601,7 @@ fn the_line_of_a_kept_edit_fits() {
     keep_refused(&mut ws, long);
     let k = ws.ws.kept_edits_of("R1", None).next().unwrap();
     for locale in ["en", "ru", "es", "th", "zh"] {
-        for width in [120.0, 200.0, 400.0] {
+        for width in [60.0, 120.0, 200.0, 400.0] {
             let o = crate::tree_probe::overflow(super::edits::kept_line(k, locale), width, 900.0);
             assert!(
                 o.overdrawn.is_empty(),

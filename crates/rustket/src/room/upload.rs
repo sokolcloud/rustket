@@ -1563,7 +1563,9 @@ pub(super) fn left_line<'a, M: Clone + 'a>(
     let links = actions.into_iter().map(|(label, msg)| {
         let label = text(label)
             .size(TEXT_CAPTION)
-            .font(rustket_ui::theme::font_semibold());
+            .font(rustket_ui::theme::font_semibold())
+            // Thai has no blanks between words.
+            .wrapping(text::Wrapping::WordOrGlyph);
         let b = iced::widget::button(label)
             .padding([0, 4])
             .style(style::button_link)
@@ -2441,7 +2443,7 @@ mod tests {
     #[test]
     fn the_line_of_a_failed_upload_fits() {
         for locale in ["en", "ru", "es", "th", "zh"] {
-            for width in [120.0, 200.0, 400.0] {
+            for width in [60.0, 120.0, 200.0, 400.0] {
                 for can_retry in [true, false] {
                     let say = |key: &str| crate::i18n::t!(key, locale = locale).into_owned();
                     let line = FailedLine {
