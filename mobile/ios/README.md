@@ -993,10 +993,11 @@ instead. Seven more have a likely cause, not a proven one:
   hosted test stands in for it: each of them grows with each of the twelve sizes. "Unsupported" goes on failing.
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
-  is gone. A hosted test stands in for it: at each text size every line looks as one made anew at that size,
-  and each cell is as high as its content wants. A named element goes on failing, and so does a pass that has
-  more of them than this. The counts differ from run to run: these are the greatest ones seen and a fifth
-  more, but at least nine, since one picture brings three to nine at once. Every other pass may have none.
+  is gone. The same where the field over an open keyboard has left the list no place, as at the largest text on a
+  turned phone: at the smaller sizes it has one. A hosted test stands in for it: at each text size every line looks
+  as one made anew at that size, and each cell is as high as its content wants. A named element goes on failing, and
+  so does a pass that has more of them than this. The counts differ from run to run: these are the greatest ones seen
+  and a fifth more, but at least nine, since one picture brings three to nine at once. Every other pass may have none.
 
   | Pass | Clipped text | Text size |
   |---|---|---|

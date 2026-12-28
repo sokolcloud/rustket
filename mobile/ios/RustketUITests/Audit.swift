@@ -82,7 +82,9 @@ extension Walk {
                 break
             }
         }
-        if shown.hasTimeline, issues.contains(where: Self.isNameless), try !isNamelessAtThisSize() {
+        if shown.hasTimeline || shown.hasListWithoutPlace, issues.contains(where: Self.isNameless),
+            try !isNamelessAtThisSize()
+        {
             // The button to the newest message comes and goes with the text size, which the audit changes.
             issues.removeAll(where: Self.isNameless)
             try note(name, "sufficientElementDescription", "only while the audit changed the text size", "no element")
@@ -137,6 +139,9 @@ extension Walk {
                 // meanwhile, and the element that it noted is gone. A hosted test stands in for it: at each text
                 // size every line looks as one made anew at that size, and its cell is as high as it wants.
                 try note(name, type, issue.words, "\(place) \(Self.ofTheList)")
+            } else if [.textClipped, .dynamicType].contains(issue.type), issue.place == nil, shown.hasListWithoutPlace {
+                // The same: at a smaller text size, which the audit sets, the list has its place again.
+                try note(name, type, issue.words, "\(place) \(Self.ofAListWithoutPlace)")
             } else if issue.type == .textClipped, hasSheet {
                 // Whole in the pictures. `expectWholeChoices` holds the rows to the height of their words.
                 try note(name, type, issue.words, "\(place) (the display's sheet, whole in the picture)")
@@ -202,6 +207,7 @@ extension Walk {
     }
 
     private static let ofTheList = "(a cell of the list, no element)"
+    private static let ofAListWithoutPlace = "(a cell of the list, which has no place now)"
 
     /// How many of them one pass may have. The counts differ from run to run: the greatest one seen and a fifth
     /// more, but at least nine, since one picture brings three to nine at once. The same numbers stand in the
@@ -227,7 +233,9 @@ extension Walk {
     /// Only the picture that goes beyond fails, not each one after it.
     private func checkCeilings(_ name: String, file: StaticString, line: UInt) throws {
         let notes = (try? String(contentsOf: folder.appendingPathComponent("audit.txt"), encoding: .utf8)) ?? ""
-        let lines = notes.split(whereSeparator: \.isNewline).filter { $0.hasSuffix(Self.ofTheList) }
+        let lines = notes.split(whereSeparator: \.isNewline).filter {
+            $0.hasSuffix(Self.ofTheList) || $0.hasSuffix(Self.ofAListWithoutPlace)
+        }
         let ceiling = Self.ceilings[String(pass.prefix(while: \.isNumber))] ?? (0, 0)
         for (kind, most) in [("textClipped", ceiling.textClipped), ("dynamicType", ceiling.dynamicType)] {
             let all = lines.filter { $0.contains(" | \(kind) | ") }

@@ -54,6 +54,8 @@ struct Shown {
     private(set) var hasRooms = false
     /// The messages of a room show.
     private(set) var hasTimeline = false
+    /// The field for a message shows.
+    private var hasField = false
     private var keyboard: [Part] = []
     /// The bar of suggestions over the keyboard's keys, whatever window it is in.
     private(set) var suggestions: [CGRect] = []
@@ -103,6 +105,10 @@ struct Shown {
             && controls.contains { $0.id == "button.newest" && $0.frame.insetBy(dx: -1, dy: -1).contains(part.frame) }
     }
 
+    /// Between the open keyboard and the bar the field has left the list no place, as at the largest text on a turned
+    /// phone. A room that loads or is empty has no list either: there the keyboard is closed.
+    var hasListWithoutPlace: Bool { hasField && !hasTimeline && !keyboard.isEmpty }
+
     /// The field for a message, also where its text is only kept, the line over it, the one over unread messages, or the
     /// text in one of the `lines`, by its place.
     func isFieldOrLine(_ part: Part) -> Bool {
@@ -129,6 +135,7 @@ struct Shown {
         let inSearch = inSearch || part.type == .searchField && part.id.isEmpty
         let inRow = inRow || hasTimeline && part.id.hasPrefix("row.")
         if part.type == .alert { hasAlert = true }
+        if part.id == "composer.field" { hasField = true }
         if part.id.hasPrefix("strip.") { strip.append(part.frame) }
         if ["composer.line", "bar.jump", "bar.words"].contains(part.id) { lines.append(part.frame) }
         if part.id == Self.idOfSuggestions { suggestions.append(part.frame) }
