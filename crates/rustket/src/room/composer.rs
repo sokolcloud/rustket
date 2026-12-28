@@ -155,7 +155,7 @@ pub enum Message {
     /// Enter on an emptied edit: confirm before deleting the message.
     DeleteConfirmed,
     DeleteCancelled,
-    Deleted(Res<()>),
+    Deleted(String, Res<()>),
     /// The `@all`/`@here` confirmation: send anyway, or keep the text.
     BroadConfirmed,
     BroadCancelled,
@@ -1172,10 +1172,11 @@ impl Composer {
                     self.cancel_edit();
                 }
                 let rid = self.rid.clone();
+                let done = mid.clone();
                 Action::task(Task::batch([
                     ctx.rest_task(
                         move |rest| async move { rest.delete_message(&rid, &mid).await },
-                        Message::Deleted,
+                        move |r| Message::Deleted(done, r),
                     ),
                     self.focus(),
                 ]))
@@ -1184,8 +1185,11 @@ impl Composer {
                 self.confirm_delete = None;
                 Action::task(self.focus())
             }
-            Message::Deleted(r) => match r {
-                Ok(()) => Action::none(),
+            Message::Deleted(mid, r) => match r {
+                Ok(()) => {
+                    ctx.workspace.note_deleted(&self.rid, &mid);
+                    Action::none()
+                }
                 Err(e) => Action::effect(Effect::Toast(
                     BannerKind::Error,
                     t!("room_composer.delete_failed").into_owned(),

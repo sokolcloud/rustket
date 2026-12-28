@@ -1,4 +1,4 @@
-//! A keyed column whose children keep their widget state by key.
+//! A keyed column (or row) whose children keep their widget state by key.
 //!
 //! iced 0.14's `keyed_column` only handles one contiguous insertion or removal
 //! run (a pure append even inserts at the front) and otherwise diffs by
@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+use iced::advanced::layout::flex::Axis;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;
 use iced::advanced::renderer;
@@ -30,18 +31,34 @@ where
     KeyedColumn::new()
 }
 
+/// An empty [`KeyedColumn`] whose children stand side by side: the buttons of a
+/// list row, which come and go one by one.
+pub fn keyed_row<'a, Key, Message, Theme, Renderer>()
+-> KeyedColumn<'a, Key, Message, Theme, Renderer>
+where
+    Key: Copy + Eq + Hash,
+    Renderer: renderer::Renderer,
+{
+    KeyedColumn {
+        side_by_side: true,
+        ..KeyedColumn::new()
+    }
+}
+
 /// [`KeyedColumn::keep_focus`].
 #[derive(Clone, Copy)]
 struct KeepFocus<Key> {
     is_row: fn(&Key) -> bool,
     otherwise: &'static [Icon],
+    never: &'static [Icon],
 }
 
-/// Distributes its children vertically; each child's state follows its key.
+/// Distributes its children vertically ([`keyed_row`]: side by side); each child's state follows its key.
 pub struct KeyedColumn<'a, Key, Message, Theme = iced::Theme, Renderer = iced::Renderer>
 where
     Key: Copy + Eq + Hash,
 {
+    side_by_side: bool,
     spacing: f32,
     padding: Padding,
     width: Length,
@@ -60,6 +77,7 @@ where
 {
     pub fn new() -> Self {
         Self {
+            side_by_side: false,
             spacing: 0.0,
             padding: Padding::ZERO,
             width: Length::Shrink,
@@ -72,7 +90,7 @@ where
         }
     }
 
-    /// Vertical spacing between children.
+    /// Spacing between children.
     pub fn spacing(mut self, amount: impl Into<Pixels>) -> Self {
         self.spacing = amount.into().0;
         self
@@ -98,7 +116,7 @@ where
         self
     }
 
-    /// Horizontal alignment of the children.
+    /// Alignment of the children across the list.
     pub fn align_items(mut self, align: Alignment) -> Self {
         self.align_items = align;
         self
@@ -111,7 +129,20 @@ where
     /// and out of sight the focus is dropped. `is_row` tells the rows from
     /// headings and the like.
     pub fn keep_focus(mut self, is_row: fn(&Key) -> bool, otherwise: &'static [Icon]) -> Self {
-        self.focus = Some(KeepFocus { is_row, otherwise });
+        self.focus = Some(KeepFocus {
+            is_row,
+            otherwise,
+            never: &[],
+        });
+        self
+    }
+
+    /// The buttons of [`Self::keep_focus`] whose like in another row does not
+    /// get the focus: pressed unawares they would do what cannot be undone.
+    pub fn never_on(mut self, never: &'static [Icon]) -> Self {
+        if let Some(keep) = &mut self.focus {
+            keep.never = never;
+        }
         self
     }
 
@@ -248,7 +279,8 @@ fn hand_focus_on<Key: Copy + Eq + Hash>(
     let next = old_keys[from + 1..].iter().find_map(place);
     let at = next.unwrap_or(rows.len() - 1);
     let otherwise = keep.otherwise.iter().map(|icon| char::from(*icon));
-    let wanted: Vec<char> = button.into_iter().chain(otherwise).collect();
+    let same = button.filter(|glyph| !keep.never.iter().any(|icon| char::from(*icon) == *glyph));
+    let wanted: Vec<char> = same.into_iter().chain(otherwise).collect();
     rows[at..]
         .iter()
         .chain(rows[..at].iter().rev())
@@ -309,8 +341,13 @@ where
             .max_width(self.max_width)
             .width(self.width)
             .height(self.height);
+        let axis = if self.side_by_side {
+            Axis::Horizontal
+        } else {
+            Axis::Vertical
+        };
         layout::flex::resolve(
-            layout::flex::Axis::Vertical,
+            axis,
             renderer,
             &limits,
             self.width,

@@ -97,8 +97,10 @@ impl Dirty {
     /// The last readable fields of the bound service rooms (see
     /// [`Workspace::service_copies`]), which the offline cache keeps.
     pub const SERVICE: Self = Self(1 << 23);
-    pub const ALL: Self = Self((1 << 24) - 1);
-    const BITS: usize = 24;
+    /// Messages were deleted (see [`Changes::deleted`]).
+    pub const DELETED: Self = Self(1 << 24);
+    pub const ALL: Self = Self((1 << 25) - 1);
+    const BITS: usize = 25;
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -148,6 +150,20 @@ pub struct Changes {
     /// applied as a message, by id, whether or not a timeline holds it: for
     /// lists kept outside the workspace (the Threads panel).
     pub parents: HashMap<String, Message>,
+    /// Messages that were deleted, by id, whether or not a timeline held them:
+    /// for lists kept outside the workspace (pinned messages, files).
+    pub deleted: HashMap<String, Deleted>,
+}
+
+/// A deleted message.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Deleted {
+    pub rid: String,
+    /// The ids of its files; `None` when no copy of it was held.
+    pub files: Option<Vec<String>>,
+    /// Nothing of it is left on the server. Else it may still stand there as a
+    /// removed message, as the first one of a thread does.
+    pub erased: bool,
 }
 
 impl Changes {

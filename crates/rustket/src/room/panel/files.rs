@@ -1,17 +1,20 @@
 //! Files of the room (`channels.files` / `groups.files` / `im.files`) with a
 //! type filter, name search and download through a save dialog.
 
+use std::collections::HashSet;
+
 use crate::i18n::t;
 use iced::widget::{column, mouse_area, row, scrollable};
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::models::Paginated;
 use rustket_core::e2e::memory::Why;
+use rustket_core::workspace::Changes;
 use rustket_ui::icon::{self, Icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_CAPTION, font_medium};
 use rustket_ui::widget::{ellipsis, icon_button, text};
 
-use super::api::{self, FILE_TYPES, FileItem};
+use super::api::{self, FILE_TYPES, FileItem, PAGE};
 use super::common;
 use super::debounce;
 use super::paged::{LoadState, PageReq, Paged};
@@ -35,6 +38,18 @@ pub enum Msg {
     Retry,
     /// Downloads, media and the image lightbox (shared with the timeline).
     View(ViewerMsg),
+    /// The files around the shown one ([`Files::check_shown`]), from an offset.
+    Checked(Box<FileItem>, u64, Res<Paginated<FileItem>>),
+}
+
+/// The question whether the server still has the shown file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Check {
+    #[default]
+    None,
+    Asked,
+    /// Another message was deleted since it was asked.
+    AskAgain,
 }
 
 #[derive(Default)]
@@ -44,6 +59,24 @@ pub struct Files {
     type_group: Option<&'static str>,
     list: Paged<FileItem>,
     viewer: Viewer,
+    check: Check,
+}
+
+/// Whether `page`, the files from `offset` on (newest first), shows that `file`
+/// is not among them: it is not there and older and newer ones are.
+fn is_missing(file: &FileItem, offset: u64, page: &Paginated<FileItem>) -> bool {
+    let items = &page.items;
+    // One that could not be read may be the one looked for.
+    if page.raw_len != items.len() || items.iter().any(|f| f.id == file.id) {
+        return false;
+    }
+    let Some(at) = file.uploaded_at else {
+        return false;
+    };
+    let time = |f: Option<&FileItem>| f.and_then(|f| f.uploaded_at);
+    let newer = offset == 0 || time(items.first()).is_some_and(|t| t > at);
+    let older = (items.len() as u64) < PAGE || time(items.last()).is_some_and(|t| t < at);
+    newer && older
 }
 
 /// `1.5 MB`-style size with translated units.
@@ -101,6 +134,16 @@ impl Files {
     }
 
     fn fetch(&self, req: PageReq, ctx: &UpdateCtx<'_>) -> Action<Msg> {
+        self.ask(req.offset, ctx, move |r| Msg::Page(req, r))
+    }
+
+    /// A page of the list from `offset` on.
+    fn ask(
+        &self,
+        offset: u64,
+        ctx: &UpdateCtx<'_>,
+        then: impl FnOnce(Res<Paginated<FileItem>>) -> Msg + Send + 'static,
+    ) -> Action<Msg> {
         let t = ctx
             .workspace
             .room(ctx.rid)
@@ -112,15 +155,54 @@ impl Files {
             None => self.query.clone(),
         };
         let (rid, tg) = (ctx.rid.to_owned(), self.type_group);
-        Action::task(ctx.rest_task(
-            move |rest| api::files(rest, t, rid, tg, q, req.offset),
-            move |r| Msg::Page(req, r),
-        ))
+        Action::task(ctx.rest_task(move |rest| api::files(rest, t, rid, tg, q, offset), then))
     }
 
-    /// A room that turned encrypted loses the name typed.
-    pub fn on_changes(&mut self, ctx: &UpdateCtx<'_>) -> Action<Msg> {
-        Action::task(self.forget_query(ctx))
+    /// A room that turned encrypted loses the name typed. The files of deleted
+    /// messages go.
+    pub fn on_changes(&mut self, changes: &Changes, ctx: &UpdateCtx<'_>) -> Action<Msg> {
+        let a = Action::task(self.forget_query(ctx));
+        let of_room = || changes.deleted.values().filter(|d| d.rid == ctx.rid);
+        if of_room().next().is_none() {
+            return a;
+        }
+        let files: HashSet<&str> = of_room()
+            .flat_map(|d| d.files.iter().flatten())
+            .map(String::as_str)
+            .collect();
+        self.drop_files(&files);
+        let a = a.and(self.serve_viewer(ctx));
+        // A file does not say of which message it is.
+        if of_room().any(|d| d.files.is_none()) {
+            a.and(self.check_shown(ctx))
+        } else {
+            a
+        }
+    }
+
+    fn drop_files(&mut self, gone: &HashSet<&str>) {
+        self.list.remove(|f| &f.id, gone);
+        self.viewer.note_deleted(|id| gone.contains(id));
+    }
+
+    /// A message nothing is known of was deleted: asks the server whether the
+    /// file in the viewer was in it, one question at a time.
+    fn check_shown(&mut self, ctx: &UpdateCtx<'_>) -> Action<Msg> {
+        let Some(mid) = self.viewer.shown_mid() else {
+            return Action::none();
+        };
+        let Some(at) = self.list.items.iter().position(|f| f.id == mid) else {
+            return Action::none();
+        };
+        if self.check != Check::None {
+            self.check = Check::AskAgain;
+            return Action::none();
+        }
+        self.check = Check::Asked;
+        let file = Box::new(self.list.items[at].clone());
+        // The middle of a page, as files may have come and gone.
+        let offset = (at as u64).saturating_sub(PAGE / 2);
+        self.ask(offset, ctx, move |r| Msg::Checked(file, offset, r))
     }
 
     /// Once the names are not searched any more the field is gone, and what
@@ -137,14 +219,14 @@ impl Files {
 
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         let forgotten = self.forget_query(ctx);
-        let mut a = self.handle(msg, ctx);
-        a.task = Task::batch([forgotten, a.task, self.serve_viewer(ctx)]);
-        a
+        let a = self.handle(msg, ctx);
+        let viewer = self.serve_viewer(ctx);
+        Action::task(forgotten).and(a).and(viewer)
     }
 
-    /// Tells the open lightbox which pictures the list has and loads the next
-    /// page when it asks for one.
-    fn serve_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+    /// Tells the open lightbox which pictures the list has, takes it off a
+    /// deleted one and loads the next page when it asks for one.
+    fn serve_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Action<Msg> {
         let asked = self.load_for_viewer(ctx);
         if self.viewer.goes_along() && self.list.loaded {
             let row = Row {
@@ -154,7 +236,9 @@ impl Files {
             };
             self.viewer.follow(row, ctx);
         }
-        Task::batch([asked, self.load_for_viewer(ctx)])
+        let left = self.viewer.leave_deleted(ctx);
+        let task = Task::batch([asked, self.load_for_viewer(ctx)]);
+        left.into_iter().fold(Action::task(task), Action::with)
     }
 
     fn load_for_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
@@ -194,8 +278,8 @@ impl Files {
                     );
                     p
                 });
-                self.list.finish(req, r);
-                Action::none()
+                let again = self.list.finish_new(req, r, |f| &f.id);
+                again.map_or_else(Action::none, |req| self.fetch(req, ctx))
             }
             Msg::More => match self.list.begin_more() {
                 Some(req) => self.fetch(req, ctx),
@@ -203,6 +287,17 @@ impl Files {
             },
             Msg::Retry => self.reload(ctx),
             Msg::View(m) => self.viewer.update(m, ctx).map(Msg::View),
+            Msg::Checked(file, offset, r) => {
+                let again = std::mem::take(&mut self.check) == Check::AskAgain;
+                if r.is_ok_and(|page| is_missing(&file, offset, &page)) {
+                    self.drop_files(&HashSet::from([file.id.as_str()]));
+                }
+                if again {
+                    self.check_shown(ctx)
+                } else {
+                    Action::none()
+                }
+            }
         }
     }
 
@@ -356,6 +451,7 @@ impl Files {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -364,5 +460,174 @@ mod tests {
         assert_eq!(human_size(11), "11 B");
         assert_eq!(human_size(1536), "1.5 KB");
         assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
+    }
+
+    fn file(id: &str, at: i64) -> FileItem {
+        FileItem {
+            id: id.into(),
+            name: format!("{id}.png"),
+            type_group: Some("image".into()),
+            path: Some(format!("/file-upload/{id}/{id}.png")),
+            uploaded_at: rocketchat::RcDate::from_millis(at),
+            ..Default::default()
+        }
+    }
+
+    fn page(files: &[(&str, i64)], total: u64) -> Paginated<FileItem> {
+        Paginated {
+            raw_len: files.len(),
+            count: files.len() as u64,
+            items: files.iter().map(|(id, at)| file(id, *at)).collect(),
+            offset: 0,
+            total,
+            refused: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Only a page that would show the file tells that it is gone.
+    #[test]
+    fn a_file_is_missing_where_it_would_stand() {
+        let b = file("b", 20);
+        let full = |newest: i64, oldest: i64| {
+            let mut p = page(&[("n", newest)], 99);
+            p.items
+                .extend((2..PAGE as i64).map(|i| file(&format!("f{i}"), oldest)));
+            p.items.push(file("o", oldest));
+            p.raw_len = p.items.len();
+            p
+        };
+        assert!(is_missing(&b, 0, &page(&[("c", 30), ("a", 10)], 2)));
+        assert!(is_missing(&b, 0, &page(&[], 0)));
+        assert!(!is_missing(&b, 0, &page(&[("c", 30), ("b", 20)], 2)));
+        assert!(is_missing(&b, 5, &full(30, 10)));
+        assert!(!is_missing(&b, 5, &full(15, 10)), "it stands before");
+        assert!(!is_missing(&b, 5, &full(30, 25)), "it stands after");
+        let mut unread = page(&[("c", 30), ("a", 10)], 3);
+        unread.raw_len = 3;
+        assert!(!is_missing(&b, 0, &unread));
+    }
+
+    struct Rig {
+        ws: rustket_core::Workspace,
+        images: crate::images::Images,
+        files: Files,
+    }
+
+    impl Rig {
+        /// Files `c`, `b` (shown) and `a`.
+        fn new() -> Self {
+            let mut rig = Self {
+                ws: rustket_core::Workspace::new(),
+                images: crate::images::Images::new(None),
+                files: Files::default(),
+            };
+            let all = [("c", 30), ("b", 20), ("a", 10)];
+            let req = rig.files.list.reset();
+            rig.files.list.finish(req, Ok(page(&all, 3)));
+            rig.with(|files, ctx| {
+                let b = crate::room::render::file_picture(&files.list.items[1], ctx.server);
+                let open = RenderMsg::OpenImage(b.unwrap().image);
+                files.update(Msg::View(ViewerMsg::Render(open)), ctx)
+            });
+            rig
+        }
+
+        /// The notices of what `f` does.
+        fn with(&mut self, f: impl FnOnce(&mut Files, &mut UpdateCtx<'_>) -> Action<Msg>) -> usize {
+            let sid = rustket_core::ServerId("s".into());
+            let url = rocketchat::ServerUrl::parse("http://chat.test").unwrap();
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "R1",
+                workspace: &mut self.ws,
+                session: None,
+                images: &self.images,
+                prefs: &Default::default(),
+            };
+            f(&mut self.files, &mut ctx).effects.len()
+        }
+
+        fn deleted(&mut self, id: &str) -> usize {
+            self.with(|files, ctx| {
+                ctx.workspace.apply_message_deleted("R1", id);
+                let changes = ctx.workspace.take_changes();
+                files.on_changes(&changes, ctx)
+            })
+        }
+
+        fn shown(&self) -> Option<&str> {
+            self.files.viewer.shown_mid()
+        }
+    }
+
+    /// The files of a message held here go with it, and the viewer goes on.
+    #[tokio::test]
+    async fn the_files_of_a_deleted_message_go() {
+        let mut rig = Rig::new();
+        rig.ws.open_room("R1");
+        for id in ["a", "b", "c"] {
+            let m = serde_json::json!({"_id": format!("m{id}"), "rid": "R1", "msg": "",
+                "ts": "2026-11-20T14:00:00.000Z", "u": {"_id": "b", "username": "bob"},
+                "files": [{"_id": id, "name": "x.png"}]});
+            rig.ws.apply_message(serde_json::from_value(m).unwrap());
+        }
+        rig.ws.take_changes();
+        assert_eq!(rig.deleted("mb"), 1);
+        assert_eq!(rig.shown(), Some("c"));
+        assert_eq!(rig.deleted("mc"), 1);
+        assert_eq!(rig.shown(), Some("a"));
+        assert_eq!(rig.deleted("ma"), 1);
+        assert_eq!(rig.shown(), None);
+        assert_eq!(rig.files.check, Check::None, "nothing is asked");
+    }
+
+    /// A page read before a deletion does not bring the file back; one that may
+    /// lack a file is asked for again.
+    #[tokio::test]
+    async fn a_page_under_way_keeps_to_the_deletions() {
+        let mut rig = Rig::new();
+        let req = rig.files.list.reset();
+        rig.files
+            .list
+            .finish(req, Ok(page(&[("e", 50), ("d", 40)], 5)));
+        rig.with(|files, ctx| files.update(Msg::More, ctx));
+        let seq = req.seq;
+        let answer = |rig: &mut Rig, offset: u64, files: &[(&str, i64)], total: u64| {
+            let p = Ok(page(files, total));
+            rig.with(|f, ctx| f.update(Msg::Page(PageReq { seq, offset }, p), ctx))
+        };
+        rig.files.drop_files(&HashSet::from(["b"]));
+        answer(&mut rig, 2, &[("c", 30), ("b", 20)], 5);
+        rig.with(|files, ctx| files.update(Msg::More, ctx));
+        rig.files.drop_files(&HashSet::from(["d"]));
+        answer(&mut rig, 3, &[], 3);
+        assert!(rig.files.list.is_busy(), "asked again");
+        answer(&mut rig, 2, &[("a", 10)], 3);
+        let ids: Vec<&str> = rig.files.list.items.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["e", "c", "a"]);
+    }
+
+    /// Of a message that was not held here the server knows which file was its.
+    #[tokio::test]
+    async fn the_server_is_asked_about_an_unknown_message() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.deleted("x"), 0);
+        assert_eq!(rig.files.check, Check::Asked);
+        assert_eq!(rig.deleted("y"), 0);
+        assert_eq!(rig.files.check, Check::AskAgain, "one question at a time");
+        let answer = |rig: &mut Rig, files: &[(&str, i64)]| {
+            let b = Box::new(file("b", 20));
+            let p = page(files, files.len() as u64);
+            rig.with(|files, ctx| files.update(Msg::Checked(b, 0, Ok(p)), ctx))
+        };
+        assert_eq!(answer(&mut rig, &[("c", 30), ("b", 20), ("a", 10)]), 0);
+        assert_eq!(rig.shown(), Some("b"));
+        assert_eq!(rig.files.check, Check::Asked);
+        assert_eq!(answer(&mut rig, &[("c", 30), ("a", 10)]), 1);
+        assert_eq!(rig.shown(), Some("c"));
+        assert_eq!(rig.files.check, Check::None);
+        assert_eq!(rig.files.list.items.len(), 2);
     }
 }

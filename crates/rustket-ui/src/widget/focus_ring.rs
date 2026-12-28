@@ -130,6 +130,19 @@ fn focus_glyph(tree: &mut Tree, glyph: char) -> bool {
     tree.children.iter_mut().any(|t| focus_glyph(t, glyph))
 }
 
+/// Takes the keyboard focus off every focus ring in `tree`. Whether one had it.
+pub(crate) fn unfocus_buttons(tree: &mut Tree) -> bool {
+    let mut had = false;
+    if tree.tag == tree::Tag::of::<State>() {
+        let state = tree.state.downcast_mut::<State>();
+        had = std::mem::take(&mut state.focused);
+    }
+    for child in &mut tree.children {
+        had |= unfocus_buttons(child);
+    }
+    had
+}
+
 /// Takes the keyboard focus off a widget whose middle is not in this part of
 /// the content.
 pub(crate) struct FocusInSight(pub Rectangle);

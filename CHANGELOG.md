@@ -225,6 +225,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what you opened meanwhile.
 - Android app: without a connection, a room keeps its notification until it can show the
   message.
+- Desktop app: a click into the search field takes the keyboard focus off the list
+  beside it, so that Enter no longer also presses a button there.
+- Desktop app: in All unreads the keyboard focus stays on its button when a room's badge
+  appears or goes.
+- Desktop app: pressing Enter twice on "Remove reminder" or "Remove from Later" no
+  longer removes something else as well, and on "Send now" no longer sends the next
+  scheduled message. "Delete all" for messages that were not sent on time is no longer
+  confirmed by the second Enter.
+- Desktop app: a deleted message leaves the open list of pinned or starred messages,
+  files or search results at once, and loading more brings no row twice.
+- Desktop app: when the picture shown from such a list is deleted, the viewer goes on to
+  the next one, or closes after the last.
+- Desktop app: the notice about a failed download shortens a long file name.
 
 ## [0.6.0] - 2026-12-25
 

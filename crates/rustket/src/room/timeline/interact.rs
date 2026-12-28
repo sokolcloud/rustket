@@ -559,7 +559,11 @@ impl Interactions {
                     self.dialog = None;
                 }
                 match r {
-                    Ok(()) => Action::none(),
+                    // The timelines wait for the server's event.
+                    Ok(()) => {
+                        ctx.workspace.note_deleted(ctx.rid, &mid);
+                        Action::none()
+                    }
                     Err(e) => Action::effect(toast_error(
                         t!("room_timeline.delete_failed").into_owned(),
                         e.user_text(),

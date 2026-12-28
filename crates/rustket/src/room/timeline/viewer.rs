@@ -43,6 +43,9 @@ struct Lightbox {
     /// 1:1 with panning and wheel zoom instead of fit-to-window.
     zoom: bool,
     along: Along,
+    /// The shown picture, once its message was deleted in a list that goes on
+    /// by itself then ([`Viewer::leave_deleted`]).
+    deleted: Option<ImageRef>,
 }
 
 /// Where the lightbox can go on to.
@@ -81,6 +84,27 @@ fn toast_ok(title: String) -> Effect {
     Effect::Toast(BannerKind::Success, title, String::new())
 }
 
+/// Characters of a file's name in a notice.
+const NOTICE_NAME: usize = 60;
+
+/// The name of a file in a notice, which may stand over another picture.
+fn notice_name(name: &str) -> String {
+    let mut name = render::file_label(name);
+    if let Some((cut, _)) = name.char_indices().nth(NOTICE_NAME) {
+        name.truncate(cut);
+        name.push('…');
+    }
+    name
+}
+
+fn download_failed(f: &FileRef, why: String) -> Effect {
+    let name = notice_name(&f.name);
+    toast_error(
+        t!("room_timeline.download_failed", name = name).into_owned(),
+        why,
+    )
+}
+
 impl Viewer {
     pub fn new() -> Self {
         Self::default()
@@ -109,6 +133,7 @@ impl Viewer {
             image,
             zoom: false,
             along: Along::Unknown,
+            deleted: None,
         });
         self.fetch(ctx);
     }
@@ -176,16 +201,70 @@ impl Viewer {
         }
     }
 
+    /// The message (or file) of the shown picture.
+    pub(crate) fn shown_mid(&self) -> Option<&str> {
+        self.lightbox.as_ref().map(|lb| lb.image.mid.as_str())
+    }
+
+    /// Messages were deleted, `is` tells which.
+    pub(crate) fn note_deleted(&mut self, is: impl Fn(&str) -> bool) {
+        if let Some(lb) = &mut self.lightbox
+            && lb.deleted.is_none()
+            && is(&lb.image.mid)
+        {
+            lb.deleted = Some(lb.image.clone());
+        }
+    }
+
+    /// Goes on from a picture whose message was deleted ([`Self::note_deleted`]),
+    /// once the list was told ([`Self::follow`]); without another one the
+    /// lightbox closes. The words that say so.
+    pub(crate) fn leave_deleted(&mut self, ctx: &UpdateCtx<'_>) -> Option<Effect> {
+        let lb = self.lightbox.as_mut()?;
+        let deleted = lb.deleted.as_ref()?;
+        let name = notice_name(&deleted.title);
+        let step = match &mut lb.along {
+            // The page that was waited for came.
+            _ if deleted.mid != lb.image.mid => Some(Step::Moved),
+            Along::Row(w) => w.leave(),
+            Along::Unknown | Along::Alone => None,
+        };
+        match step {
+            Some(Step::Stays) => return None,
+            Some(Step::Load) => {
+                self.page = true;
+                return None;
+            }
+            Some(Step::Moved) => {
+                lb.deleted = None;
+                self.moved(ctx);
+            }
+            None => self.shut(ctx),
+        }
+        let gone = t!("room_timeline.image_gone").into_owned();
+        Some(Effect::Toast(BannerKind::Info, gone, name))
+    }
+
+    fn shut(&mut self, ctx: &UpdateCtx<'_>) {
+        if let Some(lb) = self.lightbox.take() {
+            ctx.images.keep_full([lb.image.url.as_str()], []);
+        }
+    }
+
     fn go(&mut self, way: Way, ctx: &UpdateCtx<'_>) {
         let Some(Lightbox {
             along: Along::Row(w),
+            deleted,
             ..
         }) = &mut self.lightbox
         else {
             return;
         };
         match w.step(way) {
-            Step::Moved => self.moved(ctx),
+            Step::Moved => {
+                *deleted = None;
+                self.moved(ctx);
+            }
             Step::Load => self.page = true,
             Step::Stays => {}
         }
@@ -251,10 +330,7 @@ impl Viewer {
                     .walk()
                     .filter(|w| w.has_moved() && !w.is_gone())
                     .map(|w| w.shown().image.mid.clone());
-                if let Some(lb) = self.lightbox.take() {
-                    let shown = [lb.image.url.as_str()];
-                    ctx.images.keep_full(shown, []);
-                }
+                self.shut(ctx);
                 Action::none()
             }
             ViewerMsg::Go(way) => {
@@ -342,10 +418,7 @@ impl Viewer {
                 DlEvent::Failed(e) => {
                     self.render
                         .set_transfer(&f.mid, &f.url, Transfer::Failed(e.clone()));
-                    Action::effect(toast_error(
-                        t!("room_timeline.download_failed", name = f.name.as_str()).into_owned(),
-                        e,
-                    ))
+                    Action::effect(download_failed(&f, e))
                 }
             },
             ViewerMsg::Opened(r) => match r {
@@ -447,10 +520,8 @@ impl Viewer {
         ctx: &UpdateCtx<'_>,
     ) -> Action<ViewerMsg> {
         let Some(rest) = ctx.rest() else {
-            return Action::effect(toast_error(
-                t!("room_timeline.download_failed", name = f.name.as_str()).into_owned(),
-                t!("room_timeline.offline").into_owned(),
-            ));
+            let offline = t!("room_timeline.offline").into_owned();
+            return Action::effect(download_failed(&f, offline));
         };
         self.render.set_transfer(
             &f.mid,

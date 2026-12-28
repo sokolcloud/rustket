@@ -399,6 +399,16 @@ impl<M> Action<M> {
         self
     }
 
+    /// This one and `other`.
+    pub fn and(mut self, other: Self) -> Self
+    where
+        M: 'static,
+    {
+        self.task = Task::batch([self.task, other.task]);
+        self.effects.extend(other.effects);
+        self
+    }
+
     pub fn map<N: Send + 'static>(self, f: impl Fn(M) -> N + Send + 'static) -> Action<N>
     where
         M: Send + 'static,

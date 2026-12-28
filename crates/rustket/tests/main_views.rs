@@ -1230,3 +1230,357 @@ impl Operation for FieldFocus {
         }
     }
 }
+
+impl Seat {
+    /// A click of the mouse into the search field of the sidebar.
+    fn click_search(&mut self) {
+        let mut op = FieldAt(None);
+        self.with(|ui, renderer| ui.operate(renderer, &mut op));
+        self.click(op.0.expect("the field").center());
+    }
+
+    fn click(&mut self, at: Point) {
+        self.cursor = at;
+        let left = mouse::Button::Left;
+        self.send(&[
+            Event::Mouse(mouse::Event::CursorMoved { position: at }),
+            Event::Mouse(mouse::Event::ButtonPressed(left)),
+        ]);
+        self.send(&[Event::Mouse(mouse::Event::ButtonReleased(left))]);
+    }
+
+    /// How many widgets have the focus, the field [`FIELD`] among them.
+    fn focused(&mut self) -> (usize, bool) {
+        let (mut all, mut field) = (AllFocused(0), FieldFocus(0));
+        self.with(|ui, renderer| {
+            ui.operate(renderer, &mut all);
+            ui.operate(renderer, &mut field);
+        });
+        (all.0, field.0 == 1)
+    }
+}
+
+/// A click beside the room that puts the focus nowhere else leaves it in the
+/// composer; the search takes it.
+#[test]
+fn typing_goes_on_after_a_click_beside_the_room() {
+    use iced::keyboard::{Event as Press, Key, Location, Modifiers, key};
+    let _alone = alone();
+    let mut seat = Seat::new(3, 3);
+    seat.open_room(3);
+    seat.frames(3);
+    let composer = rustket::focus::composer_id("r0", None);
+    seat.operate(iced::advanced::widget::operate(
+        iced::advanced::widget::operation::focusable::focus(composer),
+    ));
+    let types = |seat: &mut Seat, c: &'static str| {
+        let key = Key::Character(c.into());
+        seat.send(&[Event::Keyboard(Press::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: Some(c.into()),
+            repeat: false,
+        })]);
+        seat.app.servers[&seat.sid].rooms["r0"].composer.text()
+    };
+    assert_eq!(types(&mut seat, "a").trim_end(), "a");
+    // The title of the window, and the head of a section.
+    let look = seat.look();
+    let place = |of: &dyn Fn(&str, Rectangle) -> bool| {
+        look.iter().find_map(|seen| match seen {
+            Seen::Text(text, at) if of(text, *at) => Some(at.center()),
+            _ => None,
+        })
+    };
+    let title = place(&|text, at| text.starts_with("Rustket") && at.y < 40.0).unwrap();
+    let section = place(&|text, at| text == "CHANNELS" && at.x < SIDEBAR).unwrap();
+    seat.click(title);
+    assert_eq!(
+        types(&mut seat, "b").trim_end(),
+        "ab",
+        "after the title bar"
+    );
+    seat.click(section);
+    assert_eq!(types(&mut seat, "c").trim_end(), "abc", "after a section");
+    seat.click_search();
+    assert_eq!(seat.focused(), (1, true));
+    assert_eq!(types(&mut seat, "d").trim_end(), "abc", "in the search");
+}
+
+struct FieldAt(Option<Rectangle>);
+
+impl Operation for FieldAt {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, _: &mut dyn Focusable) {
+        if id == Some(&Id::new(FIELD)) {
+            self.0 = Some(bounds);
+        }
+    }
+}
+
+struct AllFocused(usize);
+
+impl Operation for AllFocused {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        self.0 += usize::from(state.is_focused());
+    }
+}
+
+/// A click into the field beside the page takes the focus off the page.
+#[test]
+fn a_click_into_the_search_takes_the_focus_along() {
+    let _alone = alone();
+    let mut seat = Seat::new(3, 3);
+    let check = |seat: &mut Seat, what: &str| {
+        assert_eq!(seat.focused(), (1, false), "{what}: on the page");
+        seat.click_search();
+        assert_eq!(seat.focused(), (1, true), "{what}: in the field");
+        // Enter is the field's alone.
+        let said = seat.enter();
+        let of_page = |m: &Message| matches!(m, Message::Inbox(..) | Message::Later(..));
+        assert!(!said.iter().any(of_page), "{what}: {said:?}");
+    };
+    seat.open(Page::Unreads);
+    seat.tab_to(room_name, "room1", 0);
+    check(&mut seat, "All unreads");
+    seat.open(Page::Activity);
+    seat.tab_to(message_name, "1x2", 0);
+    check(&mut seat, "Activity");
+    seat.open(Page::Later);
+    seat.tab_to(message_name, "1x2", 0);
+    check(&mut seat, "Later");
+    seat.open_room(3);
+    seat.frames(3);
+    seat.tab_to(message_name, "0x2", 0);
+    check(&mut seat, "a room");
+}
+
+/// Offline "Skip" and "Open room" are the buttons of a room's head. Its badge
+/// stands before them.
+#[test]
+fn a_badge_leaves_the_focus_on_its_button() {
+    let _alone = alone();
+    for scheme in [IndicatorScheme::RocketChat, IndicatorScheme::Rustket] {
+        let mut seat = Seat::new(3, 3);
+        seat.app.config.ui.indicator_scheme = scheme;
+        let count = |seat: &mut Seat, unread: u64, at: i64| {
+            let mut sub = sub(1, unread);
+            sub.alert = true;
+            sub.updated_at = Some(ts(T0 + at));
+            seat.event(SessionEvent::SubscriptionChanged {
+                kind: ChangeKind::Updated,
+                sub: Box::new(sub),
+            });
+            seat.frames(2);
+        };
+        count(&mut seat, 0, 1);
+        seat.open(Page::Unreads);
+        seat.tab_to(room_name, "room1", 0);
+        let look = seat.look();
+        count(&mut seat, 7, 2);
+        assert_ne!(seat.look(), look, "the badge is there");
+        assert_eq!(seat.focus(room_name), place("room1", 0), "{scheme:?}");
+        count(&mut seat, 0, 3);
+        assert_eq!(seat.focus(room_name), place("room1", 0), "{scheme:?}");
+        count(&mut seat, 7, 4);
+        seat.skips("r1");
+    }
+}
+
+/// An edit of a session, which there is none of here.
+fn edit_reminder(seat: &mut Seat, edit: ReminderEdit, now: i64) {
+    let ws = seat.workspace();
+    let mut overlay = ws.reminder_overlay().clone();
+    overlay
+        .edit(ws.reminder_blob(), &edit, now, "device")
+        .unwrap();
+    ws.set_reminder_overlay(overlay);
+    seat.tell(Message::Noop);
+    seat.frames(2);
+}
+
+/// After "Remove reminder" the button beside it stands in its place: a second
+/// Enter does not press it, but asks for the time of another one.
+#[test]
+fn a_reminder_removed_twice_keeps_the_star() {
+    let _alone = alone();
+    let mut seat = Seat::new(2, 3);
+    seat.open(Page::Later);
+    seat.event(SessionEvent::Connection(
+        rocketchat::session::ConnectionState::Connected,
+    ));
+    let (rid, mid) = ("r1".into(), id(1, 2));
+    let set = ReminderEdit::Set {
+        rid,
+        tmid: None,
+        mid,
+        at_ms: LATE,
+    };
+    edit_reminder(&mut seat, set, T0);
+    // "Open", "Reopen", "Due date", "Change reminder", "Remove reminder".
+    seat.tab_to(message_name, "1x2", 4);
+    let said = seat.enter();
+    assert!(
+        matches!(&said[..], [Message::Later(_, _, LaterMsg::RemoveReminder(mid))] if *mid == id(1, 2)),
+        "{said:?}"
+    );
+    edit_reminder(&mut seat, ReminderEdit::Clear { mid: id(1, 2) }, T0 + 1);
+    assert_eq!(seat.focus(message_name), place("1x2", 3), "\"Remind me\"");
+    let said = seat.enter();
+    assert!(
+        matches!(&said[..], [Message::Later(_, _, LaterMsg::Remind(mid))] if *mid == id(1, 2)),
+        "{said:?}"
+    );
+}
+
+/// In "Reminders" the row leaves with its reminder: a second Enter asks for the
+/// time of the next one and does not remove it too.
+#[test]
+fn a_reminder_removed_twice_keeps_the_next_one() {
+    let _alone = alone();
+    let mut seat = Seat::new(3, 3);
+    seat.open(Page::Later);
+    for r in 0..3 {
+        let set = ReminderEdit::Set {
+            rid: format!("r{r}"),
+            tmid: None,
+            mid: id(r, 2),
+            at_ms: LATE + r as i64,
+        };
+        edit_reminder(&mut seat, set, T0 + r as i64);
+    }
+    seat.later(LaterMsg::Tab(LaterTab::Reminders));
+    seat.frames(2);
+    // "Open", "Snooze 1 hour", "Change reminder", "Remove reminder". The last
+    // row hands the focus on to the one before it.
+    for (row, next) in [(1, 2), (2, 0)] {
+        seat.tab_to(message_name, &format!("{row}x2"), 3);
+        let said = seat.enter();
+        assert!(
+            matches!(&said[..], [Message::Later(_, _, LaterMsg::RemoveReminder(mid))] if *mid == id(row, 2)),
+            "{said:?}"
+        );
+        let clear = ReminderEdit::Clear { mid: id(row, 2) };
+        edit_reminder(&mut seat, clear, T0 + 10 + row as i64);
+        let said = seat.enter();
+        assert!(
+            matches!(&said[..], [Message::Later(_, _, LaterMsg::Remind(mid))] if *mid == id(next, 2)),
+            "{said:?}"
+        );
+        seat.later(LaterMsg::CloseDialog);
+        seat.frames(2);
+    }
+}
+
+/// Three messages wait, the first to go "0x1".
+fn waiting(seat: &mut Seat, at: i64) -> Vec<String> {
+    let ids = (0..3).map(|i| {
+        let mut m = parsed(raw(0, 0));
+        m.id = format!("waits{i}");
+        m.msg = format!("say 0x{i}");
+        m.md = None;
+        seat.workspace().schedule_message(m.clone(), at + i * 1_000);
+        m.id
+    });
+    ids.collect()
+}
+
+/// Buttons: "Send now", "Reschedule", … A second Enter opens the time of the
+/// next message at most.
+#[test]
+fn sending_now_twice_sends_one_message() {
+    use rustket::drafts::Msg as DraftsMsg;
+    let _alone = alone();
+    let mut seat = Seat::new(1, 3);
+    let ids = waiting(&mut seat, LATE);
+    seat.tell(Message::Sidebar(seat.sid.clone(), sidebar::Message::Drafts));
+    seat.frames(3);
+    seat.tab_to(message_name, "0x0", 0);
+    let said = seat.enter();
+    assert!(
+        matches!(&said[..], [Message::Drafts(_, _, DraftsMsg::SendNow(id))] if *id == ids[0]),
+        "{said:?}"
+    );
+    seat.frames(1);
+    assert_eq!(seat.focus(message_name), place("0x1", 1));
+    let said = seat.enter();
+    assert!(
+        matches!(&said[..], [Message::Drafts(_, _, DraftsMsg::Reschedule(id))] if *id == ids[1]),
+        "{said:?}"
+    );
+}
+
+/// "Delete" of a message that goes out meanwhile is not that of the next one.
+#[test]
+fn a_message_that_went_hands_on_no_delete() {
+    let _alone = alone();
+    let mut seat = Seat::new(1, 3);
+    let ids = waiting(&mut seat, LATE);
+    seat.tell(Message::Sidebar(seat.sid.clone(), sidebar::Message::Drafts));
+    seat.frames(3);
+    seat.tab_to(message_name, "0x0", 3);
+    seat.workspace().remove_scheduled(&ids[0]).unwrap();
+    seat.tell(Message::Noop);
+    seat.frames(1);
+    assert_eq!(seat.focus(message_name), place("0x1", 1));
+}
+
+/// The same in the dialog of the messages whose time has passed, where "Delete"
+/// does not ask either.
+#[test]
+fn a_missed_message_goes_alone() {
+    use rustket::drafts::missed::MissedMsg;
+    let _alone = alone();
+    for button in [0, 2] {
+        let mut seat = Seat::new(1, 3);
+        let ids = waiting(&mut seat, T0);
+        seat.tell(Message::Noop);
+        seat.frames(3);
+        seat.tab_to(message_name, "0x0", button);
+        let said = seat.enter();
+        assert!(
+            matches!(&said[..], [Message::Missed(MissedMsg::SendNow(_, id) | MissedMsg::Delete(_, id))]
+                if *id == ids[0]),
+            "{said:?}"
+        );
+        seat.frames(1);
+        assert_eq!(seat.focus(message_name), place("0x1", 1));
+        let said = seat.enter();
+        assert!(
+            matches!(&said[..], [Message::Missed(MissedMsg::Reschedule(_, id))] if *id == ids[1]),
+            "{said:?}"
+        );
+    }
+}
+
+/// "Delete all" asks: a second Enter does not answer.
+#[test]
+fn deleting_all_missed_messages_takes_an_answer() {
+    use rustket::drafts::missed::MissedMsg;
+    let _alone = alone();
+    let mut seat = Seat::new(1, 3);
+    waiting(&mut seat, T0);
+    seat.tell(Message::Noop);
+    seat.frames(3);
+    // Behind the last row's buttons: "Decide later", "Delete all", "Send all".
+    seat.tab_to(message_name, "0x2", 2);
+    seat.tab();
+    seat.tab();
+    let said = seat.enter();
+    assert!(
+        matches!(said[..], [Message::Missed(MissedMsg::DeleteAll)]),
+        "{said:?}"
+    );
+    seat.frames(1);
+    let said = seat.enter();
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(seat.workspace().scheduled().missed().len(), 3);
+}

@@ -527,7 +527,20 @@ impl Messages {
             self.learn_names(ctx.workspace);
         }
         crate::e2e::shown::process_list(ctx.workspace, ctx.server, &mut self.list.items);
-        Action::task(self.forget_words(ctx))
+        let mut a = Action::task(self.forget_words(ctx));
+        let gone = |id: &str| changes.deleted.get(id).is_some_and(|d| d.rid == ctx.rid);
+        if changes.deleted.keys().any(|id| gone(id)) {
+            // A thread stays in the list of the server while its first message
+            // stands there as removed; its row is brought up to date above.
+            let erased = |id: &str| changes.deleted.get(id).is_some_and(|d| d.erased);
+            let threads = self.mode == Mode::Threads;
+            let ids = changes.deleted.keys().map(String::as_str);
+            let leaves = ids.filter(|id| gone(id) && (!threads || erased(id)));
+            self.list.remove(|m| &m.id, &leaves.collect());
+            self.viewer.note_deleted(gone);
+            a = a.and(self.serve_viewer(ctx));
+        }
+        a
     }
 
     /// Why the server gets no words typed here: they would search the messages
@@ -646,14 +659,14 @@ impl Messages {
 
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         let forgotten = self.forget_words(ctx);
-        let mut a = self.handle(msg, ctx);
-        a.task = Task::batch([forgotten, a.task, self.serve_viewer(ctx)]);
-        a
+        let a = self.handle(msg, ctx);
+        let viewer = self.serve_viewer(ctx);
+        Action::task(forgotten).and(a).and(viewer)
     }
 
-    /// Tells the open lightbox which pictures the list has and loads the next
-    /// page when it asks for one.
-    fn serve_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
+    /// Tells the open lightbox which pictures the list has, takes it off a
+    /// deleted one and loads the next page when it asks for one.
+    fn serve_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Action<Msg> {
         let asked = self.load_for_viewer(ctx);
         if self.viewer.goes_along() && self.list.loaded {
             let mut messages: Vec<&RcMessage> = self.list.items.iter().rev().collect();
@@ -666,7 +679,9 @@ impl Messages {
             };
             self.viewer.follow(row, ctx);
         }
-        Task::batch([asked, self.load_for_viewer(ctx)])
+        let left = self.viewer.leave_deleted(ctx);
+        let task = Task::batch([asked, self.load_for_viewer(ctx)]);
+        left.into_iter().fold(Action::task(task), Action::with)
     }
 
     fn load_for_viewer(&mut self, ctx: &UpdateCtx<'_>) -> Task<Msg> {
@@ -707,11 +722,11 @@ impl Messages {
                     crate::e2e::shown::process_list(ctx.workspace, ctx.server, &mut page.items);
                     page
                 });
-                self.list.finish(req, r);
+                let again = self.list.finish_new(req, r, |m| &m.id);
                 if self.mode == Mode::Threads {
                     self.learn_names(ctx.workspace);
                 }
-                Action::none()
+                again.map_or_else(Action::none, |req| self.fetch(req, ctx))
             }
             Msg::More => match self.list.begin_more() {
                 Some(req) => self.fetch(req, ctx),
@@ -1440,6 +1455,7 @@ mod tests {
         use super::super::*;
         use super::root;
         use crate::images::Images;
+        use crate::room::render::{FileRef, RenderMsg};
         use iced::advanced::widget::{Id, Operation};
         use iced::{Point, Rectangle, Size, mouse};
         use iced_runtime::user_interface::{Cache, UserInterface};
@@ -1999,6 +2015,298 @@ mod tests {
                     "{width}: {out:?}"
                 );
             }
+        }
+
+        fn picture(id: &str) -> RcMessage {
+            root(serde_json::json!({"_id": id, "attachments": [{
+                "type": "file", "title": format!("{id}.png"),
+                "title_link": format!("/file-upload/{id}"),
+                "image_url": format!("/thumb/{id}")
+            }]}))
+        }
+
+        fn image(id: &str) -> crate::room::render::ImageRef {
+            crate::room::render::ImageRef {
+                mid: id.into(),
+                url: format!("http://chat.test/file-upload/{id}"),
+                preview: format!("http://chat.test/thumb/{id}"),
+                title: format!("{id}.png"),
+                mime: None,
+            }
+        }
+
+        /// A list with those messages, newest first, of `total`.
+        fn listed(mode: Mode, ids: &[&str], total: u64) -> Messages {
+            let mut panel = Messages::new(mode);
+            let req = panel.list.reset();
+            panel.list.finish(req, Ok(page(ids, 0, total)));
+            panel
+        }
+
+        fn page(ids: &[&str], offset: u64, total: u64) -> Paginated<RcMessage> {
+            Paginated {
+                raw_len: ids.len(),
+                count: ids.len() as u64,
+                items: ids.iter().map(|id| picture(id)).collect(),
+                offset,
+                total,
+                refused: 0,
+                dropped: 0,
+            }
+        }
+
+        fn gone(a: &Action<Msg>) -> usize {
+            let words = |e: &&Effect| matches!(e, Effect::Toast(_, t, _) if *t == t!("room_timeline.image_gone"));
+            a.effects.iter().filter(words).count()
+        }
+
+        /// The viewer goes on from a deleted picture the way it was going, else
+        /// to a newer one, else to an older one; after the last it closes.
+        #[tokio::test]
+        async fn the_viewer_leaves_a_deleted_picture() {
+            let mut h = Harness::new();
+            for mode in [
+                Mode::List(MessageList::Pinned),
+                Mode::List(MessageList::Starred),
+            ] {
+                let mut panel = listed(mode, &["d", "c", "b", "a"], 4);
+                let open = Msg::View(ViewerMsg::Render(RenderMsg::OpenImage(image("c"))));
+                let _ = panel.update(open, &mut h.update());
+                let older = Msg::View(ViewerMsg::Go(pictures::Way::Older));
+                let _ = panel.update(older, &mut h.update());
+                assert_eq!(panel.viewer.shown_mid(), Some("b"));
+                let mut delete = |panel: &mut Messages, rid: &str, id: &str| {
+                    let ctx = h.update();
+                    ctx.workspace.apply_message_deleted(rid, id);
+                    let ch = ctx.workspace.take_changes();
+                    gone(&panel.on_changes(&ch, &ctx))
+                };
+                // Another room's, and another picture of the list.
+                assert_eq!(delete(&mut panel, "R2", "b"), 0);
+                assert_eq!(delete(&mut panel, "R1", "d"), 0);
+                assert_eq!(panel.viewer.shown_mid(), Some("b"));
+                assert_eq!(delete(&mut panel, "R1", "b"), 1);
+                assert_eq!(panel.viewer.shown_mid(), Some("a"));
+                assert_eq!(delete(&mut panel, "R1", "a"), 1);
+                assert_eq!(panel.viewer.shown_mid(), Some("c"));
+                assert_eq!(delete(&mut panel, "R1", "c"), 1);
+                assert!(!panel.viewer.image_open());
+                assert!(panel.list.items.is_empty());
+            }
+        }
+
+        /// With only pages that are not loaded left, the next one is asked for
+        /// once. It counts from what the server has now.
+        #[tokio::test]
+        async fn the_viewer_waits_for_the_page_before_a_deleted_picture() {
+            for fails in [false, true] {
+                let mut h = Harness::new();
+                let mut panel = listed(Mode::List(MessageList::Pinned), &["b"], 2);
+                let open = Msg::View(ViewerMsg::Render(RenderMsg::OpenImage(image("b"))));
+                let _ = panel.update(open, &mut h.update());
+                let mut ctx = h.update();
+                // By oneself: the answer to it comes first.
+                ctx.workspace.note_deleted("R1", "b");
+                let ch = ctx.workspace.take_changes();
+                assert_eq!(gone(&panel.on_changes(&ch, &ctx)), 0);
+                assert!(panel.viewer.image_open() && panel.list.is_busy());
+                assert!(panel.list.items.is_empty());
+                let req = PageReq { seq: 1, offset: 0 };
+                let answer = if fails {
+                    Err(failure())
+                } else {
+                    Ok(page(&["a"], 0, 1))
+                };
+                let a = panel.update(Msg::Page(req, answer), &mut ctx);
+                if fails {
+                    // The sign stays; no second request by itself.
+                    assert_eq!(panel.viewer.shown_mid(), Some("b"));
+                    assert!(!panel.list.is_busy());
+                } else {
+                    assert_eq!(gone(&a), 1);
+                    assert_eq!(panel.viewer.shown_mid(), Some("a"));
+                }
+            }
+        }
+
+        /// Asked for an older one, whose page is on its way, it goes there also
+        /// when the shown one is deleted meanwhile.
+        #[tokio::test]
+        async fn the_viewer_goes_the_way_it_was_asked() {
+            let mut h = Harness::new();
+            let mut panel = listed(Mode::List(MessageList::Pinned), &["d", "c"], 4);
+            let mut ctx = h.update();
+            let open = Msg::View(ViewerMsg::Render(RenderMsg::OpenImage(image("c"))));
+            let _ = panel.update(open, &mut ctx);
+            let older = Msg::View(ViewerMsg::Go(pictures::Way::Older));
+            let _ = panel.update(older, &mut ctx);
+            assert!(panel.list.is_busy());
+            ctx.workspace.apply_message_deleted("R1", "c");
+            let ch = ctx.workspace.take_changes();
+            assert_eq!(gone(&panel.on_changes(&ch, &ctx)), 0);
+            assert_eq!(panel.viewer.shown_mid(), Some("c"));
+            // The server may have left "b" out of it; it is asked again.
+            let req = PageReq { seq: 1, offset: 2 };
+            let answer = Ok(page(&["a"], 2, 3));
+            assert_eq!(gone(&panel.update(Msg::Page(req, answer), &mut ctx)), 0);
+            assert_eq!(panel.viewer.shown_mid(), Some("c"));
+            let req = PageReq { seq: 1, offset: 1 };
+            let answer = Ok(page(&["b", "a"], 1, 3));
+            assert_eq!(gone(&panel.update(Msg::Page(req, answer), &mut ctx)), 1);
+            assert_eq!(panel.viewer.shown_mid(), Some("b"));
+        }
+
+        /// A long list without another picture is not loaded whole.
+        #[tokio::test]
+        async fn a_deletion_loads_one_page() {
+            let mut h = Harness::new();
+            let mut panel = listed(Mode::List(MessageList::Starred), &["p"], 500);
+            let mut ctx = h.update();
+            let open = Msg::View(ViewerMsg::Render(RenderMsg::OpenImage(image("p"))));
+            let _ = panel.update(open, &mut ctx);
+            ctx.workspace.apply_message_deleted("R1", "p");
+            let ch = ctx.workspace.take_changes();
+            let _ = panel.on_changes(&ch, &ctx);
+            assert!(panel.list.is_busy());
+            let words = |offset: u64, total: u64| {
+                let id = format!("w{offset}");
+                Ok(Paginated {
+                    items: vec![root(serde_json::json!({"_id": id, "msg": "words"}))],
+                    ..page(&["w"], offset, total)
+                })
+            };
+            let req = PageReq { seq: 1, offset: 0 };
+            let _ = panel.update(Msg::Page(req, words(0, 499)), &mut ctx);
+            assert!(!panel.list.is_busy(), "no second page unasked");
+            assert_eq!(panel.viewer.shown_mid(), Some("p"));
+            // The person goes on.
+            let older = Msg::View(ViewerMsg::Go(pictures::Way::Older));
+            let _ = panel.update(older, &mut ctx);
+            assert!(panel.list.is_busy());
+            let req = PageReq { seq: 1, offset: 1 };
+            let _ = panel.update(Msg::Page(req, words(1, 2)), &mut ctx);
+            assert!(!panel.viewer.image_open(), "there is no other");
+        }
+
+        /// The server keeps the first message of a thread as removed and lists
+        /// the thread as before.
+        #[test]
+        fn a_thread_outlives_its_first_message() {
+            let mut h = Harness::new();
+            let of = |id: &str| root(serde_json::json!({"_id": id, "msg": id}));
+            let mut panel = threads(vec![of("A"), of("B")]);
+            let ids = |panel: &Messages| -> Vec<String> {
+                panel.list.items.iter().map(|m| m.id.clone()).collect()
+            };
+            let mut change = |panel: &mut Messages, f: &dyn Fn(&mut Workspace)| {
+                let ctx = h.update();
+                f(ctx.workspace);
+                let ch = ctx.workspace.take_changes();
+                let _ = panel.on_changes(&ch, &ctx);
+            };
+            let removed = |at: &str, replies: u64| {
+                root(serde_json::json!({"_id": "A", "t": "rm", "_updatedAt": at,
+                    "tcount": replies}))
+            };
+            // The answer to one's own deletion, the message, a later reply.
+            change(&mut panel, &|ws| ws.note_deleted("R1", "A"));
+            assert_eq!(ids(&panel), ["A", "B"]);
+            for (at, replies) in [
+                ("2026-11-20T15:00:00.000Z", 21),
+                ("2026-11-20T15:01:00.000Z", 22),
+            ] {
+                change(&mut panel, &|ws| ws.apply_message(removed(at, replies)));
+                assert_eq!(ids(&panel), ["A", "B"]);
+                let row = &panel.list.items[0];
+                assert_eq!((row.t.as_deref(), row.tcount), (Some("rm"), Some(replies)));
+            }
+            change(&mut panel, &|ws| ws.apply_message_deleted("R1", "A"));
+            assert_eq!(ids(&panel), ["B"]);
+        }
+
+        /// The server's starred list still counts a message that it keeps as
+        /// removed.
+        #[test]
+        fn a_page_after_a_removed_message_has_no_row_twice() {
+            let mut h = Harness::new();
+            let mut panel = listed(Mode::List(MessageList::Starred), &["d", "c", "b"], 4);
+            let mut ctx = h.update();
+            let left = root(serde_json::json!({"_id": "c", "t": "rm"}));
+            ctx.workspace.apply_message(left);
+            let ch = ctx.workspace.take_changes();
+            let _ = panel.on_changes(&ch, &ctx);
+            let _ = panel.update(Msg::More, &mut ctx);
+            let req = PageReq { seq: 1, offset: 2 };
+            let _ = panel.update(Msg::Page(req, Ok(page(&["b", "a"], 2, 4))), &mut ctx);
+            let ids: Vec<&str> = panel.list.items.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids, ["d", "b", "a"]);
+        }
+
+        /// A page read before a deletion does not bring the row back; one that may
+        /// lack a row is asked for again.
+        #[tokio::test]
+        async fn a_page_under_way_keeps_to_the_deletions() {
+            let mut h = Harness::new();
+            for mode in [Mode::List(MessageList::Pinned), Mode::Threads] {
+                let mut panel = listed(mode, &["f", "e"], 6);
+                let mut ctx = h.update();
+                let _ = panel.update(Msg::More, &mut ctx);
+                let delete = |panel: &mut Messages, ctx: &mut UpdateCtx<'_>, id: &str| {
+                    ctx.workspace.apply_message_deleted("R1", id);
+                    let ch = ctx.workspace.take_changes();
+                    let _ = panel.on_changes(&ch, ctx);
+                };
+                delete(&mut panel, &mut ctx, "c");
+                let req = PageReq { seq: 1, offset: 2 };
+                let answer = Ok(page(&["d", "c"], 2, 6));
+                let _ = panel.update(Msg::Page(req, answer), &mut ctx);
+                let _ = panel.update(Msg::More, &mut ctx);
+                delete(&mut panel, &mut ctx, "e");
+                let req = PageReq { seq: 1, offset: 3 };
+                let _ = panel.update(Msg::Page(req, Ok(page(&["a"], 3, 4))), &mut ctx);
+                assert!(panel.list.is_busy(), "asked again");
+                let req = PageReq { seq: 1, offset: 2 };
+                let answer = Ok(page(&["b", "a"], 2, 4));
+                let _ = panel.update(Msg::Page(req, answer), &mut ctx);
+                let ids: Vec<&str> = panel.list.items.iter().map(|m| m.id.as_str()).collect();
+                assert_eq!(ids, ["f", "d", "b", "a"], "{mode:?}");
+                assert!(!panel.list.is_busy());
+            }
+        }
+
+        /// A "Save" under way ends as it would, under the name of its file.
+        #[tokio::test]
+        async fn a_save_outlives_its_picture() {
+            use crate::room::timeline::transfer::DlEvent;
+            rust_i18n::set_locale("en");
+            let mut h = Harness::new();
+            let mut panel = listed(Mode::List(MessageList::Pinned), &["b", "a"], 2);
+            let open = Msg::View(ViewerMsg::Render(RenderMsg::OpenImage(image("b"))));
+            let _ = panel.update(open, &mut h.update());
+            let long = format!("{}\n{}.png", "x".repeat(40), "y".repeat(40));
+            let file = FileRef {
+                mid: "b".into(),
+                url: "http://chat.test/file-upload/b".into(),
+                name: long,
+                size: None,
+                mime: None,
+            };
+            let ended = |e: DlEvent| Msg::View(ViewerMsg::Transfer(file.clone(), e, false));
+            let mut ctx = h.update();
+            let _ = panel.update(ended(DlEvent::Progress(1, None)), &mut ctx);
+            ctx.workspace.apply_message_deleted("R1", "b");
+            let ch = ctx.workspace.take_changes();
+            let _ = panel.on_changes(&ch, &ctx);
+            assert_eq!(panel.viewer.shown_mid(), Some("a"));
+            let a = panel.update(ended(DlEvent::Done("/x/b.png".into())), &mut ctx);
+            assert!(matches!(&a.effects[..], [Effect::Downloaded(_)]));
+            let a = panel.update(ended(DlEvent::Failed("cut off".into())), &mut ctx);
+            let [Effect::Toast(_, title, body)] = &a.effects[..] else {
+                panic!("{:?}", a.effects);
+            };
+            assert_eq!(body, "cut off");
+            assert!(title.contains(&"x".repeat(40)), "{title}");
+            assert!(title.contains('…') && !title.contains('\n'), "{title}");
         }
     }
 }

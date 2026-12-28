@@ -209,6 +209,48 @@ fn changes_keep_the_shown_picture() {
     assert!(w.is_gone());
 }
 
+/// Deleted while the step to an older picture waits for its page: the step is
+/// made when the page is there.
+#[test]
+fn a_waiting_step_is_made_from_a_deleted_picture() {
+    let mut w = walk(row(5..=6, Older::More), 5);
+    assert_eq!(w.step(Way::Older), Step::Load);
+    w.follow(row([6], Older::Loading));
+    assert_eq!(w.leave(), Some(Step::Stays));
+    assert_eq!(shown(&w), 5);
+    let mut empty = w.clone();
+    assert_eq!(w.follow(row([3, 4, 6], Older::More)), Step::Moved);
+    assert_eq!(shown(&w), 4);
+    // A page without a picture: the newer one is left.
+    assert_eq!(empty.follow(row([6], Older::More)), Step::Stays);
+    assert_eq!(empty.leave(), Some(Step::Moved));
+    assert_eq!(shown(&empty), 6);
+}
+
+/// Without another picture one page is asked for, then the person goes on.
+#[test]
+fn a_deleted_picture_asks_for_one_page() {
+    let mut w = walk(row([5], Older::More), 5);
+    w.follow(row([], Older::More));
+    assert_eq!(w.leave(), Some(Step::Load));
+    w.follow(row([], Older::Loading));
+    assert_eq!(w.leave(), Some(Step::Stays));
+    w.follow(row([], Older::More));
+    for _ in 0..3 {
+        assert_eq!(w.leave(), Some(Step::Stays));
+    }
+    assert!(w.is_gone() && w.can(Way::Older));
+    assert_eq!(w.step(Way::Older), Step::Load);
+    let mut last = w.clone();
+    w.follow(row([3, 4], Older::More));
+    assert_eq!(shown(&w), 4, "the one next to it");
+    // The next one deleted asks again.
+    w.follow(row([], Older::More));
+    assert_eq!(w.leave(), Some(Step::Load));
+    last.follow(row([], Older::Nothing));
+    assert_eq!(last.leave(), None);
+}
+
 /// In a thread older replies come in after the parent's pictures.
 #[test]
 fn a_page_of_a_thread_comes_after_its_parent() {

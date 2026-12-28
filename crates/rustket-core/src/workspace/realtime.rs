@@ -511,6 +511,11 @@ impl Workspace {
 
     /// `live`: the message came from the stream ([`Self::apply_stream_message`]).
     pub(super) fn apply_message_from(&mut self, m: Message, realtime: bool, live: bool) {
+        // How a deletion arrives of a thread's parent, and of every message
+        // while the server shows that there was one.
+        if m.t.as_deref() == Some("rm") {
+            self.note_deleted(&m.rid, &m.id);
+        }
         // Before the hidden check: a parent that becomes hidden leaves the
         // index, a hidden message leaves the inbox feeds.
         self.index_message(&m);
@@ -589,7 +594,37 @@ impl Workspace {
         }
     }
 
+    /// Tells the lists kept outside the workspace that message `id` was deleted
+    /// ([`Changes::deleted`]).
+    pub fn note_deleted(&mut self, rid: &str, id: &str) {
+        let timelines = self.timelines.get(rid).into_iter();
+        let threads = self.threads.values().filter(|t| t.rid() == rid);
+        let feed = self.feeds.feed(rid).into_iter().flat_map(|f| f.messages());
+        let copy = timelines
+            .chain(threads)
+            .find_map(|t| {
+                let parent = t.parent().filter(|p| p.id == id);
+                parent.or_else(|| t.get(id).map(|i| &i.message))
+            })
+            .or_else(|| feed.into_iter().find(|m| m.id == id))
+            .or_else(|| self.later_message(id));
+        let files = copy.map(|m| {
+            let files = m.files.iter().flatten().chain(&m.file);
+            files.map(|f| f.id.clone()).collect()
+        });
+        let deleted = self.changes.deleted.entry(id.to_owned()).or_default();
+        rid.clone_into(&mut deleted.rid);
+        // Told twice, it or its files may be gone from here the second time.
+        let known = deleted.files.take().filter(|f| !f.is_empty());
+        deleted.files = known.or(files);
+        self.mark(Dirty::DELETED);
+    }
+
     pub fn apply_message_deleted(&mut self, rid: &str, id: &str) {
+        self.note_deleted(rid, id);
+        if let Some(deleted) = self.changes.deleted.get_mut(id) {
+            deleted.erased = true;
+        }
         self.forget_ephemeral(rid, id);
         self.later_remove(id);
         self.forget_kept_edits(rid, id);

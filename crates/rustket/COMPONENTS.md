@@ -473,7 +473,7 @@ menu opens as usual. Rows that act on a click around a body use
 `selectable::click_area` (fires on a click without drag), not `mouse_area::on_press`,
 which would fire whenever a selection starts. The app root is wrapped in
 `selectable::press_guard` (keyboard shortcuts of a selection yield to whatever was
-clicked since). Hidden inline spoilers are neither highlighted nor copied.
+clicked since; one widget at most keeps the keyboard focus after a press). Hidden inline spoilers are neither highlighted nor copied.
 
 Callers map `RenderMsg` into their own `Message` and turn it into effects
 (`OpenUrl`, `OpenRoom`, `OpenPanel(UserInfo(..))`, …). New variants may be

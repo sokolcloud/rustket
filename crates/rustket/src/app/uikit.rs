@@ -295,8 +295,15 @@ impl App {
     }
 
     /// Widget-tree key of the app's overlay: the UIKit modal's instance (a
-    /// modal replacing another starts with fresh widget state), else fixed.
+    /// modal replacing another starts with fresh widget state), else fixed. The
+    /// question of the missed messages has its own: the focus on "Delete all"
+    /// does not go on to the one that answers it.
     pub(super) fn overlay_key(&self) -> String {
+        if let Some(super::Modal::Missed(m)) = self.modals.last()
+            && m.confirm_delete_all
+        {
+            return String::from("missed:delete_all");
+        }
         if self.modals.is_empty()
             && matches!(self.screen, super::Screen::Server)
             && let Some(s) = self.active.as_ref().and_then(|id| self.servers.get(id))

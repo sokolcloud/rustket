@@ -12,17 +12,26 @@
 //! overlays (menus) are not counted: a scope drops its focus itself when it
 //! lets a right press open another menu. Without a guard the count stays 0
 //! and scopes rely on the presses they see themselves.
+//!
+//! The guard also keeps the keyboard focus in one place. In a `stack` a press
+//! that a layer on top or a widget beside it has taken does not reach the
+//! layers below: a button there would keep the focus, and so would a text field
+//! while another one gets it. After a press no button has the focus; a field
+//! loses it only to a widget that got it, so that typing goes on after a click
+//! on the title bar.
 
 use std::cell::Cell;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;
 use iced::advanced::renderer;
-use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::widget::operation::Focusable;
+use iced::advanced::widget::{Id, Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell};
 use iced::{Element, Event, Length, Point, Rectangle, Size, Theme, Vector, keyboard, mouse, touch};
 
 use super::DRAG_THRESHOLD;
+use crate::widget::focus_ring::unfocus_buttons;
 
 thread_local! {
     static PRESSES: Cell<u64> = const { Cell::new(0) };
@@ -33,8 +42,48 @@ pub(super) fn presses() -> u64 {
     PRESSES.with(Cell::get)
 }
 
-/// Counts pointer presses for the selection scopes in `content` (see the
-/// module docs). Wrap the window content once, unconditionally.
+/// The places, among all widgets that can have it, of those with the keyboard
+/// focus.
+#[derive(Default)]
+struct FocusedAt {
+    seen: usize,
+    at: Vec<usize>,
+}
+
+impl Operation for FocusedAt {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if state.is_focused() {
+            self.at.push(self.seen);
+        }
+        self.seen += 1;
+    }
+}
+
+/// Takes the keyboard focus off the widgets at these places.
+struct LetGo<'a> {
+    seen: usize,
+    at: &'a [usize],
+}
+
+impl Operation for LetGo<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if self.at.contains(&self.seen) {
+            state.unfocus();
+        }
+        self.seen += 1;
+    }
+}
+
+/// Counts pointer presses for the selection scopes in `content` and keeps the
+/// keyboard focus in one place (see the module docs). Wrap the window content once, unconditionally.
 pub fn press_guard<'a, Message: Clone + 'a>(
     content: impl Into<Element<'a, Message, Theme, iced::Renderer>>,
 ) -> Element<'a, Message, Theme, iced::Renderer> {
@@ -67,6 +116,46 @@ enum Kind<Message> {
 struct Forward<'a, Message> {
     content: Element<'a, Message, Theme, iced::Renderer>,
     kind: Kind<Message>,
+}
+
+impl<Message> Forward<'_, Message> {
+    fn focused_at(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+    ) -> Vec<usize> {
+        let mut focused = FocusedAt::default();
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, &mut focused);
+        focused.at
+    }
+
+    /// After a press: the widgets `before`, which had the focus, let go of it if
+    /// they are buttons or another widget got it. Whether one did.
+    fn let_go(
+        &mut self,
+        before: &[usize],
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+    ) -> bool {
+        let button = unfocus_buttons(tree);
+        let now = self.focused_at(tree, layout, renderer);
+        let got = now.iter().any(|at| !before.contains(at));
+        if !got || !now.iter().any(|at| before.contains(at)) {
+            return button;
+        }
+        let mut let_go = LetGo {
+            seen: 0,
+            at: before,
+        };
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, &mut let_go);
+        true
+    }
 }
 
 #[derive(Default)]
@@ -133,6 +222,7 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for Forward<'_, Mess
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        let mut before = Vec::new();
         if matches!(self.kind, Kind::Guard)
             && matches!(
                 event,
@@ -141,6 +231,7 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for Forward<'_, Mess
             )
         {
             PRESSES.with(|p| p.set(p.get().wrapping_add(1)));
+            before = self.focused_at(&mut tree.children[0], layout, renderer);
         }
         // A widget focused without a press (Tab, F6, a programmatic focus)
         // owns the shortcuts too: count it like a press elsewhere.
@@ -166,6 +257,9 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for Forward<'_, Mess
             shell,
             viewport,
         );
+        if !before.is_empty() && self.let_go(&before, &mut tree.children[0], layout, renderer) {
+            shell.request_redraw();
+        }
         let Kind::Click(on_click) = &self.kind else {
             return;
         };

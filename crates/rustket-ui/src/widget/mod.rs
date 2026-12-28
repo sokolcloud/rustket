@@ -64,7 +64,7 @@ pub use header::{header_bar, header_gap};
 pub use hover_box::{HoverBox, hover_box};
 pub use inert::{Inert, inert};
 pub use input::{TextField, text_field};
-pub use keyed_list::{KeyedColumn, keyed_list, keyed_list_keys};
+pub use keyed_list::{KeyedColumn, keyed_list, keyed_list_keys, keyed_row};
 pub use layer::focus_cycle;
 pub use menu::{
     MENU_MAX_WIDTH, MENU_WIDTH, MenuEntry, MenuItem, context_menu, menu_nav, menu_panel,
@@ -72,8 +72,8 @@ pub use menu::{
 };
 pub use message::{
     GUTTER, MESSAGE_AVATAR, MessageRowProps, READ_MARK_SIZE, ReadMark, discussion_summary,
-    message_row, message_toolbar, open_lock, read_mark_in, row_style_in, system_message_row,
-    thread_summary, thread_summary_kind,
+    message_row, message_toolbar, message_tools, open_lock, read_mark_in, row_style_in,
+    system_message_row, thread_summary, thread_summary_kind,
 };
 pub use misc::{
     ChipKind, TooltipPosition, above, chip, divider, kbd, slot, tooltip, vertical_divider,

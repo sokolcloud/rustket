@@ -12,11 +12,12 @@ use rustket_ui::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_BODY, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
-    danger_button, dialog, ellipsis, icon_button_with, primary_button, prose, secondary_button,
-    text,
+    danger_button, dialog, ellipsis, icon_button_with, keyed_list, primary_button, prose,
+    secondary_button, text,
 };
 
 use crate::later::when::{self, WhenPicker};
+use crate::room::timeline::list::id_key;
 
 /// The dialog's state (`app::Modal::Missed`).
 #[derive(Debug, Default)]
@@ -88,9 +89,15 @@ pub fn view<'a, M: Clone + 'a>(
             Some(back),
         );
     }
-    let mut list = column![].spacing(SPACE_3);
+    // A message that went hands the focus on to no button that sends or deletes
+    // the next one.
+    let mut list = keyed_list()
+        .keep_focus(|_| true, &[Icon::CalendarClock])
+        .never_on(&[Icon::Send, Icon::Trash2])
+        .spacing(SPACE_3);
     for it in items {
         let (sid, id) = (it.sid.clone(), it.id.clone());
+        let key = id_key(&format!("{sid}/{id}"));
         let tools: Element<'a, M> = if it.held {
             text(t!("scheduled.being_edited").into_owned())
                 .size(TEXT_SMALL)
@@ -124,6 +131,7 @@ pub fn view<'a, M: Clone + 'a>(
             .into()
         };
         list = list.push(
+            key,
             row![
                 column![
                     row![

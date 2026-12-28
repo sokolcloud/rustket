@@ -936,6 +936,7 @@ fn reserved_dirty_bits_have_their_own_revisions() {
         Dirty::REMINDERS,
         Dirty::MENTION_GROUPS,
         Dirty::FEEDS,
+        Dirty::DELETED,
     ];
     let mut ws = Workspace::new();
     for (i, d) in all.into_iter().enumerate() {
@@ -2027,4 +2028,50 @@ fn later_orphans_wait_while_the_service_room_cannot_be_read() {
     ws.apply_room(Change::Updated, r);
     assert!(!ws.service_data_unreadable());
     assert_eq!(ws.later_orphans(), ["x"]);
+}
+
+/// Lists kept elsewhere hear of every deletion, with the files of a message that
+/// was held here; however it arrives.
+#[test]
+fn a_deletion_is_told_with_the_files() {
+    let deleted = |ws: &mut Workspace, id: &str| {
+        let c = ws.take_changes();
+        assert!(c.areas.contains(Dirty::DELETED));
+        c.deleted.get(id).cloned().unwrap()
+    };
+    let file = |id: &str| rocketchat::models::FileInfo {
+        id: id.into(),
+        ..Default::default()
+    };
+    let mut ws = Workspace::new();
+    ws.open_room("r1");
+    for id in ["a", "b"] {
+        let mut m = msg(id, "r1", 1, "u");
+        m.files = Some(vec![file(&format!("file-{id}"))]);
+        ws.apply_message(m);
+    }
+    ws.take_changes();
+    // The answer to one's own deletion, then the event.
+    ws.note_deleted("r1", "a");
+    ws.apply_message_deleted("r1", "a");
+    ws.apply_message_deleted("r1", "a");
+    let want = |files, erased| Deleted {
+        rid: "r1".into(),
+        files,
+        erased,
+    };
+    let file_of = |id: &str| Some(vec![format!("file-{id}")]);
+    assert_eq!(deleted(&mut ws, "a"), want(file_of("a"), true));
+    // Its place is kept and says so.
+    let mut left = msg("b", "r1", 1, "u");
+    left.t = Some("rm".into());
+    left.updated_at = Some(ts(9));
+    ws.apply_message(left);
+    // The answer comes after it: the copy has no files any more.
+    ws.note_deleted("r1", "b");
+    assert_eq!(deleted(&mut ws, "b"), want(file_of("b"), false));
+    ws.apply_message_deleted("r1", "unknown");
+    assert_eq!(deleted(&mut ws, "unknown"), want(None, true));
+    ws.apply_message(msg("c", "r1", 3, "u"));
+    assert!(ws.take_changes().deleted.is_empty());
 }

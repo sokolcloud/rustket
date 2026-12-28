@@ -23,8 +23,8 @@ use rustket_ui::theme::{
 use rustket_ui::widget::{
     AvatarShape, BadgeCap, BadgeKind, BadgePlace, ButtonSize, MessageRowProps, TooltipPosition,
     avatar, badge, badge_in, divider, dot, dot_in, ellipsis, empty_state, header_bar, icon_button,
-    icon_button_with, keyed_list, message_row, message_toolbar, modal_keyed, primary_button, prose,
-    prose_line, secondary_button, shown_name, spinner, text, tooltip,
+    icon_button_with, keyed_list, keyed_row, message_row, message_toolbar, modal_keyed,
+    primary_button, prose, prose_line, secondary_button, shown_name, spinner, text, tooltip,
 };
 
 use super::{InboxKind, InboxScreen, InboxState, Msg, ROOMS_PAGE};
@@ -164,6 +164,19 @@ enum Tools {
 struct Place {
     text: String,
     group: bool,
+}
+
+/// A child of a room's head row in All unreads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Head {
+    Face,
+    Name,
+    /// There or not, as the room is counted: the buttons after it stay what
+    /// they are.
+    Badge,
+    Read,
+    Skip,
+    Open,
 }
 
 /// The place of a child in the lists of the views.
@@ -523,14 +536,14 @@ impl InboxScreen {
     /// and its own actions are in the bottom bar).
     fn group<'a>(&'a self, c: &Ctx<'a>, r: &UnreadRoom, catch_up: bool) -> Element<'a, Msg> {
         let rid = r.rid.clone();
-        let mut head = row![
-            c.room_avatar(&rid, 24.0),
-            ellipsis(c.room_name(&rid))
-                .size(TEXT_BODY)
-                .font(font_semibold()),
-        ]
-        .spacing(SPACE_2)
-        .align_y(Alignment::Center);
+        let name = ellipsis(c.room_name(&rid))
+            .size(TEXT_BODY)
+            .font(font_semibold());
+        let mut head = keyed_row()
+            .spacing(SPACE_2)
+            .align_items(Alignment::Center)
+            .push(Head::Face, c.room_avatar(&rid, 24.0))
+            .push(Head::Name, name);
         // The badge sits with the actions: the name (`Fill`) takes the
         // row up to them (a badge after a short name floated mid-row).
         let b = if c.rc() {
@@ -539,26 +552,35 @@ impl InboxScreen {
             room_badge(r)
         };
         if let Some(b) = b {
-            head = head.push(b);
+            head = head.push(Head::Badge, b);
         }
         if !catch_up {
             head = head
-                .push(icon_button(
-                    Icon::Check,
-                    c.online.then(|| Msg::MarkRead(rid.clone())),
-                    t!("inbox.mark_read"),
-                ))
-                .push(icon_button(
-                    Icon::SkipForward,
-                    Some(Msg::Skip(rid.clone())),
-                    t!("inbox.skip"),
-                ));
+                .push(
+                    Head::Read,
+                    icon_button(
+                        Icon::Check,
+                        c.online.then(|| Msg::MarkRead(rid.clone())),
+                        t!("inbox.mark_read"),
+                    ),
+                )
+                .push(
+                    Head::Skip,
+                    icon_button(
+                        Icon::SkipForward,
+                        Some(Msg::Skip(rid.clone())),
+                        t!("inbox.skip"),
+                    ),
+                );
         }
-        head = head.push(icon_button(
-            Icon::ArrowRight,
-            Some(Msg::OpenRoom(rid.clone())),
-            t!("inbox.open_room"),
-        ));
+        head = head.push(
+            Head::Open,
+            icon_button(
+                Icon::ArrowRight,
+                Some(Msg::OpenRoom(rid.clone())),
+                t!("inbox.open_room"),
+            ),
+        );
         let mut col = keyed_list()
             .keep_focus(Key::is_item, &[Icon::Eye])
             .spacing(SPACE_1)

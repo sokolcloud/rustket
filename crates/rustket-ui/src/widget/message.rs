@@ -8,6 +8,7 @@ use iced::{Alignment, Element, Length, Padding, Theme, alignment, border};
 use super::ellipsis::ellipsis;
 use super::give_way::give_way;
 use super::hover_box::hover_box;
+use super::keyed_list::keyed_row;
 use super::misc::{TooltipPosition, tooltip};
 use crate::icon::{self, Icon};
 use crate::style;
@@ -389,6 +390,29 @@ pub fn message_toolbar<'a, Message: 'a>(
     actions: Vec<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     container(row(actions).spacing(2).align_y(Alignment::Center))
+        .padding(2)
+        .style(style::container_popover)
+        .into()
+}
+
+/// [`message_toolbar`] of a row whose buttons come and go: each has its key, and
+/// one that leaves hands the keyboard focus on only to one of `harmless`.
+pub fn message_tools<'a, Key, Message>(
+    actions: impl IntoIterator<Item = (Key, Element<'a, Message>)>,
+    harmless: &'static [Icon],
+) -> Element<'a, Message>
+where
+    Key: Copy + Eq + std::hash::Hash + 'static,
+    Message: 'a,
+{
+    let tools = keyed_row()
+        .keep_focus(|_| true, harmless)
+        .spacing(2)
+        .align_items(Alignment::Center);
+    let tools = actions
+        .into_iter()
+        .fold(tools, |tools, (key, action)| tools.push(key, action));
+    container(tools)
         .padding(2)
         .style(style::container_popover)
         .into()

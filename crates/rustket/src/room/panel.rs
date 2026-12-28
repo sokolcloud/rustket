@@ -744,7 +744,7 @@ impl Panel {
             Some(Body::Team(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Team),
             Some(Body::Omni(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Omni),
             Some(Body::Messages(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Messages),
-            Some(Body::Files(b)) => wrap(g, b.on_changes(ctx), BodyMsg::Files),
+            Some(Body::Files(b)) => wrap(g, b.on_changes(changes, ctx), BodyMsg::Files),
             _ => Action::none(),
         };
         a.task = Task::batch([stashed, a.task]);

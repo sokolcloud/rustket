@@ -3,7 +3,7 @@
 //! the shown one in it. The rule of what is in the row stands in
 //! [`of_messages`] and [`of_files`]; how the place follows changes in [`Walk`].
 //! A room and a thread tell an open viewer of their changes; the files, search,
-//! pinned and starred lists only of the pages they load.
+//! pinned and starred lists of the pages they load and of deletions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -176,6 +176,9 @@ pub(crate) struct Walk {
     waits: bool,
     /// The way of the last step.
     way: Option<Way>,
+    /// An older page was asked for since the shown picture was deleted
+    /// ([`Self::leave`]).
+    asked: bool,
 }
 
 impl Walk {
@@ -190,6 +193,7 @@ impl Walk {
             stand: Stand::In,
             waits: false,
             way: None,
+            asked: false,
         })
     }
 
@@ -266,7 +270,41 @@ impl Walk {
         self.shown = self.row.pictures[at].clone();
         self.stand = Stand::In;
         self.way = Some(way);
+        self.asked = false;
         Step::Moved
+    }
+
+    /// On from a deleted picture: the way the person was going, else the other
+    /// one, to a newer picture first. A step that waits for an older page is
+    /// made first. With no other picture loaded one older page is asked for;
+    /// when it could not be loaded or has no picture, the rest is left to the
+    /// person. `None`: there is nowhere to go.
+    pub fn leave(&mut self) -> Option<Step> {
+        if self.stand != Stand::Gone {
+            return Some(Step::Stays);
+        }
+        if self.waits {
+            self.asked = true;
+            return Some(Step::Stays);
+        }
+        let (first, then) = match self.way {
+            Some(Way::Older) => (Way::Older, Way::Newer),
+            _ => (Way::Newer, Way::Older),
+        };
+        let step = match self.go(first) {
+            Step::Stays => self.go(then),
+            moved => moved,
+        };
+        match step {
+            Step::Stays if self.before_gap() => {
+                if self.row.older == Older::Failed || std::mem::replace(&mut self.asked, true) {
+                    return Some(Step::Stays);
+                }
+                Some(self.step(Way::Older))
+            }
+            Step::Stays => None,
+            moved => Some(moved),
+        }
     }
 
     /// The row as it is now: the shown picture stays, wherever it stands.
@@ -295,7 +333,9 @@ impl Walk {
             let after = after.iter().skip(usize::from(was_in));
             let newer = after.clone().find_map(find);
             let older = before.iter().rev().find_map(find).map(|p| p + 1);
-            older.or(newer).unwrap_or(0)
+            // Nothing is left around it: its time tells.
+            let by_time = || row.pictures.partition_point(|p| p.ts <= self.shown.ts);
+            older.or(newer).unwrap_or_else(by_time)
         });
         self.row = row;
         if !self.waits || self.row.older == Older::Loading {

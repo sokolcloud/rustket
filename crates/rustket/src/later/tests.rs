@@ -309,3 +309,78 @@ fn rows_are_windowed_and_follow_the_workspace() {
     let rows = v.rows(&ws);
     assert_eq!(ws.later_row_of("new").as_ref(), rows.first());
 }
+
+/// Tab goes to "Remove from Later" of a message; once its star is off a second
+/// Enter does not take that of the next message.
+#[test]
+fn removed_twice_the_next_message_stays() {
+    use iced::advanced::clipboard::Null;
+    use iced::keyboard::{self, key};
+    use iced::{Event, Point, Size, mouse};
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    let enter = {
+        let key = keyboard::Key::Named(key::Named::Enter);
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Code(key::Code::Enter),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+    let sid = rustket_core::ServerId("s".into());
+    let url = rocketchat::ServerUrl::parse("http://chat.test").unwrap();
+    let images = crate::images::Images::new(None);
+    let prefs = Default::default();
+    let mut renderer = crate::tree_probe::renderer();
+    let mut ws = ws();
+    ws.apply_message(starred("a", 1_800_000_000_000));
+    ws.apply_message(starred("b", 1_800_000_100_000));
+    let v = LaterView::new(LaterTab::InProgress);
+    let mut cache = Cache::default();
+    // What Enter says, after a Tab or not.
+    let mut press = |ws: &Workspace, tab: bool| {
+        let c = view::Ctx {
+            server_id: &sid,
+            server: &url,
+            workspace: ws,
+            images: &images,
+            prefs: &prefs,
+            online: true,
+            sync: crate::workspace::service_sync::Status::Synced,
+            scanning: None,
+            now: std::time::Instant::now(),
+            local_now: chrono::Local::now(),
+        };
+        let size = Size::new(900.0, 700.0);
+        let built = std::mem::take(&mut cache);
+        let mut ui = UserInterface::build(v.view(&c), size, built, &mut renderer);
+        if tab {
+            let next = rustket_ui::widget::focus_cycle::<Msg>(true);
+            crate::tree_probe::run_operations(&mut ui, &renderer, next);
+        }
+        let mut said = Vec::new();
+        let away = mouse::Cursor::Available(Point::new(-1.0, -1.0));
+        let _ = ui.update(
+            std::slice::from_ref(&enter),
+            away,
+            &mut renderer,
+            &mut Null,
+            &mut said,
+        );
+        cache = ui.into_cache();
+        said
+    };
+    let on_it = (0..40).any(|_| matches!(&press(&ws, true)[..], [Msg::Unstar(mid)] if mid == "b"));
+    assert!(on_it, "no Tab leads there");
+    let mut without = starred("b", 1_800_000_100_000);
+    without.starred = Some(Vec::new());
+    ws.apply_message(without);
+    let said = press(&ws, false);
+    assert!(
+        matches!(&said[..], [Msg::Remind(mid)] if mid == "a"),
+        "{said:?}"
+    );
+}

@@ -16,11 +16,12 @@ use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BODY, TEXT_SMALL, font_semibold};
 use rustket_ui::widget::{
     danger_button, dialog, ellipsis, empty_state, header_bar, icon_button, icon_button_with,
-    modal_keyed, multiline, primary_button, prose, shown_name, text,
+    keyed_list, modal_keyed, multiline, primary_button, prose, shown_name, text,
 };
 
 use super::{Dialog, DraftsView, Msg, preview};
 use crate::later::when;
+use crate::room::timeline::list::id_key;
 
 /// Characters of a row's text.
 const PREVIEW_CHARS: usize = 240;
@@ -69,6 +70,15 @@ fn tool(ic: Icon, label: String, on: Msg) -> Element<'static, Msg> {
     icon_button_with(ic, Some(on), label, false, 28.0)
 }
 
+/// The place of a child in the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key {
+    /// A section's title, by its place among them.
+    Title(u8),
+    Scheduled(u64),
+    Draft(u64),
+}
+
 impl DraftsView {
     pub fn view<'a>(&'a self, c: &Ctx<'a>) -> Element<'a, Msg> {
         let ws = c.workspace;
@@ -89,23 +99,29 @@ impl DraftsView {
             .center(Length::Fill)
             .into()
         } else {
-            let mut col = column![].spacing(0);
+            // A row that moves takes its buttons along. After one that left the
+            // focus is never on "Send now" or "Delete" of another message.
+            let mut col = keyed_list()
+                .keep_focus(
+                    |key| matches!(key, Key::Scheduled(_)),
+                    &[Icon::CalendarClock],
+                )
+                .never_on(&[Icon::Send, Icon::Trash2])
+                .width(Length::Fill);
             if !scheduled.is_empty() {
-                col = col.push(section_title(
-                    t!("scheduled.section_scheduled").into_owned(),
-                    scheduled.len(),
-                ));
+                let title = t!("scheduled.section_scheduled").into_owned();
+                col = col.push(Key::Title(0), section_title(title, scheduled.len()));
                 for s in &scheduled {
-                    col = col.push(self.scheduled_row(c, s));
+                    col = col.push(Key::Scheduled(id_key(s.id())), self.scheduled_row(c, s));
                 }
             }
             if !drafts.is_empty() {
-                col = col.push(section_title(
-                    t!("scheduled.section_drafts").into_owned(),
-                    drafts.len(),
-                ));
+                let title = t!("scheduled.section_drafts").into_owned();
+                col = col.push(Key::Title(1), section_title(title, drafts.len()));
                 for (rid, tmid, text) in &drafts {
-                    col = col.push(draft_row(c, rid, tmid.as_deref(), text));
+                    let key = format!("{rid}/{}", tmid.as_deref().unwrap_or_default());
+                    let row = draft_row(c, rid, tmid.as_deref(), text);
+                    col = col.push(Key::Draft(id_key(&key)), row);
                 }
             }
             scrollable(col.padding(iced::Padding::default().bottom(SPACE_4)))

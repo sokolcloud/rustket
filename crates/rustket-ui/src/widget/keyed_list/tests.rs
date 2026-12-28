@@ -406,4 +406,64 @@ mod focus {
         assert_eq!(after(three, None, to, true), None, "it is elsewhere");
         assert_eq!(after(three, Some((2, X)), to, false), None, "not asked for");
     }
+
+    /// The focus after one of the buttons `from` became `to`.
+    fn tools(from: &[Icon], at: Icon, to: &[Icon]) -> Option<char> {
+        let bar = |icons: &[Icon]| {
+            let button = |i: &Icon| {
+                (
+                    char::from(*i),
+                    icon_button_with(*i, Some(()), "", false, 28.0),
+                )
+            };
+            crate::widget::message_tools(icons.iter().map(button), &[Icon::Eye])
+        };
+        let mut tree = Tree::new(bar(from).as_widget());
+        assert!(focus_button(&mut tree, &[at.into()]));
+        tree.diff(bar(to).as_widget());
+        focused_button(&tree).flatten()
+    }
+
+    /// The buttons of one row do different things: the focus stays on its button
+    /// wherever that stands, and goes to a harmless one when it leaves.
+    #[test]
+    fn a_button_that_leaves_hands_the_focus_to_a_harmless_one() {
+        use Icon::{Check, Eye, Star, X};
+        assert_eq!(tools(&[Eye, X, Star], X, &[Eye, Star]), Some(Eye.into()));
+        assert_eq!(
+            tools(&[Eye, Star], Star, &[Eye, X, Star]),
+            Some(Star.into())
+        );
+        assert_eq!(tools(&[X, Star], X, &[Check, Star]), None);
+    }
+
+    /// A button that is not to be pressed unawares gets no focus from its like.
+    #[test]
+    fn a_row_does_not_hand_on_what_cannot_be_undone() {
+        use Icon::{Check, Star, X};
+        const THREE: &[(Icon, bool)] = &[(Icon::Check, true), (Icon::Star, true), (Icon::X, true)];
+        let list = |keys: &[u64], buttons: &'static [(Icon, bool)]| -> Element<'static, ()> {
+            let mut list = keyed_list().keep_focus(|_| true, &[Star]).never_on(&[X]);
+            for key in keys {
+                let button =
+                    |(icon, _): &(Icon, bool)| icon_button_with(*icon, Some(()), "", false, 28.0);
+                list = list.push(*key, row(buttons.iter().map(button)));
+            }
+            list.into()
+        };
+        for (buttons, at, want) in [
+            (THREE, X, Some(Star)),
+            (THREE, Check, Some(Check)),
+            (TWO, X, None),
+        ] {
+            let mut tree = Tree::new(list(&[1, 2], buttons).as_widget());
+            assert!(focus_button(&mut tree.children[0], &[at.into()]));
+            tree.diff(list(&[2], buttons).as_widget());
+            assert_eq!(
+                focused_button(&tree).flatten(),
+                want.map(char::from),
+                "{at:?}"
+            );
+        }
+    }
 }

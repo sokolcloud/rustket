@@ -792,6 +792,69 @@ fn shortcuts_yield_to_an_input_focused_by_keyboard() {
     );
 }
 
+/// A press that a layer on top takes leaves no button below focused; a field
+/// below keeps the focus unless another one got it.
+#[test]
+fn a_press_leaves_the_focus_in_one_place() {
+    use crate::widget::{focus_ring, text};
+    use iced::advanced::widget::operation::{Focusable, focusable::focus};
+    use iced::widget::{button, container, stack, text_input};
+
+    struct Focused(Vec<Id>);
+    impl Operation for Focused {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+            if state.is_focused() {
+                self.0.extend(id.cloned());
+            }
+        }
+    }
+
+    /// Where the fields are, and the button of the layer on top.
+    const BELOW: Point = Point::new(10.0, 10.0);
+    const ABOVE: Point = Point::new(250.0, 10.0);
+    const BUTTON: Point = Point::new(250.0, 60.0);
+    let view = || -> El {
+        let field = |id: &'static str| {
+            let field = text_input("", "").id(id).on_input(|_| Msg::Menu);
+            container(field.width(100)).height(40)
+        };
+        let press = button(text("Press")).width(100).height(40);
+        let above = column![field("above"), press.on_press(Msg::Menu)];
+        press_guard(stack![
+            column![
+                field("below"),
+                focus_ring(text("Ring"), Some(Msg::Menu)).id("ring")
+            ]
+            .width(Length::Fill)
+            .height(200),
+            container(above).padding(iced::Padding::default().left(200.0)),
+        ])
+    };
+    for (from, at, want) in [
+        ("below", BUTTON, Some("below")),
+        ("below", ABOVE, Some("above")),
+        ("ring", BUTTON, None),
+        ("ring", ABOVE, Some("above")),
+        ("above", BELOW, Some("below")),
+        ("above", ABOVE, Some("above")),
+    ] {
+        let mut h = Harness::new(view);
+        h.with_ui(|ui, h| ui.operate(&h.renderer, &mut focus::<()>(Id::new(from))));
+        h.click(at);
+        assert_eq!(h.msgs.len(), usize::from(at == BUTTON), "{from}, {at:?}");
+        let now = h.with_ui(|ui, h| {
+            let mut op = Focused(Vec::new());
+            ui.operate(&h.renderer, &mut op);
+            op.0
+        });
+        let want: Vec<Id> = want.map(Id::new).into_iter().collect();
+        assert_eq!(now, want, "{from}, {at:?}");
+    }
+}
+
 #[test]
 fn a_drag_can_start_between_blocks() {
     let mut h = Harness::new(|| scope(blocks(&["first", "second block"])).into());

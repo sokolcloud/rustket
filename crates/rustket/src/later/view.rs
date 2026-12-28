@@ -21,8 +21,8 @@ use rustket_ui::theme::{
 };
 use rustket_ui::widget::{
     AvatarShape, MessageRowProps, TooltipPosition, avatar, danger_button, dialog, empty_state,
-    header_bar, icon_button, icon_button_with, keyed_list, message_row, message_toolbar,
-    modal_keyed, prose, secondary_button, text, tooltip,
+    header_bar, icon_button, icon_button_with, keyed_list, message_row, message_tools, modal_keyed,
+    prose, secondary_button, text, tooltip,
 };
 
 use super::{Dialog, LaterView, Msg};
@@ -193,10 +193,6 @@ fn chip(icon_: Icon, label: String, danger: bool) -> Element<'static, Msg> {
     .into()
 }
 
-fn tool(icon_: Icon, label: String, on: Option<Msg>) -> Element<'static, Msg> {
-    icon_button_with(icon_, on, label, false, 28.0)
-}
-
 impl Row {
     /// The chips under a row's author line: room, due date, reminder.
     fn chips(&self) -> Element<'static, Msg> {
@@ -230,9 +226,18 @@ impl Row {
         chips.into()
     }
 
-    fn toolbar(&self) -> Vec<Element<'static, Msg>> {
+    fn toolbar(&self) -> Element<'static, Msg> {
         let mid = &self.mid;
         let tools = self.tools;
+        let tool = |icon_: Icon, label: String, on: Option<Msg>| -> (char, Element<'static, Msg>) {
+            let button = icon_button_with(icon_, on, label, false, 28.0);
+            // "Remind me" and "Change reminder" are one button.
+            let key = match icon_ {
+                Icon::Clock => Icon::AlarmClock,
+                other => other,
+            };
+            (char::from(key), button)
+        };
         let mut t = vec![tool(
             Icon::ArrowUpRight,
             t!("later.act_open").into_owned(),
@@ -301,12 +306,14 @@ impl Row {
                 tools.online.then(|| Msg::Unstar(mid.clone())),
             ));
         }
-        t
+        // After the press that takes its own button away the focus is on
+        // "Remind me", which only asks for a time.
+        message_tools(t, &[Icon::Clock, Icon::AlarmClock])
     }
 
     /// The row with the shared body of its message.
     fn view(&self, m: Option<(&RcMessage, &RenderCtx<'_>)>) -> Element<'static, Msg> {
-        let (chips, toolbar) = (self.chips(), message_toolbar(self.toolbar()));
+        let (chips, toolbar) = (self.chips(), self.toolbar());
         let mut p = match (&self.message, m) {
             (Some(shown), Some((m, rc))) => {
                 let rid = self.rid.clone();
@@ -469,8 +476,14 @@ impl LaterView {
                 .center(Length::Fill)
                 .into();
         }
+        // After a row that left the focus is never on "Remove reminder" or
+        // "Remove from Later" of another message.
         let mut col = keyed_list()
-            .keep_focus(|key| matches!(key, Key::Row(_)), &[Icon::ArrowUpRight])
+            .keep_focus(
+                |key| matches!(key, Key::Row(_)),
+                &[Icon::AlarmClock, Icon::Clock, Icon::ArrowUpRight],
+            )
+            .never_on(&[Icon::AlarmClockOff, Icon::StarOff])
             .width(Length::Fill);
         let common = Common::new(&c.room_ctx(""), "");
         for r in rows.iter().take(self.shown) {
