@@ -1005,19 +1005,19 @@ instead. Seven more have a likely cause, not a proven one:
   | Pass | Clipped text | Text size |
   |---|---|---|
   | 8 | 108 | 15 |
-  | 9 | 87 | 31 |
+  | 9 | 92 | 31 |
   | 10 | 100 | 17 |
   | 11 | 104 | 9 |
-  | 12 | 51 | 9 |
-  | 13 | 53 | 20 |
+  | 12 | 51 | 15 |
+  | 13 | 56 | 20 |
   | 14 | 9 | 9 |
   | 15 | 45 | 9 |
   | 16 | 9 | 9 |
   | 17 | 17 | 9 |
-  | 18 | 110 | 21 |
-  | 19 | 181 | 39 |
+  | 18 | 123 | 21 |
+  | 19 | 186 | 53 |
   | 20 | 12 | 9 |
-  | 21 | 73 | 9 |
+  | 21 | 74 | 9 |
 
 - Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
   in the pictures; the audit seems to break Thai lines elsewhere than the system does.

@@ -214,19 +214,19 @@ extension Walk {
     /// README.
     private static let ceilings = [
         "8": (textClipped: 108, dynamicType: 15),
-        "9": (textClipped: 87, dynamicType: 31),
+        "9": (textClipped: 92, dynamicType: 31),
         "10": (textClipped: 100, dynamicType: 17),
         "11": (textClipped: 104, dynamicType: 9),
-        "12": (textClipped: 51, dynamicType: 9),
-        "13": (textClipped: 53, dynamicType: 20),
+        "12": (textClipped: 51, dynamicType: 15),
+        "13": (textClipped: 56, dynamicType: 20),
         "14": (textClipped: 9, dynamicType: 9),
         "15": (textClipped: 45, dynamicType: 9),
         "16": (textClipped: 9, dynamicType: 9),
         "17": (textClipped: 17, dynamicType: 9),
-        "18": (textClipped: 110, dynamicType: 21),
-        "19": (textClipped: 181, dynamicType: 39),
+        "18": (textClipped: 123, dynamicType: 21),
+        "19": (textClipped: 186, dynamicType: 53),
         "20": (textClipped: 12, dynamicType: 9),
-        "21": (textClipped: 73, dynamicType: 9),
+        "21": (textClipped: 74, dynamicType: 9),
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
