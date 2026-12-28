@@ -329,6 +329,50 @@ final class KeptTextTests: XCTestCase {
         }
     }
 
+    /// The page hears of the encryption later than the composer, as on a slow phone: the lines of the timeline that says
+    /// so take longer than the note waits, or the wait ends just before the page is drawn.
+    func testAReasonThatComesLateIsToldWithTheNote() async throws {
+        for (lines, main) in [(1.5, 0), (0.5, 0.8)] {
+            try await start()
+            let told = listen()
+            let room = try await stage.open(Records.timeline(rows()))
+            makeLines(in: lines)
+            field.insertText("so and so")
+            // Drawn with the slow clock.
+            try await Task.sleep(for: .seconds(lines + 0.5))
+            try room.publish(Records.timeline(rows()).with(header: Records.header(encrypted: true)))
+            try await waitUntil("the note") {
+                self.part("composer.line") != nil || self.stage.model?.header?.encryption.encrypted == true
+            }
+            // It waits to be told now.
+            try await stage.frames(3)
+            block(main)
+            try await waitUntil("told") { !told.all.isEmpty }
+            // Longer than a note waits.
+            try await Task.sleep(for: Self.moment)
+            XCTAssertEqual(
+                told.all, ["\(label(L10n.mobile_room_no_encrypted_writing)) \(label(Self.kept))"],
+                "lines after \(lines) s")
+            try await end()
+        }
+    }
+
+    private func makeLines(in seconds: TimeInterval) {
+        let texts = stage.shown.texts
+        let formats = RoomFormats(texts.language, zone: RowClock.zone, phone: RowClock.region).rows
+        let slow: @Sendable () -> Date = {
+            Thread.sleep(forTimeInterval: seconds)
+            return .now
+        }
+        stage.model?.draw(
+            in: TimelineSetting(zone: RowClock.zone, now: slow) {
+                RowContext($0, formats: formats, texts: texts, me: "maya", now: .now)
+            })
+    }
+
+    /// The main thread does nothing else for so long.
+    private func block(_ seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+
     /// A draft of an earlier start, and a message that was cut off by its end, in a room where nobody can write now.
     func testATextFromTheStoreInAClosedRoom() async throws {
         try await start(draft: "Pecans", messages: [nil])

@@ -184,6 +184,9 @@ public final class RoomModel {
             })
     }
 
+    /// The page has an older header than the composer, which knows each timeline before its lines are made.
+    public var isHeaderBehind: Bool { newest.map { $0.header != header } ?? false }
+
     /// Nothing is drawn before the first one. To be given again whenever the language, the zone, the form of
     /// times or the day changes.
     public func draw(in setting: TimelineSetting) {

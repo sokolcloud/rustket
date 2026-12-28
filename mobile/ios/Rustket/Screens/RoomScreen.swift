@@ -144,10 +144,14 @@ struct RoomPage: View, Unprinted {
         }
         .onChange(of: LowerEnd(model), initial: true) { _, end in tell(end) }
         .task(id: Untold(note: noteEar.untold, isSeen: isSeen)) {
-            // Of two announcements at once one can be lost, and why the field goes may follow in a moment.
-            guard isSeen, noteEar.untold != nil, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
-            // It may have gone in this very moment.
-            hear(LowerEnd(model))
+            // Of two announcements at once one can be lost, and why the field goes may follow in a moment: on a slow
+            // phone in a longer one.
+            repeat {
+                guard isSeen, noteEar.untold != nil, (try? await Task.sleep(for: .milliseconds(500))) != nil
+                else { return }
+            } while model.isHeaderBehind
+            // The note may have gone in this very moment, or the reason has come.
+            tell(LowerEnd(model))
             if let note = noteEar.tell() { Say.sentence(note, in: texts) }
         }
         .onChange(of: model.writing.said) { _, said in
