@@ -429,7 +429,7 @@ class MediaRulesTest {
         for (pending in listOf(true, false)) for (there in listOf(true, false)) {
             assertEquals(SaveStep.REFUSE, SaveRules.answer(target = true, foreign = false, pending = pending, fileThere = there))
         }
-        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.REFUSE, SaveStep.REFUSE))
+        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.REFUSE, SaveStep.REFUSE, null))
     }
 
     @Test
@@ -677,9 +677,11 @@ class MediaRulesTest {
 
     @Test
     fun aSaveSaysHowItEnded() {
-        assertEquals(text("mobile.files.saved"), SaveRules.sentence(SaveStep.COPY, SaveRules.afterCopy(copied = true)))
-        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.COPY, SaveRules.afterCopy(copied = false)))
-        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.DISCARD, SaveStep.DISCARD))
-        assertNull(SaveRules.sentence(SaveStep.NONE, SaveStep.NONE))
+        assertEquals(text("mobile.files.saved"), SaveRules.sentence(SaveStep.COPY, SaveRules.afterCopy(copied = true), "a.png"))
+        val named = text("mobile.files.notice", "name" to "a.png", "text" to text("mobile.files.save_failed"))
+        assertEquals(named, SaveRules.sentence(SaveStep.COPY, SaveRules.afterCopy(copied = false), "a.png"))
+        // The process that knew the name is gone.
+        assertEquals(text("mobile.files.save_failed"), SaveRules.sentence(SaveStep.DISCARD, SaveStep.DISCARD, null))
+        assertNull(SaveRules.sentence(SaveStep.NONE, SaveStep.NONE, "a.png"))
     }
 }

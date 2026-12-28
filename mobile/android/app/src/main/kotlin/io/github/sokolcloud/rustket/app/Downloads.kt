@@ -241,12 +241,23 @@ class WaitingFile(private val asked: () -> Unit = {}) {
     }
 
     companion object {
-        /** What is said when a download ended in [end] without its file; null when the viewer shows it itself ([onScreen]). */
-        fun sentence(end: DownloadState, onScreen: Boolean): LocalizedText? = when {
-            end !is DownloadState.Failed -> text("room_render.download_failed", "error" to text("mobile.error.cancelled"))
-            onScreen -> null
-            else -> end.error
+        /**
+         * What is said when the download of [ref] ended in [end] without its file; null when the viewer shows it
+         * itself ([onScreen]). Over another picture it names the file.
+         */
+        fun sentence(end: DownloadState, ref: FileRef, onScreen: Boolean): LocalizedText? = when {
+            end is DownloadState.Failed -> if (onScreen) null else FileNotices.named(end.error, ref.name)
+            else -> text("room_render.download_failed", "error" to text("mobile.error.cancelled")).let { if (onScreen) it else FileNotices.named(it, ref.name) }
         }
+    }
+}
+
+/** A sentence about a file as a notice, which may stand over another file. */
+object FileNotices {
+    /** [line] with the file's [name], a long one cut in its middle; as it is without a name. */
+    fun named(line: LocalizedText, name: String?): LocalizedText {
+        val file = name?.takeIf { it.isNotBlank() } ?: return line
+        return text("mobile.files.notice", "name" to TextLimits.middle(file, TextLimits.FILE_NAME), "text" to line)
     }
 }
 

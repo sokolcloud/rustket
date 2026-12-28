@@ -529,6 +529,7 @@
     <string name="mobile_files_menu_of">File actions: %1$s</string>
     <string name="mobile_files_no_app">No app on this phone opens this file</string>
     <string name="mobile_files_not_here">This file cannot be opened here</string>
+    <string name="mobile_files_notice">%1$s: %2$s</string>
     <string name="mobile_files_open_with">Open with</string>
     <string name="mobile_files_save">Save to phone</string>
     <string name="mobile_files_save_failed">The file could not be saved.</string>
@@ -869,6 +870,7 @@
     <string name="mobile_share_in_nothing">There is nothing here that Rustket can send.</string>
     <string name="mobile_share_in_terms">Nothing was shared. Accept the terms of use first, then share again.</string>
     <string name="mobile_share_in_title">Share to</string>
+    <string name="mobile_share_in_title_cut">The title of what was shared was too long: its end was cut off.</string>
     <string name="mobile_share_in_workspace">Workspace</string>
     <string name="mobile_show_gone">The message was deleted.</string>
     <string name="mobile_show_not_found">The message was not found: it was deleted or you cannot see it.</string>

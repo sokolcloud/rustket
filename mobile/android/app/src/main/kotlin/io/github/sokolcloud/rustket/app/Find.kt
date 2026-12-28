@@ -76,6 +76,16 @@ data class FindSections(
 
 /** Texts cut to what a field takes. */
 object TextLimits {
+    /** The longest name of a file in a notice, in characters. */
+    const val FILE_NAME = 40
+
+    /** [text] cut in the middle to at most [max] characters (code points), [tail] of them its end: a name's ending stays. */
+    fun middle(text: String, max: Int, tail: Int = (max - 1) / 2): String {
+        if (text.length <= max || text.codePointCount(0, text.length) <= max) return text
+        val head = text.substring(0, text.offsetByCodePoints(0, max - 1 - tail)).trimEnd()
+        return head + "…" + text.substring(text.offsetByCodePoints(text.length, -tail)).trimStart()
+    }
+
     /** [text] cut to at most [max] characters (code points), never inside a surrogate pair. */
     fun cut(text: String, max: Int): String =
         if (text.length <= max || text.codePointCount(0, text.length) <= max) text else text.substring(0, text.offsetByCodePoints(0, max))
@@ -331,9 +341,9 @@ sealed interface SearchItem {
         override val key: String get() = "find:nothing"
     }
 
-    /** The account's rooms are not known and it is not connected ([PickRooms.OFFLINE]). */
-    data object Offline : SearchItem {
-        override val key: String get() = "find:offline"
+    /** The account's rooms are not known: the last try failed. */
+    data class Missing(val rooms: PickRooms.Missing) : SearchItem {
+        override val key: String get() = "find:missing"
     }
 
     /** "Search messages" with [text]: opens the search of every room's messages with it. */

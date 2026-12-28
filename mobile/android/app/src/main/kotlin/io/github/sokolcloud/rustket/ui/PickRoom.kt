@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -21,21 +22,27 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,12 +51,14 @@ import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.FindRules
 import io.github.sokolcloud.rustket.app.FoundLine
 import io.github.sokolcloud.rustket.app.OpenPick
+import io.github.sokolcloud.rustket.app.PickRooms
 import io.github.sokolcloud.rustket.app.PickRules
 import io.github.sokolcloud.rustket.app.RoomPicker
 import io.github.sokolcloud.rustket.app.RowRules
 import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.SearchItem
 import io.github.sokolcloud.rustket.app.TextLimits
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.RoomKind
 
 // The page that picks the room or person a message goes to.
@@ -73,6 +82,11 @@ private fun PickField(m: RoomPicker) {
     var value by remember(m) { mutableStateOf(TextFieldValue(m.typed, TextRange(m.typed.length))) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(m) { if (m.takeFocus()) focus.requestFocus() }
+    DisposableEffect(m) {
+        val take: () -> Unit = { focus.requestFocus() }
+        m.field = take
+        onDispose { if (m.field === take) m.field = null }
+    }
     val hint = str(R.string.quick_switcher_forward_placeholder)
     TextField(
         value = value,
@@ -119,14 +133,29 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
     val accounts by core.accounts.collectAsStateWithLifecycle()
     val lines = remember(find, rooms) { PickRules.lines(find, core.me(serverId), rooms) }
     OutcomeSay(m, find.text, 0, PickRules.outcome(lines))
-    Column(modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+    // "Retry now" goes as the rooms come: the focus to the field, a screen reader to the title, not to Back.
+    val retry = (rooms as? PickRooms.Missing)?.retry == true
+    val top = rememberReaderStop()
+    val back = LocalBackStop.current
+    var offered by remember(m) { mutableStateOf(retry) }
+    LaunchedEffect(m, retry) {
+        val went = offered && !retry
+        offered = retry
+        if (went && back != null) top.takeFrom(back)
+    }
+    val onRetry = remember(m) { HasFocus() }
+    FocusGoesAtOnce(retry, onRetry) { m.goToField() }
+    Column(
+        modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()
+            .focusGoesOn(retry, field = top) { m.goToField() },
+    ) {
         BoundedRows(Widths.List) { side ->
             LazyColumn(contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
                 item(key = "title") {
                     Text(
                         tr(PickRules.title(screen.pick)),
                         style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.fillMaxWidth().semantics { heading() }.padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().readerStop(top).semantics { heading() }.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
                 if (screen.pick.accounts.size > 1) item(key = "accounts") { PickAccount(core, screen.pick) }
@@ -138,7 +167,7 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
                         SearchItem.Asking -> FindAsking()
                         is SearchItem.Partial -> FindPartial(line.canRetry, m.search::retry)
                         SearchItem.Nothing -> FindNothing(tr(PickRules.NOTHING))
-                        SearchItem.Offline -> FindNothing(tr(PickRules.OFFLINE))
+                        is SearchItem.Missing -> RoomsMissing(core, m, serverId, line.rooms, onRetry)
                         is SearchItem.Own, SearchItem.Waiting, is SearchItem.Messages -> Unit
                     }
                 }
@@ -146,6 +175,46 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
         }
     }
 }
+
+/** Why the rooms are not there, when they are asked for again or that they are now, and "Retry now". */
+@Composable
+private fun RoomsMissing(core: AppCore, m: RoomPicker, serverId: String, missing: PickRooms.Missing, onRetry: HasFocus) {
+    val why = tr(missing.why)
+    val say = rememberSay()
+    // Not a live region: it would speak at every try.
+    LaunchedEffect(m, missing) { if (m.says(missing)) say(why) }
+    val now = rememberNow(core.clock, enabled = missing.nextAtMs != null)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+    ) {
+        Text(
+            why,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        // The clock read now: `now` is refreshed only while it ticks.
+        val detail = PickRules.detail(missing, maxOf(now, core.clock()))
+        if (missing.retry || detail != null) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(top = 4.dp)) {
+                Detail(PickRules.DETAIL_ROOM, Modifier.alpha(0f).clearAndSetSemantics {})
+                if (detail != null) Detail(detail)
+            }
+        }
+        val entry = core.entry(serverId)
+        if (missing.retry && entry != null) RetryButton(core, entry, Modifier.onFocusChanged { onRetry.now = it.hasFocus }, onTap = m::asked)
+    }
+}
+
+@Composable
+private fun Detail(text: LocalizedText, modifier: Modifier = Modifier) = Text(
+    tr(text),
+    style = MaterialTheme.typography.bodyMedium,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    textAlign = TextAlign.Center,
+    modifier = modifier,
+)
 
 /** The workspace that what was shared goes to, where several are signed in. */
 @Composable

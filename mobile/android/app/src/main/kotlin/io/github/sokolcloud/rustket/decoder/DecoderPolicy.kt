@@ -5,8 +5,8 @@ internal sealed interface End {
     /** The app let it go: its screens are hidden, or nothing needed it. */
     data object LetGo : End
 
-    /** The app ended it over [who], which took too long or was answered with a lie. */
-    data class Blamed(val who: DecoderPolicy.Ticket) : End
+    /** The app ended it over [who], which took too long ([late]) or was answered with a lie. */
+    data class Blamed(val who: DecoderPolicy.Ticket, val late: Boolean = false) : End
 
     /** It ended itself and left its mark. */
     data object Marked : End
@@ -28,6 +28,13 @@ internal sealed interface End {
  * another file before: that one may have harmed it ([DecoderLink] gives a suspect a new one); only
  * [old] versions let a file rest then too. What is known is kept by the file, not by who asked or at
  * which size, in memory only.
+ *
+ * A picture that comes out well clears its file. One that plays without an end never comes out: what may
+ * have been the phone's doing, an end that nothing explains or a limit of time, passes from its file once
+ * it has played for [PLAYED_MS] ([played]) and [REST_MS] went by since the last bad end, or since the rest that
+ * followed it. So a file that plays for a while and then ends its process, again and again, gets no more than one
+ * end in [REST_MS] out of it, as with a rest, after which a tap starts it. A crash, a mark and a lie are the file's
+ * own and stay.
  *
  * [old]: Android 8.0 and 8.1, where the system tells nothing of an end: one picture at a
  * time, no second try after an end that nothing explains, and a rest that only a tap ends.
@@ -53,7 +60,13 @@ internal class DecoderPolicy(
 
     private class Known {
         var strikes = 0
+
+        /** So many of the [strikes] for taking too long. */
+        var late = 0
         var unexplained = false
+
+        /** From when on playing well clears it. */
+        var clearsFrom = 0L
 
         /** Nothing else ran in the process at that end. */
         var alone = false
@@ -134,6 +147,20 @@ internal class DecoderPolicy(
         return known.restsUntil != 0L
     }
 
+    /** [ticket], still in the process, has played well for [PLAYED_MS] once more. Whether a rest ended with that. */
+    fun played(ticket: Ticket): Boolean {
+        val known = files[ticket.file] ?: return false
+        if (known.convicted || now() < known.clearsFrom) return false
+        val rested = known.restsUntil != 0L
+        known.strikes -= known.late
+        known.late = 0
+        known.unexplained = false
+        known.alone = false
+        known.restsUntil = 0
+        if (!known.suspect) files -= ticket.file
+        return rested
+    }
+
     /** Nobody waits for [ticket] any more: it leaves the queue. One in the process runs to its end. */
     fun leave(ticket: Ticket) {
         waiting -= ticket
@@ -174,6 +201,8 @@ internal class DecoderPolicy(
         for (file in struck.mapTo(LinkedHashSet()) { it.file }) {
             val known = files.getOrPut(file) { Known() }
             known.strikes++
+            if (why is End.Blamed && why.late) known.late++
+            known.clearsFrom = maxOf(known.clearsFrom, at + REST_MS)
             if (fresh && (atOnce || known.strikes >= 2)) known.convicted = true
         }
         for ((file, tickets) in unexplained.groupBy { it.file }) {
@@ -185,6 +214,7 @@ internal class DecoderPolicy(
                 tickets.forEach { it.notBefore = at + PAUSE_BEFORE_RETRY_MS }
             }
             known.unexplained = true
+            known.clearsFrom = maxOf(at, known.restsUntil.takeIf { it != Long.MAX_VALUE } ?: at) + REST_MS
             known.alone = broken.size == 1
         }
         badEnds += at
@@ -252,6 +282,7 @@ internal class DecoderPolicy(
         const val MAX_FILES = 256
         const val PAUSE_BEFORE_RETRY_MS = 5_000L
         const val REST_MS = 600_000L
+        const val PLAYED_MS = 60_000L
         const val WINDOW_MS = 60_000L
         const val SLOW_AFTER = 4
         const val SLOW_MS = 300_000L

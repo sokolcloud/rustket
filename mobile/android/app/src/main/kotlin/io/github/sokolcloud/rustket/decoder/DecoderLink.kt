@@ -340,9 +340,10 @@ internal class DecoderLink<T : Any>(
         sessions++
         var timer: Loop.Timer? = null
         // A number is used once: a late one-way call must not close the session after it.
-        val line = Line(c.remote, ids.incrementAndGet(), policy.endedAlone(job.file), loop::now, ::buffer, loop::later) { ms ->
+        val well = { loop.post { if (job in c.running && policy.played(job)) restEnded(job.file) } }
+        val line = Line(c.remote, ids.incrementAndGet(), policy.endedAlone(job.file), loop::now, ::buffer, loop::later, well) { ms ->
             timer?.cancel()
-            timer = ms?.let { loop.later(it) { if (job in c.running) end(c, End.Blamed(job)) } }
+            timer = ms?.let { loop.later(it) { if (job in c.running) end(c, End.Blamed(job, late = true)) } }
         }
         c.running[job] = line
         try {
@@ -383,7 +384,7 @@ internal class DecoderLink<T : Any>(
             }
             Ended.Late, Ended.Lied -> {
                 c.broken += job
-                end(c, End.Blamed(job))
+                end(c, End.Blamed(job, late = ended == Ended.Late))
             }
             Ended.Broken -> {
                 c.broken += job

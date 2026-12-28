@@ -9,6 +9,8 @@ import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.AccountSnapshot
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.Encryption
+import io.github.sokolcloud.rustket.ffi.ErrorInfo
+import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.FindResults
 import io.github.sokolcloud.rustket.ffi.FoundRoom
@@ -32,8 +34,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -638,7 +644,7 @@ class ShareInTest {
         answer = { found("B", "C") }
         entry.viewFlow.value = rooms("B", "C", revision = 2u)
         waitUntil("the rooms, unasked") { lines().map { (it as? SearchItem.Found)?.line?.title } == listOf("B", "C") }
-        assertEquals(PickRooms.KNOWN, m.rooms.value)
+        assertEquals(PickRooms.Known, m.rooms.value)
         val calls = asked.size
         // Another order is no change; another room is one, and the rows on screen keep their places.
         answer = { found("C", "D", "B") }
@@ -659,22 +665,143 @@ class ShareInTest {
     @Test
     fun whatThePageSaysWithoutRooms() {
         val none = FindState("", found())
-        assertEquals(listOf(SearchItem.Asking), PickRules.lines(none, null, PickRooms.ASKED))
-        assertEquals(listOf(SearchItem.Offline), PickRules.lines(none, null, PickRooms.OFFLINE))
-        assertEquals(text("mobile.search_all.offline"), PickRules.outcome(listOf(SearchItem.Offline)))
-        assertEquals(listOf(SearchItem.Nothing), PickRules.lines(none, null, PickRooms.KNOWN))
-        assertEquals(1, PickRules.lines(FindState("", found("B")), null, PickRooms.KNOWN).size)
-        fun known(list: RoomListView, connection: Connection, phase: AccountPhase = AccountPhase.SignedIn) =
-            PickRules.known(list, AccountSnapshot(1u, "S", phase, connection, SyncStatus.Idle, null, null, Abilities(false, false, false, false, false), null, Encryption.Off, push = PushState(PushStatus.NO_TOKEN, null)))
+        assertEquals(listOf(SearchItem.Asking), PickRules.lines(none, null, PickRooms.Asked))
+        val offline = PickRooms.Missing(text("mobile.search_all.offline"), retry = false)
+        assertEquals(listOf(SearchItem.Missing(offline)), PickRules.lines(none, null, offline))
+        assertNull("its own line says it", PickRules.outcome(PickRules.lines(none, null, offline)))
+        // The rooms are what the text is asked again with: that a part of the answer is missing is said once they are there.
+        val partial = FindState("x", found(), partial = true, canRetry = true)
+        assertEquals(listOf(SearchItem.Asking), PickRules.lines(partial, null, PickRooms.Asked))
+        assertEquals(listOf(SearchItem.Missing(offline)), PickRules.lines(partial, null, offline))
+        assertEquals(listOf(SearchItem.Partial(true)), PickRules.lines(partial, null, PickRooms.Known))
+        assertEquals(listOf(SearchItem.Nothing), PickRules.lines(none, null, PickRooms.Known))
+        assertEquals(1, PickRules.lines(FindState("", found("B")), null, PickRooms.Known).size)
         for (empty in listOf(RoomListView.EMPTY, rooms(loaded = false))) {
-            assertEquals(PickRooms.ASKED, known(empty, Connection.Online))
-            assertEquals(PickRooms.ASKED, known(empty, Connection.Connecting))
-            assertEquals(PickRooms.ASKED, known(empty, Connection.Offline, AccountPhase.Suspended))
-            assertEquals(PickRooms.OFFLINE, known(empty, Connection.Offline))
-            assertEquals(PickRooms.OFFLINE, known(empty, Connection.Reconnecting(2u, null, null)))
+            assertEquals(PickRooms.Asked, known(empty, Connection.Online))
+            assertEquals(PickRooms.Asked, known(empty, Connection.Connecting))
+            assertEquals(PickRooms.Asked, known(empty, Connection.Offline, phase = AccountPhase.Suspended))
+            assertEquals(offline, known(empty, Connection.Offline))
+            assertEquals("just lost", PickRooms.Asked, known(empty, Connection.Reconnecting(1u, 1_000u, null)))
+            assertEquals(offline.copy(retry = true, nextAtMs = NOW + 4_000), known(empty, Connection.Reconnecting(2u, 4_000u, null)))
+            // Between two tries why the last one failed, whichever it was; while one runs, that it runs.
+            assertEquals(FAILED.copy(nextAtMs = NOW + 2_000), known(empty, Connection.Reconnecting(1u, 2_000u, ERROR)))
+            assertEquals(PickRooms.Asked, known(empty, Connection.Reconnecting(3u, null, ERROR)))
+            assertEquals(FAILED, known(empty, Connection.Online, RETRYING))
+            assertEquals(PickRooms.Asked, known(empty, Connection.Online, SyncStatus.Loading))
+            assertEquals(PickRooms.Asked, known(empty, Connection.Reconnecting(1u, null, null), RETRYING))
+            assertEquals(PickRooms.Missing(text("connection.failed", "error" to ErrorText.of(ERROR)), true), known(empty, Connection.Failed(ERROR)))
         }
-        assertEquals("the account has none", PickRooms.KNOWN, known(rooms(), Connection.Offline))
-        assertEquals("a saved list", PickRooms.KNOWN, known(rooms("B", loaded = false), Connection.Offline))
+        assertResolvable(FAILED.why)
+        assertEquals("the account has none", PickRooms.Known, known(rooms(), Connection.Offline))
+        assertEquals("a saved list", PickRooms.Known, known(rooms("B", loaded = false), Connection.Online, RETRYING))
+    }
+
+    private fun known(list: RoomListView, connection: Connection, sync: SyncStatus = SyncStatus.Idle, phase: AccountPhase = AccountPhase.SignedIn) =
+        PickRules.known(list, TimedSnapshot(account(connection, sync, phase), NOW))
+
+    private fun account(connection: Connection, sync: SyncStatus, phase: AccountPhase = AccountPhase.SignedIn) =
+        AccountSnapshot(1u, "S", phase, connection, sync, null, null, Abilities(false, false, false, false, false), null, Encryption.Off, push = PushState(PushStatus.NO_TOKEN, null))
+
+    /** The load failed over a live connection: the page says so until the next try lasts, and shows the rooms once they are there. */
+    @Test
+    fun thePageSaysThatTheLoadFailedUntilItIsTriedAgain() = runBlocking<Unit> {
+        val list = MutableStateFlow(rooms(loaded = false))
+        val account = MutableStateFlow(TimedSnapshot(account(Connection.Online, SyncStatus.Loading), NOW))
+        fun state(sync: SyncStatus) {
+            account.value = TimedSnapshot(account(Connection.Online, sync), NOW)
+        }
+        val scope = CoroutineScope(Dispatchers.Default)
+        val m = RoomPicker(OpenPick.share("S", listOf("S"), Shared("x", emptyList())), scope, 20, { if (list.value.loaded) found("B") else found() }, {}, list, account)
+        val said = CopyOnWriteArrayList<PickRooms>()
+        scope.launch(Dispatchers.Unconfined) { m.rooms.collect { said += it } }
+        fun lines() = PickRules.lines(m.search.state.value, null, m.rooms.value)
+        try {
+            m.start()
+            waitUntil("asked") { lines() == listOf(SearchItem.Asking) }
+            state(RETRYING)
+            waitUntil("it failed") { lines() == listOf(SearchItem.Missing(FAILED)) }
+            assertTrue("the first failure is said", m.says(FAILED))
+            // The line and its button stay while a further try runs.
+            state(SyncStatus.Loading)
+            waitUntil("a further try") { lines() == listOf(SearchItem.Missing(RUNS)) }
+            state(RETRYING)
+            waitUntil("it failed too") { m.rooms.value == FAILED }
+            assertFalse("nobody asked for that one", m.says(FAILED))
+            // A tap is answered at once.
+            m.asked()
+            assertEquals(listOf(SearchItem.Missing(RUNS)), lines())
+            assertFalse("it runs", m.says(RUNS))
+            state(SyncStatus.Loading)
+            state(RETRYING)
+            val answered = FAILED.copy(taps = 1)
+            waitUntil("the tap's try failed") { m.rooms.value == answered }
+            assertTrue(m.says(answered))
+            assertFalse("once", m.says(answered))
+            // One that changes nothing does not run for ever.
+            m.asked()
+            waitUntil("nothing came of it") { m.rooms.value == FAILED.copy(taps = 2) }
+            state(SyncStatus.Loading)
+            list.value = rooms("B", revision = 2u)
+            waitUntil("the rooms, unasked") { lines().singleOrNull() is SearchItem.Found }
+            val again = answered.copy(nextAtMs = null, runs = true)
+            assertEquals(PickRooms.Known, said.last())
+            assertTrue("$said", said.drop(1).dropLast(1).all { it is PickRooms.Missing && it.retry })
+            assertTrue("$said", said.containsAll(listOf(FAILED, RUNS, answered, again)))
+        } finally {
+            m.close()
+        }
+        val page = source("ui/PickRoom.kt")
+        assertTrue(page.contains("if (missing.retry && entry != null) RetryButton(core, entry, Modifier.onFocusChanged { onRetry.now = it.hasFocus }, onTap = m::asked)"))
+        assertTrue(page.contains("LaunchedEffect(m, missing) { if (m.says(missing)) say(why) }"))
+        assertFalse(page.contains("liveRegion"))
+        // The button goes only as the rooms come.
+        assertTrue(page.contains(".focusGoesOn(retry, field = top) { m.goToField() }"))
+        assertTrue(page.contains("FocusGoesAtOnce(retry, onRetry) { m.goToField() }"))
+        assertTrue(page.contains("val take: () -> Unit = { focus.requestFocus() }\n        m.field = take"))
+    }
+
+    @Test
+    fun retryNowStaysUntilTheRoomsAreThere() {
+        val offline = PickRooms.Missing(PickRules.OFFLINE, retry = false)
+        assertEquals(RUNS, PickRules.after(FAILED, PickRooms.Asked, 0))
+        assertEquals("without a network", offline.copy(retry = true), PickRules.after(FAILED, offline, 0))
+        assertEquals(RUNS.copy(taps = 1), PickRules.after(RUNS.copy(taps = 1), PickRooms.Asked, 2))
+        assertEquals(PickRooms.Known, PickRules.after(RUNS, PickRooms.Known, 0))
+        assertEquals("there was none", PickRooms.Asked, PickRules.after(offline, PickRooms.Asked, 0))
+        assertEquals(PickRooms.Asked, PickRules.after(PickRooms.Asked, PickRooms.Asked, 0))
+    }
+
+    /** "Retrying…" never stands alone while nothing runs. */
+    @Test
+    fun thePageSaysWhenTheNextTryIsDue() {
+        assertEquals(text("mobile.connection.next_attempt", "count" to 8), PickRules.detail(FAILED, NOW))
+        assertEquals(text("mobile.connection.next_attempt", "count" to 1), PickRules.detail(FAILED, NOW + 7_999))
+        assertEquals(PickRules.ASKING, PickRules.detail(FAILED, NOW + 8_000))
+        assertEquals(PickRules.ASKING, PickRules.detail(RUNS, NOW))
+        assertNull(PickRules.detail(PickRooms.Missing(PickRules.OFFLINE, retry = false), NOW))
+        assertResolvable(PickRules.ASKING)
+        assertResolvable(PickRules.DETAIL_ROOM)
+    }
+
+    /** The title in front of the message is cut by itself. */
+    @Test
+    fun aTitleThatLostItsEndIsSaid() {
+        fun read(text: String?, subject: String) = ShareRules.read({ mapOf(ShareRules.EXTRA_TEXT to text, ShareRules.EXTRA_SUBJECT to subject)[it] }, { null as String? }, { true })
+        val long = "a".repeat(ShareRules.MAX_SUBJECT) + "b"
+        for (text in listOf("https://example.com", null)) {
+            val cut = read(text, long)
+            assertTrue(cut.titleCut)
+            assertFalse(cut.cut)
+            assertEquals(listOf(text("mobile.share_in.title_cut")), ShareRules.notices(cut))
+            assertTrue(cut.map { it }.titleCut)
+            assertFalse(read(text, long.dropLast(1)).titleCut)
+        }
+        // The text has it whole, or only its beginning.
+        assertFalse(read("so: $long", long).titleCut)
+        assertTrue(read(long.dropLast(1) + "c", long).titleCut)
+        // A page with a long text and a long title.
+        assertEquals(listOf("mobile.share_in.cut", "mobile.share_in.title_cut"), ShareRules.notices(read("x".repeat(ShareRules.MAX_TEXT), long)).map { it.key })
+        assertResolvable(text("mobile.share_in.title_cut"))
     }
 
     /** One of several signed in: the page names it. */
@@ -690,5 +817,10 @@ class ShareInTest {
 
     private companion object {
         const val SECRET = "the-words-another-app-shared"
+        val ERROR = ErrorInfo(ErrorKind.Timeout, null)
+        val RETRYING = SyncStatus.Retrying(3u, 8_000u, ERROR)
+        const val NOW = 5_000L
+        val FAILED = PickRooms.Missing(text("mobile.sync.failed", "error" to ErrorText.of(ERROR)), retry = true, nextAtMs = NOW + 8_000)
+        val RUNS = FAILED.copy(nextAtMs = null, runs = true)
     }
 }

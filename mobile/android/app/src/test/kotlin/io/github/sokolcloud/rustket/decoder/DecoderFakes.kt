@@ -38,6 +38,9 @@ internal class FakeLoop : Loop {
     /** Whether something waits for this moment. */
     fun waitsFor(at: Long): Boolean = timers.any { it.at == at }
 
+    /** How long until the soonest of what is due in [within] ms; null: nothing is. */
+    fun dueWithin(within: LongRange): Long? = timers.map { it.at - now() }.filter { it in within }.minOrNull()
+
     fun <R> on(block: () -> R): R = executor.submit(Callable(block)).get(WAIT_MS, TimeUnit.MILLISECONDS)
 
     /** Moves the clock, and what fell due comes late. */

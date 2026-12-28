@@ -361,12 +361,17 @@ class LastRoom {
 
 /**
  * The picture or video the viewer or the player showed, for a screen reader: it goes back to the
- * card that opened it ([OpenMedia.card]; a message and its quote show the same picture). So does the
+ * card that opened it ([OpenMedia.card]; a message and its quote show the same picture). When the viewer went on
+ * to a picture that is not on screen, to the one it was opened from ([takeFirst]). So does the
  * message whose text was on its page ([takeRow]). Main thread.
  */
 class LastMedia {
     private var url: String? = null
     private var card: String? = null
+
+    /** What the viewer was opened with. */
+    private var first: OpenMedia? = null
+    private var open = false
 
     /** The message of the text's page or of the page that picks a room: its room, its thread and its id. */
     private var row: Triple<OpenRoom, OpenThread?, String>? = null
@@ -385,8 +390,13 @@ class LastMedia {
             }
             is Screen.Viewer -> screen.media
             is Screen.Video -> screen.media
-            else -> return
+            else -> {
+                open = false
+                return
+            }
         }
+        if (!open) first = media
+        open = true
         url = media.url
         card = media.card
     }
@@ -398,6 +408,13 @@ class LastMedia {
     fun take(url: String, card: String? = null): Boolean =
         (isOf(url) && (card == null || this.card == null || this.card == card)).also { if (it) forget() }
 
+    /** Whether the viewer was opened with [url]'s picture and went on from it, and no card took the place yet. */
+    fun began(url: String): Boolean = this.url != null && this.url != url && first?.url == url
+
+    /** Whether [card] of [url] is the one it was opened from: asked once the cards of the picture shown last had their time. */
+    fun takeFirst(url: String, card: String? = null): Boolean =
+        (began(url) && (card == null || first?.card == null || first?.card == card)).also { if (it) forget() }
+
     /** The message of [room] or its [thread] whose text was on its page, once. */
     fun takeRow(room: OpenRoom, thread: OpenThread?): String? = row?.takeIf { it.first == room && it.second == thread }?.third?.also { row = null }
 
@@ -406,6 +423,7 @@ class LastMedia {
         row = null
         url = null
         card = null
+        first = null
     }
 }
 

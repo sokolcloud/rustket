@@ -51,6 +51,8 @@ internal class Line(
     /** One of at least so many bytes, at most [Wire.STRIP]. */
     val buffer: (bytes: Int) -> ByteBuffer,
     private val later: (ms: Long, block: () -> Unit) -> Loop.Timer,
+    /** It has played well for [DecoderPolicy.PLAYED_MS] once more. */
+    val played: () -> Unit,
     /**
      * Sets the time from now on by which the app lets the process go, which frees every blocked
      * step; null: no limit.

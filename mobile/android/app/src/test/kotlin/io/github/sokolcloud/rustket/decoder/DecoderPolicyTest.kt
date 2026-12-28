@@ -61,6 +61,80 @@ class DecoderPolicyTest {
         assertEquals(emptyList<Verdict>(), policy.runInto(End.Crashed, "once"))
     }
 
+    /** [file] runs, plays well for [ms] and is still there. */
+    private fun play(file: String, ms: Long, asked: Boolean = false): Ticket {
+        val t = policy.put(file, asked = asked)
+        assertEquals(t, policy.startNext())
+        goesOn(t, ms)
+        return t
+    }
+
+    private fun goesOn(t: Ticket, ms: Long) = repeat((ms / DecoderPolicy.PLAYED_MS).toInt()) {
+        time += DecoderPolicy.PLAYED_MS
+        policy.played(t)
+    }
+
+    /** A picture that repeats without an end never comes out well. */
+    @Test
+    fun whatMayBeThePhonesDoingPassesFromOneThatPlaysOn() {
+        for (why in listOf<(Ticket) -> End>({ End.Unexplained }, { End.Blamed(it, late = true) })) {
+            val file = "loop ${why(ticket("x"))::class}"
+            repeat(5) { turn ->
+                val t = play(file, 2 * DecoderPolicy.REST_MS)
+                assertFalse(policy.isSuspect(file))
+                policy.ended(why(t), listOf(t))
+                assertEquals("end $turn", emptyList<Any>(), policy.settled())
+                assertTrue(policy.isSuspect(file))
+                policy.leave(t)
+            }
+            // Soon after one that is not forgotten yet.
+            val t = play(file, DecoderPolicy.PLAYED_MS)
+            assertTrue(policy.isSuspect(file))
+            policy.ended(why(t), listOf(t))
+            assertEquals(1, policy.settled().size)
+        }
+    }
+
+    @Test
+    fun whatIsTheFilesOwnStaysHoweverLongItPlays() {
+        for (why in listOf<(Ticket) -> End>({ End.Crashed }, { End.Marked }, { End.Blamed(it) })) {
+            val file = "bad ${why(ticket("x"))}"
+            policy.runInto(why(ticket(file)).let { if (it is End.Blamed) End.Crashed else it }, file)
+            policy.drain()
+            val t = play(file, 5 * DecoderPolicy.REST_MS)
+            assertTrue(policy.isSuspect(file))
+            policy.ended(why(t), listOf(t))
+            assertEquals(listOf(t to Verdict.CONVICTED), policy.settled())
+        }
+    }
+
+    /** However long it plays before each: no more often than one that ends at once and is let run after each rest. */
+    @Test
+    fun oneThatEndsItsProcessAgainAndAgainGainsNothingByPlayingBefore() {
+        fun ends(playedMs: Long): Int {
+            val file = "for ever $playedMs"
+            val until = time + 100 * DecoderPolicy.REST_MS
+            var ends = 0
+            while (time < until) {
+                time += DecoderPolicy.PAUSE_BEFORE_RETRY_MS
+                policy.rested()
+                val t = ticket(file)
+                if (policy.admit(t) != null) continue
+                assertEquals(t, policy.startNext())
+                goesOn(t, playedMs)
+                policy.ended(End.Unexplained, listOf(t))
+                policy.drain()
+                ends++
+            }
+            return ends
+        }
+        val atOnce = ends(0)
+        for (minutes in listOf(1L, 2, 5, 9, 10, 11, 20, 30)) {
+            val ends = ends(minutes * 60_000)
+            assertTrue("$minutes min: $ends, at once: $atOnce", ends <= atOnce)
+        }
+    }
+
     @Test
     fun threeInTheChildRunAgainOneByOne() {
         val three = listOf("a", "b", "c").map { policy.put(it) }

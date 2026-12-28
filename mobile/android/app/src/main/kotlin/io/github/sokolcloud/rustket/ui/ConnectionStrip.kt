@@ -112,15 +112,19 @@ private fun Words(sentence: String, line: StatusLine, modifier: Modifier = Modif
     }
 }
 
-/** "Retry now" of the strip and the account screen; "Connecting…" is said at once, also when the state does not change. */
+/**
+ * "Retry now" of the strip and the account screen; "Connecting…" is said at once, also when the state does not change.
+ * [onTap]: another page's, which says itself how the try ended; [ConnectionSay] then says nothing of the tap.
+ */
 @Composable
-internal fun RetryButton(core: AppCore, entry: AccountEntry, modifier: Modifier = Modifier) {
+internal fun RetryButton(core: AppCore, entry: AccountEntry, modifier: Modifier = Modifier, onTap: (() -> Unit)? = null) {
     val say = rememberSay()
     val connecting = str(R.string.connection_connecting)
     TextButton(
         onClick = {
+            onTap?.invoke()
             core.reconnect(entry.serverId)
-            entry.connectionSaid.tapped()
+            if (onTap == null) entry.connectionSaid.tapped()
             say(connecting)
         },
         modifier = modifier,

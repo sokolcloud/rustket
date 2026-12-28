@@ -1044,6 +1044,39 @@ class AccessibilityTest {
         assertFalse(last.take(media.url))
     }
 
+    /** The viewer went on to a picture whose card is not on screen. */
+    @Test
+    fun aScreenReaderComesBackToWhereTheViewerWasOpened() {
+        val room = Screen.Room("S", "R")
+        val opened = media.copy(card = "M1")
+        val second = media.copy(url = "/file-upload/2/b.png", card = "M2")
+        val last = LastMedia()
+        last.seen(room)
+        last.seen(Screen.Viewer(opened))
+        last.seen(Screen.Viewer(second))
+        last.seen(Screen.Viewer(media.copy(url = "/file-upload/3/c.png", card = "M3")))
+        last.seen(room)
+        assertFalse(last.take(opened.url, "M1"))
+        assertFalse(last.began(second.url))
+        assertFalse("a quote of it", last.takeFirst(opened.url, "M9"))
+        assertTrue(last.takeFirst(opened.url, "M1"))
+        assertFalse(last.takeFirst(opened.url, "M1"))
+        // The card of the one shown last comes first.
+        last.seen(Screen.Viewer(opened))
+        last.seen(Screen.Viewer(second))
+        last.seen(room)
+        assertTrue(last.take(second.url, "M2"))
+        assertFalse(last.takeFirst(opened.url, "M1"))
+        // Opened anew before the last was forgotten; not gone on from.
+        last.seen(Screen.Viewer(opened))
+        last.seen(room)
+        last.seen(Screen.Viewer(second))
+        last.seen(room)
+        assertFalse(last.takeFirst(opened.url, "M1"))
+        assertFalse(last.takeFirst(second.url, "M2"))
+        assertTrue(last.take(second.url, "M2"))
+    }
+
     @Test
     fun aRoomsRowAndTheStripGetRoomAtALargeFont() {
         assertEquals(listOf(false, false, true, true), listOf(1f, 1.3f, 1.5f, 2f).map(LargeFont::timeBelow))

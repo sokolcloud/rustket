@@ -461,9 +461,12 @@ object SaveRules {
     /** After the copy: one that failed (halfway, too) leaves no partial document. */
     fun afterCopy(copied: Boolean): SaveStep = if (copied) SaveStep.NONE else SaveStep.DISCARD
 
-    /** What the user is told: that the file was saved, or that it was not; nothing where nothing was asked. */
-    fun sentence(step: SaveStep, after: SaveStep): LocalizedText? = when {
-        after == SaveStep.DISCARD || after == SaveStep.REFUSE -> text("mobile.files.save_failed")
+    /** That the file [name] was not saved. */
+    fun failed(name: String?): LocalizedText = FileNotices.named(text("mobile.files.save_failed"), name)
+
+    /** What the user is told: that the file was saved, or that [name] was not; nothing where nothing was asked. */
+    fun sentence(step: SaveStep, after: SaveStep, name: String?): LocalizedText? = when {
+        after == SaveStep.DISCARD || after == SaveStep.REFUSE -> failed(name)
         step == SaveStep.COPY -> text("mobile.files.saved")
         else -> null
     }

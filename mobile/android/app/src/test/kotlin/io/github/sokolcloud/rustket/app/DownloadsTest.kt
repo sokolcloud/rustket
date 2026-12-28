@@ -3,6 +3,7 @@ package io.github.sokolcloud.rustket.app
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.StorageFailure
+import io.github.sokolcloud.rustket.ffi.TextValue
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -115,7 +116,7 @@ class DownloadsTest {
         waiting.serve(
             { ref -> downloads.state(ref.url).also { watched += ref.url } },
             ready = { ref, action, file -> served += "$action ${ref.url} ${file.path}" },
-            ended = { ref, end -> served += "${ref.url} ${WaitingFile.sentence(end, onScreen = false)?.key}" },
+            ended = { ref, end -> served += "${ref.url} ${WaitingFile.sentence(end, ref, onScreen = false)?.key}" },
         )
     }
 
@@ -196,9 +197,30 @@ class DownloadsTest {
         assertEquals(listOf("a mobile.refusal.file_too_large", "b room_render.download_failed"), served.toList())
         // The shown picture's failure stands on the screen, a cancel does not.
         val failed = state("a")
-        assertNull(WaitingFile.sentence(failed, onScreen = true))
-        assertResolvable(WaitingFile.sentence(failed, onScreen = false)!!)
-        assertResolvable(WaitingFile.sentence(DownloadState.Idle, onScreen = true)!!)
+        val ref = FileRef("s", "a", null)
+        assertNull(WaitingFile.sentence(failed, ref, onScreen = true))
+        assertResolvable(WaitingFile.sentence(failed, ref, onScreen = false)!!)
+        assertResolvable(WaitingFile.sentence(DownloadState.Idle, ref, onScreen = true)!!)
+    }
+
+    /** Another picture may be on the screen by then. */
+    @Test
+    fun theNoticeOfAPictureThatWasLeftNamesIt() {
+        val failed = DownloadState.Failed(text("room_render.download_failed", "error" to text("mobile.error.internal")))
+        fun name(name: String?, end: DownloadState = failed, onScreen: Boolean = false): String? {
+            val said = WaitingFile.sentence(end, FileRef("s", "a", name), onScreen)!!
+            assertResolvable(said)
+            return said.args.firstOrNull { it.name == "name" }?.let { (it.value as TextValue.Text).value }
+        }
+        assertEquals("grain-6.png", name("grain-6.png"))
+        assertEquals("grain-6.png", name("grain-6.png", DownloadState.Idle))
+        assertNull("it is on the screen", name("grain-6.png", DownloadState.Idle, onScreen = true))
+        assertNull(name(null))
+        assertNull(name(" "))
+        // A long one keeps its beginning and its ending, and no half of a character.
+        val long = name("\uD83D\uDE00".repeat(300) + ".png")!!
+        assertEquals(TextLimits.FILE_NAME, long.codePointCount(0, long.length))
+        assertTrue(long, long.endsWith("\uD83D\uDE00.png") && "\uD83D\uDE00…\uD83D\uDE00" in long)
     }
 
     @Test

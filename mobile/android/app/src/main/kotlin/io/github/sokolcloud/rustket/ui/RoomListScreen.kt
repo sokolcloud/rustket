@@ -267,7 +267,7 @@ private fun SearchRooms(
                     SearchItem.Asking -> FindAsking()
                     is SearchItem.Partial -> FindPartial(line.canRetry) { entry.find.retry() }
                     SearchItem.Nothing -> FindNothing()
-                    SearchItem.Offline -> Unit
+                    is SearchItem.Missing -> Unit
                     is SearchItem.Messages -> SearchMessagesRow(core, entry.serverId, line.text)
                 }
             }

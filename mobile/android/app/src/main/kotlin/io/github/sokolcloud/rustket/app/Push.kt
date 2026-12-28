@@ -768,11 +768,7 @@ object PushRules {
         val address = name.removePrefix("https://").removePrefix("http://").trimEnd('/')
         val n = address.ifEmpty { name }
         val max = if (name.startsWith("https://") || name.startsWith("http://")) MAX_ADDRESS else MAX_NAME
-        val count = n.codePointCount(0, n.length)
-        if (count <= max) return n
-        val tail = (MAX_NAME - 1) / 2
-        val head = n.substring(0, n.offsetByCodePoints(0, max - 1 - tail)).trimEnd()
-        return head + "…" + n.substring(n.offsetByCodePoints(n.length, -tail)).trimStart()
+        return TextLimits.middle(n, max, tail = (MAX_NAME - 1) / 2)
     }
 
     /**

@@ -348,6 +348,11 @@ class PlayerTest {
         for (act in listOf(Act.CRASH, Act.MARK, Act.LIE, Act.HANG)) {
             system.actAt = { name, n -> if (name == "bad $act" && n == 3) act else Act.WELL }
             val s = Screen("bad $act").start()
+            // Its start needs only real time: a clock that ran meanwhile would end it for being late.
+            waitUntil("$act: it plays") { s.seen.isNotEmpty() }
+            val processes = system.processes.size
+            until("$act: the second run") { system.processes.size == processes + 1 }
+            waitUntil("$act: it plays again") { s.seen.size >= 3 }
             until("$act: no button, ${s.seen}") { s.seen.size >= 4 && s.player.button.value == null }
             assertEquals("$act", listOf(1, 2, 1, 2), s.seen.toList())
             assertEquals("a frame is a still picture", 0, s.stills.get())
@@ -366,9 +371,48 @@ class PlayerTest {
         val still = scope.async {
             decoder.decode(PictureRequest(PictureSource.Bytes("bad CRASH".toByteArray()), false, 1_000, 100, false, front = true) { _, _ -> Wire.Plan(1, Wire.VIEW, 100, small = false) })
         }
-        until("the still picture") { still.isCompleted }
+        waitUntil("the still picture") { still.isCompleted }
         assertEquals(1, pictures.order.size)
         assertEquals(0, decoder.link.ends)
+    }
+
+    /** [n] more frames of a picture whose frames last 10 s: the clock moves only to where the next one is due, which is later than any limit. */
+    private fun Screen.frames(n: Int) {
+        val goal = seen.size + n
+        waitUntil("frame $goal", 60_000) {
+            seen.size >= goal || false.also {
+                // One whose wait began anew while the clock moved is due already.
+                loop.advance(0)
+                loop.dueWithin(Wire.FRAME_MS + 1..FrameClock.MOST_MS + 1L)?.let(loop::advance)
+            }
+        }
+    }
+
+    /** One that repeats comes to no end of its own that could clear it. */
+    @Test
+    fun twoEndsFarApartDoNotStopOneThatRepeats() {
+        system.frameAt = { _, _ -> Wire.Frame(FrameClock.MOST_MS, last = false) }
+        for (act in listOf(Act.HANG, Act.VANISH, Act.CRASH)) {
+            val name = "loop $act"
+            val runs = system.films.size
+            system.actAt = { _, n -> if (system.films.size == runs + 1 && n == 2 || system.films.size == runs + 2 && n == 80) act else Act.WELL }
+            val s = Screen(name).start()
+            waitUntil("$act: it plays") { s.seen.size == 1 }
+            until("$act: the second run", 50) { system.films.size == runs + 2 }
+            waitUntil("$act: it plays again") { s.seen.size == 2 }
+            s.frames(78)
+            if (act == Act.CRASH) {
+                until("$act: no button", 50) { s.player.button.value == null }
+                assertEquals(runs + 2, system.films.size)
+            } else {
+                until("$act: the third run", 50) { system.films.size == runs + 3 }
+                s.frames(2)
+                assertEquals(true, s.player.button.value)
+            }
+            s.stop()
+            s.player.clear()
+            waitUntil("let go") { system.process == null }
+        }
     }
 
     @Test

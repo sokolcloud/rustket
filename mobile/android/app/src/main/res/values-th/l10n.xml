@@ -524,6 +524,7 @@
     <string name="mobile_files_menu_of">การดำเนินการกับไฟล์: %1$s</string>
     <string name="mobile_files_no_app">ไม่มีแอปในโทรศัพท์นี้ที่เปิดไฟล์นี้ได้</string>
     <string name="mobile_files_not_here">ไม่สามารถเปิดไฟล์นี้ที่นี่ได้</string>
+    <string name="mobile_files_notice">%1$s: %2$s</string>
     <string name="mobile_files_open_with">เปิดด้วย</string>
     <string name="mobile_files_save">บันทึกลงโทรศัพท์</string>
     <string name="mobile_files_save_failed">บันทึกไฟล์ไม่ได้</string>
@@ -853,6 +854,7 @@
     <string name="mobile_share_in_nothing">ไม่มีสิ่งที่ Rustket ส่งได้</string>
     <string name="mobile_share_in_terms">ยังไม่ได้แชร์อะไร ยอมรับข้อกำหนดการใช้งานก่อน แล้วแชร์อีกครั้ง</string>
     <string name="mobile_share_in_title">แชร์ไปที่</string>
+    <string name="mobile_share_in_title_cut">ชื่อเรื่องของสิ่งที่แชร์ยาวเกินไป ส่วนท้ายถูกตัดออก</string>
     <string name="mobile_share_in_workspace">เวิร์กสเปซ</string>
     <string name="mobile_show_gone">ข้อความถูกลบแล้ว</string>
     <string name="mobile_show_not_found">ไม่พบข้อความ: ข้อความถูกลบหรือคุณไม่มีสิทธิ์ดู</string>

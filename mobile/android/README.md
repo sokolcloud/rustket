@@ -1367,6 +1367,12 @@ frame is shown.
   stays, or the still picture from `:pictures`, without a word and without a play button. After an end that nothing
   explains, or without a process, the button is there: a tap tries again. Its still picture is judged by
   itself. An end during a pause is no matter.
+- One that repeats never comes to an end that would clear its file. An end that nothing explains and a limit of
+  time, which may be the phone's doing, pass from it once it has played for a minute, pauses not counted, and ten
+  minutes went by since that end or since the rest after it (`DecoderPolicy.played`). A crash, a mark and an answer
+  that is not true stay for as long as the app runs. So one that plays for a while and then ends its process, again
+  and again, gets no more than one end in ten minutes, as often as a rest lets it run at a tap; but in a viewer
+  left open it does so without a tap.
 - A file that does not move after all ("cannot" from the process) is shown as a still picture.
 - `Animated` hands its callback to the drawable at every draw: the drawable holds it weakly, and in
   a release build R8 drops a field nobody reads. Without it no frame has a time. The tests on a device run a
@@ -1407,7 +1413,8 @@ not exported, paths limited to `rustket/downloads` and `rustket/outgoing` in
   done (kept across a rotation). In the viewer the action stays with its picture when the person goes
   on to another one (`AppCore.viewerFile`, a `WaitingFile`, served by `ServeWaitingFile`): it is carried
   out when that file is there, as long as the viewer is open; a newer one takes its place, and a download
-  that fails or is cancelled ends it with the sentence of a failed download. It is in no saved state.
+  that fails or is cancelled ends it with the sentence of a failed download, which names the file once another one
+  is shown (`FileNotices`, as the sentence of a file that could not be saved does). It is in no saved state.
 - A message's picture: a tap (also while it loads) opens the viewer (`Screen.Viewer`,
   `NavState.media` over the room or thread; `ui/ViewerScreen`); a failed one is tried again on a
   tap; a picture shown as a file in its place (an SVG, a type the app does not decode) acts as a
@@ -1608,12 +1615,14 @@ Rustket stands in other apps' "Share" for a text and for files of any type (`ACT
   files are copied, since the permission to read them ends with it. If the person comes back to
   the other app before, it ends then: returning early ends the copying, and files not copied yet "could not be
   read". Its window takes no touch and no key, so that in a split window the app under it can be used
-  meanwhile (seen on Android 8; Android 16 lets no touch through to another app's activity until the copying ends). An activity made again and an
-  intent from Recents share nothing (`ShareRules.takes`). Where the app that shares runs in Rustket's own task (a
-  viewer that a room's file was opened in) it starts itself once more in a task of its own, since the main
-  activity's way to the front ends what stands over it (`Shared.within`). Rustket's own share menus leave it out.
-- **The text**: styled text as plain; the subject (at most 1,000 characters of it) in front as a line of its own unless the text holds it; at
-  most 32,000 characters (what a draft's saved state keeps), more is cut and said. The server's own limit is said by
+  meanwhile (seen on Android 8; Android 16 lets no touch through to another app's activity until the copying ends).
+  An activity made again and an intent from Recents share nothing (`ShareRules.takes`). Where the app that shares
+  runs in Rustket's own task (a viewer that a room's file was opened in) it starts itself once more in a task of its
+  own, since the main activity's way to the front ends what stands over it (`Shared.within`). Rustket's own share
+  menus leave it out.
+- **The text**: styled text as plain; the subject in front as a line of its own unless the text holds it, at most
+  1,000 characters of it; at most 32,000 characters in all (what a draft's saved state keeps). Whichever of the two
+  loses its end, a sentence says so (`ShareRules.notices`). The server's own limit is said by
   the refusal of a send, as for a typed text. It comes behind the room's draft, after the core's was read
   (`RoomSession.draftRead`). Where it would be read as a slash command a character of no width
   (U+200B) stands before it, so that "Send" sends it as a message. Where a message is being edited an edit without
@@ -1631,8 +1640,17 @@ Rustket stands in other apps' "Share" for a text and for files of any type (`ACT
   its own: the app's selection changes only when a room is picked. Files that waited in the "Send files" sheet of a
   room in another workspace go then, as with any room opened there, and a sentence says so (`AppCore.sayFilesLeft`).
   The rooms are asked again when the account's list has others (`RoomPicker.start`), and until they are known once
-  the page shows that they are asked, or that there is no connection, never "No matches" (`PickRules.known`; the
-  page of a forwarded message too). Back on it ends the share and leads to the other app (`AppCore.leaves`), or to what
+  the page never shows "No matches" (`PickRules.known`; the page of a forwarded message too): while the connection is
+  made or the rooms are loaded it says that the server is asked, after a try that failed why, with "Retry now"
+  (`AppCore.reconnect`, which loads them again too) and under the sentence when the next try is due or that one runs;
+  when it is due is the core's matter (2 s after the first failed load, doubled up to a minute). A try that ends
+  within 0.3 s changes nothing on the page. Sentence and button keep their place from try to try, and with them the
+  keyboard's focus and a screen reader (`PickRules.after`): from a button that goes, the focus jumps to Back, where
+  a second Enter would end the share. Once the rooms are there it goes to the field, already in the
+  composition that takes the button away (`FocusGoesAtOnce`), and a screen reader to the title. A
+  screen reader is told the first failure and once how each tap on "Retry now" ended (`RoomPicker.says`), not the
+  tries in between; `ConnectionSay` says nothing of these taps.
+  Back on it ends the share and leads to the other app (`AppCore.leaves`), or to what
   was under it where that app runs in Rustket's task. The
   room opens over the one that was on screen; a room that takes nothing any more leads back to the page. A newer
   share takes an older one's place. In memory only: no saved state, log line or `toString` has any of it; once in
@@ -1842,8 +1860,8 @@ would go out unencrypted too.
   before: `FileRoute.readableBySend`), without which the facade refuses such a file ("The encryption has just
   changed. Look at what the room says now."); an open send sheet whose room
   stopped taking files says the refusal over its files. The app takes no paste or drop of a file, and what
-  another app shares comes through the send sheet, so these two sheets are every way in. A pending upload (or a Retry) refused
-  `EncryptionRequired` says "Not sent: the file could no longer be encrypted", Retry and Discard
+  another app shares comes through the send sheet, so these two sheets are every way in. A pending upload (or a
+  Retry) refused `EncryptionRequired` says "Not sent: the file could no longer be encrypted", Retry and Discard
   still offered; a Retry the room refuses leaves its refusal as the row's line (`FilesMustBeEncrypted`:
   "Files cannot be sent unencrypted in an encrypted room"), not the earlier failure. A received encrypted file (`Attachment.encrypted`) is drawn as a plain one, with
   the facade's address and the same taps and menu, plus a quiet lock before its name described
@@ -2490,7 +2508,8 @@ helpers are in `ui/Common.kt`:
   begins, whose begin starts the wait: most heal in it. The strip and the account screen have no live region.
 - Back from a room by a key returns the focus to the room's row (`LastRoom`, `backRow`): one pane,
   the keyboard's input mode, a row on screen, once. Back from the viewer or the player returns a screen
-  reader and the keyboard to the card that opened it (`LastMedia`, `readerBackFrom`), not to a quote that shows the same picture.
+  reader and the keyboard to the card that opened it (`LastMedia`, `readerBackFrom`), not to a quote that shows the
+  same picture; from a picture gone on to, to its card, or where that is not on screen to the one it was opened from.
 - A folded section's number and dot say how much is unread and what the colour means
   (`RowRules.badgeKindText`); a section says whether it is expanded.
 - `Progress` is silent; `live` only where it takes the place of the button just tapped and no title

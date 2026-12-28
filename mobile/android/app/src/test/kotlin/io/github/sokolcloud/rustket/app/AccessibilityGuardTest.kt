@@ -774,7 +774,7 @@ class AccessibilityGuardTest {
         // Kept with the account: a rotation says nothing again.
         assertTrue(say.contains("val said = entry.connectionSaid"))
         val retry = function(strip, "internal fun RetryButton(")
-        assertTrue(retry.contains("core.reconnect(entry.serverId)\n            entry.connectionSaid.tapped()\n            say(connecting)"))
+        assertTrue(retry.contains("core.reconnect(entry.serverId)\n            if (onTap == null) entry.connectionSaid.tapped()\n            say(connecting)"))
         // The strip's two forms and the account screen.
         assertEquals(2, calls(strip, Regex("""\bRetryButton\(""")).size)
         assertEquals(1, calls(ui("HomeScreen.kt"), Regex("""\bRetryButton\(""")).size)
@@ -825,12 +825,14 @@ class AccessibilityGuardTest {
         val common = ui("Common.kt")
         val stop = common.substringAfter("class ReaderStop(").substringBefore("\n}\n")
         // Only for one that explores by touch: nothing moves for anyone else.
-        assertEquals(4, Regex("""if \(!reader\(\)\) return""").findAll(stop).count())
+        assertEquals(5, Regex("""if \(!reader\(\)\) return""").findAll(stop).count())
         // An edit begins as its menu closes: the reader goes to the field after TalkBack chose its place in the window.
         assertTrue(stop.contains("view.hasWindowFocus() && at() != null }") && ui("RoomScreen.kt").contains("if (begun) composerFocus.stop.takeReturned()"))
         assertTrue(function(common, "fun Modifier.readerAnswer(").contains("if (!reader()) liveRegion = LiveRegionMode.Polite"))
         // One that could not be sent is told the sentence.
         assertTrue(stop.contains("if (!take() && reader()) say()"))
+        // The rooms came and took "Retry now" away: not to Back, where a tap would end the share.
+        assertTrue(ui("PickRoom.kt").contains("if (went && back != null) top.takeFrom(back)"))
         assertTrue(function(common, "fun Modifier.readerAnswer(").contains("LaunchedEffect(key) { if (key != null) stop.takeOr { say(text) } }"))
         val shell = ui("AppShell.kt")
         assertTrue(shell.contains("if (twoPanes && !first) backStop.takeLost()"))
@@ -1125,6 +1127,8 @@ class AccessibilityGuardTest {
         val back = function(ui("Common.kt"), "fun Modifier.readerBackFrom(")
         assertTrue(back.contains("if (input.inputMode == InputMode.Keyboard)"))
         assertTrue(back.contains("focusRequester(focus).readerStop(stop)"))
+        assertTrue(back.contains("last.takeFirst(url, card)"))
+        assertTrue(back.contains("if (began) stop.takeSettled() else stop.take()"))
         val messages = function(ui("RoomScreen.kt"), "private fun Messages(")
         assertTrue(messages.contains("stand.key == currentView.oldestLoaded && LoadMoreRules.upAsks(currentView.snapshot, stalled)"))
         assertTrue(messages.contains("if (input.inputMode == InputMode.Keyboard) before.goOn(focus, FocusDirection.Next)"))
@@ -1344,7 +1348,7 @@ class AccessibilityGuardTest {
         assertTrue(viewer.contains("decoder?.player(plays = ValueAnimator.areAnimatorsEnabled())"))
         assertTrue(viewer.contains("playing = playing,"))
         val files = ui("Files.kt")
-        assertTrue(files.contains("core.background { keep(ref != null, file?.path?.let(::File), target)?.let(core::post) }"))
+        assertTrue(files.contains("core.background { keep(ref != null, file?.path?.let(::File), target, ref?.name)?.let(core::post) }"))
         assertTrue(files.contains("text = { DialogText { Text(str(R.string.mobile_files_no_app)) } },"))
     }
 }

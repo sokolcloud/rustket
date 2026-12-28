@@ -1689,6 +1689,11 @@ public enum L10n {
     /// This file cannot be opened here
     public static let mobile_files_not_here = LocalizedText(key: "mobile.files.not_here", args: [])
 
+    /// %{name}: %{text}
+    public static func mobile_files_notice(name: some TextArgument, text: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.files.notice", args: [TextArg(name: "name", value: name.textValue), TextArg(name: "text", value: text.textValue)])
+    }
+
     /// Open with
     public static let mobile_files_open_with = LocalizedText(key: "mobile.files.open_with", args: [])
 
@@ -2744,6 +2749,9 @@ public enum L10n {
 
     /// Share to
     public static let mobile_share_in_title = LocalizedText(key: "mobile.share_in.title", args: [])
+
+    /// The title of what was shared was too long: its end was cut off.
+    public static let mobile_share_in_title_cut = LocalizedText(key: "mobile.share_in.title_cut", args: [])
 
     /// Workspace
     public static let mobile_share_in_workspace = LocalizedText(key: "mobile.share_in.workspace", args: [])

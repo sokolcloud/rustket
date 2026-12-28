@@ -599,6 +599,22 @@ class ReaderStop(private val view: View, private val reader: () -> Boolean) {
         within { at() == null && focus() }
     }
 
+    /**
+     * [take] from [first], the screen's first control, where TalkBack goes by itself once its place went away; a
+     * reader that stands elsewhere is left there.
+     */
+    suspend fun takeFrom(first: ReaderStop) {
+        if (!reader()) return
+        val mine = ++readerAsks
+        asked = mine
+        within(RETURN_NANOS) { mine != readerAsks || first.stands() && focus() }
+    }
+
+    private fun stands(): Boolean {
+        val stop = view.semanticsNodes().firstOrNull { it.config.getOrNull(ReaderStopKey) === this } ?: return false
+        return view.accessibilityNodeProvider?.createAccessibilityNodeInfo(stop.id)?.isAccessibilityFocused == true
+    }
+
     /** Asks [done] after each frame, until it is or [nanos] went by. */
     private suspend fun within(nanos: Long = READER_NANOS, done: () -> Boolean): Boolean {
         val start = withFrameNanos { it }
@@ -650,17 +666,21 @@ fun Modifier.readerBackFrom(url: String, card: String? = null): Modifier {
     val focus = remember { FocusRequester() }
     val input = LocalInputModeManager.current
     LaunchedEffect(last, stop) {
+        var began = false
         if (!last.take(url, card)) {
-            if (!last.isOf(url)) return@LaunchedEffect
-            // Another card of the same picture: its turn only when the one that opened it did not come.
-            delay(OTHER_CARD_MS)
-            if (!last.take(url)) return@LaunchedEffect
+            began = last.began(url)
+            if (!last.isOf(url) && !began) return@LaunchedEffect
+            // Another card of the same picture: its turn only when the one that opened it did not come. Then the
+            // picture the viewer went on from.
+            delay(if (began) 2 * OTHER_CARD_MS else OTHER_CARD_MS)
+            if (!(if (began) last.takeFirst(url, card) else last.take(url))) return@LaunchedEffect
         }
         if (input.inputMode == InputMode.Keyboard) {
             withFrameNanos {}
             focus.requestFocus()
         }
-        stop.take()
+        // That late TalkBack has chosen a place of its own, or does so now.
+        if (began) stop.takeSettled() else stop.take()
     }
     return focusRequester(focus).readerStop(stop)
 }
@@ -845,6 +865,30 @@ fun Modifier.focusGoesOn(content: Any?, field: ReaderStop? = null, lost: () -> U
         field?.takeSettled()
     }
     return onFocusChanged { inside = it.hasFocus }
+}
+
+/** Whether one control has the keyboard's focus ([FocusGoesAtOnce]); its `onFocusChanged` sets it. */
+internal class HasFocus {
+    var now = false
+}
+
+/**
+ * [focusGoesOn] from one button in a list ([there]: it is shown) to a text field that stays: [toField] is called
+ * already in the composition in which the button goes, if it had the focus ([button]). A list lets go of it only
+ * after that, so the focus stands on no other control in between, where a second Enter would press that one.
+ */
+@Composable
+internal fun FocusGoesAtOnce(there: Boolean, button: HasFocus, fieldKeys: () -> Boolean = rememberFieldKeys(), toField: () -> Unit) {
+    val was = remember { booleanArrayOf(there) }
+    SideEffect {
+        if (was[0] && !there) {
+            val had = button.now
+            // A button that is taken away may not say that it lost the focus.
+            button.now = false
+            if (had && fieldKeys()) toField()
+        }
+        was[0] = there
+    }
 }
 
 /** Reads whether a text field may be given the focus unasked now ([SubmitRules.fieldKeys]). */

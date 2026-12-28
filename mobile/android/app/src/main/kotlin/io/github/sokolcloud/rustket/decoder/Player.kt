@@ -43,7 +43,7 @@ internal class FrameClock(private val now: () -> Long, private var playing: Bool
     @Synchronized
     fun came(ms: Int) {
         // One millisecond more: a frame asked for too early is the same again.
-        due = now() + ms.coerceIn(LEAST_MS, MOST_MS) + 1
+        due = now() + kept(ms) + 1
     }
 
     /** It goes to the screen. */
@@ -85,6 +85,10 @@ internal class FrameClock(private val now: () -> Long, private var playing: Bool
         const val LEAST_MS = 10
         const val MOST_MS = 10_000
         const val PAUSE_MS = 60_000L
+
+        /** How long a frame that says [ms] is seen. */
+        fun kept(ms: Int): Int = ms.coerceIn(LEAST_MS, MOST_MS)
+
         private const val UNTIL_TOLD_MS = 60_000L
     }
 }
@@ -309,10 +313,17 @@ internal class Playing<T : Any>(
         try {
             line.limit(Wire.decodeMs(size.width, size.height, Wire.VIEW))
             system.section("picture play") { Wire.playing(remote.ask(Wire.PLAY, id, shape.width, shape.height, film)).said() } ?: return Ended.Cannot
+            // Of the frames that were followed by another one, their time on the screen; not that of a pause.
+            var played = 0L
             while (true) {
                 line.limit(Wire.FRAME_MS)
                 val frame = system.section("picture frame") { Wire.frame(remote.ask(Wire.FRAME, id)).said() } ?: return Ended.Cannot
                 line.limit(null)
+                if (played >= DecoderPolicy.PLAYED_MS) {
+                    played = 0
+                    line.played()
+                }
+                played += FrameClock.kept(frame.ms)
                 player.timed(frame)
                 if (!line.wait(player::undrawn)) return stopped()
                 player.came(reel)

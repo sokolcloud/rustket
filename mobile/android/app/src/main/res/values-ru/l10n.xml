@@ -539,6 +539,7 @@
     <string name="mobile_files_menu_of">Действия с файлом: %1$s</string>
     <string name="mobile_files_no_app">На этом телефоне нет приложения, которое открывает этот файл</string>
     <string name="mobile_files_not_here">Этот файл нельзя открыть здесь</string>
+    <string name="mobile_files_notice">%1$s: %2$s</string>
     <string name="mobile_files_open_with">Открыть с помощью</string>
     <string name="mobile_files_save">Сохранить на телефон</string>
     <string name="mobile_files_save_failed">Не удалось сохранить файл.</string>
@@ -901,6 +902,7 @@
     <string name="mobile_share_in_nothing">Здесь нет ничего, что Rustket может отправить.</string>
     <string name="mobile_share_in_terms">Ничего не передано. Сначала примите условия использования, затем поделитесь ещё раз.</string>
     <string name="mobile_share_in_title">Куда отправить</string>
+    <string name="mobile_share_in_title_cut">Заголовок переданного слишком длинный: его конец обрезан.</string>
     <string name="mobile_share_in_workspace">Рабочее пространство</string>
     <string name="mobile_show_gone">Сообщение было удалено.</string>
     <string name="mobile_show_not_found">Сообщение не найдено: оно удалено или недоступно вам.</string>

@@ -1330,6 +1330,12 @@ mobile.files.save_failed:
   es: "No se pudo guardar el archivo."
   th: "บันทึกไฟล์ไม่ได้"
   zh: "无法保存文件。"
+mobile.files.notice:
+  en: "%{name}: %{text}"
+  ru: "%{name}: %{text}"
+  es: "%{name}: %{text}"
+  th: "%{name}: %{text}"
+  zh: "%{name}：%{text}"
 mobile.files.saved:
   en: "File saved"
   ru: "Файл сохранён"
@@ -1570,6 +1576,12 @@ mobile.share_in.cut:
   es: "El texto compartido era demasiado largo: se cortó el final."
   th: "ข้อความที่แชร์ยาวเกินไป ส่วนท้ายถูกตัดออก"
   zh: "分享的文本过长，末尾已被截断。"
+mobile.share_in.title_cut:
+  en: "The title of what was shared was too long: its end was cut off."
+  ru: "Заголовок переданного слишком длинный: его конец обрезан."
+  es: "El título de lo compartido era demasiado largo: se cortó el final."
+  th: "ชื่อเรื่องของสิ่งที่แชร์ยาวเกินไป ส่วนท้ายถูกตัดออก"
+  zh: "分享内容的标题过长，末尾已被截断。"
 mobile.share_in.after_edit:
   en: "The shared text will be in the message field once you finish editing."
   ru: "Переданный текст появится в поле сообщения, когда вы закончите правку."

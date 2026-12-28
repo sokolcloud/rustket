@@ -147,7 +147,7 @@ class FileHost(
             launchSave(SaveRequest(ref.name ?: File(file.path).name, type(file, ref)))
         } catch (_: ActivityNotFoundException) {
             core.pendingSave.set(null)
-            core.post(text("mobile.files.save_failed"))
+            core.post(SaveRules.failed(ref.name))
         }
     }
 
@@ -163,7 +163,7 @@ class FileHost(
         val ref = core.pendingSave.getAndSet(null)
         target ?: return
         val file = ref?.let { (core.downloads(it.serverId)?.state(it.url)?.value as? DownloadState.Done)?.file }
-        core.background { keep(ref != null, file?.path?.let(::File), target)?.let(core::post) }
+        core.background { keep(ref != null, file?.path?.let(::File), target, ref?.name)?.let(core::post) }
     }
 
     /**
@@ -172,7 +172,7 @@ class FileHost(
      * own provider, could name the app's private files.
      */
     @VisibleForTesting
-    internal fun keep(pending: Boolean, file: File?, target: Uri): LocalizedText? {
+    internal fun keep(pending: Boolean, file: File?, target: Uri, name: String? = null): LocalizedText? {
         val resolver = context.applicationContext.contentResolver
         val own = context.packageName + ".files"
         val foreign = PickedRules.readable(target.scheme, target.authority, own) && !target.host.equals(own, ignoreCase = true)
@@ -191,7 +191,7 @@ class FileHost(
                 // Not deletable (another provider's rules): the sentence still says it failed.
             }
         }
-        return SaveRules.sentence(step, after)
+        return SaveRules.sentence(step, after, name)
     }
 
     /** Whether [target] holds no byte (the document the picker just made); unknown: not empty. */
@@ -348,7 +348,7 @@ fun ServeWaitingFile(core: AppCore, shown: FileRef?) {
             core.viewerFile.serve(
                 { core.downloads(it.serverId)?.state(it.url) },
                 ready = { ref, action, file -> host?.perform(action, file, ref) },
-                ended = { ref, end -> WaitingFile.sentence(end, ref == onScreen)?.let { core.post(it) } },
+                ended = { ref, end -> WaitingFile.sentence(end, ref, ref == onScreen)?.let { core.post(it) } },
             )
         }
     }

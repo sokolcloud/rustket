@@ -14,12 +14,20 @@ import kotlinx.coroutines.launch
 
 /**
  * What another app handed over ([ShareRules.read]): the message, whether it was [cut], the files the
- * app may read, how many of them were beyond [Staging.MAX_PICKED] and whether an address was [refused].
+ * app may read, how many of them were beyond [Staging.MAX_PICKED], whether an address was [refused] and whether the
+ * title in front of the message lost its end ([titleCut]).
  */
-class SharedContent<F>(val text: String?, val cut: Boolean, val files: List<F>, val beyond: Int, val refused: Boolean) {
+class SharedContent<F>(
+    val text: String?,
+    val cut: Boolean,
+    val files: List<F>,
+    val beyond: Int,
+    val refused: Boolean,
+    val titleCut: Boolean = false,
+) {
     val isEmpty: Boolean get() = text == null && files.isEmpty()
 
-    fun <T> map(change: (F) -> T): SharedContent<T> = SharedContent(text, cut, files.map(change), beyond, refused)
+    fun <T> map(change: (F) -> T): SharedContent<T> = SharedContent(text, cut, files.map(change), beyond, refused, titleCut)
 
     // Another app's text: never in a log line through toString.
     override fun toString(): String = "SharedContent(files=${files.size}, cut=$cut)"
@@ -54,7 +62,9 @@ object ShareRules {
         // Cut before one is searched in the other: another app may send any length.
         val words = words(extra(EXTRA_TEXT))
         val body = words?.let { cut(it, MAX_TEXT) }
-        val whole = message(body, words(extra(EXTRA_SUBJECT))?.let { cut(it, MAX_SUBJECT) })
+        val subject = words(extra(EXTRA_SUBJECT))
+        val title = subject?.let { cut(it, MAX_SUBJECT) }
+        val whole = message(body, title)
         val text = whole?.let { cut(it, MAX_TEXT) }
         val named = values(extra(EXTRA_STREAM)).mapNotNull(address).distinct()
         val files = named.filter(readable)
@@ -64,7 +74,14 @@ object ShareRules {
             files = files.take(Staging.MAX_PICKED),
             beyond = (files.size - Staging.MAX_PICKED).coerceAtLeast(0),
             refused = files.size < named.size,
+            titleCut = title != subject && !holds(body, subject.orEmpty(), title.orEmpty()),
         )
+    }
+
+    /** Whether the [text] has the whole [subject] where it has its beginning, the [title]. */
+    private fun holds(text: String?, subject: String, title: String): Boolean {
+        val at = text?.indexOf(title) ?: -1
+        return at >= 0 && text!!.startsWith(subject, at)
     }
 
     private fun values(value: Any?): List<Any?> = if (value is List<*>) value else listOf(value)
@@ -118,6 +135,7 @@ object ShareRules {
     /** What the person is told of [content] that was not taken as it came. */
     fun notices(content: SharedContent<*>): List<LocalizedText> = listOfNotNull(
         text("mobile.share_in.cut").takeIf { content.cut },
+        text("mobile.share_in.title_cut").takeIf { content.titleCut },
         text("mobile.send_files.only_first", "count" to Staging.MAX_PICKED).takeIf { content.beyond > 0 },
         text("mobile.send_files.read_failed").takeIf { content.refused },
         text("mobile.share_in.nothing").takeIf { content.isEmpty && !content.refused },

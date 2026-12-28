@@ -48,7 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the sides on the desktop, with a swipe, the arrow keys or a screen reader's actions on
   Android. Older pictures are loaded as you reach them.
 - Android app: Rustket is in other apps' Share menu: share a text, a link or up to 10
-  files, pick the workspace and the room, and it waits there for you to send.
+  files, pick the workspace and the room, and it waits there for you to send. When the
+  workspace cannot be loaded, the page says why and when it tries again, and offers
+  "Retry now". A title that is too long is cut, and the app says so.
 - Desktop app: a room or thread opens at once with its saved messages while the newer
   ones are loaded.
 - Android app: a message can be answered and marked as read from its notification. A
@@ -257,6 +259,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before it is repaired.
 - Desktop app: messages that arrive while a picture or a dialog covers the room stay
   unread, and "Jump to latest" counts them.
+- Android app: when a file could not be downloaded or saved, the message names the file.
 
 ## [0.6.0] - 2026-12-25
 
