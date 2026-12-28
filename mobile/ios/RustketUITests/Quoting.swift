@@ -107,12 +107,22 @@ extension Walk {
 
     // The pasteboard and the page of a text
 
-    /// Into the empty field, by the system's menu; the keyboard is open. Gives what stands there then.
+    /// Into the empty field, by the system's menu; the keyboard is open. Gives what stands there then. On a slow machine
+    /// the system has closed its menu after a tap on "Paste" and pasted nothing: only then there is one more try, with a
+    /// line in `audit.txt`.
     func paste() async throws -> String {
-        field.press(forDuration: 1.2)
         let paste = app.menuItems["Paste"].firstMatch
-        try await need(paste, "\"Paste\"")
-        paste.tap()
+        func choose() async throws {
+            field.press(forDuration: 1.2)
+            try await need(paste, "\"Paste\"")
+            try await restingFrame(of: paste, "\"Paste\"")
+            paste.tap()
+        }
+        try await choose()
+        if try await !wait(20, { !typed.isEmpty }), !paste.exists {
+            try note("paste", "chosen again", "nothing came after the finger at \(fingers.last ?? "-")")
+            try await choose()
+        }
         try await need("nothing is pasted") { !typed.isEmpty }
         return typed
     }

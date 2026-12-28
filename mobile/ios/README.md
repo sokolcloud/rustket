@@ -1128,10 +1128,13 @@ finger was taken away (`cancelled`) and not lifted, and the button still stands 
 `lost tap | the finger was taken away`. A walk that waits in vain has a line
 `stuck-<test>` with the number of fingers so far and the place of the last. After `Walk.tap` that one is the tap's:
 within the button in the tree of that name, the app lost the tap; beside it, the page moved between the walk's look and
-the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one. A tap on
-the clock is the system's and not among the fingers: where the rooms have not moved at all after it there is another,
-once, with a line `lost tap`. Where a covered message of `testHidden` stays covered after a tap that came, the walk
-taps the same place once more, writes `second tap | answered` or `not answered`, and fails all the same.
+the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one. The
+system's "Paste" is one of them: where its menu has gone and nothing has come into the field after 20 seconds, it is
+chosen once more, with a line `paste | chosen again`. That happened once, on GitHub's iOS 26.5, with the finger on the
+right place. A tap on the clock is the system's and not among the fingers: where the rooms have not moved at all after
+it there is another, once, with a line `lost tap`. Where a covered message of `testHidden` stays covered after a tap
+that came, the walk taps the same place once more, writes `second tap | answered` or `not answered`, and fails all the
+same.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine

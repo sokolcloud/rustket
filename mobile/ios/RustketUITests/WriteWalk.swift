@@ -253,7 +253,7 @@ final class WriteWalk: WalkCase {
         try await walk.openField()
         try await walk.write("The tea is ready.")
         let id = try await walk.send("The tea is ready.")
-        try await walk.needSending(id)
+        try await walk.needStored(server, 1)
         XCUIDevice.shared.press(.home)
         try await walk.need("the app does not go to the background") { walk.app.state != .runningForeground }
         try await walk.mock.answer(server, on: .send, how: .ok)

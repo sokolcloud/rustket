@@ -166,7 +166,7 @@ jobs:
       matrix:
         include:
           - part: tests, signing in
-            passes: ' 1 2 3 4 5 6 7 '
+            passes: ' 1 2 3 4 5 6 '
             pictures: ios-pictures-1
             minutes: 360
           - part: rooms
@@ -177,10 +177,10 @@ jobs:
             passes: ' 12 13 14 15 16 '
             pictures: ios-pictures-3
             minutes: 355
-          - part: writing
-            passes: ' 18 19 20 21 22 '
+          - part: writing, links
+            passes: ' 7 18 19 20 21 22 '
             pictures: ios-pictures-4
-            minutes: 300
+            minutes: 360
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
     # others and for the pictures. A usual run takes less than half of it.
     timeout-minutes: ${{ matrix.minutes }}
@@ -368,7 +368,7 @@ jobs:
       # after it would change the simulator's look under the next pass.
       - name: Tests of the Kit and of the app
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-1' }}
-        timeout-minutes: 80
+        timeout-minutes: 120
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1

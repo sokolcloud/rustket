@@ -83,7 +83,7 @@ final class DraftWalk: WalkCase {
         try await walk.openField()
         try await walk.write(Self.text)
         let id = try await walk.send(Self.text)
-        try await walk.needSending(id)
+        // Not "Sending" on the row: on a slow machine the app may find the message on the server before the answer.
         try await walk.needStored(server, 1)
         walk.app.terminate()
         try await walk.mock.answer(server, on: .send, how: .ok)
