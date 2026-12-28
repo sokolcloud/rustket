@@ -187,7 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: a change of your permissions or roles shows in the open room at once; it
   could be missed after a change of the server's settings.
 - Android app: moving pictures (GIF, WebP) in the viewer are decoded in a separate, isolated
-  process, as all other pictures are: a broken one can no longer end the app, and large
+  process, as other pictures are, except HEIC and AVIF: a broken one can no longer end the app, and large
   ones play more smoothly.
 - Desktop app: many changes at once, such as "Mark all as read" in an account with
   thousands of rooms or a reconnect, no longer freeze the window: they are applied

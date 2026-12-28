@@ -35,7 +35,7 @@ generated at build time and never committed (`crates/rustket-ffi/uniffi.toml`).
 | M1 | Core changes for mobile | Done. Secrets, directories and the User-Agent; the session runner, the session-event dispatcher, the sync driver, the server probe and deep-link rules, the browser-login helpers and the system message texts live in `rustket-core`. |
 | M2 | Facade: server, login, rooms, messages | Done: adding and removing servers, password and two-factor login, browser login and `rocketchat://` links, restoring saved accounts, the room list, open rooms (history, live messages, sending, reading, assets), sign-out, suspend, resume and network changes (below), tested against mock servers and live against the dev server. Android uses the server, login, lifecycle and link parts, the room list and open rooms (M3); the iOS app uses the start and the server part. Android has the Flow adapters for the screens (`AccountFlows`, `RoomFlows`). |
 | M3 | Minimal UI | Android: the app's shell, adding a server, signing in (password, two-factor, browser login through an Auth Tab or a Custom Tab, account confirmation), the room list (sections, folding, search, avatars, how the list is shown, the connection strip), an account screen with sign-out and removing a server, and the room: its messages (rich text, system messages, attachments: pictures, files, quotes, cards, link previews; reactions with custom emoji, thread reply counts, delivery), replies with a quote, paging, reading under rule B with the unread bar, and the composer; message actions (the long-press menu: reply in thread, quote, reactions with the quick row and the picker, who reacted, copy text, select text on a page of its own, copy link, edit, follow and unfollow the thread, delete, report the message or its author; on a user's card "Report user" and blocking the partner of a direct message; the rows of ignored and blocked authors collapsed to one line); threads (a thread opened from its summary, from "Replied in a thread" at that reply, from the menu and from the thread list; its replies, paging and composer with "Also send to channel"; the bell; read by the facade's rule; the room's Threads button with its unread indicator and the thread list with its pills, search, follow bells and paging); pictures and files (`Account.download`: a picture full screen with zoom, a file opened, saved or shared through the app's provider, a sound played in its card, a video on its own screen; photos, the camera's pictures and files sent from the composer's attach button through a "Send files" sheet, with the uploads strip above the composer); a text or files that another app shares, put into a room picked for them; end-to-end encryption: reading and writing text (the banner above the room list, the passphrase sheet, the save screen of a generated passphrase, the room's key mark and body, the rows' lock and placeholders, the composer's line and its mark per `RoomEncryption.sending`, no attach button in encrypted rooms, the warning before a sign-out or a removal) ([README](../mobile/android/README.md), App structure, Threads, Pictures and files, Shared from other apps, End-to-end encryption, Reports and blocks). iOS: the terms of use and adding a server. |
-| M4 | Offline cache | Done for Android. The facade saves each signed-in account's state, room list and recent messages on the device, shows the state and the room list at a cold start before the server answers (`AccountSnapshot.saved_data`), shows a room's or a thread's saved messages until its first page arrives (`TimelineSnapshot.saved_rows`), writes what is shown at a suspension, and deletes the saved data at every sign-out, at another user's sign-in and at the removal of the server (Offline cache, below). The Android app shows the saved room list and the saved messages with a strip that says so, and nothing is marked read from them (`mobile/android/README.md`, Saved data). Not built: sending later what was written offline, saved pictures, the thread list's data, search in saved messages, encryption of the saved data, a connection line on a room that shows live rows (Open items). iOS: nothing yet. Suspend, resume and network changes are part of M2. |
+| M4 | Offline cache | Done for Android. The facade saves each signed-in account's state, room list and recent messages on the device, shows the state and the room list at a cold start before the server answers (`AccountSnapshot.saved_data`), shows a room's or a thread's saved messages until its first page arrives (`TimelineSnapshot.saved_rows`), writes what is shown at a suspension, and deletes the saved data at every sign-out, at another user's sign-in and at the removal of the server (Offline cache, below). The Android app shows the saved room list and the saved messages with a strip that says so, and nothing is marked read from them (`mobile/android/README.md`, Saved data). A message written without a connection is kept and goes out by itself (What is unsent, below). Not built: saved pictures, the thread list's data, search in saved messages, encryption of the saved data, a connection line on a room that shows live rows (Open items). iOS: nothing yet. Suspend, resume and network changes are part of M2. |
 | M5 | Push notifications | Client side in Rust built: the device's token registered by every signed-in account (`set_push_token`, `AccountSnapshot.push`) and an incoming push read for display (`push_note`, `push_note_apple`); Android gets the token from Firebase, shows and opens the notifications and has "Reply" and "Mark as read" in them (Push notifications, below). Not built: the iOS app's code, id-only text, decryption. |
 
 ### The facade today
@@ -2519,7 +2519,7 @@ person has not sent yet outlives the process
 (`crates/rustket-ffi/src/account/cache/unsent.rs`). Off by default: nothing of
 it is written then, and what an earlier process kept is deleted at the open.
 It is a host's choice because it is written while the account is suspended
-too. Android turns it on; the iPhone app has no composer yet, and a host that
+too. Android turns it on; the iPhone app does not yet, and a host that
 the system kills for touching a file while suspended must not turn it on as it
 is.
 
@@ -5152,8 +5152,8 @@ own):
    as text (it may tell the user that the message was cut). Labels are
    never empty strings (`None`); `Quote.author` may be empty. In the
    Android app the attachment chips go: `MessageRow.kt` (`AttachmentChip(a.kind,
-   a.title)` and its definition), `Timeline.kt` (`RowTexts.attachment`,
-   `RowTexts.kindName`) and `RoomTimelineTest.kt` (their asserts).
+   a.title)` and its definition), `Timeline.kt` (`RowTexts.attachment`)
+   and `RoomTimelineTest.kt` (their asserts).
 8. `ReactionStub` has `key` (the server's key, pass it back unchanged) and
    `image_url` (a custom emoji's picture).
 9. `MessageRow.ephemeral`, `RoomHeader.can_react` and
@@ -5341,7 +5341,7 @@ to 12; the read rule of item 9, the follow call and the thread list, items
    so a later reply can overtake it) must be laid out and reported before
    the thread is marked in that viewing.
    A host that called `mark_read` itself once the newest reply was laid out
-   stops doing so (Android: `ThreadMarker`); the call still works, for an
+   stops doing so; the call still works, for an
    explicit "mark read", but it can mark such a reply unseen. A visible
    thread never marks the room's messages, but marking a room's last unread
    thread clears the room's alert on the server (as on the desktop and the
@@ -9102,8 +9102,8 @@ again comes with another `viewing`, which asks for the rows on screen
 
 - Find slice: the iOS app uses none of it yet. Not in this
   version: making teams (`teams.create`) and encrypted rooms. Message search in a
-  room came with the search slice (below); across rooms it is not there
-  yet. A preview is dropped by a full
+  room came with the search slice (below), across rooms with the search-all
+  slice (Searching all rooms, above). A preview is dropped by a full
   load unless the room's stream touched it after the load started (the
   core's `workspace/load.rs`, inferred from the code; the desktop does the
   same): an open preview then ends with `on_closed(Gone)`, for example
@@ -9126,9 +9126,8 @@ again comes with another `viewing`, which asks for the rows on screen
   loaded, this device makes the room's first key and texts sent into it go
   out encrypted ("Changing the keys").
 
-- Search slice: the iOS app uses none of it yet. Not in this
-  version: searching all rooms at once (the desktop's paced search view,
-  over `rocketchatSearch.search` and `chat.search` per room), and searching
+- Search slice: the iOS app uses none of it yet. Searching all rooms at
+  once came later (Searching all rooms, above). Not built: searching
   an encrypted room (the desktop searches only what the server holds and
   says so; the facade refuses it). A search is not limited to one at a
   time per account as `find` is: a host that searches at every key stroke
@@ -9444,9 +9443,7 @@ again comes with another `viewing`, which asks for the rows on screen
   of a message without attachments (`file`/`files` only: the desktop shows
   none either). The desktop bounds no text that comes as an `md` tree
   (`blocks_for(md)`); the facade does (Sizes of a row).
-- Files, not built: end-to-end encrypted files (`download` writes what the
-  server sends; the desktop decrypts while it writes; `send_file` is refused
-  `EncryptionRequired` in an encrypted room, the desktop encrypts), "also
+- Files, not built: "also
   to the room" for a thread's file (the server refuses `tshow` in the
   confirm body), uploads of bytes without a file (a host writes a file
   first), mention groups and the `@all` confirmation for a file's text, the

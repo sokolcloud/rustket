@@ -512,8 +512,7 @@ indicator of its unread threads; it opens the thread list (`Screen.ThreadList`,
 a new facade list (`Room.thread_list`, one `ThreadListSession` per list screen in `AppCore`), the
 old one detached at once and its late words dropped. Its next page is asked for when the end of
 the list comes into view. The list stays open under a thread opened from it, keeps its place,
-and comes back with its pill and search text after a process death. Not there yet: a
-notification that opens a thread.
+and comes back with its pill and search text after a process death.
 
 ## Finding and starting conversations
 
@@ -2089,9 +2088,9 @@ foreground. The `host` must be the server address of a signed-in account as the 
 address that server names as its own (its `Site_Url`, once the account has synced; `docs/mobile.md`, The server's own
 address).
 
-**Not built:** fetching an id-only push's text, decrypting an encrypted room's push, reply and
-mark-read actions, per-account switches, avatars in notifications, an app switch that hides the
-text in notifications (only the system's lock-screen setting does).
+**Not built:** fetching an id-only push's text, decrypting an encrypted room's push, per-account
+switches, avatars in notifications, an app switch that hides the text in notifications (only the
+system's lock-screen setting does).
 
 ## Terms of use
 
