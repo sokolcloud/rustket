@@ -280,6 +280,8 @@ fn nothing_typed_leaves_over_saved_rooms() {
         s.connection == Connection::Online
     });
     mock.wait_request(|r| r.is("GET", "/api/v1/subscriptions.get"));
+    // They are opened beside the session: either may be first.
+    rec.wait_list("the saved rooms", |l| !l.sections.is_empty());
     let obs = RoomRec::new();
     let room = open(&account, MAIN, &obs).unwrap();
     obs.wait_timeline("the saved row", |t| row(t, "mine").is_some());
