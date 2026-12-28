@@ -15,17 +15,17 @@ final class LeftRooms {
     }
 
     private var rooms: [Left] = []
-    private let isOpen: @MainActor (String) -> Bool
+    private let openRoom: @MainActor (String) -> RoomModel?
     private let named: @MainActor (String) -> String
     private let tell: @MainActor (LocalizedText) -> Void
 
-    /// `isOpen`: the room has a page again on which it is open, which says it itself. `named`: a room's name for a
-    /// sentence that can stand over another workspace.
+    /// `openRoom`: the room when it has a page again on which it is open, which says it itself. `named`: a room's name
+    /// for a sentence that can stand over another workspace.
     init(
-        isOpen: @escaping @MainActor (String) -> Bool, named: @escaping @MainActor (String) -> String = { $0 },
-        tell: @escaping @MainActor (LocalizedText) -> Void
+        openRoom: @escaping @MainActor (String) -> RoomModel?,
+        named: @escaping @MainActor (String) -> String = { $0 }, tell: @escaping @MainActor (LocalizedText) -> Void
     ) {
-        self.isOpen = isOpen
+        self.openRoom = openRoom
         self.named = named
         self.tell = tell
     }
@@ -75,7 +75,7 @@ final class LeftRooms {
             one.exit.ended(isGone: true)
             one.opened.close()
         }
-        guard isLost, !isOpen(rid) else { return }
+        guard isLost, openRoom(rid) == nil else { return }
         tell(L10n.mobile_room_left_gone(room: named(name)))
     }
 
@@ -88,11 +88,12 @@ final class LeftRooms {
         guard rooms.contains(where: { $0 === left }), isOver || left.exit.isThrough else { return }
         let end = left.exit.end()
         if isOver, end == nil, left.exit.hasWaiting { return }
+        let cameBack = left.exit.takeCameBack()
         // Before this one is let go of, which the line tells the other.
         let other = rooms.last { $0 !== left && $0.opened.calls.rid() == room.rid }
         if let end { other?.exit.inherit(end) }
         letGo(left)
-        if let end, other == nil { announce(end, of: room) }
+        if let end, other == nil { announce(end, cameBack, of: room) }
     }
 
     /// Once nothing of the room is on its way or in the line, by none of its handles. They stay for what waits.
@@ -102,11 +103,13 @@ final class LeftRooms {
         let all = rooms.filter { $0.opened.calls.rid() == room.rid }.map(\.exit)
         // Of a room that has ended the end tells.
         guard all.allSatisfy({ $0.isSettled && !$0.knowsOfEnd }) else { return }
-        if let end = all.compactMap({ $0.takeCameBack() }).max() { announce(end, of: room) }
+        if let end = all.compactMap({ $0.takeCameBack() }).max() { announce(end, end, of: room) }
     }
 
-    private func announce(_ end: LeftEnd, of room: TimelineSnapshot) {
-        if !isOpen(room.rid) { tell(end.text(named(room.header.name))) }
+    /// A page has the rows itself. Of a text it hears here: it may lie under another page.
+    private func announce(_ end: LeftEnd, _ cameBack: LeftEnd?, of room: TimelineSnapshot) {
+        guard let page = openRoom(room.rid) else { return tell(end.text(named(room.header.name))) }
+        if let cameBack { page.writing.cameBack(cameBack) }
     }
 
     private func letGo(_ left: Left) {

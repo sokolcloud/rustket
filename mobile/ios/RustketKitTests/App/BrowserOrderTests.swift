@@ -418,6 +418,28 @@ final class BrowserOrderTests: XCTestCase {
         }
     }
 
+    /// Nobody is taken away from a page.
+    func testAWorkspaceThatWaitedTakesNobodyFromAPage() async throws {
+        let c = FakeAccount("c")
+        try await add(c).open()
+        try await waitUntil("added") { app.accounts.count == 3 }
+        app.select("a")
+        try await shown(b) { $0.move(to: .signedIn) }
+        await login.begin(nil)
+        let gate = holdLinks { .ignored }
+        try await comesBack()
+        app.select("b")
+        app.open(.account)
+        XCTAssertEqual(app.places, [.account])
+        try c.notify(signedIn)
+        try await waitUntil("waits") { app.waiting?.id == "c" }
+        gate.open()
+        try await waitUntil("the answer") { app.messages.current != nil }
+        XCTAssertEqual(app.messages.current?.text.key, "mobile.notice.workspace_ready")
+        XCTAssertEqual(app.navigator.selected, "b")
+        XCTAssertEqual(app.places, [.account])
+    }
+
     /// They were signed in when the other one came, and sign in anew while the link is still looked at.
     func testAWorkspaceDoesNotTakeSomebodyWhoSignedInAnew() async throws {
         let c = FakeAccount("c")

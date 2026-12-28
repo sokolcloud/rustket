@@ -26,7 +26,7 @@ public final class RoomWriting {
     @ObservationIgnored private var newest: TimelineSnapshot?
     @ObservationIgnored private var failures = FailedSaid()
     @ObservationIgnored private var sayings = 0
-    /// The rows are looked at also while the room lies under another page; what is to be told of that then.
+    /// The rows are looked at also while nobody sees them; what is to be told of that then.
     @ObservationIgnored private var unseen = FailedSaid()
     @ObservationIgnored private var untold: LeftEnd?
 
@@ -89,6 +89,7 @@ public final class RoomWriting {
             retried: { [weak self] in
                 self?.failures.retried($0, before: $1, after: $2)
                 self?.unseen.retried($0, before: $1, after: $2)
+                self?.lookForMissed()
                 self?.sayFailures()
             },
             cameBack: { [weak self] in self?.missed($0) },
@@ -99,13 +100,14 @@ public final class RoomWriting {
                 page: page))
         self.exit = exit
         composer.open(exit)
-        texts.open(calls, tracker: tracker) { [weak exit] in exit?.snapshot() }
+        texts.open(
+            calls, tracker: tracker, cameBack: { [weak self] in self?.cameBack($0) },
+            room: { [weak exit] in exit?.snapshot() })
     }
 
     func take(_ room: TimelineSnapshot) {
         newest = room
-        // The list says it of those that go out by themselves.
-        for row in unseen.next(room) where row.isFailed { missed(row.maybeSent ? .maybeSent : .notSent) }
+        lookForMissed()
         exit?.take(room)
         tellMissed()
         texts.look(room)
@@ -128,7 +130,8 @@ public final class RoomWriting {
     /// The core has ended the room.
     func ended(isGone: Bool) { exit?.ended(isGone: isGone) }
 
-    func isWaitedFor() -> Bool { exit?.isWaitedFor() ?? false }
+    /// Or something is to be told still.
+    func isWaitedFor() -> Bool { untold != nil || exit?.isWaitedFor() ?? false }
 
     /// Gives the way out away with the room.
     func handOver() -> RoomExit? {
@@ -145,15 +148,31 @@ public final class RoomWriting {
 
     func end() { handOver()?.close() }
 
-    // Under another page
+    // While nobody sees the room
 
-    private func missed(_ end: LeftEnd) { if !around.isOnTop() { untold = LeftEnd.worse(untold, end) } }
+    /// A text of the room is in the field again, of an earlier handle or from before.
+    func cameBack(_ end: LeftEnd) {
+        missed(end)
+        tellMissed()
+    }
 
-    /// As of a room that was left (`LeftRooms`): once nothing of it is on its way, by one message.
+    private func missed(_ end: LeftEnd) { if !isSeen { untold = LeftEnd.worse(untold, end) } }
+
+    /// The list says it of those that go out by themselves.
+    private func lookForMissed() {
+        guard let newest else { return }
+        for row in unseen.next(newest) where row.isFailed { missed(row.maybeSent ? .maybeSent : .notSent) }
+    }
+
+    private var isSeen: Bool { around.isOnTop() && around.isInFront() }
+
+    /// As of a room that was left (`LeftRooms`): once nothing of it is on its way, by one message. On top, but in the
+    /// background or under a question, it is not known yet whether the person will see it.
     private func tellMissed() {
-        guard let end = untold, !line.isBusy, let newest else { return }
+        if isSeen { untold = nil }
+        guard let end = untold, !line.isBusy, !around.isOnTop(), let newest else { return }
         untold = nil
-        if !around.isOnTop() { around.tell(end.text(around.named(newest.header.name))) }
+        around.tell(end.text(around.named(newest.header.name)))
     }
 
     // By ear

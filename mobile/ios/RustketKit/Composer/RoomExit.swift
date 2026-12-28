@@ -24,7 +24,7 @@ final class RoomExit: RoomOut {
         var sent: @MainActor () -> Void = {}
         /// The core took a retry of this row: the room before and after it.
         var retried: @MainActor (String, TimelineSnapshot, TimelineSnapshot) -> Void = { _, _, _ in }
-        /// A text of the person's is in the field again.
+        /// A text of the person's is in the field again, or stays in its row.
         var cameBack: @MainActor (LeftEnd) -> Void = { _ in }
         /// Something in the line is another way.
         var changed: @MainActor () -> Void = {}
@@ -131,9 +131,11 @@ final class RoomExit: RoomOut {
             page?.retried(id, before, after)
         } catch {
             left?.rows.insert(id)
-            // The line in place of the field says why, or the row stands there as before the tap; and it may have gone
-            // out meanwhile, by itself.
-            guard !(error is NotWritable), !(error is TooLate), calls != nil, snapshot().unsent(id) != nil else {
+            // It may have gone out meanwhile, by itself.
+            guard calls != nil, let row = snapshot().unsent(id) else { return }
+            // The line in place of the field says why, or the row stands there as before the tap.
+            guard !(error is NotWritable), !(error is TooLate) else {
+                page?.cameBack(row.maybeSent ? .maybeSent : .notSent)
                 return
             }
             log("retry refused: \(ErrorName.of(error))")

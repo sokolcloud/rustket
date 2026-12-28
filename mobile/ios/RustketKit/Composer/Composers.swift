@@ -174,6 +174,8 @@ final class Composers {
     func sessionEnded() {
         store.sessionEnded(desks.mapValues(\.composer.whole))
         drop()
+        // The next list may be somebody else's.
+        listed = nil
     }
 
     /// The person has signed out: nothing stays, and nothing is written until somebody signs in.

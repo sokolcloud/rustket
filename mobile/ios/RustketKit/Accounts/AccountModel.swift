@@ -53,7 +53,7 @@ public final class AccountModel: Identifiable {
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
-        isOpen: @escaping @MainActor (String) -> Bool = { _ in false },
+        openRoom: @escaping @MainActor (String) -> RoomModel? = { _ in nil },
         isOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
         named: @escaping @MainActor (String) -> String = { $0 },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
@@ -74,7 +74,7 @@ public final class AccountModel: Identifiable {
             clock: clock, time: sendingTime,
             store: TextStore(server: calls.serverId(), files: texts, clock: clock, log: log), log: log)
         self.composers = composers
-        leftRooms = LeftRooms(isOpen: isOpen, named: named, tell: tell)
+        leftRooms = LeftRooms(openRoom: openRoom, named: named, tell: tell)
         self.isOnTop = isOnTop
         self.named = named
         self.onShow = onShow

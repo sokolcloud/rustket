@@ -21,6 +21,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var sendAnswer: (@Sendable (_ text: String) async throws -> Void)?
     private var sentAnswer: (@Sendable () async -> Void)?
     private var retryAnswer: (@Sendable (_ id: String) async throws -> Void)?
+    private var retriedAnswer: (@Sendable () async -> Void)?
     private var agreeAnswer: (@Sendable () async throws -> Void)?
     private var given: [String] = []
     private var quoted: [[String]] = []
@@ -126,6 +127,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     func onRetry(_ answer: @escaping @Sendable (_ id: String) async throws -> Void) {
         lock.withLock { retryAnswer = answer }
     }
+
+    /// As `onSent`, with each retry.
+    func onRetried(_ answer: @escaping @Sendable () async -> Void) { lock.withLock { retriedAnswer = answer } }
 
     /// As `onSend`, with each yes to the question.
     func onAgree(_ answer: @escaping @Sendable () async throws -> Void) { lock.withLock { agreeAnswer = answer } }
@@ -268,6 +272,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         case .failed?, .waiting?:
             try refuse()
             try settle(id, .sending)
+            await lock.withLock { retriedAnswer }?()
         }
     }
 

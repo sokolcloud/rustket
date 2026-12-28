@@ -65,10 +65,12 @@ final class UnsavedTests: XCTestCase {
         store.saw("r1", [Records.message(id, mine: true, delivery: delivery)])
     }
 
-    private func list(_ rids: String..., filter: String = "") -> RoomListSnapshot {
+    private func list(
+        _ rids: String..., filter: String = "", loaded: Bool = true, revision: UInt64 = 1
+    ) -> RoomListSnapshot {
         let rooms = rids.map { Records.row($0) }
         return RoomListSnapshot(
-            revision: 1, filter: filter, loaded: true,
+            revision: revision, filter: filter, loaded: loaded,
             sections: [RoomSection(id: "x", kind: nil, title: .verbatim(text: "x"), rooms: rooms, folded: nil)])
     }
 
@@ -355,6 +357,51 @@ final class UnsavedTests: XCTestCase {
         await save()
         isTold(1)
         XCTAssertEqual(composers.lostTexts(), [.drafts])
+    }
+
+    /// Of the server's whole list nothing is known yet.
+    func testAListThatIsNotWhole() async {
+        composers.take(list("r2", loaded: false))
+        composers.take(list(revision: 0))
+        files.refuse(true)
+        type("Walnuts")
+        await save()
+        isTold(1)
+        XCTAssertEqual(composers.lostTexts(), [.drafts])
+    }
+
+    /// A link has opened a room that the list does not have, and a message of it did not go out.
+    func testAMessageOfARoomThatIsNotInTheList() async throws {
+        composers.take(list("r2"))
+        open()
+        settle(try took("Walnuts"), failed)
+        XCTAssertEqual(composers.lostTexts(), [.messages])
+        close()
+        XCTAssertEqual(composers.lostTexts(), [], "nobody could read it")
+    }
+
+    /// Somebody else writes in a room of a link and leaves it, before their list is there.
+    func testTheListOfSomebodyElse() async {
+        for ends in [composers.sessionEnded, composers.signedOut] {
+            composers.take(list("r1"))
+            ends()
+            await store.idle()
+            composers.entered()
+            composers.signedIn("bob")
+            await store.idle()
+            open("r9")
+            type("Pecans", "r9")
+            await save()
+            close("r9")
+            XCTAssertEqual(composers.lostTexts(), [.drafts])
+            files.refuse(true)
+            type("Pecans, almonds", "r9")
+            await save()
+            isTold(1)
+            files.refuse(false)
+            type("", "r9")
+            await save()
+        }
     }
 
     func testNothingTypedIsNothingToTell() async {

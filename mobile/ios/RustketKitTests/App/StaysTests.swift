@@ -67,6 +67,26 @@ final class StaysTests: WritingAppTestCase {
         XCTAssertEqual(app.messages.current?.text.key, "mobile.notice.workspace_ready")
     }
 
+    /// The server is asked for the room of a link, which is not in the list.
+    func testASignInThatEndsWhileTheRoomOfALinkIsAskedFor() async throws {
+        let gate = Gate()
+        a.onTarget { _ in
+            await gate.pass()
+            return Records.timeline([], rid: "outside", version: 2)
+        }
+        link(.openRoom(serverId: "a", rid: "outside", path: nil, messageId: nil))
+        try await waitUntil("calm") { app.roomRequest != nil && !clock.waits.isEmpty }
+        clock.advance(by: .seconds(1))
+        try await waitUntil("asked") { a.targets.count == 1 }
+        XCTAssertNil(app.roomRequest)
+        try XCTUnwrap(core.fake("b")).notify(.loginProgress(outcome: .signedIn))
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(app.messages.current?.text.key, "mobile.notice.workspace_ready")
+        XCTAssertEqual(app.selectedAccount?.id, "a")
+        gate.open()
+        try await waitUntil("the room") { app.places == [.room(rid: "outside")] }
+    }
+
     func testAnOlderSignInLinkAfterANewerRoom() async throws {
         let gate = Gate()
         let b = try XCTUnwrap(core.fake("b"))

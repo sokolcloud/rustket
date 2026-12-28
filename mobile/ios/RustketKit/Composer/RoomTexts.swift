@@ -12,6 +12,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     private let coreDraft: CoreDraft
     /// While a page has the room open.
     private var unsent: Unsent?
+    /// Of that page: a message from before stands in the field again.
+    private var cameBack: @MainActor (LeftEnd) -> Void = { _ in }
     private var isWatched = false
     /// Whoever typed here is not signed in any more.
     private var isDropped = false
@@ -102,8 +104,12 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     // The page
 
-    func open(_ calls: any RoomCalls, tracker: CallTracker, room: @escaping @MainActor () -> TimelineSnapshot?) {
+    func open(
+        _ calls: any RoomCalls, tracker: CallTracker, cameBack: @escaping @MainActor (LeftEnd) -> Void = { _ in },
+        room: @escaping @MainActor () -> TimelineSnapshot?
+    ) {
         guard !isDropped else { return }
+        self.cameBack = cameBack
         followed()
         coreDraft.open(calls)
         unsent = Unsent(self, calls, tracker: tracker, clock: clock, isOnline: isOnline, room: room, log: log)
@@ -116,7 +122,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     func close() {
         coreDraft.close()
         unsent?.end()
-        unsent = nil
+        (unsent, cameBack) = (nil, { _ in })
         if composer.isUnconfirmed { composer.isUnconfirmed = false }
     }
 
@@ -141,6 +147,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     func comesBack(_ message: TextStore.Message, isCertain: Bool) {
         composer.returns(message.written, isCertain: isCertain)
         returned(message.number)
+        cameBack(isCertain ? .notSent : .maybeSent)
     }
 }
 

@@ -712,7 +712,9 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   that its text is kept until the server has it, and a refusal is told. A text that came back is told of without waiting for
   that one, once nothing of the room is in the line (`LeftRooms.tellCameBack`).
 - **A room under another page** keeps its page, but nobody sees its rows or its field: what fails or comes back there is
-  told at once by the same message (`RoomWriting.tellMissed`), and by ear by the row when the page is seen again.
+  told by the same message once nothing of the room is in the line (`RoomWriting.tellMissed`), also a text of an earlier
+  handle or from before; and by ear by the row when the page is seen again. What happens in the background, or under a
+  question, is told only if the room is not on top at the return.
 - **A room that ends after it was left** takes its messages with it: `mobile.room.left_gone` says so, once, if something
   of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which mostly comes before the
   room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.

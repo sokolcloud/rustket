@@ -392,8 +392,9 @@ public final class AppModel {
         let account = AccountModel(
             calls: calls, tracker: tracker, browser: browser, clock: clock, sendingTime: sendingTime,
             texts: texts,
-            isOpen: { [weak self] in
-                self?.navigator.path?.holds(room: $0, of: id) == true && self?.openRooms.model($0)?.phase == .open
+            openRoom: { [weak self] in
+                guard let self, navigator.path?.holds(room: $0, of: id) == true else { return nil }
+                return openRooms.model($0).flatMap { $0.phase == .open ? $0 : nil }
             },
             isOnTop: { [weak self] in
                 self?.navigator.path?.server == id && self?.places.last == .room(rid: $0)
@@ -426,7 +427,7 @@ public final class AppModel {
     /// Each workspace takes back its own message, also when another one's stands there.
     private func unsaved(_ on: Bool, in id: String) {
         if let told = unsavedTold.removeValue(forKey: id) { messages.close(told) }
-        if on, !removing.contains(id) { unsavedTold[id] = messages.post(L10n.mobile_composer_unsaved) }
+        if on { unsavedTold[id] = messages.post(L10n.mobile_composer_unsaved) }
     }
 
     private func noticed(_ notice: AccountNotice, from id: String) {
@@ -538,11 +539,12 @@ public final class AppModel {
     /// A newer link has led somewhere meanwhile.
     private func late(_ route: LinkRoute) {
         guard route.room == nil else { return }
-        if let next = route.warning { warn(next) }
+        // Nor does it take the place of a newer warning, or of the window that the person has asked for since.
+        if let next = route.warning, warning == nil, !isInBrowser { warn(next) }
         if let id = route.cancelLogin { account(id)?.login.cancel() }
         if let message = route.message {
             messages.post(message)
-        } else if let id = route.select, id != selectedAccount?.id {
+        } else if let id = route.select, id != selectedAccount?.id || navigator.addServer {
             tellReady(id)
         }
     }
