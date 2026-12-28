@@ -9,8 +9,8 @@ final class LeftRoomsTests: WritingAppTestCase {
     func testARoomKeepsItsHandleUntilItsMessageHasSettled() async throws {
         let ends: [(Delivery, Bool, LocalizedText?)] = [
             (.sent, false, nil),
-            (Self.failure, false, L10n.mobile_room_left_not_sent(room: "general")),
-            (Self.failure, true, L10n.mobile_room_left_maybe_sent(room: "general")),
+            (Self.failure, false, L10n.mobile_room_left_not_sent(room: "general (Server a)")),
+            (Self.failure, true, L10n.mobile_room_left_maybe_sent(room: "general (Server a)")),
         ]
         for (number, (end, isMaybe, message)) in ends.enumerated() {
             let (model, room) = try await open()
@@ -40,8 +40,8 @@ final class LeftRoomsTests: WritingAppTestCase {
 
     func testARefusalInALeftRoomKeepsTheTextAndIsToldOnce() async throws {
         let ends: [(FfiError, LocalizedText)] = [
-            (.MessageTooLong(max: 3), L10n.mobile_room_left_not_sent(room: "general")),
-            (.Internal(reason: "x"), L10n.mobile_room_left_maybe_sent(room: "general")),
+            (.MessageTooLong(max: 3), L10n.mobile_room_left_not_sent(room: "general (Server a)")),
+            (.Internal(reason: "x"), L10n.mobile_room_left_maybe_sent(room: "general (Server a)")),
         ]
         for (error, message) in ends {
             let (model, room) = try await open()
@@ -107,7 +107,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         leave()
         try room.settle("a", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         detached(room)
     }
 
@@ -134,8 +134,8 @@ final class LeftRoomsTests: WritingAppTestCase {
     /// Not with the other one, hours later.
     func testATextThatCameBackIsToldOfWhileAnotherOneWaits() async throws {
         let ends: [(FfiError, LocalizedText)] = [
-            (.MessageTooLong(max: 3), L10n.mobile_room_left_not_sent(room: "general")),
-            (.Internal(reason: "x"), L10n.mobile_room_left_maybe_sent(room: "general")),
+            (.MessageTooLong(max: 3), L10n.mobile_room_left_not_sent(room: "general (Server a)")),
+            (.Internal(reason: "x"), L10n.mobile_room_left_maybe_sent(room: "general (Server a)")),
         ]
         for (error, message) in ends {
             for isRefused in [false, true] {
@@ -159,7 +159,8 @@ final class LeftRoomsTests: WritingAppTestCase {
                 try room.settle("a", isRefused ? Self.failure : .sent)
                 try await waitUntil("let go of") { room.count("detach") == 1 }
                 XCTAssertEqual(
-                    app.messages.current?.text, isRefused ? L10n.mobile_room_left_not_sent(room: "general") : nil)
+                    app.messages.current?.text,
+                    isRefused ? L10n.mobile_room_left_not_sent(room: "general (Server a)") : nil)
                 app.messages.current.map { app.messages.close($0.id) }
                 composer.typed("", base: composer.version)
             }
@@ -179,7 +180,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         XCTAssertEqual(composer.state, .loading)
         leave()
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         detached(room, 0)
         XCTAssertEqual(room.count("send"), 0)
         try room.settle("a")
@@ -199,7 +200,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         XCTAssertNil(app.messages.current)
         gate.open()
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         try await quietWindow(0.05)
         XCTAssertNil(app.messages.current)
         detached(new, 0)
@@ -225,7 +226,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         XCTAssertNil(app.messages.current)
         try new.settle("x")
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         detached(new, 0)
         for room in [old, new] { try room.settle("a") }
         try await waitUntil("let go of") { old.count("detach") == 1 && new.count("detach") == 1 }
@@ -245,7 +246,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         detached(rooms[3], 0)
         try rooms[3].settle("a", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         XCTAssertEqual(rooms.map { $0.count("detach") }, [1, 1, 1, 1])
     }
 
@@ -254,7 +255,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         leave()
         try room.end(.gone)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))
         detached(room)
     }
 
@@ -270,7 +271,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         XCTAssertNil(app.messages.current)
         try room.settle("b")
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         detached(room)
     }
 
@@ -301,7 +302,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         new.set(Records.changed(now, rows: [Records.message("own-1", mine: true, delivery: Self.failure)]))
         try old.settle("own-1", Self.failure)
         try await waitUntil("let go of") { old.count("detach") == 1 && new.count("detach") == 1 }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
     }
 
     func testItIsNotWaitedForWithoutAnEnd() async throws {
@@ -314,7 +315,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         detached(room, 0)
         clock.advance(by: .seconds(1))
         try await waitUntil("let go of") { room.count("detach") == 1 }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_maybe_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_maybe_sent(room: "general (Server a)"))
         XCTAssertFalse(time.isRunning)
     }
 
@@ -326,7 +327,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         detached(room, 0)
         try room.settle("own-1", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         detached(room)
     }
 
@@ -354,7 +355,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         leave()
         clock.advance(by: OutLine.longest)
         try await waitUntil("let go of") { room.count("detach") == 1 }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_maybe_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_maybe_sent(room: "general (Server a)"))
         gate.open()
         try await waitUntil("ended") { model.writing.composer.state != .taking }
     }
@@ -428,7 +429,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         try await waitUntil("the retry") { second.count("retry x") == 1 }
         try second.settle("x")
         try await waitUntil("the second") { second.count("detach") == 1 }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
     }
 
     /// The clock ran on while the app was asleep, and the core did not.
@@ -450,7 +451,7 @@ final class LeftRoomsTests: WritingAppTestCase {
             if isSettled {
                 XCTAssertNil(app.messages.current)
             } else {
-                XCTAssertEqual(try said(), L10n.mobile_room_left_maybe_sent(room: "general"))
+                XCTAssertEqual(try said(), L10n.mobile_room_left_maybe_sent(room: "general (Server a)"))
             }
         }
     }
@@ -471,7 +472,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         try await waitUntil("let go of") { room.count("detach") == 1 }
         XCTAssertEqual(room.count("send"), 0)
         XCTAssertTrue(composer.text == "hello")
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
     }
 
     // An end that says nothing, a page that is not there yet
@@ -496,7 +497,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         detached(room, 0)
         try room.settle("own-x", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         detached(room)
         XCTAssertEqual(log.taken(), ["message not taken: internal"])
     }
@@ -512,14 +513,14 @@ final class LeftRoomsTests: WritingAppTestCase {
         app.open(.room(rid: "general"))
         try room.settle("own-1", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         leave()
         gate.open()
     }
 
     // The room ends after it was left
 
-    private static let gone = L10n.mobile_room_left_gone(room: "general")
+    private static let gone = L10n.mobile_room_left_gone(room: "general (Server a)")
 
     func testARoomThatEndsWithAMessageOnItsWay() async throws {
         let (model, room) = try await open()

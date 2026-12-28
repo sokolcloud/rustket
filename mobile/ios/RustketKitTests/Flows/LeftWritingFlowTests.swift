@@ -159,7 +159,7 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
         XCTAssertNil(phone.app.room(Self.quiet))
         XCTAssertEqual(detached, 0)
         try await refuse()
-        try await said(L10n.mobile_room_left_not_sent(room: "quiet-corner"))
+        try await said(L10n.mobile_room_left_not_sent(room: "quiet-corner (\(phone.app.label(account)))"))
         XCTAssertEqual(detached, 1)
         timeEnded(1)
         phone.app.select(account.id)

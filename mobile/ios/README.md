@@ -122,7 +122,9 @@ Rules:
 - Known: the picture that iOS keeps for the app switcher can show a user name or a code that stands in
   its field, never a password.
 - `Messages` holds what belongs to no screen, one at a time: 10 seconds each while the app is in front.
-  With VoiceOver the last one stays until it is closed; one with another behind it goes after 10 seconds.
+  With VoiceOver the last one stays until it is closed; one with another behind it goes after 10 seconds. Under the
+  sign-in window and under the page "Select text…" the time stands. A sentence that names a room names its workspace too
+  where there are several (`AppModel.named`).
 
 ### In the browser, and links
 
@@ -151,7 +153,8 @@ Rules:
 - What another workspace brings (signed in by its poll, added at last) waits while a sign-in is in the
   browser or the workspace on screen asks for a code or a confirmation, and falls away when that one
   signs in (`AppModel.bring`, `settle`). What the person adds with the form in front of them shows at once,
-  unless the window is up. Under the question whether to leave it is not shown at all.
+  unless the window is up. Under the question whether to leave it is not shown at all. While a page is open over the
+  rooms, or a link into another workspace is under way, only a message tells of it (`AppModel.show`).
 - A window that iOS takes away without a word counts as closed after about a second (`WindowWatch`).
 - Known: the window keeps the web session of the server. The next sign-in may come back as the same
   account without a question of the server's; another account needs a sign-out on that web page.
@@ -708,6 +711,8 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   be sent by itself nothing is told, for the list says it of the room; the newest handle stays as long as it waits, so
   that its text is kept until the server has it, and a refusal is told. A text that came back is told of without waiting for
   that one, once nothing of the room is in the line (`LeftRooms.tellCameBack`).
+- **A room under another page** keeps its page, but nobody sees its rows or its field: what fails or comes back there is
+  told at once by the same message (`RoomWriting.tellMissed`), and by ear by the row when the page is seen again.
 - **A room that ends after it was left** takes its messages with it: `mobile.room.left_gone` says so, once, if something
   of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which mostly comes before the
   room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.

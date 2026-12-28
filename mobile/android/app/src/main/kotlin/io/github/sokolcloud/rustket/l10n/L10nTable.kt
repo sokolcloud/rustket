@@ -609,6 +609,7 @@ object L10nTable {
         "mobile.notice.login_failed" to L10nEntry(R.string.mobile_notice_login_failed, false, listOf("error", "server")),
         "mobile.notice.show" to L10nEntry(R.string.mobile_notice_show, false, listOf()),
         "mobile.notice.upload_failed" to L10nEntry(R.string.mobile_notice_upload_failed, false, listOf()),
+        "mobile.notice.workspace_ready" to L10nEntry(R.string.mobile_notice_workspace_ready, false, listOf("server")),
         "mobile.panes.choose_room" to L10nEntry(R.string.mobile_panes_choose_room, false, listOf()),
         "mobile.preview.named" to L10nEntry(R.string.mobile_preview_named, false, listOf("label", "name")),
         "mobile.profile.avatar_failed_why" to L10nEntry(R.string.mobile_profile_avatar_failed_why, false, listOf("why")),

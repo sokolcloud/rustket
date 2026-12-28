@@ -620,6 +620,7 @@
     <string name="mobile_notice_login_failed">登录 %2$s 失败：%1$s</string>
     <string name="mobile_notice_show">查看</string>
     <string name="mobile_notice_upload_failed">有文件未发送。</string>
+    <string name="mobile_notice_workspace_ready">现在可以在 %1$s 中继续。请在菜单中选择该工作区。</string>
     <string name="mobile_panes_choose_room">选择一个会话</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
     <string name="mobile_profile_avatar_failed_why">头像未更改：%1$s</string>

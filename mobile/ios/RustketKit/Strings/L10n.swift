@@ -2009,6 +2009,11 @@ public enum L10n {
     /// A file was not sent.
     public static let mobile_notice_upload_failed = LocalizedText(key: "mobile.notice.upload_failed", args: [])
 
+    /// You can go on in %{server} now. Choose it in the menu of workspaces.
+    public static func mobile_notice_workspace_ready(server: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.notice.workspace_ready", args: [TextArg(name: "server", value: server.textValue)])
+    }
+
     /// Choose a conversation
     public static let mobile_panes_choose_room = LocalizedText(key: "mobile.panes.choose_room", args: [])
 

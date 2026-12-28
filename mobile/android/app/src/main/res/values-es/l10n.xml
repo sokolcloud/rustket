@@ -638,6 +638,7 @@
     <string name="mobile_notice_login_failed">No se pudo iniciar sesión en %2$s: %1$s</string>
     <string name="mobile_notice_show">Mostrar</string>
     <string name="mobile_notice_upload_failed">No se envió un archivo.</string>
+    <string name="mobile_notice_workspace_ready">Ya puedes continuar en %1$s. Elige ese espacio de trabajo en el menú.</string>
     <string name="mobile_panes_choose_room">Elige una conversación</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
     <string name="mobile_profile_avatar_failed_why">Avatar no cambiado: %1$s</string>

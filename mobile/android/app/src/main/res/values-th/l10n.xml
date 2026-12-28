@@ -620,6 +620,7 @@
     <string name="mobile_notice_login_failed">ลงชื่อเข้าใช้ %2$s ไม่สำเร็จ: %1$s</string>
     <string name="mobile_notice_show">แสดง</string>
     <string name="mobile_notice_upload_failed">ไม่ได้ส่งไฟล์</string>
+    <string name="mobile_notice_workspace_ready">คุณสามารถดำเนินการต่อใน %1$s ได้แล้ว เลือกเวิร์กสเปซนั้นในเมนู</string>
     <string name="mobile_panes_choose_room">เลือกบทสนทนา</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
     <string name="mobile_profile_avatar_failed_why">ไม่ได้เปลี่ยนรูปโปรไฟล์: %1$s</string>

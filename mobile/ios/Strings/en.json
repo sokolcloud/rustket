@@ -593,6 +593,7 @@
     "mobile.notice.login_failed": "Sign-in to %{server} failed: %{error}",
     "mobile.notice.show": "Show",
     "mobile.notice.upload_failed": "A file was not sent.",
+    "mobile.notice.workspace_ready": "You can go on in %{server} now. Choose it in the menu of workspaces.",
     "mobile.panes.choose_room": "Choose a conversation",
     "mobile.preview.named": "%{label}: %{name}",
     "mobile.profile.avatar_failed_why": "Avatar not changed: %{why}",

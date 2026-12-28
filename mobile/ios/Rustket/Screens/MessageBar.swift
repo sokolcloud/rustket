@@ -47,7 +47,7 @@ private struct WatchLowerBar: ViewModifier {
 /// above the bar.
 struct MessageBar: ViewModifier {
     let messages: Messages
-    /// The sign-in window lies over the app.
+    /// The sign-in window lies over the app, or the page "Select text…".
     let covered: Bool
 
     @Environment(\.texts) private var texts
@@ -58,8 +58,8 @@ struct MessageBar: ViewModifier {
     /// The newest message that was announced.
     @State private var said: Int?
 
-    /// The time begins anew with each message, when the app comes back to the front, when the sign-in
-    /// window is gone, and with VoiceOver when another message comes to wait. A second one that waits
+    /// The time begins anew with each message, when the app comes back to the front, when what
+    /// covered it is gone, and with VoiceOver when another message comes to wait. A second one that waits
     /// changes nothing.
     private struct Time: Hashable {
         let id: Int?

@@ -593,6 +593,7 @@
     "mobile.notice.login_failed": "Не удалось войти в %{server}: %{error}",
     "mobile.notice.show": "Показать",
     "mobile.notice.upload_failed": "Файл не отправлен.",
+    "mobile.notice.workspace_ready": "Теперь можно продолжить в %{server}. Выберите это рабочее пространство в меню.",
     "mobile.panes.choose_room": "Выберите беседу",
     "mobile.preview.named": "%{label}: %{name}",
     "mobile.profile.avatar_failed_why": "Аватар не изменён: %{why}",

@@ -26,6 +26,9 @@ public final class RoomWriting {
     @ObservationIgnored private var newest: TimelineSnapshot?
     @ObservationIgnored private var failures = FailedSaid()
     @ObservationIgnored private var sayings = 0
+    /// The rows are looked at also while the room lies under another page; what is to be told of that then.
+    @ObservationIgnored private var unseen = FailedSaid()
+    @ObservationIgnored private var untold: LeftEnd?
 
     init(
         _ desk: Composers.Desk, around: RoomSurroundings, tracker: CallTracker,
@@ -85,8 +88,11 @@ public final class RoomWriting {
             sent: { [weak self] in self?.say(L10n.mobile_room_sending) },
             retried: { [weak self] in
                 self?.failures.retried($0, before: $1, after: $2)
+                self?.unseen.retried($0, before: $1, after: $2)
                 self?.sayFailures()
             },
+            cameBack: { [weak self] in self?.missed($0) },
+            changed: { [weak self] in self?.tellMissed() },
             older: QuotePages(
                 clock: around.clock,
                 timeline: timeline,
@@ -98,7 +104,10 @@ public final class RoomWriting {
 
     func take(_ room: TimelineSnapshot) {
         newest = room
+        // The list says it of those that go out by themselves.
+        for row in unseen.next(room) where row.isFailed { missed(row.maybeSent ? .maybeSent : .notSent) }
         exit?.take(room)
+        tellMissed()
         texts.look(room)
         composer.saw(room.header)
         sayFailures()
@@ -111,7 +120,10 @@ public final class RoomWriting {
     func drew(_ room: TimelineSnapshot) { line.drew(room) }
 
     /// Whether the room is before the person's eyes may have changed.
-    func refresh() { sayFailures() }
+    func refresh() {
+        sayFailures()
+        tellMissed()
+    }
 
     /// The core has ended the room.
     func ended(isGone: Bool) { exit?.ended(isGone: isGone) }
@@ -125,12 +137,24 @@ public final class RoomWriting {
         texts.close()
         composer.leave(exit)
         self.exit = nil
-        newest = nil
+        exit.untold = untold
+        (newest, untold) = (nil, nil)
         exit.page = nil
         return exit
     }
 
     func end() { handOver()?.close() }
+
+    // Under another page
+
+    private func missed(_ end: LeftEnd) { if !around.isOnTop() { untold = LeftEnd.worse(untold, end) } }
+
+    /// As of a room that was left (`LeftRooms`): once nothing of it is on its way, by one message.
+    private func tellMissed() {
+        guard let end = untold, !line.isBusy, let newest else { return }
+        untold = nil
+        if !around.isOnTop() { around.tell(end.text(around.named(newest.header.name))) }
+    }
 
     // By ear
 

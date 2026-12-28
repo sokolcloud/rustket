@@ -593,6 +593,7 @@
     "mobile.notice.login_failed": "登录 %{server} 失败：%{error}",
     "mobile.notice.show": "查看",
     "mobile.notice.upload_failed": "有文件未发送。",
+    "mobile.notice.workspace_ready": "现在可以在 %{server} 中继续。请在菜单中选择该工作区。",
     "mobile.panes.choose_room": "选择一个会话",
     "mobile.preview.named": "%{label}: %{name}",
     "mobile.profile.avatar_failed_why": "头像未更改：%{why}",

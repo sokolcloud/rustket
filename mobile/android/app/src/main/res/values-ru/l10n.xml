@@ -647,6 +647,7 @@
     <string name="mobile_notice_login_failed">Не удалось войти в %2$s: %1$s</string>
     <string name="mobile_notice_show">Показать</string>
     <string name="mobile_notice_upload_failed">Файл не отправлен.</string>
+    <string name="mobile_notice_workspace_ready">Теперь можно продолжить в %1$s. Выберите это рабочее пространство в меню.</string>
     <string name="mobile_panes_choose_room">Выберите беседу</string>
     <string name="mobile_preview_named">%1$s: %2$s</string>
     <string name="mobile_profile_avatar_failed_why">Аватар не изменён: %1$s</string>

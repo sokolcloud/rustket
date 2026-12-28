@@ -16,11 +16,17 @@ final class LeftRooms {
 
     private var rooms: [Left] = []
     private let isOpen: @MainActor (String) -> Bool
+    private let named: @MainActor (String) -> String
     private let tell: @MainActor (LocalizedText) -> Void
 
-    /// `isOpen`: the room has a page again on which it is open, which says it itself.
-    init(isOpen: @escaping @MainActor (String) -> Bool, tell: @escaping @MainActor (LocalizedText) -> Void) {
+    /// `isOpen`: the room has a page again on which it is open, which says it itself. `named`: a room's name for a
+    /// sentence that can stand over another workspace.
+    init(
+        isOpen: @escaping @MainActor (String) -> Bool, named: @escaping @MainActor (String) -> String = { $0 },
+        tell: @escaping @MainActor (LocalizedText) -> Void
+    ) {
         self.isOpen = isOpen
+        self.named = named
         self.tell = tell
     }
 
@@ -70,7 +76,7 @@ final class LeftRooms {
             one.opened.close()
         }
         guard isLost, !isOpen(rid) else { return }
-        tell(L10n.mobile_room_left_gone(room: name))
+        tell(L10n.mobile_room_left_gone(room: named(name)))
     }
 
     private func look(_ left: Left, isOver: Bool = false) {
@@ -100,11 +106,7 @@ final class LeftRooms {
     }
 
     private func announce(_ end: LeftEnd, of room: TimelineSnapshot) {
-        guard !isOpen(room.rid) else { return }
-        switch end {
-        case .notSent: tell(L10n.mobile_room_left_not_sent(room: room.header.name))
-        case .maybeSent: tell(L10n.mobile_room_left_maybe_sent(room: room.header.name))
-        }
+        if !isOpen(room.rid) { tell(end.text(named(room.header.name))) }
     }
 
     private func letGo(_ left: Left) {

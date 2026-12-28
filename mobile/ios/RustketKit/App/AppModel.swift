@@ -179,6 +179,12 @@ public final class AppModel {
         Labels.workspace(name: account.info.name, url: account.info.url, all: accounts.map(\.info.name))
     }
 
+    /// A room's name, with its workspace where there are several: many servers have a "general".
+    private func named(_ room: String, of id: String) -> String {
+        guard accounts.count > 1, let account = account(id) else { return room }
+        return "\(room) (\(label(account)))"
+    }
+
     /// Also before the start; once closed the last value read.
     public var settings: AppSettings {
         if !closed, let core { lastSettings = core.appSettings() }
@@ -390,6 +396,7 @@ public final class AppModel {
             isOnTop: { [weak self] in
                 self?.navigator.path?.server == id && self?.places.last == .room(rid: $0)
             },
+            named: { [weak self] in self?.named($0, of: id) ?? $0 },
             onShow: { [weak self] in
                 self?.leave.screenChanged()
                 self?.settle()
@@ -406,7 +413,8 @@ public final class AppModel {
             onSignedIn: { [weak self] in self?.lifecycle.signedIn() },
             onNotice: { [weak self] in self?.noticed($0, from: id) },
             onLink: { [weak self] in self?.handleLink($0, from: .window(serverId: id, number: $1)) },
-            tell: { [weak self] in self?.messages.post($0) },
+            // What a workspace says while it is being removed is of no use any more.
+            tell: { [weak self] in if self?.removing.contains(id) == false { self?.messages.post($0) } },
             takeBack: { [weak self] in self?.messages.takeBack($0) },
             log: log)
         account.scene(inFront: scenes.inFront)
@@ -434,15 +442,27 @@ public final class AppModel {
 
     /// Shows a workspace that has something new, which the person did not ask for just now: under a sign-in
     /// in the browser, or while the workspace on screen asks something, it waits. The newest counts. Under
-    /// the question whether to leave it is not shown.
+    /// the question whether to leave it is not shown. Nobody is taken away from a page, nor is a link that is under way:
+    /// a message tells of it then.
     private func bring(_ id: String) {
         guard leave.ask == nil else { return }
         let from = navigator.addServer ? nil : selectedAccount
         let isInBrowser = isInBrowser
-        guard isInBrowser || from?.login.isAsked == true else { return select(id) }
+        guard isInBrowser || from?.login.isAsked == true else { return show(id) }
         guard id != from?.id else { return }
         waiting = Waiting(
             id: id, from: from?.id, underQuestion: !isInBrowser, fromSignedIn: from?.login.isSettled == true)
+    }
+
+    private func show(_ id: String) {
+        guard id != selectedAccount?.id || navigator.addServer else { return select(id) }
+        let isLed = [roomRequest?.server, way.server].contains { $0 != nil && $0 != id }
+        if !places.isEmpty || isLed { tellReady(id) } else { select(id) }
+    }
+
+    private func tellReady(_ id: String) {
+        guard let account = account(id) else { return }
+        messages.post(L10n.mobile_notice_workspace_ready(server: label(account)))
     }
 
     /// After every change of what a workspace may wait for. It falls away when the person has been signed in
@@ -457,7 +477,7 @@ public final class AppModel {
         self.waiting = nil
         guard from?.login.isAsked != true, leave.ask == nil else { return }
         if from?.login.hasFollowed == true, !waiting.fromSignedIn { return }
-        select(waiting.id)
+        show(waiting.id)
     }
 
     /// From the tap on a browser sign-in until its window is gone and its link looked at, of any account.
@@ -501,9 +521,22 @@ public final class AppModel {
             let goesOn = isInBrowser && !accounts.contains { $0.login.isCutOff }
             route = LinkRouter.failed(Self.info(error), meant: meant, othersGoOn: goesOn || !now.isEmpty)
         }
-        guard !closed, route.room == nil || number > led else { return }
-        if route.leadsAway { led = max(led, number) }
+        guard !closed else { return }
+        guard number > led || !route.leadsAway else { return late(route) }
+        if route.leadsAway { led = number }
         apply(route)
+    }
+
+    /// A newer link has led somewhere meanwhile.
+    private func late(_ route: LinkRoute) {
+        guard route.room == nil else { return }
+        if let next = route.warning { warn(next) }
+        if let id = route.cancelLogin { account(id)?.login.cancel() }
+        if let message = route.message {
+            messages.post(message)
+        } else if let id = route.select, id != selectedAccount?.id {
+            tellReady(id)
+        }
     }
 
     /// The accounts with a browser sign-in of ours, and which one it is.
@@ -547,9 +580,7 @@ public final class AppModel {
         }
         if let next = route.warning {
             dropRequest()
-            warnings += 1
-            warning = LinkWarning(id: warnings, title: next.title, body: next.body)
-            return
+            return warn(next)
         }
         if let room = route.room, stays(for: room) { return }
         if let id = route.select { select(id) }
@@ -562,6 +593,11 @@ public final class AppModel {
         }
         if let id = route.cancelLogin { account(id)?.login.cancel() }
         if let message = route.message { messages.post(message) }
+    }
+
+    private func warn(_ next: LinkRoute.Warning) {
+        warnings += 1
+        warning = LinkWarning(id: warnings, title: next.title, body: next.body)
     }
 
     /// "Add a workspace" with a link's address. An add under way goes on as if there had been no link.

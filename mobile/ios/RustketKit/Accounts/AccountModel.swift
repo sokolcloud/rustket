@@ -24,6 +24,8 @@ public final class AccountModel: Identifiable {
     @ObservationIgnored private let clock: ModelClock
     /// Which sign-out `signingOut` belongs to.
     @ObservationIgnored private var signOuts = 0
+    @ObservationIgnored private let isOnTop: @MainActor (String) -> Bool
+    @ObservationIgnored private let named: @MainActor (String) -> String
     @ObservationIgnored private let onShow: @MainActor () -> Void
     @ObservationIgnored private let onLeft: @MainActor () -> Void
     @ObservationIgnored private let onReachable: @MainActor () -> Void
@@ -45,12 +47,14 @@ public final class AccountModel: Identifiable {
     /// connection is back, `onList` after each list of rooms, `onSearch` when the person opens the search;
     /// `onNotice` gets the notices once the state from before each is shown; `onLink` the address that the
     /// account's browser window gave back, with the window's number; `tell` posts a message, `takeBack` takes one
-    /// away that is not true any more; `isOpen`: a page has this room open; `isOnTop`: and nothing lies over it.
+    /// away that is not true any more; `isOpen`: a page has this room open; `isOnTop`: and nothing lies over it;
+    /// `named`: a room's name for a sentence that can stand over another workspace.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
         isOpen: @escaping @MainActor (String) -> Bool = { _ in false },
         isOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
+        named: @escaping @MainActor (String) -> String = { $0 },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
         onReachable: @escaping @MainActor () -> Void = {}, onList: @escaping @MainActor () -> Void = {},
         onSearch: @escaping @MainActor () -> Void = {},
@@ -69,7 +73,9 @@ public final class AccountModel: Identifiable {
             clock: clock, time: sendingTime,
             store: TextStore(server: calls.serverId(), files: texts, clock: clock, log: log), log: log)
         self.composers = composers
-        leftRooms = LeftRooms(isOpen: isOpen, tell: tell)
+        leftRooms = LeftRooms(isOpen: isOpen, named: named, tell: tell)
+        self.isOnTop = isOnTop
+        self.named = named
         self.onShow = onShow
         self.onLeft = onLeft
         self.onReachable = onReachable
@@ -187,8 +193,9 @@ public final class AccountModel: Identifiable {
             return nil
         }
         let around = RoomSurroundings(
-            clock: clock, isInFront: isInFront,
-            row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } }, tell: tell)
+            clock: clock, isInFront: isInFront, isOnTop: { [isOnTop] in isOnTop(rid) },
+            row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } },
+            named: named, tell: tell)
         if let opened {
             return RoomModel(
                 opened, account: calls, tracker: tracker, around: around, desk: composers.desk(rid), onGone: onGone,

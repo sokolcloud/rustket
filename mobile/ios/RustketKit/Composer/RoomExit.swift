@@ -24,10 +24,17 @@ final class RoomExit: RoomOut {
         var sent: @MainActor () -> Void = {}
         /// The core took a retry of this row: the room before and after it.
         var retried: @MainActor (String, TimelineSnapshot, TimelineSnapshot) -> Void = { _, _, _ in }
+        /// A text of the person's is in the field again.
+        var cameBack: @MainActor (LeftEnd) -> Void = { _ in }
+        /// Something in the line is another way.
+        var changed: @MainActor () -> Void = {}
         /// The older pages for a message that waits for them.
         var older: QuotePages?
     }
     var page: Page? { didSet { if page == nil { oldValue?.older?.stop() } } }
+
+    /// Of the page that goes: what is to be told still.
+    var untold: LeftEnd?
 
     /// Of a room that was left.
     private struct Left {
@@ -91,7 +98,10 @@ final class RoomExit: RoomOut {
         switch end {
         case .gone(let row?): left?.rows.insert(row)
         case .gone(nil): break
-        case .cameBack(let isCertain): left?.add(isCertain ? .notSent : .maybeSent)
+        case .cameBack(let isCertain):
+            let end = isCertain ? LeftEnd.notSent : .maybeSent
+            left?.add(end)
+            page?.cameBack(end)
         }
         line.leave(place)
     }
@@ -211,7 +221,8 @@ final class RoomExit: RoomOut {
     /// `changed` runs after each change; with true when it was waited for long enough.
     func leaveRoom(_ changed: @escaping @MainActor (Bool) -> Void) {
         page = nil
-        left = Left(rows: line.onItsWay.union(last.waiting), waiting: last.waiting, changed: changed)
+        left = Left(
+            rows: line.onItsWay.union(last.waiting), waiting: last.waiting, cameBack: untold, changed: changed)
         line.waitsWithoutPage()
     }
 
@@ -223,7 +234,10 @@ final class RoomExit: RoomOut {
         return true
     }
 
-    func onChange(_ isOver: Bool) { left?.changed(isOver) }
+    func onChange(_ isOver: Bool) {
+        left?.changed(isOver)
+        page?.changed()
+    }
 
     /// Nothing of this handle is on its way or waits.
     var isThrough: Bool { isSettled && !hasWaiting }
@@ -270,6 +284,13 @@ enum LeftEnd: Comparable {
     case notSent
     /// Of one of them nobody knows it.
     case maybeSent
+
+    func text(_ room: String) -> LocalizedText {
+        switch self {
+        case .notSent: L10n.mobile_room_left_not_sent(room: room)
+        case .maybeSent: L10n.mobile_room_left_maybe_sent(room: room)
+        }
+    }
 
     static func worse(_ one: LeftEnd?, _ other: LeftEnd) -> LeftEnd { max(one ?? other, other) }
 }

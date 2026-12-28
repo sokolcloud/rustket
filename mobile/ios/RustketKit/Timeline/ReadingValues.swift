@@ -43,8 +43,12 @@ struct RoomSurroundings {
     var clock = ModelClock.system
     /// Whether the room's page is on top of everything of the app.
     var isInFront: @MainActor () -> Bool = { false }
+    /// No other page lies over the room's.
+    var isOnTop: @MainActor () -> Bool = { true }
     /// The room in the list of rooms.
     var row: @MainActor () -> RoomRow? = { nil }
+    /// The room's name for a sentence that can stand over another workspace.
+    var named: @MainActor (String) -> String = { $0 }
     /// Posts a message.
     var tell: @MainActor (LocalizedText) -> Void = { _ in }
 }

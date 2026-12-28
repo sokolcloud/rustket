@@ -593,6 +593,7 @@
     "mobile.notice.login_failed": "ลงชื่อเข้าใช้ %{server} ไม่สำเร็จ: %{error}",
     "mobile.notice.show": "แสดง",
     "mobile.notice.upload_failed": "ไม่ได้ส่งไฟล์",
+    "mobile.notice.workspace_ready": "คุณสามารถดำเนินการต่อใน %{server} ได้แล้ว เลือกเวิร์กสเปซนั้นในเมนู",
     "mobile.panes.choose_room": "เลือกบทสนทนา",
     "mobile.preview.named": "%{label}: %{name}",
     "mobile.profile.avatar_failed_why": "ไม่ได้เปลี่ยนรูปโปรไฟล์: %{why}",

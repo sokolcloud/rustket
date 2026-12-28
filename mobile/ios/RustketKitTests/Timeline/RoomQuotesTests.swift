@@ -357,7 +357,7 @@ final class RoomQuotesTests: WritingAppTestCase {
         leave()
         XCTAssertNotEqual(composer.state, .loading)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         gate.open()
         try await waitUntil("let go of") { room.count("detach") == 1 }
         XCTAssertEqual(room.count("send"), 0)

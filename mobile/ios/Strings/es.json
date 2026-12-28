@@ -593,6 +593,7 @@
     "mobile.notice.login_failed": "No se pudo iniciar sesión en %{server}: %{error}",
     "mobile.notice.show": "Mostrar",
     "mobile.notice.upload_failed": "No se envió un archivo.",
+    "mobile.notice.workspace_ready": "Ya puedes continuar en %{server}. Elige ese espacio de trabajo en el menú.",
     "mobile.panes.choose_room": "Elige una conversación",
     "mobile.preview.named": "%{label}: %{name}",
     "mobile.profile.avatar_failed_why": "Avatar no cambiado: %{why}",

@@ -509,6 +509,13 @@ mobile.notice.browser_login_timeout:
   es: "El inicio de sesión en %{server} desde el navegador no se completó a tiempo. Empieza de nuevo."
   th: "การลงชื่อเข้าใช้ %{server} ผ่านเบราว์เซอร์ไม่เสร็จทันเวลา โปรดเริ่มใหม่"
   zh: "在浏览器中登录 %{server} 未及时完成，请重新开始。"
+# A workspace was added or signed in to while the person was in a room of another one, which stays on screen.
+mobile.notice.workspace_ready:
+  en: "You can go on in %{server} now. Choose it in the menu of workspaces."
+  ru: "Теперь можно продолжить в %{server}. Выберите это рабочее пространство в меню."
+  es: "Ya puedes continuar en %{server}. Elige ese espacio de trabajo en el menú."
+  th: "คุณสามารถดำเนินการต่อใน %{server} ได้แล้ว เลือกเวิร์กสเปซนั้นในเมนู"
+  zh: "现在可以在 %{server} 中继续。请在菜单中选择该工作区。"
 mobile.rooms.view_title:
   en: "Room list display"
   ru: "Вид списка комнат"
