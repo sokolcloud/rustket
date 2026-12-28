@@ -9,7 +9,7 @@ use rocketchat::models::User;
 use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::{Credentials, ServerUrl, TlsContext};
 use rustket_core::ServerId;
-use rustket_core::accounts::account_secret_keys;
+use rustket_core::accounts::{account_e2e_pending_key, account_secret_keys};
 use rustket_core::config::{PinnedCertificate, ServerEntry, TokenKind};
 use rustket_core::secrets::secret_key;
 use rustket_core::workspace::ConnectionState;
@@ -475,15 +475,19 @@ impl App {
             entry.user_id = Some(r.user_id.clone());
             entry.username = username;
             entry.token_kind = Some(kind);
-            entry.signed_out = false;
         }
+        self.config.signed_in(sid);
         // The secrets of this account are in use again; the token of the
         // account it replaces is not.
         self.config
             .clear_secret_deletions(&account_secret_keys(sid, &r.user_id));
+        self.config
+            .clear_secret_deletions(&[account_e2e_pending_key(sid, &r.user_id)]);
         self.owed.signed_in(sid, &r.user_id);
         if let Some(old) = old_uid.as_deref().filter(|u| *u != r.user_id) {
-            self.config.mark_secret_deletion(&secret_key(sid, old));
+            for key in account_secret_keys(sid, old) {
+                self.config.mark_secret_deletion(&key);
+            }
         }
         let ended = self.leave_saved_token(sid);
         let mut purge = Task::batch([ended, self.purge_pending_secrets()]);
@@ -548,9 +552,8 @@ impl App {
         for key in account_secret_keys(sid, &uid) {
             self.config.mark_secret_deletion(&key);
         }
-        if let Some(entry) = self.config.server_mut(sid) {
-            entry.signed_out = true;
-        }
+        let now = chrono::Utc::now().timestamp();
+        self.config.mark_signed_out(sid, &uid, now);
         let ended = self.leave_saved_token(sid);
         Task::batch([ended, self.save_config(), self.purge_pending_secrets()])
     }
@@ -687,6 +690,14 @@ impl App {
         let typing = match self.servers.get_mut(sid) {
             Some(s) => {
                 let t = s.close_rooms().discard();
+                // The person was shown a password that is not saved yet, or
+                // there was none, or it goes with the workspace. Without an id
+                // the note would be every computer's.
+                let goes = !s.e2e.keeps_pending() && self.config.installation.is_some();
+                if let Some(uid) = uid.as_deref().filter(|_| goes) {
+                    let key = account_e2e_pending_key(sid, uid);
+                    self.config.mark_secret_deletion(&key);
+                }
                 let e2e = crate::e2e::forget_secrets(s, self.secrets.as_ref(), uid.as_deref());
                 s.reset();
                 Task::batch([t, e2e])
@@ -1984,7 +1995,9 @@ pub(in crate::app) mod tests {
     async fn sign_out_is_recorded_until_the_keyring_deleted_the_secrets() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, sid, store) = started(dir.path(), Some("U1"), false, SecretBackend::File);
-        let keys = account_secret_keys(&sid, "U1").to_vec();
+        app.config.installation = Some("here".into());
+        let mut keys = vec![account_e2e_pending_key(&sid, "U1")];
+        keys.extend(account_secret_keys(&sid, "U1"));
         let _ = app.logout(&sid, false);
         assert_eq!(app.config.pending_secret_deletions, keys);
         // A failed delete keeps the record.
@@ -1993,7 +2006,7 @@ pub(in crate::app) mod tests {
         // A fallback store deletes its copy; the keyring may hold another.
         let p = purge_secrets(&*store, &keys, false);
         assert_eq!(p, SecretPurge::default());
-        assert!(store.get(&keys[0]).unwrap().is_none());
+        assert!(keys.iter().all(|k| store.get(k).unwrap().is_none()));
         let _ = app.on_secrets_purged(&p.cleared, p.error);
         assert_eq!(app.config.pending_secret_deletions, keys);
         let p = purge_secrets(&*store, &keys, true);
@@ -2008,16 +2021,16 @@ pub(in crate::app) mod tests {
     async fn login_updates_the_pending_deletions() {
         let dir = tempfile::tempdir().unwrap();
         let (mut app, sid, _) = started(dir.path(), Some("U1"), false, SecretBackend::Memory);
+        app.config.installation = Some("here".into());
         let _ = app.logout(&sid, false);
         let _ = app.logged_in(&sid, login_result("U2", "T2"), TokenKind::Login);
-        assert_eq!(
-            app.config.pending_secret_deletions,
-            account_secret_keys(&sid, "U1")
-        );
+        let mut of_u1 = vec![account_e2e_pending_key(&sid, "U1")];
+        of_u1.extend(account_secret_keys(&sid, "U1"));
+        assert_eq!(app.config.pending_secret_deletions, of_u1);
         let _ = app.logged_in(&sid, login_result("U1", "T1"), TokenKind::Login);
         assert_eq!(
             app.config.pending_secret_deletions,
-            [secret_key(&sid, "U2")]
+            account_secret_keys(&sid, "U2")
         );
     }
 
@@ -2198,7 +2211,11 @@ pub(in crate::app) mod tests {
                     let t = app.on_token_stored(&sid, r);
                     self.add(t);
                 }
-                Ok(Some(iced_runtime::Action::Output(Message::SecretsPurged(cleared, error)))) => {
+                Ok(Some(iced_runtime::Action::Output(Message::SecretsPurged(
+                    cleared,
+                    error,
+                    _,
+                )))) => {
                     let t = app.on_secrets_purged(&cleared, error);
                     self.add(t);
                 }

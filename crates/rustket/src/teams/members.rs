@@ -333,6 +333,11 @@ impl Members {
         }
     }
 
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        self.chooser.is_some() || self.add.is_some()
+    }
+
     pub fn overlay<'a>(&'a self, _ctx: &ViewCtx<'a>) -> Option<(Element<'a, Msg>, Msg)> {
         if let Some(c) = &self.chooser {
             return Some((

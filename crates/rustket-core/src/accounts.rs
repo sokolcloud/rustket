@@ -140,15 +140,14 @@ pub fn has_saved_sign_in(config: &AppConfig, sid: &ServerId, uid: &str) -> bool 
         .server(sid)
         .is_some_and(|e| e.user_id.as_deref() == Some(uid))
         && !is_signed_out(config, sid, uid)
+        && !config.is_noted_without_token(sid, uid)
 }
 
-/// Whether the account `uid` of `sid` signed out: a token of it that is still
-/// found is no login. An older Rustket leaves `signed_out` standing when it
+/// Whether the account `uid` of `sid` signed out here: a token of it that is
+/// still found is no login. An older Rustket leaves `signed_out` standing when it
 /// signs in, so whoever used one in between signs in once more.
 pub fn is_signed_out(config: &AppConfig, sid: &ServerId, uid: &str) -> bool {
-    config
-        .server(sid)
-        .is_some_and(|e| e.user_id.as_deref() == Some(uid) && e.signed_out)
+    config.is_marked_signed_out(sid, uid)
         || config.is_secret_deletion_pending(&secret_key(sid, uid))
 }
 
@@ -390,8 +389,17 @@ mod tests {
         config.mark_secret_deletion(&secret_key(&sid, "U1"));
         assert!(!has_saved_sign_in(&config, &sid, "U1"));
         config.clear_secret_deletions(&[secret_key(&sid, "U1")]);
-        config.server_mut(&sid).unwrap().signed_out = true;
+        config.mark_signed_out(&sid, "U1", 1);
+        assert!(has_saved_sign_in(&config, &sid, "U1"), "no id: no mark");
+        config.installation = Some("here".into());
+        config.mark_signed_out(&sid, "U1", 1);
         assert!(!has_saved_sign_in(&config, &sid, "U1"));
+        config.signed_in(&sid);
+        assert!(has_saved_sign_in(&config, &sid, "U1"));
+        // The keyring has none: no login to wait for, and none that ended.
+        assert!(config.note_no_token(&sid, "U1", 1) && !config.note_no_token(&sid, "U1", 2));
+        assert!(!has_saved_sign_in(&config, &sid, "U1") && !is_signed_out(&config, &sid, "U1"));
+        assert!(config.token_found(&sid) && has_saved_sign_in(&config, &sid, "U1"));
     }
 
     fn config_with(user: Option<&str>) -> (AppConfig, ServerId) {

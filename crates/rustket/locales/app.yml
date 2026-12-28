@@ -174,11 +174,11 @@ app.remove_confirm:
   th: "นำออก"
   zh: "移除"
 app.keyring_unreachable:
-  en: "Login tokens, E2E keys and the proxy password saved in the system keyring cannot be read now; sign in again or unlock the keyring."
-  ru: "Токены входа, ключи E2E и пароль прокси, сохранённые в системном хранилище паролей, сейчас недоступны; войдите снова или разблокируйте хранилище."
-  es: "Ahora no se pueden leer los tokens de inicio de sesión, las claves E2E ni la contraseña del proxy guardados en el llavero del sistema; vuelve a iniciar sesión o desbloquea el llavero."
-  th: "ขณะนี้อ่านโทเค็นการเข้าสู่ระบบ คีย์ E2E และรหัสผ่านพร็อกซี ที่บันทึกไว้ในที่เก็บรหัสผ่านของระบบไม่ได้ โปรดลงชื่อเข้าใช้อีกครั้งหรือปลดล็อกที่เก็บรหัสผ่าน"
-  zh: "目前无法读取保存在系统密钥环中的登录令牌、E2EE 密钥和代理密码，请重新登录或解锁密钥环。"
+  en: "Login tokens, E2E keys and the proxy password saved in the system keyring cannot be read now. Unlock the keyring to use them."
+  ru: "Токены входа, ключи E2E и пароль прокси, сохранённые в системном хранилище паролей, сейчас недоступны. Разблокируйте хранилище, чтобы пользоваться ими."
+  es: "Ahora no se pueden leer los tokens de inicio de sesión, las claves E2E ni la contraseña del proxy guardados en el llavero del sistema. Desbloquea el llavero para usarlos."
+  th: "ขณะนี้อ่านโทเค็นการเข้าสู่ระบบ คีย์ E2E และรหัสผ่านพร็อกซี ที่บันทึกไว้ในที่เก็บรหัสผ่านของระบบไม่ได้ โปรดปลดล็อกที่เก็บรหัสผ่านเพื่อใช้งาน"
+  zh: "目前无法读取保存在系统密钥环中的登录令牌、E2EE 密钥和代理密码。请解锁密钥环以使用它们。"
 app.keyring_wait:
   en: "Your sign-in to this workspace is saved, but the system keyring is locked or not available yet."
   ru: "Вход в это рабочее пространство сохранён, но системное хранилище паролей заблокировано или ещё недоступно."

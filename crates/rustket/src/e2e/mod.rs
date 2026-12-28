@@ -73,6 +73,10 @@ pub enum Modal {
         passphrase: Zeroizing<String>,
         action: SignOut,
     },
+    /// Signing out while the keyring cannot be read: a passphrase that is not
+    /// saved yet may lie there. Signing out leaves it there; removing the
+    /// workspace deletes it, as nothing would find it again.
+    SignOutUnread { action: SignOut },
 }
 
 /// A sign-out the user asked for that deletes the E2E secrets.
@@ -97,6 +101,10 @@ impl std::fmt::Debug for Modal {
                 .debug_struct("SignOutWarning")
                 .field("action", action)
                 .finish_non_exhaustive(),
+            Modal::SignOutUnread { action } => f
+                .debug_struct("SignOutUnread")
+                .field("action", action)
+                .finish(),
         }
     }
 }
@@ -143,8 +151,12 @@ pub struct ServerE2e {
     manual_retry_only: bool,
     /// A secret store read for [`check_sign_out`] runs (since then).
     sign_out_checking: Option<std::time::Instant>,
-    /// That read failed: the next sign-out keeps a pending passphrase.
+    /// That read failed, or the keyring it lies in is missed: the next
+    /// sign-out keeps a pending passphrase.
     keep_pending: bool,
+    /// The keyring came back under an open dialog: [`read_keys_again`] once it
+    /// is closed.
+    read_again: bool,
 }
 
 impl std::fmt::Debug for ServerE2e {
@@ -160,6 +172,11 @@ impl ServerE2e {
     /// The running manager.
     pub fn manager(&self) -> Option<&E2eManager> {
         self.worker.as_ref().map(|w| &w.mgr)
+    }
+
+    /// The next sign-out keeps a passphrase that is not saved yet.
+    pub fn keeps_pending(&self) -> bool {
+        self.keep_pending
     }
 
     /// Stops the manager and forgets everything (logout, session reset). The
@@ -199,11 +216,12 @@ pub enum Message {
     QuoteFetched(String, Res<Box<RcMessage>>),
     /// The E2E settings were fetched again (they were missing).
     SettingsFetched(Res<Vec<rocketchat::models::Setting>>),
-    /// "Sign out anyway" in [`Modal::SignOutWarning`].
+    /// "Sign out anyway" in [`Modal::SignOutWarning`] and
+    /// [`Modal::SignOutUnread`].
     ConfirmSignOut,
     /// The secret store was asked for a pending passphrase before `SignOut`
     /// (see [`check_sign_out`]).
-    SignOutChecked(SignOut, Result<Option<Passphrase>, String>),
+    SignOutChecked(SignOut, Result<Option<Passphrase>, Unread>),
 }
 
 /// A failed start of the manager.
@@ -213,6 +231,17 @@ pub struct StartFailure {
     /// Retried automatically (a secret store error is not: another attempt
     /// may show the system unlock prompt again).
     pub auto_retry: bool,
+}
+
+/// Why nobody knows whether a passphrase waits to be saved.
+#[derive(Debug, Clone)]
+pub enum Unread {
+    Failed(String),
+    /// The keyring gave an error.
+    KeyringFailed(String),
+    /// The store does not have it, and stands in for a keyring that may, or is
+    /// one that is locked: its dialog was closed.
+    KeyringMissed,
 }
 
 /// A passphrase in a message (never printed by `Debug`).
@@ -285,6 +314,9 @@ pub fn after_update(
     s: &mut ServerState,
     secrets: Option<&Arc<dyn SecretStore>>,
 ) -> Task<crate::message::Message> {
+    if s.e2e.read_again && s.e2e.modal.is_none() {
+        read_keys_again(s);
+    }
     let ready = s.session.is_some() && s.credentials.is_some() && s.workspace.last_sync().is_some();
     let mut purge = Task::none();
     if ready && s.e2e.worker.is_none() {
@@ -411,14 +443,20 @@ pub enum SignOutCheck {
 /// Before `action` deletes the E2E secrets: a generated passphrase the user
 /// has not saved yet is shown once more ([`Modal::SignOutWarning`]). The
 /// secret store decides, whatever state the manager is in; when it cannot be
-/// read, the sign-out goes ahead and keeps the passphrase.
+/// read, the sign-out goes ahead and keeps the passphrase; while the store
+/// misses the keyring, or that is locked, it asks first
+/// ([`Modal::SignOutUnread`]), and so does removing the workspace after an
+/// error of the keyring. `open`: whether the keyring is open, looked at
+/// after it had no passphrase.
 pub fn check_sign_out(
     s: &mut ServerState,
     store: Option<&Arc<dyn SecretStore>>,
     user_id: Option<&str>,
     action: SignOut,
+    open: impl Future<Output = bool> + Send + 'static,
 ) -> SignOutCheck {
     use rustket_core::e2e::status::{PendingPassphrase, pending_passphrase};
+    use rustket_core::secrets::SecretError;
     let in_memory = s.e2e.manager().and_then(E2eManager::pending_passphrase);
     match pending_passphrase::<_, String>(in_memory, None) {
         PendingPassphrase::Waiting(passphrase) => {
@@ -447,14 +485,20 @@ pub fn check_sign_out(
     }
     s.e2e.sign_out_checking = Some(std::time::Instant::now());
     let secrets = rustket_core::e2e::E2eSecrets::new(store.clone(), &s.id, &uid);
+    let store = store.clone();
     let (sid, generation) = (s.id.clone(), s.generation);
     SignOutCheck::Pending(Task::perform(
         async move {
-            secrets
-                .pending_passphrase()
-                .await
-                .map(|p| p.map(Passphrase))
-                .map_err(|e| e.to_string())
+            match secrets.pending_passphrase().await {
+                Ok(None) if store.misses_keyring() || !open.await => Err(Unread::KeyringMissed),
+                Ok(p) => Ok(p.map(Passphrase)),
+                Err(
+                    e @ (SecretError::Keyring(_)
+                    | SecretError::NoStorageAccess(_)
+                    | SecretError::Timeout),
+                ) => Err(Unread::KeyringFailed(e.to_string())),
+                Err(e) => Err(Unread::Failed(e.to_string())),
+            }
         },
         move |r| {
             crate::message::Message::E2e(
@@ -470,10 +514,15 @@ pub fn check_sign_out(
 /// unlock prompt).
 const SIGN_OUT_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// Not where the server is known to have no end-to-end encryption.
+fn may_have_passphrase(s: &ServerState) -> bool {
+    !E2eSettings::loaded(s.workspace.settings()) || settings_of(s).enabled
+}
+
 fn sign_out_checked(
     s: &mut ServerState,
     action: SignOut,
-    r: Result<Option<Passphrase>, String>,
+    r: Result<Option<Passphrase>, Unread>,
 ) -> (Task<Message>, Vec<Request>) {
     if s.e2e.sign_out_checking.take().is_none() {
         return (Task::none(), Vec::new());
@@ -487,9 +536,24 @@ fn sign_out_checked(
         PendingPassphrase::None | PendingPassphrase::ReadStore => {
             (Task::none(), vec![Request::SignOut(action)])
         }
-        PendingPassphrase::Unreadable(e) => {
-            tracing::warn!(error = %e, "cannot read the E2E secrets before signing out");
-            s.e2e.keep_pending = true;
+        PendingPassphrase::Unreadable(why) => {
+            let removes = action == SignOut::RemoveServer;
+            let missed = match why {
+                Unread::KeyringMissed => true,
+                Unread::KeyringFailed(e) => {
+                    tracing::warn!(error = %e, "cannot read the E2E secrets before signing out");
+                    removes
+                }
+                Unread::Failed(e) => {
+                    tracing::warn!(error = %e, "cannot read the E2E secrets before signing out");
+                    false
+                }
+            };
+            if missed && may_have_passphrase(s) {
+                s.e2e.modal = Some(Modal::SignOutUnread { action });
+                return (Task::none(), vec![Request::ShowModal]);
+            }
+            s.e2e.keep_pending = !(missed && removes);
             (Task::none(), vec![Request::SignOut(action)])
         }
     }
@@ -597,16 +661,25 @@ fn start(s: &mut ServerState, secrets: Option<&Arc<dyn SecretStore>>) {
 
 /// The secret store has the keyring again: an account that asks for its E2E
 /// password, or could not read its key, starts anew and finds the key saved
-/// there. Not under an open dialog, where the password may be half typed.
+/// there. Under an open dialog, where the password may be half typed, not
+/// before it is closed.
 pub fn read_keys_again(s: &mut ServerState) {
     let asks = s
         .e2e
         .manager()
         .is_some_and(|m| matches!(m.account_state(), AccountE2eState::EnterPassword { .. }));
-    if (asks || s.e2e.manual_retry_only) && s.e2e.modal.is_none() {
-        // `after_update` starts it.
-        s.e2e.reset();
+    s.e2e.read_again = false;
+    if !asks && !s.e2e.manual_retry_only {
+        return;
     }
+    if s.e2e.modal.is_some() {
+        s.e2e.read_again = true;
+        return;
+    }
+    // `after_update` starts it.
+    let banner_hidden = s.e2e.banner_hidden;
+    s.e2e.reset();
+    s.e2e.banner_hidden = banner_hidden;
 }
 
 /// A realtime event the manager needs that the workspace does not keep:
@@ -833,10 +906,14 @@ pub fn update(s: &mut ServerState, msg: Message) -> (Task<Message>, Vec<Request>
         }
         Message::SignOutChecked(action, r) => return sign_out_checked(s, action, r),
         Message::ConfirmSignOut => {
-            let Some(Modal::SignOutWarning { action, .. }) = &s.e2e.modal else {
-                return none;
+            let action = match &s.e2e.modal {
+                Some(Modal::SignOutWarning { action, .. }) => *action,
+                Some(Modal::SignOutUnread { action }) => {
+                    s.e2e.keep_pending = *action != SignOut::RemoveServer;
+                    *action
+                }
+                _ => return none,
             };
-            let action = *action;
             s.e2e.modal = None;
             return (Task::none(), vec![Request::SignOut(action)]);
         }
@@ -1236,10 +1313,12 @@ pub(crate) mod tests {
             error: None,
         });
         read_keys_again(&mut s);
+        let _ = after_update(&mut s, None);
         assert!(s.e2e.worker.is_some(), "a password is being typed");
-        s.e2e.modal = None;
-        read_keys_again(&mut s);
-        assert!(s.e2e.worker.is_none());
+        // Closed without one: the key that lies in the keyring is read.
+        let _ = update(&mut s, Message::Later);
+        let _ = after_update(&mut s, None);
+        assert!(s.e2e.worker.is_none() && s.e2e.banner_hidden);
         let (ready, ..) = shown::tests::ready_manager_with_key("GENERAL").await;
         let _rx = with_manager(&mut s, ready);
         read_keys_again(&mut s);
@@ -1307,7 +1386,8 @@ pub(crate) mod tests {
         store: &Arc<dyn SecretStore>,
         action: SignOut,
     ) -> Vec<Request> {
-        match check_sign_out(s, Some(store), Some("me"), action) {
+        let open = std::future::ready(true);
+        match check_sign_out(s, Some(store), Some("me"), action, open) {
             SignOutCheck::Now => vec![Request::SignOut(action)],
             SignOutCheck::Warned => vec![Request::ShowModal],
             SignOutCheck::Pending(task) => {
@@ -1333,7 +1413,7 @@ pub(crate) mod tests {
         let _rx = with_manager(&mut s, mgr.clone());
         let logout = SignOut::Logout { everywhere: false };
         assert!(matches!(
-            check_sign_out(&mut s, Some(&store), None, logout),
+            check_sign_out(&mut s, Some(&store), None, logout, std::future::ready(true)),
             SignOutCheck::Warned
         ));
         assert!(matches!(s.e2e.modal, Some(Modal::SignOutWarning { .. })));
@@ -1431,6 +1511,20 @@ pub(crate) mod tests {
         let deleted = locked.deleted.lock().unwrap().clone();
         assert!(deleted.contains(&private_key_secret(&sid, "me")));
         assert!(!deleted.contains(&pending_passphrase_secret(&sid, "me")));
+
+        // With the workspace the passphrase goes, after the question.
+        let mut s = server();
+        let req = sign_out(&mut s, &store, SignOut::RemoveServer).await;
+        assert!(matches!(req.as_slice(), [Request::ShowModal]));
+        assert!(matches!(s.e2e.modal, Some(Modal::SignOutUnread { .. })));
+        let (_, req) = update(&mut s, Message::ConfirmSignOut);
+        assert!(matches!(
+            req.as_slice(),
+            [Request::SignOut(SignOut::RemoveServer)]
+        ));
+        run(forget_secrets(&mut s, Some(&store), Some("me"))).await;
+        let deleted = locked.deleted.lock().unwrap().clone();
+        assert!(deleted.contains(&pending_passphrase_secret(&sid, "me")));
     }
 
     #[tokio::test]

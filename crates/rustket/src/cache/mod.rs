@@ -118,6 +118,9 @@ type OutboxSig = (
 pub struct Caches {
     /// Base directory (`None`: caching is off, e.g. tests and snapshots).
     base: Option<PathBuf>,
+    /// The start's [`sweep`] is due; never where it is not known that nobody
+    /// else uses the directories.
+    pub(crate) sweep: bool,
     /// Bytes on disk of every server's cache (Settings → Storage).
     pub size: Option<u64>,
     pub clearing: bool,
@@ -135,6 +138,7 @@ impl Caches {
     pub fn new(base: Option<PathBuf>) -> Self {
         Self {
             base,
+            sweep: false,
             size: None,
             clearing: false,
             clearing_dirs: Vec::new(),
@@ -258,6 +262,9 @@ pub enum Msg {
     /// A deletion of a cache directory ended (logout, removal, a late open
     /// of a purged directory).
     Deleted(PathBuf, Result<(), String>),
+    /// The server directories found at the start, and when each was written
+    /// last (`rustket_core::cache::stored`).
+    Found(Vec<(PathBuf, i64)>),
 }
 
 /// A queued message to send.
@@ -793,13 +800,86 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             Task::batch([toast, size_task(app)])
         }
         Msg::Deleted(dir, r) => {
+            let deleted = r.is_ok();
             if let Err(e) = r {
                 tracing::warn!(error = %e, "cannot delete the offline cache");
             }
             app.offline.purged.deleted(&dir);
-            Task::none()
+            match app.offline.base.clone().filter(|_| deleted) {
+                Some(base) => forget_removed(app, |sid| server_dir(&base, sid) == dir),
+                None => Task::none(),
+            }
+        }
+        Msg::Found(dirs) => on_found(app, dirs),
+    }
+}
+
+/// The data of these removed workspaces is gone: nothing is left to delete.
+fn forget_removed(app: &mut App, gone: impl Fn(&ServerId) -> bool) -> Task<Message> {
+    if !app.config.forget_removed(gone) {
+        return Task::none();
+    }
+    app.save_config_unasked()
+}
+
+/// How much later than the sign-out its own work may still have written, in
+/// seconds; what is newer was written by an older Rustket, which signs in and
+/// leaves the mark standing.
+const WRITTEN_AFTER: i64 = 600;
+
+/// Once per start, when it is known which installation this is: looks for data
+/// that a deletion left (it failed, or the program ended before it).
+pub fn sweep(app: &mut App) -> Task<Message> {
+    let Some(base) = app.offline.base.clone().filter(|_| app.offline.sweep) else {
+        return Task::none();
+    };
+    Task::perform(
+        async move {
+            let found = tokio::task::spawn_blocking(move || rustket_core::cache::stored(&base));
+            found.await.unwrap_or_else(|e| Err(e.into()))
+        },
+        |found| match found {
+            Ok(dirs) => wrap(Msg::Found(dirs)),
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot list the offline cache");
+                Message::Noop
+            }
+        },
+    )
+}
+
+/// Deletes of `dirs` those of accounts that signed out on this installation and
+/// of servers that were removed on it. Any other directory stays: the config
+/// may have lost a server that nobody removed.
+fn on_found(app: &mut App, dirs: Vec<(PathBuf, i64)>) -> Task<Message> {
+    let sweep = std::mem::take(&mut app.offline.sweep);
+    let Some(base) = app.offline.base.clone().filter(|_| sweep) else {
+        return Task::none();
+    };
+    let lies = |sid: &ServerId| dirs.iter().any(|(dir, _)| server_dir(&base, sid) == *dir);
+    let mut tasks = vec![forget_removed(app, |sid| !lies(sid))];
+    for (dir, written) in dirs {
+        let mut entries = app.config.servers.iter();
+        let goes = match entries.find(|e| server_dir(&base, &e.id) == dir) {
+            None => {
+                let mut removed = app.config.removed_servers.iter();
+                removed.any(|sid| server_dir(&base, sid) == dir)
+            }
+            Some(e) => {
+                let uid = e.user_id.as_deref();
+                let out = uid.and_then(|uid| app.config.signed_out_at(&e.id, uid));
+                let out = out.is_some_and(|at| written <= at.saturating_add(WRITTEN_AFTER));
+                let s = app.servers.get(&e.id);
+                out && s.is_none_or(|s| {
+                    s.credentials.is_none() && !s.cache.is_open() && !s.cache.is_opening()
+                })
+            }
+        };
+        if goes && let Some(job) = app.offline.purged.purge_closed(dir) {
+            tasks.push(run_purge(job));
         }
     }
+    Task::batch(tasks)
 }
 
 fn on_opened(

@@ -131,6 +131,9 @@ const META_UPLOADS: &str = "interrupted_uploads";
 const META_CHECKED: &str = "checked_at";
 /// A database moved aside could not be deleted: the next start tries again.
 const META_ASIDE: &str = "aside_owed";
+/// Present: the file moved aside is one that Rustket 0.6.0 left. Nothing of it
+/// was taken over, so it stays until the next check.
+const META_ASIDE_KEPT: &str = "aside_kept";
 /// The service copies (`CachedState::service_copies`): JSON
 /// `[{"rid": …, "customFields": {…}}]`.
 const META_SERVICE_COPIES: &str = "service_copies";
@@ -540,6 +543,17 @@ impl CacheDb {
         if changed {
             db.wipe(true)?;
         }
+        if stored.is_some()
+            && !changed
+            && !aside_owed
+            && db.meta(META_CHECKED)?.is_none()
+            && sidecar(path, ".broken").exists()
+        {
+            db.set_meta(META_ASIDE_KEPT, "1")?;
+            db.set_meta(META_CHECKED, &now_ms().to_string())?;
+        } else if changed {
+            db.drop_aside();
+        }
         // Also those an older version left when it switched the account.
         let others = db
             .conn
@@ -603,9 +617,12 @@ impl CacheDb {
     }
 
     /// [`Self::scrub`], and a database moved aside goes too: it holds the same
-    /// texts, and what was unsent in it was taken over.
+    /// texts, and what was unsent in it was taken over
+    /// (but [`META_ASIDE_KEPT`]).
     fn scrub_all(&mut self) {
-        self.drop_aside();
+        if !matches!(self.meta(META_ASIDE_KEPT), Ok(Some(_))) {
+            self.drop_aside();
+        }
         self.scrub();
     }
 
@@ -683,9 +700,11 @@ impl CacheDb {
                 Err(e.into())
             }
             _ => {
-                if self.meta(META_ASIDE)?.is_some() {
-                    self.conn
-                        .execute("DELETE FROM meta WHERE key = ?1", [META_ASIDE])?;
+                for key in [META_ASIDE, META_ASIDE_KEPT] {
+                    if self.meta(key)?.is_some() {
+                        self.conn
+                            .execute("DELETE FROM meta WHERE key = ?1", [key])?;
+                    }
                 }
                 Ok(())
             }

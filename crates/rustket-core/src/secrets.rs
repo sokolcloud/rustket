@@ -1194,6 +1194,19 @@ impl SwitchableStore {
         self.dir.as_deref()
     }
 
+    /// The id of this installation (`crate::installation`) and whether it was
+    /// made just now; `None` when there can be none (blocking, one small file).
+    pub fn installation(&self) -> Option<(String, bool)> {
+        use crate::installation::{read, read_or_make};
+        let dir = self.dir.as_deref()?;
+        let id = read(dir).and_then(|id| match id {
+            Some(id) => Ok((id, false)),
+            None => read_or_make(dir).map(|id| (id, true)),
+        });
+        id.inspect_err(|e| tracing::warn!(error = %e, "no installation id"))
+            .ok()
+    }
+
     /// Applies a changed [`FilePolicy`] (blocking).
     /// - `Never` while on the file: every entry moves into memory, then
     ///   `secrets.json` and its `.broken-*` copies are deleted.

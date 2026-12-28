@@ -174,8 +174,8 @@ errors.proxy_refused:
   th: "พร็อกซีเซิร์ฟเวอร์ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์นี้ หากคุณเข้าถึงเซิร์ฟเวอร์ได้โดยไม่ใช้พร็อกซี ให้เพิ่มเป็นข้อยกเว้นหรือเลือก ไม่ใช้พร็อกซี ในการตั้งค่าพร็อกซี"
   zh: "代理服务器未连接到此服务器。如果不使用代理也能访问该服务器，请在代理设置中将其设为例外，或选择“不使用代理”。"
 errors.proxy_unsupported:
-  en: "This computer uses a kind of proxy setting that Rustket does not support (PAC, SOCKS4). Enter the proxy in Rustket's proxy settings."
-  ru: "На этом компьютере используется вид настройки прокси, который Rustket не поддерживает (PAC, SOCKS4). Введите прокси в настройках прокси Rustket."
-  es: "Este equipo usa un tipo de configuración de proxy que Rustket no admite (PAC, SOCKS4). Introduce el proxy en la configuración del proxy de Rustket."
-  th: "คอมพิวเตอร์นี้ใช้การตั้งค่าพร็อกซีแบบที่ Rustket ไม่รองรับ (PAC, SOCKS4) โปรดป้อนพร็อกซีในการตั้งค่าพร็อกซีของ Rustket"
-  zh: "此计算机使用了 Rustket 不支持的代理设置（PAC、SOCKS4）。请在 Rustket 的代理设置中输入代理。"
+  en: "%{what} If this network needs a proxy, enter it in Rustket's proxy settings: Rustket does not support the setting of this computer (PAC, SOCKS4)."
+  ru: "%{what} Если в этой сети нужен прокси, введите его в настройках прокси Rustket: настройку этого компьютера (PAC, SOCKS4) Rustket не поддерживает."
+  es: "%{what} Si esta red necesita un proxy, introdúcelo en la configuración del proxy de Rustket: Rustket no admite la configuración de este equipo (PAC, SOCKS4)."
+  th: "%{what} หากเครือข่ายนี้ต้องใช้พร็อกซี โปรดป้อนพร็อกซีในการตั้งค่าพร็อกซีของ Rustket เนื่องจาก Rustket ไม่รองรับการตั้งค่าของคอมพิวเตอร์นี้ (PAC, SOCKS4)"
+  zh: "%{what}如果此网络需要代理，请在 Rustket 的代理设置中输入：Rustket 不支持此计算机的设置（PAC、SOCKS4）。"

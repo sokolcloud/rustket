@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering::SeqCst;
 
 use rustket_core::accounts::account_secret_keys;
 use rustket_core::config::AppConfig;
+use rustket_core::installation::{FOREIGN_KEPT, owed_name};
 use rustket_core::policy::{Policy, RawValue, Snapshot, SourceId, Trust, resolve};
 use rustket_core::secrets::{SECRETS_FILE, SecretBackend, secret_key};
 
@@ -67,7 +68,11 @@ async fn wait_for(what: &str, done: impl Fn() -> bool) {
 /// `U1` signed out `days` ago and `server` was not told; the token is `late`.
 fn owed_for(home: &mut Home, server: &LoginMock, days: i64) {
     let at = chrono::Utc::now().timestamp() - days * 24 * 3600;
-    let key = format!("{KEY_PREFIX}:{}:U1:{at}-x", server.url.host());
+    let key = format!(
+        "{KEY_PREFIX}:{}:U1:{}",
+        server.url.host(),
+        home.owed_name(at)
+    );
     let entry = Entry {
         url: server.url.as_str().into(),
         user_id: "U1".into(),
@@ -79,6 +84,11 @@ fn owed_for(home: &mut Home, server: &LoginMock, days: i64) {
 }
 
 impl Home {
+    /// The last part of a key that this installation wrote at `at`.
+    fn owed_name(&self, at: i64) -> String {
+        owed_name(at, &self.installation())
+    }
+
     fn saved_config(&self) -> AppConfig {
         AppConfig::load(self.dir.path()).unwrap()
     }
@@ -105,7 +115,7 @@ impl Run {
 
     /// The program ends in the middle of its work: the server's answer from now
     /// on reaches nothing of it.
-    async fn ends(self) {
+    pub(in crate::app) async fn ends(self) {
         let Self { app, tasks, .. } = self;
         drop(app);
         tasks.end().await;
@@ -187,7 +197,10 @@ async fn a_sign_out_cut_short_is_finished_at_the_next_start() {
             run.app.revocations.limit = Duration::from_millis(200);
             let _ = run.app.quit_now();
         } else {
-            let signed_out = || home.saved_config().server(&sid).unwrap().signed_out;
+            let signed_out = || {
+                let config = home.saved_config();
+                !config.server(&sid).unwrap().signed_out.is_empty()
+            };
             wait_for(&what, signed_out).await;
         }
         run.ends().await;
@@ -402,7 +415,7 @@ async fn a_keyring_locked_later_is_not_asked() {
     for cancelled in [false, true] {
         let mut server = LoginMock::start().await;
         let (mut home, sid) = signed_in(&server);
-        // The sign-out deletes it beside the purge.
+        // The purge deletes it, and the sign-out beside that.
         let passphrase = rustket_core::accounts::account_e2e_pending_key(&sid, "U1");
         home.ring.put(&passphrase, "words");
         let mut run = home.plain_start().await;
@@ -410,7 +423,7 @@ async fn a_keyring_locked_later_is_not_asked() {
         run.log_out(&sid);
         assert_eq!(run.next(&mut server).await, seen(TOKEN));
         run.still_owes(1).await;
-        while home.ring.has(&passphrase).is_some() {
+        while home.ring.words_deleted.load(SeqCst) < 2 {
             let a_while = tokio::time::sleep(Duration::from_millis(10));
             run.tasks.during(&mut run.app, a_while).await;
         }
@@ -514,8 +527,8 @@ async fn a_token_read_late_signs_nobody_in_either() {
     for personal in [false, true] {
         let mut server = LoginMock::start().await;
         let (mut home, sid) = signed_in(&server);
+        home.signed_out(&sid, "U1");
         let entry = home.cfg.server_mut(&sid).unwrap();
-        entry.signed_out = true;
         if personal {
             entry.token_kind = Some(rustket_core::config::TokenKind::Pat);
         }
@@ -622,7 +635,7 @@ async fn a_moment_in_the_future_counts_as_now() {
     assert_eq!(run.next(&mut server).await, seen("late"));
     run.still_owes(1).await;
     let key = run.app.config.owed_revocations[0].clone();
-    assert!(since(&key) <= chrono::Utc::now().timestamp());
+    assert!(owed_since(&key) <= chrono::Utc::now().timestamp());
     run.clears_the_store().await;
     assert_eq!(home.holding("late"), [key]);
 }
@@ -754,7 +767,11 @@ async fn a_refused_entry_still_ends_after_thirty_days() {
     let mut server = LoginMock::start().await;
     let (mut home, _) = signed_in(&server);
     let at = chrono::Utc::now().timestamp() - KEPT.as_secs() as i64 + 3;
-    let key = format!("{KEY_PREFIX}:{}:U1:{at}-x", server.url.host());
+    let key = format!(
+        "{KEY_PREFIX}:{}:U1:{}",
+        server.url.host(),
+        home.owed_name(at)
+    );
     home.ring.put(&key, "never read");
     home.ring.refused.lock().unwrap().insert(key.clone());
     home.cfg.owe_revocation(&key);
@@ -783,8 +800,8 @@ async fn a_signed_out_token_not_read_at_the_start_is_ended() {
         let mut server = LoginMock::start().await;
         let (mut home, sid) = signed_in(&server);
         let waiting = home.saved(1, "U5", "T5");
+        home.signed_out(&sid, "U1");
         let entry = home.cfg.server_mut(&sid).unwrap();
-        entry.signed_out = true;
         if personal {
             entry.token_kind = Some(TokenKind::Pat);
         }
@@ -836,7 +853,7 @@ async fn a_token_in_the_file_does_not_outlive_its_sign_out() {
         let own = secret_key(&sid, "U1");
         home.ring.locked.store(true, SeqCst);
         if out_before {
-            home.cfg.server_mut(&sid).unwrap().signed_out = true;
+            home.signed_out(&sid, "U1");
             for key in account_secret_keys(&sid, "U1") {
                 home.cfg.mark_secret_deletion(&key);
             }
@@ -1014,4 +1031,145 @@ fn no_token_in_a_debug_output() {
             "{shown}"
         );
     }
+}
+
+/// Another computer signed out and shares `config.toml`: its purge is done, and
+/// nothing is pending. This one's own sign-in is not touched.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_on_another_computer_ends_nothing_here() {
+    let mut server = LoginMock::start().await;
+    let (mut home, sid) = signed_in(&server);
+    let [_, private] = account_secret_keys(&sid, "U1");
+    home.ring.put(&private, "private key");
+    home.cfg.installation = Some("theirs".into());
+    home.cfg
+        .mark_signed_out(&sid, "U1", chrono::Utc::now().timestamp());
+    let theirs = home.cfg.server(&sid).unwrap().signed_out.clone();
+    let mut run = home.plain_start().await;
+    run.settle().await;
+    let a_while = tokio::time::sleep(Duration::from_millis(500));
+    run.tasks.during(&mut run.app, a_while).await;
+    server.nothing_more().await;
+    assert_eq!(run.token(&sid), Some(TOKEN));
+    assert_eq!(home.holding(TOKEN), [secret_key(&sid, "U1")]);
+    assert!(home.ring.has(&private).is_some());
+    // Its own sign-out leaves the other mark alone, and signs only itself out.
+    run.log_out(&sid);
+    assert_eq!(run.next(&mut server).await, seen(TOKEN));
+    run.settle().await;
+    let marks = &run.app.config.server(&sid).unwrap().signed_out;
+    assert_eq!((marks.len(), &marks[..1]), (2, &theirs[..]));
+    run.sign_in(&sid, "U1", "T2");
+    run.settle().await;
+    assert_eq!(run.app.config.server(&sid).unwrap().signed_out, theirs);
+    run.saves_and_ends().await;
+    let run = home.again().await;
+    assert_eq!(run.token(&sid), Some("T2"));
+}
+
+/// ... also while the other computer has still to delete what it has saved: that
+/// is on its own list, and this one's unsaved E2E password stays too.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_another_computer_deletes_stays_here() {
+    let mut server = LoginMock::start().await;
+    let (mut here, sid) = signed_in(&server);
+    let words = rustket_core::accounts::account_e2e_pending_key(&sid, "U1");
+    here.ring.put(&words, "twelve words");
+    here.installation();
+    // It signs out without its keyring.
+    let mut there = Home::new();
+    there.cfg = here.cfg.clone();
+    there.ring.put(&secret_key(&sid, "U1"), "theirs");
+    there.ring.put(&words, "other words");
+    let mut run = there.plain_start().await;
+    assert!(run.waits(&sid));
+    run.send(crate::app::keyring::Msg::SignIn(sid.clone()));
+    run.sign_in(&sid, "U1", "T2");
+    run.settle().await;
+    run.log_out(&sid);
+    assert_eq!(run.next(&mut server).await, seen("T2"));
+    run.settle().await;
+    let deletes = run.app.config.pending_secret_deletions.clone();
+    assert!(deletes.contains(&secret_key(&sid, "U1")) && deletes.contains(&words));
+    run.saves_and_ends().await;
+
+    here.cfg = there.saved_config();
+    let mut run = here.plain_start().await;
+    run.settle().await;
+    let a_while = tokio::time::sleep(Duration::from_millis(500));
+    run.tasks.during(&mut run.app, a_while).await;
+    server.nothing_more().await;
+    assert_eq!(run.token(&sid), Some(TOKEN));
+    assert!(here.ring.has(&words).is_some());
+    run.saves_and_ends().await;
+
+    // The other one still does it once it can.
+    there.cfg = here.saved_config();
+    there.ring.locked.store(false, SeqCst);
+    let mut run = there.plain_start().await;
+    assert_eq!(run.next(&mut server).await, seen("theirs"));
+    run.owes_nothing().await;
+    run.clears_the_store().await;
+    assert!(run.at_login(&sid));
+    assert_eq!(
+        (there.ring.has(&words), there.holding("theirs").len()),
+        (None, 0)
+    );
+}
+
+/// Without an id of its own no mark counts, and the file it lies in is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installation_id_that_cannot_be_read_marks_nothing() {
+    let mut server = LoginMock::start().await;
+    let (mut home, sid) = signed_in(&server);
+    home.signed_out(&sid, "U1");
+    owed_for(&mut home, &server, 1);
+    let marks = home.cfg.server(&sid).unwrap().signed_out.clone();
+    let owed = home.cfg.owed_revocations.clone();
+    let file = home.data().join(rustket_core::installation::FILE);
+    std::fs::write(&file, "damaged").unwrap();
+    let mut run = home.plain_start().await;
+    run.settle().await;
+    assert_eq!(run.token(&sid), Some(TOKEN));
+    server.nothing_more().await;
+    // A sign-out is told at once and leaves no note.
+    run.log_out(&sid);
+    assert_eq!(run.next(&mut server).await, seen(TOKEN));
+    run.settle().await;
+    assert!(run.at_login(&sid));
+    assert_eq!(run.app.config.server(&sid).unwrap().signed_out, marks);
+    assert_eq!(run.app.config.owed_revocations, owed);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "damaged");
+}
+
+/// ... and a token that the other computer still owes stays in the shared file.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_another_computer_owes_is_not_forgotten_here() {
+    let mut server = LoginMock::start().await;
+    let (mut home, sid) = signed_in(&server);
+    let at = chrono::Utc::now().timestamp();
+    let key = format!(
+        "{KEY_PREFIX}:{}:U1:{}",
+        server.url.host(),
+        owed_name(at, "theirs")
+    );
+    home.cfg.owe_revocation(&key);
+    let mut run = home.plain_start().await;
+    run.settle().await;
+    let a_while = tokio::time::sleep(Duration::from_millis(500));
+    run.tasks.during(&mut run.app, a_while).await;
+    assert_eq!(run.token(&sid), Some(TOKEN));
+    server.nothing_more().await;
+    assert_eq!(run.app.config.owed_revocations, [key]);
+    // It goes by its age, without a word and without a deletion here.
+    drop(run);
+    let old = format!(
+        "{KEY_PREFIX}:h:U1:{}",
+        owed_name(at - FOREIGN_KEPT, "theirs")
+    );
+    home.cfg.owed_revocations = vec![old];
+    let mut run = home.plain_start().await;
+    run.settle().await;
+    assert_eq!(run.app.config.owed_revocations, [""; 0]);
+    assert!(run.app.config.pending_secret_deletions.is_empty() && !run.complains());
 }

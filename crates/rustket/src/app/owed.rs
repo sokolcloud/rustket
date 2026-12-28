@@ -24,6 +24,9 @@
 //!   given up.
 //! - A saved token found for an account that signed out, or that was replaced
 //!   while it could not be read, comes here too ([`App::owe_saved`]).
+//! - The settings may be shared by several computers. A key names the
+//!   installation that wrote it (`rustket_core::installation`), and only that
+//!   one reads it, tells its server and drops it.
 //! - The keys are none of an account's (`accounts::account_secret_keys`), so
 //!   neither a new sign-in nor removing the workspace touches them.
 //! - The request goes through the proxy in force. A workspace that is still
@@ -44,6 +47,7 @@ use rocketchat::{Credentials, RestClient, ServerUrl, TlsContext};
 use rustket_core::ServerId;
 use rustket_core::accounts::is_signed_out;
 use rustket_core::config::{PinnedCertificate, TokenKind};
+use rustket_core::installation::{owed_name, owed_since};
 use rustket_core::secrets::{SecretBackend, SecretStore, secret_key};
 use rustket_ui::widget::BannerKind;
 use serde::{Deserialize, Serialize};
@@ -54,7 +58,8 @@ use crate::i18n::t;
 use crate::message::Message;
 use crate::policy::servers;
 
-/// First part of the keys: `rustket-revoke:<host>:<user>:<seconds>-<random>`.
+/// First part of the keys: `rustket-revoke:<host>:<user>:<name>`, with the
+/// `installation::owed_name`.
 const KEY_PREFIX: &str = "rustket-revoke";
 /// How long a token waits for its server.
 pub(crate) const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -233,14 +238,6 @@ impl Owed {
     }
 }
 
-/// When the sign-out of `key` was asked for, in seconds since 1970.
-fn since(key: &str) -> i64 {
-    key.rsplit(':')
-        .next()
-        .and_then(|last| last.split('-').next()?.parse().ok())
-        .unwrap_or(0)
-}
-
 /// The host that `key` names.
 fn host(key: &str) -> &str {
     let rest = key.strip_prefix(KEY_PREFIX).unwrap_or(key);
@@ -250,7 +247,7 @@ fn host(key: &str) -> &str {
 
 /// A clock that went back makes nothing older than it is.
 fn is_over(key: &str, now: i64) -> bool {
-    now.saturating_sub(since(key)) >= KEPT.as_secs() as i64
+    now.saturating_sub(owed_since(key)) >= KEPT.as_secs() as i64
 }
 
 /// The server's word on a sign-out: ended, or not valid any more.
@@ -350,6 +347,8 @@ impl App {
         let lasts = self.secret_backend.is_some_and(|b| !b.is_memory());
         let store = self.secrets.clone().filter(|_| lasts)?;
         let (url, pins) = self.owed_place(sid)?;
+        // Without an id another start could not tell whose it is.
+        let installation = self.config.installation.clone()?;
         let entry = Entry {
             url,
             user_id: credentials.user_id.clone(),
@@ -357,7 +356,7 @@ impl App {
             pins,
         };
         let account = (sid.clone(), credentials.user_id.clone());
-        Some(self.owe_entry(store, entry, Some(account)))
+        Some(self.owe_entry(store, entry, &installation, Some(account)))
     }
 
     /// The saved `token` of an account that signed out or was replaced: it
@@ -373,15 +372,15 @@ impl App {
         &mut self,
         store: Arc<dyn SecretStore>,
         entry: Entry,
+        installation: &str,
         account: Option<(ServerId, String)>,
     ) -> Record {
         let url = ServerUrl::parse(&entry.url).ok();
         let key = format!(
-            "{KEY_PREFIX}:{}:{}:{}-{}",
+            "{KEY_PREFIX}:{}:{}:{}",
             url.map_or_else(String::new, |url| url.host()),
             entry.user_id,
-            chrono::Utc::now().timestamp(),
-            rocketchat::ids::random_id()
+            owed_name(chrono::Utc::now().timestamp(), installation)
         );
         if let Some(oldest) = self.config.owe_revocation(&key) {
             self.owed.entries.remove(&oldest);
@@ -513,11 +512,12 @@ impl App {
         if !self.booted || !self.accounts_live() || self.owed.due.is_some() {
             return Task::none();
         }
-        if self.config.owed_revocations.is_empty() {
+        let owed = &self.config.owed_revocations;
+        if !owed.iter().any(|key| self.config.owes(key)) {
             self.owed.pause = FIRST_PAUSE;
             return Task::none();
         }
-        let idle = |key: &String| !self.owed.busy.contains(key);
+        let idle = |key: &String| self.config.owes(key) && !self.owed.busy.contains(key);
         if !self.config.owed_revocations.iter().any(idle) {
             return Task::none();
         }
@@ -532,7 +532,7 @@ impl App {
     fn owed_round(&mut self) -> Task<Message> {
         self.owed.tried = Some(Instant::now());
         let mut keys = self.config.owed_revocations.clone();
-        keys.retain(|key| !self.owed.busy.contains(key));
+        keys.retain(|key| self.config.owes(key) && !self.owed.busy.contains(key));
         let now = chrono::Utc::now().timestamp();
         let (refused, keys): (Vec<_>, Vec<_>) = keys
             .into_iter()
@@ -604,8 +604,11 @@ impl App {
             Stored::Found(entry) => *entry,
         };
         // Written down while the clock was ahead: its time counts from now.
-        if let Some(store) = self.secrets.clone().filter(|_| since(&key) > now) {
-            let kept = keep(self.owe_entry(store, entry, None));
+        let ahead = owed_since(&key) > now;
+        if let Some(store) = self.secrets.clone().filter(|_| ahead)
+            && let Some(installation) = self.config.installation.clone()
+        {
+            let kept = keep(self.owe_entry(store, entry, &installation, None));
             return Task::batch([kept, self.owed_ends(&key, false)]);
         }
         // The account's own copy of the token was found at this start too.

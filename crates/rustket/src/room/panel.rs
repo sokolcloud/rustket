@@ -351,6 +351,22 @@ impl Panel {
         matches!(&self.body, Some(Body::Thread(t)) if t.shows_dialog(ws))
     }
 
+    /// See `Timeline::stop_looking`.
+    pub fn stop_looking(&mut self) {
+        if let Some(Body::Thread(t)) = &mut self.body {
+            t.stop_looking();
+        }
+    }
+
+    /// The row the open thread looks for after its viewer closed.
+    #[cfg(test)]
+    pub(crate) fn thread_returning(&mut self) -> &mut Option<super::timeline::list::Returning> {
+        match &mut self.body {
+            Some(Body::Thread(t)) => &mut t.returning,
+            _ => panic!("no thread"),
+        }
+    }
+
     /// Files in the open thread composer's upload dialog.
     #[cfg(test)]
     pub(crate) fn thread_upload_files(&self) -> Option<usize> {
@@ -438,6 +454,18 @@ impl Panel {
                 .on_reconnect(ctx)
                 .map(move |m| Message::Body(g, BodyMsg::Thread(m))),
             _ => Task::none(),
+        }
+    }
+
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        match &self.body {
+            Some(Body::Thread(b)) => b.has_overlay(),
+            Some(Body::Messages(b)) => b.has_overlay(),
+            Some(Body::Files(b)) => b.has_overlay(),
+            Some(Body::Info(b)) => b.has_overlay(),
+            Some(Body::Team(b)) => b.has_overlay(),
+            _ => false,
         }
     }
 

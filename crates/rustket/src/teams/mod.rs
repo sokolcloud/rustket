@@ -237,6 +237,16 @@ impl TeamPanel {
         }
     }
 
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        match self {
+            Self::Info(b) => b.has_overlay(),
+            Self::Members(b) => b.has_overlay(),
+            Self::Channels(b) => b.has_overlay(),
+            Self::Discussions(_) => false,
+        }
+    }
+
     /// Dialog shown over the room, with the message that dismisses it.
     pub fn overlay<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<(Element<'a, Msg>, Msg)> {
         match self {

@@ -19,7 +19,7 @@ use std::collections::{HashMap, VecDeque};
 use iced::Task;
 use rustket_core::ServerId;
 use rustket_core::accounts::{SecretPurge, purge_secrets};
-use rustket_core::secrets::SecretBackend;
+use rustket_core::secrets::{SecretBackend, SecretStore as _};
 
 use super::App;
 use crate::message::Message;
@@ -158,7 +158,8 @@ impl App {
 
     /// The purge of the keys pending now, but for a token whose server is
     /// still to be told of it; `None` when there is nothing to
-    /// delete or no store yet.
+    /// delete or no store yet. While the keyring is locked, not of those it
+    /// missed before (`app::keyring`).
     fn purge_task(&mut self) -> Option<Task<Message>> {
         let mut keys = self.config.pending_secret_deletions.clone();
         let store = self.secrets.clone()?;
@@ -180,18 +181,55 @@ impl App {
         }
         // A token to revoke is written down before the account's own copy goes.
         let own_copies = self.owed_copies();
+        let (before, after) = (self.may_ask_store(true), self.may_ask_store(true));
+        let missed_before = self.keyring.missed().to_vec();
         Some(Task::perform(
             async move {
                 let own_copies = own_copies.await;
                 keys.retain(|key| !own_copies.contains(key));
-                tokio::task::spawn_blocking(move || purge_secrets(store.as_ref(), &keys, durable))
-                    .await
-                    .unwrap_or_else(|e| SecretPurge {
-                        cleared: Vec::new(),
-                        error: Some(e.to_string()),
-                    })
+                let open = before.await;
+                let (skipped, keys): (Vec<_>, Vec<_>) = keys
+                    .into_iter()
+                    .partition(|key| !open && missed_before.contains(key));
+                if keys.is_empty() {
+                    return (SecretPurge::default(), skipped);
+                }
+                let asked = keys.clone();
+                let purge = move || {
+                    let purge = purge_secrets(store.as_ref(), &keys, durable);
+                    (purge, store.misses_keyring())
+                };
+                let (mut purge, misses) =
+                    tokio::task::spawn_blocking(purge)
+                        .await
+                        .unwrap_or_else(|e| {
+                            let error = Some(e.to_string());
+                            let cleared = Vec::new();
+                            (SecretPurge { cleared, error }, false)
+                        });
+                if misses {
+                    // The keyring this store stands in for may have them.
+                    return (purge, asked);
+                }
+                if open && after.await {
+                    return (purge, Vec::new());
+                }
+                // A locked keyring whose dialog was closed says that there is
+                // no entry.
+                purge.cleared.clear();
+                (purge, [skipped, asked].concat())
             },
-            |p| Message::SecretsPurged(p.cleared, p.error),
+            |(p, missed)| Message::SecretsPurged(p.cleared, p.error, missed),
         ))
+    }
+
+    /// After every update: what this installation has still to delete stays on
+    /// its list, however long the program runs.
+    pub(super) fn renew_deletions(&mut self) -> Task<Message> {
+        if self.config.renew_deletions(chrono::Utc::now().timestamp()) {
+            self.save_config_unasked()
+        } else {
+            Task::none()
+        }
     }
 }

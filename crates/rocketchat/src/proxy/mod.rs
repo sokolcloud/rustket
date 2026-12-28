@@ -20,10 +20,12 @@ mod gate;
 mod rules;
 mod system;
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
+use url::Url;
 
 pub use bypass::Bypass;
 pub use client::{Client, RequestBuilder};
@@ -71,6 +73,30 @@ pub fn set(choice: Choice) {
 /// has no proxy then says nothing about them.
 pub fn system_unread() -> bool {
     PROCESS.system_unread()
+}
+
+/// The servers that answered a request without a proxy in this run: host and port.
+static REACHED: Mutex<BTreeSet<(String, u16)>> = Mutex::new(BTreeSet::new());
+
+/// Most servers in [`REACHED`].
+const MAX_REACHED: usize = 256;
+
+fn server_of(url: &Url) -> Option<(String, u16)> {
+    Some((url.host_str()?.to_owned(), url.port_or_known_default()?))
+}
+
+/// `url`'s server answered a direct request.
+fn note_reached(url: &Url) {
+    let mut reached = REACHED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(server) = server_of(url).filter(|_| reached.len() < MAX_REACHED) {
+        reached.insert(server);
+    }
+}
+
+/// Whether `url`'s server has answered a request without a proxy in this run.
+pub fn reached_directly(url: &Url) -> bool {
+    let reached = REACHED.lock().unwrap_or_else(PoisonError::into_inner);
+    server_of(url).is_some_and(|server| reached.contains(&server))
 }
 
 /// Forgets that sign-ins were refused: the next connection tries again.

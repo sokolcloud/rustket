@@ -335,8 +335,8 @@ pub enum Message {
     /// (for the memory-only confirmation).
     SecretsPendingFound(Vec<ServerId>),
     /// Secrets of signed-out accounts were deleted from the store: the keys
-    /// that are gone for good, what failed.
-    SecretsPurged(Vec<String>, Option<String>),
+    /// that are gone for good, what failed, the keys the locked keyring missed.
+    SecretsPurged(Vec<String>, Option<String>, Vec<String>),
     /// The file manager could not open the themes folder (its path).
     ThemesFolderNotOpened(String),
     /// The file manager could not open the locales folder (its path).

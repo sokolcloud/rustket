@@ -115,7 +115,7 @@ pub struct Thread {
     stamp: u64,
     /// The message of the picture last seen in the viewer that was closed: its
     /// row is looked for.
-    returning: Option<String>,
+    pub(in crate::room) returning: Option<list::Returning>,
     /// Keeps the place in saved replies when the first page replaces them.
     place: list::Reading,
     /// The first page that was asked again for more replies, once
@@ -533,8 +533,12 @@ impl Thread {
     pub fn update(&mut self, msg: Msg, ctx: &mut UpdateCtx<'_>) -> Action<Msg> {
         match msg {
             Msg::Item(m) => {
+                let was = self.items.viewer.image_open();
                 let a = self.items.update(m, ctx);
                 let viewer = self.after_viewer(ctx);
+                let looks = self.items.viewer.image_open() || self.returning.is_some();
+                self.follow
+                    .look_away(was, looks, ctx.workspace.thread(&self.tmid));
                 let mut a = self.route(a, ctx);
                 a.task = Task::batch([a.task, viewer]);
                 a
@@ -791,11 +795,18 @@ impl Thread {
                 Action::task(task.map(move |on| Msg::Looked(mid.clone(), on)))
             }
             Msg::Looked(mid, on_screen) => {
-                if self.returning.take_if(|m| *m == mid).is_none() || on_screen {
+                if self.returning.take_if(|r| r.mid == mid).is_none() {
+                    return Action::none();
+                }
+                if on_screen {
+                    self.follow.looked_back();
                     return Action::none();
                 }
                 if mid == self.tmid {
                     // The parent stands at the top.
+                    if let Some(t) = ctx.workspace.thread(&self.tmid) {
+                        self.follow.hold_end(t);
+                    }
                     return Action::task(iced::widget::operation::snap_to(
                         self.scroll_id.clone(),
                         iced::widget::scrollable::RelativeOffset::END,
@@ -805,6 +816,7 @@ impl Thread {
                 let reveal = self.reveal(ctx);
                 // Not one to look for when it has gone meanwhile.
                 self.focus = None;
+                self.follow.looked_back();
                 Action::task(reveal)
             }
             Msg::Unselect(stamp) => {
@@ -925,7 +937,7 @@ impl Thread {
             tasks.push(self.load_page(ctx));
         }
         if let Some(mid) = self.items.viewer.take_last_seen() {
-            self.returning = Some(mid.clone());
+            self.returning = Some(list::Returning::new(mid.clone()));
             // After the frame that gives the row its id.
             tasks.push(Task::perform(
                 tokio::time::sleep(Duration::from_millis(60)),
@@ -1010,6 +1022,20 @@ impl Thread {
 
     pub fn subscription(&self) -> Subscription<Msg> {
         self.composer.subscription().map(Msg::Composer)
+    }
+
+    /// The look for a closed picture's row took too long
+    /// ([`list::Returning`]).
+    pub fn stop_looking(&mut self) {
+        if self.returning.take_if(|r| r.is_over()).is_some() {
+            self.follow.looked_back();
+        }
+    }
+
+    /// Whether [`Self::overlay`] shows something, or is just closed and the
+    /// reply seen last in it is looked for.
+    pub fn has_overlay(&self) -> bool {
+        self.items.has_overlay() || self.returning.is_some()
     }
 
     /// The open dialog or lightbox.
@@ -1181,7 +1207,8 @@ impl Thread {
         };
         let parent_el =
             list::row(env, &common_, &parent_row, flags(&parent.message, false)).map(Msg::Item);
-        let parent_el = if self.place.named() || self.returning.as_ref() == Some(&self.tmid) {
+        let returning = self.returning.as_ref().map(|r| &r.mid);
+        let parent_el = if self.place.named() || returning == Some(&self.tmid) {
             list::anchored(parent_el, &self.tmid)
         } else {
             parent_el
@@ -1231,7 +1258,7 @@ impl Thread {
             let m = &r.item.message;
             let f = flags(m, r.sequential);
             let el = list::row(env, &common_, r, f).map(Msg::Item);
-            let el = if f.selected || self.place.named() || self.returning.as_ref() == Some(&m.id) {
+            let el = if f.selected || self.place.named() || returning == Some(&m.id) {
                 list::anchored(el, &m.id)
             } else {
                 el

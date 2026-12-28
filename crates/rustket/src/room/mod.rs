@@ -489,7 +489,9 @@ pub struct RoomView {
     /// marked once it is.
     read_on_show: bool,
     /// Shown on screen (focused window, its server active, the server view
-    /// without a page or dialog over it); set by the app.
+    /// without a page or dialog over it); told by the app.
+    on_screen: bool,
+    /// On screen, and nothing of the room's own covers it ([`Self::covered`]).
     visible: bool,
     /// [`Self::readable`] at the last [`Self::set_visible`].
     was_readable: bool,
@@ -651,6 +653,7 @@ impl RoomView {
             read_all_again: false,
             read_room_again: false,
             read_on_show: false,
+            on_screen: false,
             visible: false,
             was_readable: false,
             marked_upto: None,
@@ -979,16 +982,49 @@ impl RoomView {
         }
     }
 
+    /// A dialog, the viewer or a page of the room itself is over the timeline
+    /// and the panel: nothing in them is seen.
+    fn covered(&self, ctx: &UpdateCtx<'_>) -> bool {
+        use crate::e2e::outgoing::{Mode, mode};
+        let ws = &*ctx.workspace;
+        // Of a composer that is drawn: one that a notice stands in for shows
+        // no dialog.
+        let dialog = |open: bool| {
+            open && rustket_core::permissions::can_post(ws, &self.rid)
+                && !matches!(mode(ws, &self.rid), Mode::Blocked)
+        };
+        self.timeline.has_overlay()
+            || self.panel.has_overlay()
+            || self.omni.has_overlay()
+            || self.header.has_overlay()
+            || dialog(self.panel.thread_dialog_shown(ws))
+            || dialog(
+                (self.composer.is_upload_dialog_open() || self.composer.is_confirm_open())
+                    && self.omni.draws_composer(ctx),
+            )
+    }
+
+    /// What the app told last ([`Self::set_visible`]).
+    #[cfg(test)]
+    pub(crate) fn is_on_screen(&self) -> bool {
+        self.on_screen
+    }
+
     /// Shown on screen (see [`Self::set_visible`]).
     pub fn is_visible(&self) -> bool {
         self.visible
     }
 
-    /// The app tells the room whether it is on screen (after every update).
+    /// The app tells the room whether it is on screen (after every update);
+    /// under a cover of its own ([`Self::covered`]) it is not visible.
     /// Becoming readable catches up on the read mark of the room (opened
     /// while hidden, or messages arrived meanwhile); becoming visible on
     /// the one of the open thread.
     pub fn set_visible(&mut self, visible: bool, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
+        self.on_screen = visible;
+        self.timeline.stop_looking();
+        self.panel.stop_looking();
+        let visible = visible && !self.covered(ctx);
         let was_visible = std::mem::replace(&mut self.visible, visible);
         self.panel.set_visible(visible);
         self.mark_on_open = ctx.prefs.mark_read_on_open;
@@ -1592,7 +1628,7 @@ impl RoomView {
     /// ([`Self::set_visible`], [`Self::on_changes`]), as the next one may take
     /// back what they are decided by.
     pub fn after_event(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
-        let mut tasks = vec![self.set_visible(self.visible, ctx)];
+        let mut tasks = vec![self.set_visible(self.on_screen, ctx)];
         let changes = ctx.workspace.pending_changes();
         let changed = changes.rooms.contains(&self.rid);
         let messages = changes.timelines.contains(&self.rid);

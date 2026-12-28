@@ -196,7 +196,12 @@ impl RequestBuilder {
                 };
                 (seen, resp.url().clone())
             }
-            Ok(resp) => return Ok(resp),
+            Ok(resp) => {
+                if !foreign && matches!(rules.entry(resp.url()), Entry::Direct) {
+                    super::note_reached(resp.url());
+                }
+                return Ok(resp);
+            }
             // A proxy fails only a connection that was made for this request.
             Err(e) => match at.and_then(|at| Some((seen(rules, &e, &at)?, at))) {
                 Some(seen) => seen,

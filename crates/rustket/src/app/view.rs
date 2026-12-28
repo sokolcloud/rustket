@@ -464,7 +464,7 @@ impl App {
             )),
             ConnectionState::Reconnecting { attempt, reason } => Some(status_strip(
                 BannerKind::Warning,
-                crate::error::reconnecting_text(*attempt, reason.as_ref()),
+                crate::error::reconnecting_text(*attempt, reason.as_ref(), &s.url),
                 // Nothing runs until the next attempt.
                 Some(icon::sized(Icon::Clock, 14.0).into()),
                 retry(),
@@ -869,7 +869,7 @@ mod tests {
             status: 404,
             body: "SECRET".into(),
         });
-        let shown = crate::error::connect_text(&failure);
+        let shown = crate::error::connect_text(&failure, &s.url);
         let retry = t!("connection.retry").into_owned();
         for (attempt, want) in [(1, false), (2, true), (7, true)] {
             s.workspace.apply_connection(ConnectionState::Reconnecting {

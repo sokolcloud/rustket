@@ -739,6 +739,11 @@ impl Header {
         Action::none()
     }
 
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        self.add_bookmark.is_some() || self.e2e.dialog.is_some()
+    }
+
     /// The E2E dialog over the room, if open.
     pub fn overlay<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<(Element<'a, Message>, Message)> {
         if let Some(d) = &self.add_bookmark {

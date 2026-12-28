@@ -773,6 +773,24 @@ e2e.sign_out_warning_hint:
   es: "Cópiala en un lugar seguro, como un gestor de contraseñas, antes de continuar."
   th: "คัดลอกรหัสผ่านไปเก็บไว้ในที่ปลอดภัย เช่น โปรแกรมจัดการรหัสผ่าน ก่อนดำเนินการต่อ"
   zh: "继续之前，请将其复制到安全的地方，例如密码管理器。"
+e2e.sign_out_unread_title:
+  en: "The system keyring cannot be read"
+  ru: "Системное хранилище паролей недоступно"
+  es: "No se puede leer el llavero del sistema"
+  th: "อ่านที่เก็บรหัสผ่านของระบบไม่ได้"
+  zh: "无法读取系统密钥环"
+e2e.sign_out_unread_body:
+  en: "An end-to-end encryption password that you have not saved yet may lie in the locked keyring. It stays there. To see it before you continue, cancel and unlock the keyring first."
+  ru: "В заблокированном хранилище может лежать пароль сквозного шифрования, который вы ещё не сохранили. Он останется там. Чтобы увидеть его, прежде чем продолжить, нажмите «Отмена» и сначала разблокируйте хранилище."
+  es: "En el llavero bloqueado puede haber una contraseña de cifrado de extremo a extremo que aún no has guardado. Se queda allí. Para verla antes de continuar, cancela y desbloquea primero el llavero."
+  th: "ที่เก็บรหัสผ่านที่ถูกล็อกอาจมีรหัสผ่านการเข้ารหัสแบบต้นทางถึงปลายทางที่คุณยังไม่ได้บันทึก รหัสผ่านนั้นจะยังอยู่ที่เดิม หากต้องการดูก่อนดำเนินการต่อ ให้ยกเลิกแล้วปลดล็อกที่เก็บรหัสผ่านก่อน"
+  zh: "已锁定的密钥环中可能存有你尚未保存的端到端加密密码。该密码会保留在那里。如果想在继续之前查看，请先取消并解锁密钥环。"
+e2e.remove_unread_body:
+  en: "An end-to-end encryption password that you have not saved yet may lie in the locked keyring. If you remove this workspace, that password is deleted for good. To see it before you continue, cancel and unlock the keyring first."
+  ru: "В заблокированном хранилище может лежать пароль сквозного шифрования, который вы ещё не сохранили. Если удалить это рабочее пространство, пароль будет удалён безвозвратно. Чтобы увидеть его, прежде чем продолжить, нажмите «Отмена» и сначала разблокируйте хранилище."
+  es: "En el llavero bloqueado puede haber una contraseña de cifrado de extremo a extremo que aún no has guardado. Si quitas este espacio de trabajo, esa contraseña se elimina definitivamente. Para verla antes de continuar, cancela y desbloquea primero el llavero."
+  th: "ที่เก็บรหัสผ่านที่ถูกล็อกอาจมีรหัสผ่านการเข้ารหัสแบบต้นทางถึงปลายทางที่คุณยังไม่ได้บันทึก หากนำเวิร์กสเปซนี้ออก รหัสผ่านนั้นจะถูกลบอย่างถาวร หากต้องการดูก่อนดำเนินการต่อ ให้ยกเลิกแล้วปลดล็อกที่เก็บรหัสผ่านก่อน"
+  zh: "已锁定的密钥环中可能存有你尚未保存的端到端加密密码。如果移除此工作区，该密码将被永久删除。如果想在继续之前查看，请先取消并解锁密钥环。"
 e2e.sign_out_anyway:
   en: "Sign out anyway"
   ru: "Всё равно выйти"

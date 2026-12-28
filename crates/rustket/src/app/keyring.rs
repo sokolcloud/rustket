@@ -18,6 +18,10 @@
 //! signed out before the start. A keyring that refuses to give such a token out
 //! at every start keeps it: it has no end of its own.
 //!
+//! A deletion counts as done only when the keyring was open before it and after
+//! it. One that was not is waited for here too (`App::purge_task`), and its
+//! entries are not asked for again before a look says that the keyring is open.
+//!
 //! Quitting does not cut a store call short: while a dialog of the keyring is
 //! unanswered the process outlives its window, until the call has its answer or
 //! reaches its time limit (`secrets::KEYRING_TIMEOUT`).
@@ -29,7 +33,9 @@ use std::time::{Duration, Instant};
 use iced::Task;
 use rocketchat::Credentials;
 use rustket_core::ServerId;
-use rustket_core::accounts::{SavedTokens, account_secret_keys, has_saved_sign_in, read_tokens};
+use rustket_core::accounts::{
+    SavedTokens, account_secret_keys, has_saved_sign_in, is_signed_out, read_tokens,
+};
 use rustket_core::config::TokenKind;
 use rustket_core::secrets::{Returned, SecretBackend, SecretError, secret_key};
 use rustket_ui::widget::BannerKind;
@@ -61,6 +67,8 @@ pub enum Msg {
     Tried(Option<Look>, Box<Result<Read, Failure>>),
     /// The saved token of this user could not be read (`App::start_server`).
     Unread(ServerId, String),
+    /// The open keyring had no token of these users at the start.
+    Missing(Vec<(ServerId, String)>),
 }
 
 /// Never what was read.
@@ -73,6 +81,7 @@ impl std::fmt::Debug for Msg {
             Self::SignIn(sid) => write!(f, "SignIn({sid})"),
             Self::Tried(_, r) => write!(f, "Tried(ok: {})", r.is_ok()),
             Self::Unread(sid, _) => write!(f, "Unread({sid})"),
+            Self::Missing(of) => write!(f, "Missing({})", of.len()),
         }
     }
 }
@@ -114,6 +123,8 @@ pub(crate) struct Wait {
     pub(crate) access: Option<Arc<dyn Access>>,
     /// The proxy's password could not be read.
     pub(crate) proxy_waits: bool,
+    /// Keys whose deletion the locked keyring did not do, or was not asked for.
+    missed: Vec<String>,
     pause: Duration,
     /// The running pause; `None`: none runs.
     due: Option<u64>,
@@ -148,6 +159,7 @@ impl Wait {
             unread: BTreeMap::new(),
             left: Vec::new(),
             proxy_waits: false,
+            missed: Vec::new(),
             pause: FIRST_PAUSE,
             due: None,
             looking: false,
@@ -175,6 +187,15 @@ impl Wait {
     /// The start's own read of the unlocked keyring was refused.
     pub(super) fn refused_at_start(&mut self, refused: bool) {
         self.refused = refused;
+    }
+
+    /// The outcome of the last purge.
+    pub(super) fn missed_deletions(&mut self, missed: Vec<String>) {
+        self.missed = missed;
+    }
+
+    pub(super) fn missed(&self) -> &[String] {
+        &self.missed
     }
 
     /// The keys of the tokens whose servers are still to be told.
@@ -232,6 +253,59 @@ impl App {
         }
     }
 
+    /// The start's reads of the store: `tokens`, without those it could not
+    /// give. A keyring that gave none at all may just have been cancelled; a
+    /// look tells.
+    pub(super) fn keyring_answered_at_start(
+        &mut self,
+        tokens: Vec<(ServerId, bool)>,
+    ) -> Task<Message> {
+        let open = tokens.iter().any(|(_, found)| *found);
+        let (found, missing): (Vec<_>, Vec<_>) = tokens.into_iter().partition(|(_, f)| *f);
+        let found = found
+            .iter()
+            .map(|(sid, _)| self.keyring_answered(sid, true));
+        let told = Task::batch(found.collect::<Vec<_>>());
+        let of = |(sid, _): (ServerId, bool)| {
+            let uid = self.config.server(&sid)?.user_id.clone()?;
+            Some((sid, uid))
+        };
+        let missing: Vec<_> = missing.into_iter().filter_map(of).collect();
+        if missing.is_empty() || self.secret_backend != Some(SecretBackend::Keyring) {
+            return told;
+        }
+        let looked = Task::perform(self.may_ask_store(open), move |open| match open {
+            true => Message::Keyring(Msg::Missing(missing.clone())),
+            false => Message::Noop,
+        });
+        Task::batch([told, looked])
+    }
+
+    /// The store was asked for the token of the account of `sid`. That an open
+    /// keyring has none is noted: a start with a locked one then has nothing to
+    /// wait for.
+    pub(super) fn keyring_answered(&mut self, sid: &ServerId, found: bool) -> Task<Message> {
+        let changed = if found {
+            self.config.token_found(sid)
+        } else {
+            let uid = self.config.server(sid).and_then(|e| e.user_id.clone());
+            let keyring = self.secret_backend == Some(SecretBackend::Keyring);
+            let Some(uid) = uid.filter(|_| keyring) else {
+                return Task::none();
+            };
+            if is_signed_out(&self.config, sid, &uid) || self.config.installation.is_none() {
+                return Task::none();
+            }
+            let now = chrono::Utc::now().timestamp();
+            self.config.note_no_token(sid, &uid, now)
+        };
+        if changed {
+            self.save_config_unasked()
+        } else {
+            Task::none()
+        }
+    }
+
     /// The saved token of `uid`, who signed out of `sid`, could not be read: its
     /// server is told once it can be.
     pub(super) fn leave_signed_out(&mut self, sid: &ServerId, uid: String) {
@@ -270,9 +344,15 @@ impl App {
         self.keyring.proxy_waits && self.proxy.saved == Saved::Unreadable
     }
 
+    fn deletions_wait(&self) -> bool {
+        let mut missed = self.keyring.missed.iter();
+        missed.any(|key| self.config.is_secret_deletion_pending(key))
+    }
+
     fn keyring_waits(&self) -> bool {
         self.proxy_password_waits()
             || !self.keyring.left.is_empty()
+            || self.deletions_wait()
             || self.servers.values().any(|s| s.keyring_wait)
     }
 
@@ -300,6 +380,21 @@ impl App {
                 self.on_keyring_tried(*r)
             }
             Msg::Unread(sid, uid) => self.on_token_unread(&sid, &uid),
+            Msg::Missing(of) => {
+                let mut noted = Vec::new();
+                for (sid, uid) in of {
+                    // Not of somebody who signed in since.
+                    let user = self.config.server(&sid).and_then(|e| e.user_id.as_ref());
+                    let out = self
+                        .servers
+                        .get(&sid)
+                        .is_some_and(|s| s.credentials.is_none());
+                    if out && user == Some(&uid) {
+                        noted.push(self.keyring_answered(&sid, false));
+                    }
+                }
+                Task::batch(noted)
+            }
         }
     }
 
@@ -449,6 +544,7 @@ impl App {
         // Signed out meanwhile: their secrets go from the keyring too.
         tasks.push(self.purge_pending_secrets());
         for (sid, uid, token) in back {
+            tasks.push(self.keyring_answered(&sid, token.is_some()));
             if token.is_none() {
                 self.keyring.unread.remove(&sid);
             } else if let Some(u) = self.keyring.unread.get_mut(&sid) {

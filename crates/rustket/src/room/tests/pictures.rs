@@ -241,3 +241,245 @@ async fn back_to_the_message_last_seen() {
     });
     assert_eq!(rv.timeline.selected(), Some("far"));
 }
+
+/// One frame of the room's view, and what the app does with what it tells.
+fn frame(s: &mut Screen, rv: &mut RoomView, ws: &mut Workspace, prefs: &UiPrefs) {
+    use iced::window::Event::RedrawRequested;
+    let redraw = iced::Event::Window(RedrawRequested(std::time::Instant::now()));
+    let ms = s.send(rv, ws, prefs, &[redraw]);
+    apply(rv, ws, prefs, ms);
+    in_room(ws, prefs, |ctx| after_update(rv, ctx));
+}
+
+/// A room at its bottom, all of it read; with `viewer` the person looks at an
+/// older picture when bob's next message comes. Whether a read mark went out,
+/// and the words of the view once the viewer is closed.
+fn arrives_while_looking(viewer: bool) -> (bool, String) {
+    let mut ws = workspace();
+    let prefs = UiPrefs::default();
+    let messages = page(5_000_000, &[("far", 4_000_000), ("near", 6_000_000)]);
+    let mut rv = room(&mut ws, &prefs, messages);
+    let server_says = |ws: &mut Workspace, ls: i64, unread: u64| {
+        let mut sub = ws.subscription("R1").unwrap().clone();
+        sub.ls = RcDate::from_millis(ls);
+        (sub.unread, sub.alert) = (unread, unread > 0);
+        ws.apply_subscription(rustket_core::Change::Updated, sub);
+    };
+    server_says(&mut ws, 6_000_000, 0);
+    let mut s = Screen::new();
+    for _ in 0..3 {
+        frame(&mut s, &mut rv, &mut ws, &prefs);
+    }
+    if rv.marking_read {
+        let done = vec![Message::MarkedRead(Ok(()))];
+        apply(&mut rv, &mut ws, &prefs, done);
+    }
+    assert!(!rv.marking_read && !rv.wants_auto_read(&ws) && rv.timeline.at_bottom());
+    if viewer {
+        in_room(&mut ws, &prefs, |ctx| {
+            let _ = rv.timeline.update(view(opened("near")), ctx);
+            let _ = rv.timeline.update(view(ViewerMsg::Go(Way::Older)), ctx);
+        });
+        assert!(texts(&rv, &ws, &prefs).contains("far.png"));
+        frame(&mut s, &mut rv, &mut ws, &prefs);
+    }
+
+    server_says(&mut ws, 6_000_000, 1);
+    ws.apply_message(from_bob("news", 7_000_000));
+    for _ in 0..3 {
+        frame(&mut s, &mut rv, &mut ws, &prefs);
+    }
+    let marked = rv.marking_read;
+
+    if viewer {
+        in_room(&mut ws, &prefs, |ctx| {
+            let _ = rv.timeline.update(view(ViewerMsg::CloseImage), ctx);
+        });
+        assert!(rv.timeline.returning_row().is_some());
+        in_room(&mut ws, &prefs, |ctx| {
+            let _ = rv.timeline.update(Tl::Looked("far".into(), false), ctx);
+        });
+    }
+    if marked {
+        // The server took the mark.
+        server_says(&mut ws, 7_000_001, 0);
+        let done = vec![Message::MarkedRead(Ok(()))];
+        apply(&mut rv, &mut ws, &prefs, done);
+    }
+    for _ in 0..2 {
+        frame(&mut s, &mut rv, &mut ws, &prefs);
+    }
+    rust_i18n::set_locale("en");
+    let (sid, images) = (ServerId("s".into()), Images::new(None));
+    let url = ServerUrl::parse("http://chat.test").unwrap();
+    let vctx = view_ctx(&ws, &sid, &url, &images, &prefs);
+    let all = crate::tree_probe::texts(rv.view(&vctx));
+    let signs = ["latest", "new message", "unread"];
+    let said = all.into_iter().filter(|t| {
+        let t = t.to_lowercase();
+        signs.iter().any(|s| t.contains(s))
+    });
+    (marked, said.collect::<Vec<_>>().join("|"))
+}
+
+/// What comes while a picture covers the room was not seen: it is not marked
+/// as read, and the room says so once the viewer is closed.
+#[tokio::test]
+async fn nothing_is_read_behind_the_viewer() {
+    let (marked, _) = arrives_while_looking(false);
+    assert!(marked, "control: read when it is on screen");
+    let (marked, said) = arrives_while_looking(true);
+    assert!(
+        !marked,
+        "read behind the viewer; the room then says: {said:?}"
+    );
+    assert!(said.contains("New messages: 1"), "{said:?}");
+}
+
+fn no_replies() -> rocketchat::models::Paginated<RcMessage> {
+    rocketchat::models::Paginated {
+        raw_len: 0,
+        count: 0,
+        items: Vec::new(),
+        offset: 0,
+        total: 0,
+        refused: 0,
+        dropped: 0,
+    }
+}
+
+/// The answer to the look for the closed picture's row never comes, in the room
+/// or its thread: the room is read all the same.
+#[tokio::test]
+async fn a_look_without_an_answer_ends() {
+    use crate::room::panel::{BodyMsg, thread::Msg as InThread};
+    for thread in [false, true] {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let messages = page(5_000_000, &[("far", 4_000_000), ("near", 6_000_000)]);
+        let mut rv = room(&mut ws, &prefs, messages);
+        rv.panel.open(panel::Kind::Thread("far".into()));
+        let g = rv.panel.generation();
+        let activate = Message::Panel(panel::Message::Activate(g));
+        apply(&mut rv, &mut ws, &prefs, vec![activate]);
+        let _ = ws.begin_load_thread_ticket("far");
+        ws.finish_load_thread("far", Ok(no_replies()));
+        let mut reply = picture("reply", 6_500_000);
+        reply.tmid = Some("far".into());
+        ws.apply_message(reply);
+        let mut s = Screen::new();
+        frame(&mut s, &mut rv, &mut ws, &prefs);
+        assert!(rv.is_visible());
+        let from = if thread { "reply" } else { "near" };
+        let steps = [
+            opened(from),
+            ViewerMsg::Go(Way::Older),
+            ViewerMsg::CloseImage,
+        ];
+        in_room(&mut ws, &prefs, |ctx| {
+            for m in steps {
+                let _ = if thread {
+                    let m = InThread::Item(ItemMsg::View(m));
+                    let m = panel::Message::Body(g, BodyMsg::Thread(m));
+                    rv.update(Message::Panel(m), ctx).task
+                } else {
+                    rv.update(Message::Timeline(view(m)), ctx).task
+                };
+            }
+        });
+        let returning = |rv: &mut RoomView, until: std::time::Instant| {
+            let r = match thread {
+                true => rv.panel.thread_returning(),
+                false => &mut rv.timeline.returning,
+            };
+            r.as_mut().expect("a row is looked for").until = until;
+        };
+        let now = std::time::Instant::now();
+        returning(&mut rv, now + std::time::Duration::from_secs(3600));
+        in_room(&mut ws, &prefs, |ctx| after_update(&mut rv, ctx));
+        assert!(rv.is_on_screen() && !rv.is_visible(), "thread: {thread}");
+        returning(&mut rv, now);
+        in_room(&mut ws, &prefs, |ctx| after_update(&mut rv, ctx));
+        assert!(rv.is_visible(), "thread: {thread}");
+    }
+}
+
+/// The open thread under a cover of the room, whichever it is: a reply is not
+/// read, nor is the room, and both are once the cover goes.
+#[tokio::test]
+async fn nothing_is_read_under_a_cover_of_the_room() {
+    use crate::e2e::room::{Dialog, Msg as E2e};
+    use crate::room::panel::{BodyMsg, thread::Msg as InThread};
+    let in_thread = |g: u64, m: ViewerMsg| {
+        let m = InThread::Item(ItemMsg::View(m));
+        Message::Panel(panel::Message::Body(g, BodyMsg::Thread(m)))
+    };
+    let covers = |g: u64| {
+        [
+            (
+                "the room's viewer",
+                Message::Timeline(view(opened("near"))),
+                Message::Timeline(view(ViewerMsg::CloseImage)),
+            ),
+            (
+                "the thread's viewer",
+                in_thread(g, opened("P")),
+                in_thread(g, ViewerMsg::CloseImage),
+            ),
+            (
+                "the header's dialog",
+                Message::Header(header::Message::E2e(E2e::Open(Dialog::Enable))),
+                Message::Header(header::Message::E2e(E2e::Cancel)),
+            ),
+        ]
+    };
+    for case in 0..3 {
+        let mut ws = workspace();
+        let prefs = UiPrefs::default();
+        let messages = vec![picture("P", 4_000_000), picture("near", 6_000_000)];
+        let mut rv = room(&mut ws, &prefs, messages);
+        rv.panel.open(panel::Kind::Thread("P".into()));
+        let g = rv.panel.generation();
+        let (what, open, close) = covers(g).into_iter().nth(case).unwrap();
+        let activate = Message::Panel(panel::Message::Activate(g));
+        apply(&mut rv, &mut ws, &prefs, vec![activate]);
+        let _ = ws.begin_load_thread_ticket("P");
+        let none = no_replies();
+        ws.finish_load_thread("P", Ok(none));
+        let unread = |ws: &mut Workspace, ls: i64, unread: u64, thread: bool| {
+            let mut sub = ws.subscription("R1").unwrap().clone();
+            sub.ls = RcDate::from_millis(ls);
+            (sub.unread, sub.alert) = (unread, unread > 0);
+            sub.tunread = thread.then(|| vec!["P".into()]);
+            ws.apply_subscription(rustket_core::Change::Updated, sub);
+        };
+        unread(&mut ws, 6_000_000, 0, false);
+        let mut s = Screen::new();
+        for _ in 0..3 {
+            frame(&mut s, &mut rv, &mut ws, &prefs);
+        }
+        let done = vec![Message::MarkedRead(Ok(()))];
+        apply(&mut rv, &mut ws, &prefs, done);
+        apply(&mut rv, &mut ws, &prefs, vec![open]);
+        frame(&mut s, &mut rv, &mut ws, &prefs);
+        assert!(rv.is_on_screen() && !rv.is_visible(), "{what}");
+
+        unread(&mut ws, 6_000_000, 1, true);
+        ws.apply_message(from_bob("news", 7_000_000));
+        let mut reply = from_bob("reply", 7_000_001);
+        reply.tmid = Some("P".into());
+        ws.apply_message(reply);
+        for _ in 0..3 {
+            frame(&mut s, &mut rv, &mut ws, &prefs);
+        }
+        assert!(!rv.marking_read, "{what}: the room");
+        assert_eq!(rv.marked().1, None, "{what}: the thread");
+
+        apply(&mut rv, &mut ws, &prefs, vec![close]);
+        for _ in 0..3 {
+            frame(&mut s, &mut rv, &mut ws, &prefs);
+        }
+        assert!(rv.is_visible() && rv.marking_read, "{what}: the room after");
+        assert_eq!(rv.marked().1, Some(7_000_001), "{what}: the thread after");
+    }
+}

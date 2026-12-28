@@ -609,6 +609,11 @@ impl Channels {
         ))
     }
 
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub fn overlay<'a>(&'a self, _ctx: &ViewCtx<'a>) -> Option<(Element<'a, Msg>, Msg)> {
         let d = self.dialog.as_ref()?;
         let close = Some(Msg::CancelDialog);

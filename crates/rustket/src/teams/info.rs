@@ -160,6 +160,11 @@ impl Info {
         }
     }
 
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        self.chooser.is_some()
+    }
+
     pub fn overlay<'a>(&'a self, _ctx: &ViewCtx<'a>) -> Option<(Element<'a, Msg>, Msg)> {
         self.chooser.as_ref().map(|c| {
             (

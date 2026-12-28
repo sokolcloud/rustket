@@ -67,7 +67,7 @@ pub fn strip<'a, M: Clone + 'a>(
         )),
         ConnectionState::Reconnecting { attempt, reason } => Some(status_strip(
             BannerKind::Warning,
-            match crate::error::reconnect_reason(*attempt, reason.as_ref()) {
+            match crate::error::reconnect_reason(*attempt, reason.as_ref(), &s.url) {
                 Some(reason) => {
                     t!("cache.offline_reason", reason = reason, offline = offline()).into_owned()
                 }
@@ -149,7 +149,7 @@ mod tests {
             status: 404,
             body: "SECRET".into(),
         });
-        let shown = crate::error::connect_text(&failure);
+        let shown = crate::error::connect_text(&failure, &s.url);
         let offline = t!("cache.offline").into_owned();
         for (attempt, want) in [(1, false), (2, true)] {
             s.workspace.apply_connection(ConnectionState::Reconnecting {

@@ -525,6 +525,17 @@ impl OmniRoom {
         rustket_ui::widget::above(banner, SPACE_2, main).into()
     }
 
+    /// No callout stands in for the composer ([`Self::wrap_composer`]).
+    pub fn draws_composer(&self, ctx: &UpdateCtx<'_>) -> bool {
+        let state = state_of(ctx.workspace, &omni_of(ctx.server_id), ctx.rid);
+        matches!(state, None | Some(ComposerState::Normal))
+    }
+
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     /// The open dialog (over the whole room), its key and its dismiss message.
     pub fn overlay<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<(u8, Element<'a, Msg>, Msg)> {
         let d = self.dialog.as_ref()?;

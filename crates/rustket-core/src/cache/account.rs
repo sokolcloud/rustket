@@ -192,6 +192,16 @@ impl PurgedDirs {
         }
     }
 
+    /// The deletion of `dir`, whose cache is neither open nor being opened;
+    /// `None` when one runs already.
+    pub fn purge_closed(&mut self, dir: PathBuf) -> Option<PurgeJob> {
+        if self.busy(&dir) {
+            return None;
+        }
+        self.deleting(dir.clone());
+        Some(PurgeJob { handle: None, dir })
+    }
+
     /// An open that is not for the current account (signed out, removed,
     /// another account meanwhile). When `dir` (the account's cache
     /// directory, `None` when caching is off) awaits its late open, this is

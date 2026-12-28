@@ -722,7 +722,11 @@ mod tests {
             for key in keys {
                 app.config.mark_secret_deletion(key);
             }
-            let _ = app.update(Message::SecretsPurged(vec![], Some("locked".into())));
+            let _ = app.update(Message::SecretsPurged(
+                vec![],
+                Some("locked".into()),
+                vec![],
+            ));
             assert_eq!(told_of(&app, "app.secrets_not_deleted"), token, "{keys:?}");
             let of_proxy = told_of(&app, "settings.proxy_password_not_deleted");
             assert_eq!(of_proxy, password, "{keys:?}");

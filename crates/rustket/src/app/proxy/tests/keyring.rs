@@ -154,7 +154,10 @@ impl Run<'_> {
     /// The deletion waits, here and in the settings file.
     fn marked(&mut self) -> bool {
         self.app.flush_config();
-        let saved = AppConfig::load(self.home.dir.path()).unwrap();
+        let mut saved = AppConfig::load(self.home.dir.path()).unwrap();
+        if let Some(id) = self.app.config.installation.clone() {
+            saved.set_installation(id, false, 0);
+        }
         let waits = saved.is_secret_deletion_pending(SECRET_KEY);
         assert_eq!(waits, deletion_waits(&self.app));
         waits

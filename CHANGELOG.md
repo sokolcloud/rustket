@@ -246,6 +246,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer discards the statuses that were already received.
 - Android app: notifications keep finding their workspace after an administrator changes
   the server's address while the app is connected.
+- Desktop app: signing out or removing a workspace while the system keyring is locked
+  asks first if an encryption password that you have not saved may lie there. What could
+  not be deleted goes once the keyring is unlocked.
+- Desktop app: offline data that a sign-out or a removed workspace left behind is
+  deleted at the next start.
+- Desktop app: a settings folder shared by several computers no longer signs you out on
+  the others.
+- Desktop app: a settings file with a workspace that cannot be read is copied aside
+  before it is repaired.
+- Desktop app: messages that arrive while a picture or a dialog covers the room stay
+  unread, and "Jump to latest" counts them.
 
 ## [0.6.0] - 2026-12-25
 

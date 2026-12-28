@@ -158,7 +158,7 @@ fn main() -> iced::Result {
     let endpoint = single_instance::endpoint();
     // Kept until `main` returns; on unix dropping it removes the socket, then
     // releases the instance lock.
-    let (listener, _guard) = match &endpoint {
+    let (listener, guard) = match &endpoint {
         None => {
             tracing::warn!("no usable single-instance endpoint");
             (None, None)
@@ -211,6 +211,7 @@ fn main() -> iced::Result {
         window_decorated: Some(system_title_bar),
         window_hidden: opening.hidden,
         offline_cache: rustket::cache::default_base(),
+        sole_instance: guard.is_some(),
         policy,
         policy_sources,
         policy_refresh: true,

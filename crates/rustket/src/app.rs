@@ -121,6 +121,8 @@ pub struct Flags {
     pub window_hidden: bool,
     /// Base directory of the offline cache (`crate::cache`); `None`: off.
     pub offline_cache: Option<PathBuf>,
+    /// No other Rustket runs with these directories (`single_instance`).
+    pub sole_instance: bool,
     /// Starts with this indicator scheme instead of the config's (ephemeral
     /// runs: tests, snapshots).
     pub indicator_scheme: Option<IndicatorScheme>,
@@ -407,6 +409,8 @@ impl App {
         });
         let was_read = read.is_some();
         let mut config = read.unwrap_or_default();
+        let mut offline = crate::cache::Caches::new(flags.offline_cache.clone());
+        offline.sweep = flags.sole_instance;
         if let Some(s) = flags.indicator_scheme {
             config.ui.indicator_scheme = s;
         }
@@ -538,7 +542,7 @@ impl App {
             titlebar: Default::default(),
             decorated,
             native_frame: crate::workspace::titlebar::NATIVE_FRAME,
-            offline: crate::cache::Caches::new(flags.offline_cache.clone()),
+            offline,
             star_kept: Default::default(),
             reminder_timer: Default::default(),
             large_rooms: Default::default(),
@@ -1078,6 +1082,7 @@ impl App {
             self.omni_after_update(),
             self.keyring_after_update(),
             self.owed_after_update(),
+            self.renew_deletions(),
         ]);
         self.drop_orphaned_read_all();
         Task::batch([after, confirm, unused, unread])
@@ -1153,7 +1158,10 @@ impl App {
             }
             Message::PolicyPoll => self.on_policy_poll(),
             Message::PolicyRead(snapshots) => self.on_policy_read(snapshots),
-            Message::SecretsPurged(cleared, error) => self.on_secrets_purged(&cleared, error),
+            Message::SecretsPurged(cleared, error, missed) => {
+                self.keyring.missed_deletions(missed);
+                self.on_secrets_purged(&cleared, error)
+            }
             Message::SecretsPendingFound(found) => {
                 if let Some(Modal::SecretsMemoryOnly { pending }) = self.modals.last_mut() {
                     for sid in found {

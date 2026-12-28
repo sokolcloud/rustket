@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::time::{Duration, Instant};
 
 use crate::i18n::t;
 use chrono::{DateTime, Datelike, Local, Utc};
@@ -724,6 +725,25 @@ pub(crate) fn is_on_screen(scroll: iced::widget::Id, row: iced::widget::Id) -> T
     iced::advanced::widget::operate(look_for(scroll, row))
 }
 
+/// The row that a closed viewer goes back to is looked for ([`is_on_screen`]).
+#[derive(Debug)]
+pub(crate) struct Returning {
+    pub mid: String,
+    /// The answer may be lost: then the view stands as it is.
+    pub until: Instant,
+}
+
+impl Returning {
+    pub fn new(mid: String) -> Self {
+        let until = Instant::now() + Duration::from_secs(2);
+        Self { mid, until }
+    }
+
+    pub fn is_over(&self) -> bool {
+        Instant::now() >= self.until
+    }
+}
+
 /// The operation of [`is_on_screen`].
 pub(crate) fn look_for(scroll: iced::widget::Id, row: iced::widget::Id) -> OnScreen {
     let locate = Locate {
@@ -1117,6 +1137,10 @@ pub(crate) struct Follow {
     pub window: usize,
     pub at_bottom: bool,
     frozen: Option<(i64, String)>,
+    /// The end of the view at the bottom when the viewer was opened over it
+    /// ([`Follow::look_away`]): a view held after it ends there, and what came
+    /// meanwhile waits below.
+    left: Option<(i64, String)>,
     /// Held at a jumped-to row ([`Follow::hold_at`]): not scrolled away
     /// from the bottom since, and not revealed at the bottom
     /// ([`Follow::revealed`]).
@@ -1147,6 +1171,7 @@ impl Default for Follow {
             window: WINDOW,
             at_bottom: true,
             frozen: None,
+            left: None,
             held: false,
             newest: None,
             pending: HashSet::new(),
@@ -1176,9 +1201,33 @@ impl Follow {
     /// Follow the bottom again (jump to latest, own message sent, reload).
     pub fn follow_bottom(&mut self) {
         self.frozen = None;
+        self.left = None;
         self.held = false;
         self.at_bottom = true;
         self.set_window(WINDOW);
+    }
+
+    /// The viewer covers the view (`covered`; `was` before) or no longer does.
+    pub fn look_away(&mut self, was: bool, covered: bool, tl: Option<&CoreTimeline>) {
+        if !covered {
+            self.left = None;
+        } else if !was && self.frozen.is_none() {
+            self.left = tl.and_then(newest_key);
+            if let Some(tl) = tl {
+                self.note_pending(tl);
+            }
+        }
+    }
+
+    /// The view is as the person left it for the viewer, or held elsewhere.
+    pub fn looked_back(&mut self) {
+        self.left = None;
+    }
+
+    /// The end of the view that stands still or is covered.
+    fn end(&self) -> Option<(i64, &str)> {
+        let end = self.frozen.as_ref().or(self.left.as_ref());
+        end.map(|(ts, id)| (*ts, id.as_str()))
     }
 
     pub fn scrolled(&mut self, vp: &Viewport, tl: Option<&CoreTimeline>) -> Scrolled {
@@ -1255,6 +1304,9 @@ impl Follow {
         self.set_window(self.window.max(newer + WINDOW_STEP));
         // A target newer than the frozen view (it arrived while scrolled
         // up) would never be built: freeze at the newest row instead.
+        if self.frozen.is_none() {
+            self.frozen = self.left.take();
+        }
         if self.frozen.is_none() || self.below_frozen(tl, mid) {
             self.frozen = newest_key(tl);
             self.note_pending(tl);
@@ -1262,6 +1314,17 @@ impl Follow {
         self.at_bottom = false;
         self.held = true;
         true
+    }
+
+    /// Holds the view, scrolled to its top, at the end it has or had when the
+    /// viewer was opened.
+    pub fn hold_end(&mut self, tl: &CoreTimeline) {
+        if self.frozen.is_none() {
+            self.frozen = self.left.take().or_else(|| newest_key(tl));
+            self.note_pending(tl);
+        }
+        self.at_bottom = false;
+        self.held = true;
     }
 
     /// The reveal of the held row ended `from_bottom` px from the bottom.
@@ -1295,7 +1358,7 @@ impl Follow {
     }
 
     fn note_pending(&mut self, tl: &CoreTimeline) {
-        let shown = |i: &TimelineItem| self.frozen().is_none_or(|f| item_key(i) <= f);
+        let shown = |i: &TimelineItem| self.end().is_none_or(|f| item_key(i) <= f);
         self.pending = tl
             .iter()
             .filter(|i| i.is_pending() && shown(i))
@@ -1306,7 +1369,7 @@ impl Follow {
     /// Keeps a message of the frozen view in it that was stored with a later
     /// time than the view's end; one behind a newer message waits below.
     fn follow_stored(&mut self, tl: &CoreTimeline) {
-        let Some(frozen) = self.frozen() else {
+        let Some(frozen) = self.end() else {
             return;
         };
         let below: Vec<_> = tl
@@ -1321,7 +1384,12 @@ impl Follow {
             .take_while(|(_, id)| self.pending.contains(*id))
             .last();
         if let Some((ts, id)) = end {
-            self.frozen = Some((ts, id.to_owned()));
+            let end = Some((ts, id.to_owned()));
+            if self.frozen.is_some() {
+                self.frozen = end;
+            } else {
+                self.left = end;
+            }
         }
     }
 

@@ -66,20 +66,25 @@ fn is_network(e: &rocketchat::Error) -> bool {
     matches!(e, rocketchat::Error::Http(h) if e.is_transient() || h.is_body() || h.is_decode())
 }
 
-/// Whether this computer has a proxy setting that is not followed: then a
-/// server that is not reached is told of with it.
-fn proxy_left_out() -> bool {
-    rocketchat::proxy::current().rules.unsupported().is_some()
+/// Whether this computer has a proxy setting that is not followed and may be
+/// why `server` is not reached: it goes direct, and never got there so in this
+/// run.
+fn proxy_left_out(server: &url::Url) -> bool {
+    use rocketchat::proxy::{Entry, current, reached_directly};
+    let rules = &current().rules;
+    rules.unsupported().is_some()
+        && matches!(rules.entry(server), Entry::Direct)
+        && !reached_directly(server)
 }
 
-/// The server was not reached (`network`), or was silent.
-fn unreached_text(network: bool, left_out: bool) -> String {
-    match (left_out, network) {
-        (true, _) => t!("errors.proxy_unsupported"),
-        (false, true) => t!("errors.network"),
-        (false, false) => t!("errors.timeout"),
+/// No connection was made, for the reason `what`; with a proxy setting that is
+/// left out it is said after it what may help.
+fn unreached_text(what: String, left_out: bool) -> String {
+    if left_out {
+        t!("errors.proxy_unsupported", what = what).into_owned()
+    } else {
+        what
     }
-    .into_owned()
 }
 
 /// What the proxy did, and what helps.
@@ -101,10 +106,15 @@ pub fn proxy_text(failure: rocketchat::proxy::ProxyFailure) -> String {
 
 /// Maps a protocol error to a short localised sentence.
 pub fn user_text(e: &rocketchat::Error) -> String {
-    text_of(e, proxy_left_out())
+    let server = match e {
+        rocketchat::Error::Http(h) => h.url(),
+        _ => None,
+    };
+    text_of(e, server.is_some_and(proxy_left_out))
 }
 
-/// [`user_text`], given whether a proxy setting is left out.
+/// [`user_text`], given whether a proxy setting is left out
+/// ([`proxy_left_out`]).
 fn text_of(e: &rocketchat::Error, left_out: bool) -> String {
     use rocketchat::Error as E;
     match e {
@@ -122,11 +132,14 @@ fn text_of(e: &rocketchat::Error, left_out: bool) -> String {
             t!("errors.certificate", host = host.as_deref().unwrap_or("?")).into_owned()
         }
         E::Tls(m) => t!("errors.tls", reason = m).into_owned(),
-        E::Timeout(_) => unreached_text(false, left_out),
+        E::Timeout(_) => t!("errors.timeout").into_owned(),
         E::RateLimited { .. } => t!("errors.rate_limited").into_owned(),
         E::Url(m) => t!("errors.bad_url", reason = m).into_owned(),
         E::Destination => t!("errors.bad_url", reason = e).into_owned(),
-        E::Http(_) if is_network(e) => unreached_text(true, left_out),
+        E::Http(h) if is_network(e) => unreached_text(
+            t!("errors.network").into_owned(),
+            left_out && h.is_connect(),
+        ),
         E::Status { status: 404, .. } => t!("errors.not_rocketchat").into_owned(),
         E::Status { status, .. } => status_text(*status),
         E::BodyTooLarge => t!("errors.response_too_large").into_owned(),
@@ -196,15 +209,15 @@ pub fn send_text(e: &rocketchat::Error) -> String {
 /// Why a session could not start (`ConnectionState::Reconnecting`), as a
 /// short localised sentence: the `errors.*` texts of [`user_text`], and the
 /// WebSocket handshake answered with an HTTP status.
-pub fn connect_text(f: &rocketchat::ConnectFailure) -> String {
-    failure_text(f, proxy_left_out())
+pub fn connect_text(f: &rocketchat::ConnectFailure, server: &rocketchat::ServerUrl) -> String {
+    failure_text(f, proxy_left_out(server.url()))
 }
 
 fn failure_text(f: &rocketchat::ConnectFailure, left_out: bool) -> String {
     use rocketchat::ConnectFailureKind as K;
     match f.kind {
-        K::Network => unreached_text(true, left_out),
-        K::Timeout => unreached_text(false, left_out),
+        K::Network => unreached_text(t!("errors.network").into_owned(), left_out),
+        K::Timeout => unreached_text(t!("errors.timeout").into_owned(), left_out),
         K::Proxy(failure) => proxy_text(failure),
         K::RateLimited => t!("errors.rate_limited").into_owned(),
         K::SignInsRefused => t!("errors.sign_ins_refused").into_owned(),
@@ -223,16 +236,21 @@ fn failure_text(f: &rocketchat::ConnectFailure, left_out: bool) -> String {
 pub fn reconnect_reason(
     attempt: u32,
     reason: Option<&rocketchat::ConnectFailure>,
+    server: &rocketchat::ServerUrl,
 ) -> Option<String> {
     reason
         .filter(|f| attempt >= 2 || f.is_standing())
-        .map(connect_text)
+        .map(|f| connect_text(f, server))
 }
 
 /// The reconnecting strip's text, with the reason of the failed start from
 /// the second attempt on, or at once ([`reconnect_reason`]).
-pub fn reconnecting_text(attempt: u32, reason: Option<&rocketchat::ConnectFailure>) -> String {
-    match reconnect_reason(attempt, reason) {
+pub fn reconnecting_text(
+    attempt: u32,
+    reason: Option<&rocketchat::ConnectFailure>,
+    server: &rocketchat::ServerUrl,
+) -> String {
+    match reconnect_reason(attempt, reason, server) {
         Some(error) => t!(
             "connection.reconnecting_reason",
             error = error,
@@ -250,6 +268,15 @@ mod tests {
 
     use super::*;
 
+    fn server() -> rocketchat::ServerUrl {
+        rocketchat::ServerUrl::parse("https://chat.test").unwrap()
+    }
+
+    /// Whether the text goes on with the proxy settings after `what`.
+    fn told_after(text: &str, what: &str) -> bool {
+        text == t!("errors.proxy_unsupported", what = what) && text.starts_with(what)
+    }
+
     /// A setting of the system that is not followed reaches the texts, in a process of its own.
     #[cfg(target_os = "linux")]
     #[test]
@@ -259,16 +286,18 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             rocketchat::proxy::set(rocketchat::proxy::Choice::System);
             let began = std::time::Instant::now();
-            while !proxy_left_out() {
+            while !proxy_left_out(server().url()) {
                 assert!(began.elapsed().as_secs() < 30, "the settings are read");
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            let text = t!("errors.proxy_unsupported");
-            assert_eq!(user_text(&Error::Timeout("x")), text);
-            assert_eq!(connect_text(&network()), text);
+            let timeout = t!("errors.timeout");
+            assert!(told_after(&connect_text(&network(), &server()), &timeout));
+            // Not where something took too long on a connection that stood.
+            assert_eq!(user_text(&Error::Timeout("x")), timeout);
+            a_server_that_was_reached();
             return;
         }
-        assert_eq!(connect_text(&network()), t!("errors.timeout"));
+        assert_eq!(connect_text(&network(), &server()), t!("errors.timeout"));
         let dir = tempfile::tempdir().unwrap();
         let settings = "[Proxy Settings]\nProxyType=2\nProxy Config Script=http://a.test/p.pac\n";
         std::fs::write(dir.path().join("kioslaverc"), settings).unwrap();
@@ -287,6 +316,56 @@ mod tests {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    /// A server that is not there is told of with the setting; one that has
+    /// answered in this run, and went away, without it.
+    #[cfg(target_os = "linux")]
+    fn a_server_that_was_reached() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let url = rocketchat::ServerUrl::parse(&format!("http://{address}")).unwrap();
+        let tls = rocketchat::TlsConfig::new().build().unwrap();
+        let rest = rocketchat::RestClient::new(url.clone(), &tls).unwrap();
+        let network = t!("errors.network");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let gone = |listener: std::net::TcpListener| {
+            drop(listener);
+            user_text(&runtime.block_on(rest.info()).unwrap_err())
+        };
+        assert!(told_after(&gone(listener), &network), "never reached");
+        let failed = ConnectFailure::of(&Error::Io(std::io::ErrorKind::ConnectionRefused.into()));
+        assert!(told_after(&connect_text(&failed, &url), &network));
+
+        let listener = std::net::TcpListener::bind(address).unwrap();
+        let answers = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 4096]);
+            let _ = stream.write_all(b"HTTP/1.1 503 x\r\ncontent-length: 0\r\n\r\n");
+            listener
+        });
+        let _ = runtime.block_on(rest.info());
+        assert_eq!(gone(answers.join().unwrap()), network, "was reached");
+        assert_eq!(connect_text(&failed, &url), network);
+    }
+
+    /// A setting of the computer that is left out does not hide what happened.
+    #[test]
+    fn a_proxy_setting_left_out_does_not_hide_what_happened() {
+        let mut hidden = Vec::new();
+        for what in ["upload stalled", "app interaction"] {
+            let said = text_of(&Error::Timeout(what), true);
+            if !said.contains(&*t!("errors.timeout")) {
+                hidden.push((what, said));
+            }
+        }
+        let lost = ConnectFailure::of(&Error::Timeout("heartbeat"));
+        let said = failure_text(&lost, true);
+        if !said.contains(&*t!("errors.timeout")) {
+            hidden.push(("connection", said));
+        }
+        assert_eq!(hidden, []);
     }
 
     /// A body past its size bound has its own localised text.
@@ -413,19 +492,19 @@ mod tests {
             std::io::ErrorKind::ConnectionRefused,
             "https://user:SECRET@example.org",
         )));
-        assert_eq!(reconnect_reason(1, Some(&handshake)), None);
-        assert_eq!(reconnect_reason(2, None), None);
-        let shown = reconnect_reason(2, Some(&handshake)).unwrap();
+        assert_eq!(reconnect_reason(1, Some(&handshake), &server()), None);
+        assert_eq!(reconnect_reason(2, None, &server()), None);
+        let shown = reconnect_reason(2, Some(&handshake), &server()).unwrap();
         assert_eq!(shown, t!("errors.websocket_status", status = 404));
         assert!(shown.contains("404"), "{shown}");
-        let shown = reconnect_reason(5, Some(&refused)).unwrap();
+        let shown = reconnect_reason(5, Some(&refused), &server()).unwrap();
         assert_eq!(shown, t!("errors.network"));
         // A server down behind its proxy is not blamed on the proxy.
         let down = ConnectFailure::of(&Error::Status {
             status: 502,
             body: String::new(),
         });
-        let shown = reconnect_reason(2, Some(&down)).unwrap();
+        let shown = reconnect_reason(2, Some(&down), &server()).unwrap();
         assert_eq!(shown, t!("errors.websocket_unavailable", status = 502));
         assert!(shown.contains("502"), "{shown}");
         // What does not pass by itself is said at once, with whom to turn to.
@@ -433,14 +512,14 @@ mod tests {
             error: Some(rocketchat::SIGN_INS_REFUSED.into()),
             ..Default::default()
         })));
-        let shown = reconnecting_text(1, Some(&shut));
+        let shown = reconnecting_text(1, Some(&shut), &server());
         assert!(shown.contains("administrator"), "{shown}");
         for f in [&handshake, &refused] {
-            let text = reconnecting_text(3, Some(f));
-            assert!(text.contains(&connect_text(f)), "{text}");
+            let text = reconnecting_text(3, Some(f), &server());
+            assert!(text.contains(&connect_text(f, &server())), "{text}");
             assert!(!text.contains("SECRET"), "{text}");
             assert_eq!(
-                reconnecting_text(1, Some(f)),
+                reconnecting_text(1, Some(f), &server()),
                 t!("connection.reconnecting", attempt = 1)
             );
         }
@@ -473,23 +552,21 @@ mod tests {
                 assert_eq!(text_of(&e, left_out), shown);
                 assert_eq!(failure_text(&ConnectFailure::of(&e), left_out), shown);
             }
-            let strip = reconnecting_text(1, Some(&ConnectFailure::of(&e)));
+            let strip = reconnecting_text(1, Some(&ConnectFailure::of(&e)), &server());
             let standing = matches!(failure, F::Unusable | F::SignIn { .. } | F::NoBasic);
             assert_eq!(strip.contains(&shown), standing, "{strip}");
-            let strip = reconnecting_text(9, Some(&ConnectFailure::of(&e)));
+            let strip = reconnecting_text(9, Some(&ConnectFailure::of(&e)), &server());
             assert!(strip.contains(&shown), "{strip}");
             assert!(said.insert(shown));
         }
         let e = Error::Timeout("the test");
-        assert_eq!(text_of(&e, false), t!("errors.timeout"));
-        for shown in [
-            text_of(&e, true),
-            failure_text(&ConnectFailure::of(&e), true),
-            unreached_text(true, true),
-        ] {
-            assert_eq!(shown, t!("errors.proxy_unsupported"));
-        }
-        assert_eq!(unreached_text(true, false), t!("errors.network"));
+        let timeout = t!("errors.timeout");
+        assert_eq!(text_of(&e, false), timeout);
+        assert_eq!(text_of(&e, true), timeout);
+        assert!(told_after(
+            &failure_text(&ConnectFailure::of(&e), true),
+            &timeout
+        ));
     }
 
     /// They also stand where there is no settings page yet: when the first workspace is added.

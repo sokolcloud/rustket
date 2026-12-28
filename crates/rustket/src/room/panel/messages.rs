@@ -613,6 +613,11 @@ impl Messages {
         self.names.extend(found);
     }
 
+    /// Whether [`Self::overlay`] shows something.
+    pub fn has_overlay(&self) -> bool {
+        self.viewer.image_open()
+    }
+
     /// The image lightbox, if open, and the message that closes it.
     pub fn overlay<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<(Element<'a, Msg>, Msg)> {
         self.viewer

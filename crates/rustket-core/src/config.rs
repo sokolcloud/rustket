@@ -5,12 +5,14 @@
 //! unknown enum variant from a newer version, hand-edit mistake) takes its
 //! default with a warning while everything else — in particular the server list —
 //! is kept; out-of-range values are sanitised. Only a file that is not TOML at
-//! all is moved aside as `config.toml.broken-<unix-ts>`. Keys this version does
+//! all is moved aside as `config.toml.broken-<unix-ts>`; one with a server that
+//! cannot be read is copied there. Keys this version does
 //! not know (written by a newer one) are preserved on save, and `version` is
 //! never lowered. Saving writes a temporary file (mode 0600) next to the real
 //! file (through a symlink), renames it over the old one and syncs the
 //! directory. Secrets are never stored here (see [`crate::secrets`]).
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -20,6 +22,8 @@ use std::collections::BTreeMap;
 
 use rocketchat::bound::text::{ELLIPSIS, cut_owned, floor_char_boundary, label_cut_chars};
 use serde::{Deserialize, Serialize};
+
+use crate::installation::{self, AccountMark, ToDelete};
 
 pub use crate::sidebar_layout::{
     GroupType, KeptThread, SectionId, SectionPrefs, SidebarGroup, ThreadsMode,
@@ -33,10 +37,12 @@ pub const CONFIG_FILE: &str = "config.toml";
 pub const CONFIG_VERSION: u32 = 1;
 /// Maximum length of [`AppConfig::recent_emoji`].
 pub const MAX_RECENT_EMOJI: usize = 36;
-/// Maximum length of [`AppConfig::owed_revocations`].
+/// Maximum number of one installation's [`AppConfig::owed_revocations`].
 pub const MAX_OWED_REVOCATIONS: usize = 32;
 /// Maximum length of [`AppConfig::pending_secret_deletions`].
 const MAX_PENDING_SECRET_DELETIONS: usize = 256;
+/// Maximum length of [`AppConfig::removed_servers`].
+const MAX_REMOVED_SERVERS: usize = 256;
 /// Maximum length of [`AppConfig::recent_status_texts`].
 pub const MAX_RECENT_STATUS_TEXTS: usize = 5;
 /// Accepted range of [`UiPrefs::zoom`].
@@ -154,10 +160,21 @@ pub struct ServerEntry {
         deserialize_with = "lenient_token_kind"
     )]
     pub token_kind: Option<TokenKind>,
-    /// `user_id` signed out, or the server ended its sign-in: nothing of it is
-    /// saved. Kept by the desktop, which leaves `user_id` in place.
-    #[serde(skip_serializing_if = "is_false")]
-    pub signed_out: bool,
+    /// Who signed out, or whose sign-in the server ended, on which
+    /// installation: nothing of it is saved there. Kept by the desktop, which
+    /// leaves `user_id` in place ([`AppConfig::mark_signed_out`]).
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_vec"
+    )]
+    pub signed_out: Vec<AccountMark>,
+    /// Whose token the open keyring of an installation did not have
+    /// ([`AppConfig::note_no_token`]).
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "lenient_vec"
+    )]
+    pub no_saved_token: Vec<AccountMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_room: Option<String>,
     pub pinned_certificates: Vec<PinnedCertificate>,
@@ -940,6 +957,14 @@ impl PartialEq for Unknown {
     }
 }
 
+/// What is to be done about a file that was read.
+struct Repair {
+    /// Something changed that must be written back.
+    dirty: bool,
+    /// It names a workspace that could not be read.
+    servers_unread: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -965,9 +990,23 @@ pub struct AppConfig {
     /// Secret-store keys (names, not values) of signed-out accounts that are
     /// still to be deleted from the store: it was unreachable, the delete
     /// failed, or another backend may hold a copy. A listed key is never
-    /// read back as a login ([`Self::mark_secret_deletion`]).
+    /// read back as a login ([`Self::mark_secret_deletion`]). Of this
+    /// installation alone: once its id is known they lie in the file as its
+    /// [`Self::to_delete`] ([`Self::set_installation`]). Mobile has no id.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_secret_deletions: Vec<String>,
+    /// Workspaces removed on this installation whose data may still lie on the
+    /// disk; in the file as its [`Self::to_delete`].
+    #[serde(skip)]
+    pub removed_servers: Vec<ServerId>,
+    /// What installations have still to delete, each on its computer. In
+    /// memory those of the others, once this one's id is known.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to_delete: Vec<ToDelete>,
+    /// `pending_secret_deletions` as read from the file; those that are not of
+    /// this installation go back there.
+    #[serde(skip)]
+    read_deletions: Vec<String>,
     /// Secret-store keys (names, not values) of tokens whose sign-out the
     /// server has not confirmed ([`Self::owe_revocation`]). Of the desktop
     /// alone.
@@ -986,6 +1025,13 @@ pub struct AppConfig {
     /// The proxy of the desktop app; not used on mobile.
     #[serde(skip_serializing_if = "ProxyPrefs::is_default")]
     pub proxy: ProxyPrefs,
+    /// The id of this installation (`crate::installation`), once read or made.
+    /// Never in the file: the settings may be another installation's too.
+    #[serde(skip)]
+    pub installation: Option<String>,
+    /// [`ToDelete::at`] of this installation's own.
+    #[serde(skip)]
+    deletions_at: i64,
     #[serde(skip)]
     unknown: Unknown,
 }
@@ -1002,11 +1048,16 @@ impl Default for AppConfig {
             window: None,
             device_id: None,
             pending_secret_deletions: Vec::new(),
+            removed_servers: Vec::new(),
+            to_delete: Vec::new(),
+            read_deletions: Vec::new(),
             owed_revocations: Vec::new(),
             secret_leftovers_pending: false,
             pause: crate::quiet::PauseState::default(),
             accepted_terms: 0,
             proxy: ProxyPrefs::default(),
+            installation: None,
+            deletions_at: 0,
             unknown: Unknown::default(),
         }
     }
@@ -1035,6 +1086,7 @@ const APP_KEYS: &[&str] = &[
     "window",
     "device_id",
     "pending_secret_deletions",
+    "to_delete",
     "owed_revocations",
     "secret_leftovers_pending",
     "pause",
@@ -1098,6 +1150,7 @@ const SERVER_KEYS: &[&str] = &[
     "username",
     "token_kind",
     "signed_out",
+    "no_saved_token",
     "last_room",
     "pinned_certificates",
     "kept_threads",
@@ -1217,8 +1270,13 @@ impl AppConfig {
             Err(e) => return Err(io_err(&path)(e)),
         };
         match Self::parse_inner(&text) {
-            Ok((c, dirty)) => {
-                if dirty && let Err(e) = c.save(dir) {
+            Ok((c, repair)) => {
+                if repair.servers_unread {
+                    c.copy_aside(&path);
+                }
+                if repair.dirty
+                    && let Err(e) = c.save(dir)
+                {
                     tracing::warn!(error = %e, "config: cannot write back what was repaired");
                 }
                 Ok(Some(c))
@@ -1239,7 +1297,7 @@ impl AppConfig {
 
     /// Like [`Self::parse`]; also reports whether sanitising changed something
     /// that must be written back (generated server ids, a proxy's password taken out).
-    fn parse_inner(text: &str) -> Result<(Self, bool), String> {
+    fn parse_inner(text: &str) -> Result<(Self, Repair), String> {
         let mut doc: toml::Table = toml::from_str(text).map_err(|e| syntax_error(text, &e))?;
         if doc
             .get("version")
@@ -1254,9 +1312,10 @@ impl AppConfig {
         Ok(Self::from_table(doc))
     }
 
-    fn from_table(mut doc: toml::Table) -> (Self, bool) {
+    fn from_table(mut doc: toml::Table) -> (Self, Repair) {
         let mut cfg = Self::default();
         let mut dirty = false;
+        let mut servers_unread = false;
         cfg.version = doc
             .get("version")
             .and_then(toml::Value::as_integer)
@@ -1268,6 +1327,7 @@ impl AppConfig {
                 for v in list {
                     let Some(t) = v.as_table() else {
                         tracing::warn!("config: ignoring a server entry that is not a table");
+                        servers_unread = true;
                         continue;
                     };
                     let mut entry: ServerEntry = lenient(t, "servers");
@@ -1277,12 +1337,17 @@ impl AppConfig {
                         .is_some_and(|id| !id.trim().is_empty());
                     if !has_id {
                         entry.id = ServerId::new_random();
+                        // One written by hand need not have any.
+                        servers_unread |= t.contains_key("id");
                         dirty = true;
                     }
                     cfg.servers.push(entry);
                 }
             }
-            Some(_) => tracing::warn!("config: `servers` is not a list; ignored"),
+            Some(_) => {
+                tracing::warn!("config: `servers` is not a list; ignored");
+                servers_unread = true;
+            }
             None => {}
         }
         cfg.active_server = doc
@@ -1335,6 +1400,15 @@ impl AppConfig {
             for key in list.iter().filter_map(toml::Value::as_str) {
                 cfg.mark_secret_deletion(key);
             }
+            cfg.read_deletions = cfg.pending_secret_deletions.clone();
+        }
+        if let Some(list) = doc.get("to_delete").and_then(toml::Value::as_array) {
+            cfg.to_delete = list
+                .iter()
+                .filter_map(toml::Value::as_table)
+                .map(|t| lenient::<ToDelete>(t, "to_delete"))
+                .filter(|d| !d.installation.is_empty())
+                .collect();
         }
         if let Some(list) = doc.get("owed_revocations").and_then(toml::Value::as_array) {
             for key in list.iter().filter_map(toml::Value::as_str) {
@@ -1367,7 +1441,12 @@ impl AppConfig {
         dirty |= cfg.proxy.repair();
         dirty |= cfg.sanitize();
         cfg.unknown = Unknown(Some(doc));
-        (cfg, dirty)
+        let repair = Repair {
+            // The next start finds nothing to put aside again.
+            dirty: dirty || servers_unread,
+            servers_unread,
+        };
+        (cfg, repair)
     }
 
     /// Repairs out-of-range values. Returns whether server ids changed (the file
@@ -1441,10 +1520,30 @@ impl AppConfig {
         Ok(())
     }
 
+    /// Keeps what was read as `config.toml.broken-<ts>`: some workspace of it
+    /// is not in `self`. Without the proxy's settings, which are.
+    fn copy_aside(&self, path: &Path) {
+        let mut doc = self.unknown.0.clone().unwrap_or_default();
+        doc.remove("proxy");
+        let mut broken = path.as_os_str().to_owned();
+        broken.push(format!(".broken-{}", chrono::Utc::now().timestamp()));
+        let kept = toml::to_string_pretty(&doc)
+            .map_err(ConfigError::from)
+            .and_then(|text| write_atomic(Path::new(&broken), text.as_bytes()));
+        match kept {
+            Ok(()) => {
+                tracing::warn!(copy = %broken.display(), "config: a server cannot be read; the file was copied")
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "config: cannot copy a file with an unread server")
+            }
+        }
+    }
+
     /// Writes `dir/config.toml` atomically (temp file + rename, mode 0600),
     /// keeping keys a newer version wrote.
     pub fn save(&self, dir: &Path) -> Result<(), ConfigError> {
-        let mut out = toml::Table::try_from(self)?;
+        let mut out = toml::Table::try_from(self.for_file().as_ref())?;
         if let Some(raw) = self.unknown.0.as_ref() {
             merge_unknown(&mut out, raw, APP_KEYS);
             // Left out when default, but not a newer version's keys in it.
@@ -1516,6 +1615,7 @@ impl AppConfig {
             .max()
             .map_or(0, |m| m + 1);
         let id = entry.id.clone();
+        self.forget_removed(|removed| *removed == id);
         self.servers.push(entry);
         if self.active_server.is_none() {
             self.active_server = Some(id.clone());
@@ -1524,20 +1624,214 @@ impl AppConfig {
     }
 
     /// Records that the secret store holds a token under `key` that is still to
-    /// be revoked on its server. Returns the oldest key when it had to give
-    /// way: its token is to be deleted.
+    /// be revoked on its server. Returns the oldest key of this installation
+    /// when it had to give way: its token is to be deleted.
     pub fn owe_revocation(&mut self, key: &str) -> Option<String> {
         if key.is_empty() || self.owed_revocations.iter().any(|k| k == key) {
             return None;
         }
+        let of_this = |k: &String| self.owes(k);
+        let own = self.owed_revocations.iter().filter(|k| of_this(k)).count();
+        let oldest = self.owed_revocations.iter().position(of_this);
+        let oldest = oldest.filter(|_| own >= MAX_OWED_REVOCATIONS);
+        let gave_way = oldest.map(|i| self.owed_revocations.remove(i));
         self.owed_revocations.push(key.to_owned());
-        (self.owed_revocations.len() > MAX_OWED_REVOCATIONS)
-            .then(|| self.owed_revocations.remove(0))
+        gave_way
+    }
+
+    /// Whether this installation owes the sign-out of `key`: only its store
+    /// has the token.
+    pub fn owes(&self, key: &str) -> bool {
+        self.installation.is_some() && installation::owed_by(key) == self.installation.as_deref()
+    }
+
+    /// Notes that `user_id` of `id` signed out on this installation. Without an
+    /// id of its own nothing is noted.
+    pub fn mark_signed_out(&mut self, id: &ServerId, user_id: &str, now: i64) {
+        if let Some((mark, e)) = self.mark(id, user_id, now) {
+            installation::put(&mut e.signed_out, mark);
+        }
+    }
+
+    /// Notes that the open keyring of this installation has no token of
+    /// `user_id`; whether that is new.
+    pub fn note_no_token(&mut self, id: &ServerId, user_id: &str, now: i64) -> bool {
+        match self.mark(id, user_id, now) {
+            Some((mark, e)) => {
+                let own = Some(mark.installation.as_str());
+                let new = !installation::has(&e.no_saved_token, own, user_id);
+                if new {
+                    installation::put(&mut e.no_saved_token, mark);
+                }
+                new
+            }
+            None => false,
+        }
+    }
+
+    fn mark(
+        &mut self,
+        id: &ServerId,
+        user_id: &str,
+        at: i64,
+    ) -> Option<(AccountMark, &mut ServerEntry)> {
+        let mark = AccountMark {
+            installation: self.installation.clone()?,
+            user_id: user_id.to_owned(),
+            at,
+        };
+        Some((mark, self.server_mut(id)?))
+    }
+
+    /// Somebody signed in to `id` here: the marks of this installation go.
+    pub fn signed_in(&mut self, id: &ServerId) {
+        self.token_found(id);
+        let own = self.installation.clone();
+        if let Some(e) = self.server_mut(id) {
+            installation::drop_own(&mut e.signed_out, own.as_deref());
+        }
+    }
+
+    /// The store has a token for `id`; whether it was noted otherwise.
+    pub fn token_found(&mut self, id: &ServerId) -> bool {
+        let own = self.installation.clone();
+        self.server_mut(id)
+            .is_some_and(|e| installation::drop_own(&mut e.no_saved_token, own.as_deref()))
+    }
+
+    /// Whether this installation noted that `user_id` signed out of `id`.
+    pub fn is_marked_signed_out(&self, id: &ServerId, user_id: &str) -> bool {
+        self.signed_out_at(id, user_id).is_some()
+    }
+
+    /// When it did, in seconds since 1970.
+    pub fn signed_out_at(&self, id: &ServerId, user_id: &str) -> Option<i64> {
+        let own = self.installation.as_deref();
+        installation::find(&self.server(id)?.signed_out, own, user_id).map(|m| m.at)
+    }
+
+    /// Whether this installation noted that it has no token of `user_id`.
+    pub fn is_noted_without_token(&self, id: &ServerId, user_id: &str) -> bool {
+        let own = self.installation.as_deref();
+        self.server(id)
+            .is_some_and(|e| installation::has(&e.no_saved_token, own, user_id))
+    }
+
+    /// Drops what other installations noted, owed and had to delete long ago;
+    /// whether there was any.
+    pub fn drop_old_foreign(&mut self, now: i64) -> bool {
+        let own = self.installation.clone();
+        let before = self.owed_revocations.len();
+        let mut owed = std::mem::take(&mut self.owed_revocations);
+        owed.retain(|k| self.owes(k) || !installation::is_old(installation::owed_since(k), now));
+        self.owed_revocations = owed;
+        let mut dropped = self.owed_revocations.len() != before;
+        let before = self.to_delete.len();
+        self.to_delete.retain(|d| !installation::is_old(d.at, now));
+        dropped |= self.to_delete.len() != before;
+        for e in &mut self.servers {
+            dropped |= installation::drop_old(&mut e.signed_out, own.as_deref(), now);
+            dropped |= installation::drop_old(&mut e.no_saved_token, own.as_deref(), now);
+        }
+        dropped
+    }
+
+    /// The id of this installation is known: from now on its own deletions
+    /// count, and others' do not. `first`: it was just made. Then the entries
+    /// without an id, which an older version wrote, count as its own.
+    pub fn set_installation(&mut self, id: String, first: bool, now: i64) {
+        let without_id = std::mem::take(&mut self.read_deletions);
+        if !first {
+            self.pending_secret_deletions
+                .retain(|k| !without_id.contains(k));
+            self.read_deletions = without_id;
+        }
+        let (own, others) = std::mem::take(&mut self.to_delete)
+            .into_iter()
+            .partition(|d| d.installation == id);
+        self.to_delete = others;
+        let own: Vec<ToDelete> = own;
+        // What was noted before the id was known is a change.
+        let noted = !self.pending_secret_deletions.is_empty() || !self.removed_servers.is_empty();
+        let read_at = own.iter().map(|d| d.at).max();
+        self.deletions_at = read_at.filter(|_| !noted).unwrap_or(now);
+        for d in own {
+            for key in &d.secrets {
+                self.mark_secret_deletion(key);
+            }
+            for sid in d.servers {
+                self.note_removed(sid);
+            }
+        }
+        self.installation = Some(id);
+    }
+
+    /// Gives this installation's deletions the time `now` once theirs is
+    /// [`installation::OWN_RENEWED`] old, so that no other one drops them;
+    /// whether it did, which is to be saved.
+    pub fn renew_deletions(&mut self, now: i64) -> bool {
+        let any = !self.pending_secret_deletions.is_empty() || !self.removed_servers.is_empty();
+        let age = now.saturating_sub(self.deletions_at);
+        let due = self.installation.is_some() && any && age >= installation::OWN_RENEWED;
+        if due {
+            self.deletions_at = now;
+        }
+        due
+    }
+
+    fn deletions_changed(&mut self) {
+        // Before the id is known `set_installation` sets the time.
+        if self.installation.is_some() {
+            self.deletions_at = chrono::Utc::now().timestamp();
+        }
+    }
+
+    /// With this installation's deletions under its id.
+    fn for_file(&self) -> Cow<'_, Self> {
+        let Some(id) = &self.installation else {
+            return Cow::Borrowed(self);
+        };
+        let mut file = self.clone();
+        let own = ToDelete {
+            installation: id.clone(),
+            at: self.deletions_at,
+            secrets: std::mem::take(&mut file.pending_secret_deletions),
+            servers: std::mem::take(&mut file.removed_servers),
+        };
+        if !own.secrets.is_empty() || !own.servers.is_empty() {
+            file.to_delete.push(own);
+        }
+        file.pending_secret_deletions = std::mem::take(&mut file.read_deletions);
+        Cow::Owned(file)
+    }
+
+    fn note_removed(&mut self, id: ServerId) {
+        if !self.removed_servers.contains(&id) {
+            if self.removed_servers.len() >= MAX_REMOVED_SERVERS {
+                self.removed_servers.remove(0);
+            }
+            self.removed_servers.push(id);
+            self.deletions_changed();
+        }
+    }
+
+    /// Drops those of `removed_servers` whose data is `gone`, or that are back;
+    /// whether there were any.
+    pub fn forget_removed(&mut self, gone: impl Fn(&ServerId) -> bool) -> bool {
+        let before = self.removed_servers.len();
+        self.removed_servers.retain(|sid| !gone(sid));
+        let changed = self.removed_servers.len() != before;
+        if changed {
+            self.deletions_changed();
+        }
+        changed
     }
 
     /// Records that secret `key` must be deleted from the secret store and
     /// never be restored. Returns whether the list changed.
     pub fn mark_secret_deletion(&mut self, key: &str) -> bool {
+        // Of this installation from now on, whoever wrote it before.
+        self.read_deletions.retain(|k| k != key);
         if key.is_empty() || self.pending_secret_deletions.iter().any(|k| k == key) {
             return false;
         }
@@ -1546,6 +1840,7 @@ impl AppConfig {
             self.pending_secret_deletions.remove(0);
         }
         self.pending_secret_deletions.push(key.to_owned());
+        self.deletions_changed();
         true
     }
 
@@ -1554,7 +1849,11 @@ impl AppConfig {
     pub fn clear_secret_deletions(&mut self, keys: &[String]) -> bool {
         let before = self.pending_secret_deletions.len();
         self.pending_secret_deletions.retain(|k| !keys.contains(k));
-        self.pending_secret_deletions.len() != before
+        let changed = self.pending_secret_deletions.len() != before;
+        if changed {
+            self.deletions_changed();
+        }
+        changed
     }
 
     pub fn is_secret_deletion_pending(&self, key: &str) -> bool {
@@ -1564,6 +1863,7 @@ impl AppConfig {
     pub fn remove_server(&mut self, id: &ServerId) -> Option<ServerEntry> {
         let pos = self.servers.iter().position(|s| &s.id == id)?;
         let removed = self.servers.remove(pos);
+        self.note_removed(id.clone());
         if self.active_server.as_ref() == Some(id) {
             self.active_server = self.sorted_servers().first().map(|s| s.id.clone());
         }
@@ -1617,8 +1917,30 @@ pub(crate) fn write_target(path: &Path) -> PathBuf {
 /// syncs the directory. A symlinked `path` is written through to its target. On
 /// Unix the file is created with mode 0600.
 pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<(), ConfigError> {
-    let target = write_target(path);
-    let path = target.as_path();
+    write_with(&write_target(path), data, |tmp, path| fs::rename(tmp, path))
+}
+
+/// [`write_atomic`], but a file that is there already stays as it is.
+pub(crate) fn write_new(path: &Path, data: &[u8]) -> Result<(), ConfigError> {
+    write_with(path, data, |tmp, path| {
+        let placed = match fs::hard_link(tmp, path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            // A file system without links.
+            Err(_) if fs::symlink_metadata(path).is_err() => return fs::rename(tmp, path),
+            placed => placed,
+        };
+        let _ = fs::remove_file(tmp);
+        placed
+    })
+}
+
+/// Writes `data` to a temporary file beside `path`, which `place` then puts
+/// there.
+fn write_with(
+    path: &Path,
+    data: &[u8],
+    place: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), ConfigError> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path
         .file_name()
@@ -1637,7 +1959,7 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<(), ConfigError> 
         f.write_all(data)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, path)?;
+        place(&tmp, path)?;
         // Make the rename itself durable.
         #[cfg(unix)]
         if let Ok(d) = fs::File::open(dir) {
@@ -1953,7 +2275,10 @@ mod tests {
             }
             // Once is enough.
             let again = fs::read_to_string(&file).unwrap();
-            assert!(!AppConfig::parse_inner(&again).unwrap().1, "{written}");
+            assert!(
+                !AppConfig::parse_inner(&again).unwrap().1.dirty,
+                "{written}"
+            );
         }
     }
 
@@ -1993,10 +2318,10 @@ mod tests {
             ("a b", "a b"),
         ] {
             let text = format!("[proxy]\naddress = \"{written}\"\nuser = \"me\"\n");
-            let (c, dirty) = AppConfig::parse_inner(&text).unwrap();
+            let (c, repair) = AppConfig::parse_inner(&text).unwrap();
             assert_eq!(c.proxy.address, address);
             assert_eq!(c.proxy.user, "me");
-            assert_eq!(dirty, written != address, "{written}");
+            assert_eq!(repair.dirty, written != address, "{written}");
         }
         // The user name beside it counts before the one in it.
         let c = AppConfig::parse("[proxy]\naddress = \"you:pw@a.test\"\nuser = \"me\"\n");
@@ -2311,6 +2636,47 @@ mod tests {
         assert!(doc["ui"].get("zoom").is_some());
     }
 
+    /// Another installation's marks and owed names stand until they are old.
+    #[test]
+    fn what_another_installation_noted_stands() {
+        use crate::installation::{FOREIGN_KEPT, owed_name};
+        let dir = tempfile::tempdir().unwrap();
+        let mut c = AppConfig::default();
+        let mut entry = ServerEntry::new("https://a", "A");
+        entry.user_id = Some("U1".into());
+        let sid = c.add_server(entry);
+        let owed = |by: &str, n: i64| format!("rustket-revoke:a:U1:{}", owed_name(n, by));
+        c.installation = Some("there".into());
+        c.mark_signed_out(&sid, "U1", 10);
+        c.note_no_token(&sid, "U1", 10);
+        let theirs = owed("there", 10);
+        assert_eq!(c.owe_revocation(&theirs), None);
+        c.save(dir.path()).unwrap();
+
+        let mut c = AppConfig::load(dir.path()).unwrap();
+        assert_eq!(c.installation, None, "not in the file");
+        assert!(!c.is_marked_signed_out(&sid, "U1") && !c.owes(&theirs));
+        c.installation = Some("here".into());
+        assert!(!c.is_marked_signed_out(&sid, "U1") && !c.is_noted_without_token(&sid, "U1"));
+        c.mark_signed_out(&sid, "U1", 20);
+        c.signed_in(&sid);
+        assert!(!c.is_marked_signed_out(&sid, "U1"));
+        assert_eq!(c.server(&sid).unwrap().signed_out.len(), 1);
+        // The oldest of its own gives way, never theirs.
+        let own: Vec<_> = (0..=MAX_OWED_REVOCATIONS as i64)
+            .map(|n| owed("here", 100 + n))
+            .collect();
+        let gave_way: Vec<_> = own.iter().filter_map(|k| c.owe_revocation(k)).collect();
+        assert_eq!(gave_way, own[..1]);
+        assert!(c.owed_revocations.contains(&theirs));
+
+        assert!(!c.drop_old_foreign(9 + FOREIGN_KEPT));
+        assert!(c.drop_old_foreign(10 + FOREIGN_KEPT));
+        assert_eq!(c.owed_revocations, own[1..]);
+        let e = c.server(&sid).unwrap();
+        assert!(e.signed_out.is_empty() && e.no_saved_token.is_empty());
+    }
+
     #[test]
     fn known_key_lists_match_the_structs() {
         let mut c = AppConfig::default();
@@ -2319,7 +2685,13 @@ mod tests {
         s.username = Some("n".into());
         s.last_room = Some("r".into());
         s.token_kind = Some(TokenKind::Login);
-        s.signed_out = true;
+        let mark = AccountMark {
+            installation: "i".into(),
+            user_id: "u".into(),
+            at: 1,
+        };
+        s.signed_out = vec![mark.clone()];
+        s.no_saved_token = vec![mark];
         s.status_hold = Some(crate::quiet::StatusHold {
             user_id: "u".into(),
             status: rocketchat::models::UserStatus::Online,
@@ -2359,6 +2731,7 @@ mod tests {
         c.add_server(s);
         c.ensure_device_id();
         c.mark_secret_deletion("rustket:s:u");
+        c.to_delete = vec![ToDelete::default()];
         c.owe_revocation("rustket-revoke:s:u:1-a");
         c.ui.use_real_names = Some(true);
         c.ui.theme_name = Some("forest".into());
@@ -3172,14 +3545,155 @@ mod tests {
         }
     }
 
+    /// What the repair of the file leaves out stays beside it.
+    #[test]
+    fn a_file_with_a_workspace_that_cannot_be_read_is_kept() {
+        let whole = "[[servers]]\nid = \"a\"\nurl = \"https://h\"\n";
+        for (text, unread) in [
+            ("", false),
+            (whole, false),
+            ("[[servers]]\nurl = \"https://h\"\n", false),
+            ("servers = [1]", true),
+            ("servers = 1", true),
+            ("[[servers]]\nid = 5\nurl = \"https://h\"\n", true),
+        ] {
+            let text = format!("{text}\n[proxy]\npassword = \"pw\"\naddress = \"h:1\"\n");
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(CONFIG_FILE), &text).unwrap();
+            let kept = || -> Vec<String> {
+                let files = fs::read_dir(dir.path()).unwrap().map(|f| f.unwrap().path());
+                files
+                    .filter(|f| f.to_string_lossy().contains(".broken-"))
+                    .map(|f| fs::read_to_string(f).unwrap())
+                    .collect()
+            };
+            AppConfig::load(dir.path()).unwrap();
+            assert_eq!(kept().len(), usize::from(unread), "{text}");
+            for copy in kept() {
+                assert!(!copy.contains("pw") && !copy.contains("h:1"), "{copy}");
+                let read = |t: &str| toml::from_str::<toml::Table>(t).unwrap()["servers"].clone();
+                assert_eq!(read(&copy), read(&text));
+            }
+            // Repaired: once.
+            let (_, repair) =
+                AppConfig::parse_inner(&fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap())
+                    .unwrap();
+            assert!(!repair.servers_unread, "{text}");
+        }
+    }
+
+    /// Deletions are of the installation that asked for them; those that an
+    /// older version wrote without an id are followed at its first start only.
+    #[test]
+    fn deletions_are_of_one_installation() {
+        use crate::installation::FOREIGN_KEPT;
+        let dir = tempfile::tempdir().unwrap();
+        let load = |id: &str, first: bool, now: i64| {
+            let mut c = AppConfig::load(dir.path()).unwrap();
+            c.set_installation(id.into(), first, now);
+            c
+        };
+        let mut c = AppConfig::default();
+        let sid = c.add_server(ServerEntry::new("https://a", "A"));
+        c.mark_secret_deletion("older");
+        c.save(dir.path()).unwrap();
+
+        let mut c = load("here", true, 10);
+        assert_eq!(c.pending_secret_deletions, ["older"]);
+        c.mark_secret_deletion("mine");
+        c.remove_server(&sid);
+        c.save(dir.path()).unwrap();
+        let text = fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(!text.contains("pending_secret_deletions"), "{text}");
+
+        let mut c = load("there", true, 20);
+        assert!(!c.is_secret_deletion_pending("mine") && c.removed_servers.is_empty());
+        c.mark_secret_deletion("theirs");
+        c.deletions_at = 20;
+        c.save(dir.path()).unwrap();
+        // An older version between.
+        let mut c = AppConfig::load(dir.path()).unwrap();
+        c.mark_secret_deletion("without");
+        c.save(dir.path()).unwrap();
+
+        let mut c = AppConfig::load(dir.path()).unwrap();
+        c.mark_secret_deletion("before the id");
+        c.set_installation("here".into(), false, 30);
+        let own = ["before the id", "older", "mine"];
+        assert_eq!(c.pending_secret_deletions, own);
+        assert_eq!(c.removed_servers, std::slice::from_ref(&sid));
+        c.save(dir.path()).unwrap();
+        let mut c = AppConfig::load(dir.path()).unwrap();
+        assert_eq!(c.pending_secret_deletions, ["without"], "left alone");
+        c.set_installation("here".into(), false, 40);
+        assert_eq!(c.pending_secret_deletions, own);
+        assert_eq!(c.to_delete.len(), 1);
+        assert!(!c.drop_old_foreign(19 + FOREIGN_KEPT));
+        assert!(c.drop_old_foreign(20 + FOREIGN_KEPT));
+        assert_eq!(c.pending_secret_deletions, own);
+        assert!(c.to_delete.is_empty());
+    }
+
+    /// Another installation drops a list by the time of its last change, not of
+    /// the start of the program that wrote it; what a program that runs on
+    /// still lists gets a newer time, long before it is dropped.
+    #[test]
+    fn a_long_run_keeps_its_deletions() {
+        use crate::installation::{FOREIGN_KEPT, OWN_RENEWED};
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let kept = |at: i64| {
+            let mut c = AppConfig::load(dir.path()).unwrap();
+            c.set_installation("there".into(), false, at);
+            c.drop_old_foreign(at);
+            c.to_delete.len()
+        };
+        let mut c = AppConfig::default();
+        let sid = c.add_server(ServerEntry::new("https://a", "A"));
+        c.set_installation("here".into(), true, now - FOREIGN_KEPT - 1);
+        assert!(!c.renew_deletions(now), "nothing listed, nothing to write");
+        c.mark_secret_deletion("mine");
+        c.save(dir.path()).unwrap();
+        assert_eq!(kept(now), 1);
+        c.deletions_at = 0;
+        c.remove_server(&sid);
+        assert!(c.deletions_at >= now);
+        c.deletions_at = 0;
+        assert!(c.clear_secret_deletions(&["mine".into()]));
+        assert!(c.deletions_at >= now);
+
+        // It runs on: one write in all that time.
+        c.deletions_at = now;
+        c.save(dir.path()).unwrap();
+        let mut at = now;
+        for day in 1..=45 {
+            at = now + day * 24 * 3600;
+            let due = day * 24 * 3600 == OWN_RENEWED;
+            assert_eq!(c.renew_deletions(at), due, "day {day}");
+            if due {
+                c.save(dir.path()).unwrap();
+            }
+        }
+        assert_eq!(kept(now + FOREIGN_KEPT), 1);
+        assert_eq!(kept(now + OWN_RENEWED + FOREIGN_KEPT), 0);
+        // A start reads the time as it is.
+        let mut c = AppConfig::load(dir.path()).unwrap();
+        c.set_installation("here".into(), false, at);
+        assert_eq!(c.deletions_at, now + OWN_RENEWED);
+    }
+
     #[test]
     fn owed_revocations_round_trip_and_are_bounded() {
-        let mut c = AppConfig::default();
+        let mut c = AppConfig {
+            installation: Some("here".into()),
+            ..Default::default()
+        };
+        let key = |i: usize| format!("k{i}:1-here-x");
         for i in 0..MAX_OWED_REVOCATIONS {
-            assert_eq!(c.owe_revocation(&format!("k{i}")), None);
+            assert_eq!(c.owe_revocation(&key(i)), None);
         }
-        assert_eq!(c.owe_revocation("k3"), None, "no duplicates");
-        assert_eq!(c.owe_revocation("new").as_deref(), Some("k0"));
+        assert_eq!(c.owe_revocation(&key(3)), None, "no duplicates");
+        assert_eq!(c.owe_revocation(&key(99)), Some(key(0)));
         assert_eq!(c.owed_revocations.len(), MAX_OWED_REVOCATIONS);
         let text = toml::to_string(&c).unwrap();
         let back = AppConfig::parse(&text).unwrap();

@@ -119,6 +119,36 @@ pub fn server_dir(base: &Path, server: &ServerId) -> PathBuf {
     }
 }
 
+/// The directories under `base` that hold a cache, by the names [`server_dir`]
+/// gives, and when the cache was written last, in seconds since 1970; other
+/// data may lie beside them.
+pub fn stored(base: &Path) -> std::io::Result<Vec<(PathBuf, i64)>> {
+    let entries = match std::fs::read_dir(base) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let written = |file: PathBuf| {
+        let at = std::fs::metadata(file).ok()?.modified().ok()?;
+        let at = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+        i64::try_from(at.as_secs()).ok()
+    };
+    let found = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter_map(|dir| {
+            let name = dir.file_name().and_then(|n| n.to_str());
+            let is_ours = name.is_some_and(|n| server_dir(base, &ServerId(n.to_owned())) == dir);
+            let files = ["", "-wal", "-shm", ".broken"]
+                .into_iter()
+                .map(|suffix| dir.join(format!("{FILE_NAME}{suffix}")))
+                .filter(|file| is_ours && file.is_file());
+            let at = files.map(|file| written(file).unwrap_or(0)).max()?;
+            Some((dir, at))
+        });
+    Ok(found.collect())
+}
+
 /// A room timeline (`tmid: None`) or a thread.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TimelineKey {

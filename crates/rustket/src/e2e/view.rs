@@ -96,6 +96,7 @@ pub fn modal(s: &ServerState) -> Option<Element<'_, Message>> {
             Some(save_password(passphrase, *busy, insecure))
         }
         Modal::SignOutWarning { passphrase, action } => Some(sign_out_warning(passphrase, *action)),
+        Modal::SignOutUnread { action } => Some(sign_out_unread(*action)),
     }
 }
 
@@ -136,6 +137,25 @@ fn sign_out_warning(passphrase: &str, action: super::SignOut) -> Element<'_, Mes
     dialog(
         t!("e2e.sign_out_warning_title"),
         body,
+        vec![
+            secondary_button(t!("e2e.cancel"), Some(Message::CloseModal)).into(),
+            danger_button(confirm, Some(Message::ConfirmSignOut)).into(),
+        ],
+        Some(Message::CloseModal),
+    )
+}
+
+/// Signing out while nobody can read whether a passphrase waits to be saved.
+fn sign_out_unread(action: super::SignOut) -> Element<'static, Message> {
+    let (body, confirm) = match action {
+        super::SignOut::Logout { .. } => {
+            (t!("e2e.sign_out_unread_body"), t!("e2e.sign_out_anyway"))
+        }
+        super::SignOut::RemoveServer => (t!("e2e.remove_unread_body"), t!("e2e.remove_anyway")),
+    };
+    dialog(
+        t!("e2e.sign_out_unread_title"),
+        text(body).size(TEXT_BODY),
         vec![
             secondary_button(t!("e2e.cancel"), Some(Message::CloseModal)).into(),
             danger_button(confirm, Some(Message::ConfirmSignOut)).into(),

@@ -47,6 +47,16 @@ impl App {
         self.secret_switch = Some(s.store);
         self.secret_backend = Some(backend);
         let mut tasks = Vec::new();
+        let now = chrono::Utc::now().timestamp();
+        if let Some((id, first)) = self.secret_switch.as_ref().and_then(|s| s.installation()) {
+            self.config.set_installation(id, first, now);
+            if first && !self.config.pending_secret_deletions.is_empty() {
+                tasks.push(self.save_config_unasked());
+            }
+        }
+        if self.config.drop_old_foreign(now) {
+            tasks.push(self.save_config_unasked());
+        }
         for n in &s.notices {
             tasks.push(self.toast(BannerKind::Warning, t!("app.secrets_notice"), n.clone()));
         }
@@ -89,12 +99,25 @@ impl App {
                 self.leave_signed_out(sid, uid);
             }
         }
+        tasks.push(crate::cache::sweep(self));
         self.keyring.refused_at_start(s.refused);
+        let answered = s
+            .tokens
+            .iter()
+            .filter(|(sid, _)| !s.unreadable.contains(sid));
+        let answered = answered.map(|(sid, token)| (sid.clone(), token.is_some()));
+        let answered = answered.collect();
+        tasks.push(self.keyring_answered_at_start(answered));
         let tokens = drop_signed_out(&self.config, s.tokens);
         self.boot_tokens = Some(tokens);
         self.boot_unreadable = self.with_saved_sign_in(s.unreadable);
         if moving {
             tasks.push(self.apply_secrets_file_policy(self.config.ui.secrets_memory_only, false));
+        }
+        // Nobody asked for these now: they bring no question up.
+        if backend == SecretBackend::Keyring {
+            self.keyring
+                .missed_deletions(self.config.pending_secret_deletions.clone());
         }
         tasks.push(self.purge_pending_secrets());
         // Before anything connects.

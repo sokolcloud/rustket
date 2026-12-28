@@ -465,8 +465,9 @@ impl App {
             return Task::none();
         }
         let uid = self.config.server(sid).and_then(|e| e.user_id.clone());
+        let open = self.may_ask_store(true);
         if let Some(s) = self.servers.get_mut(sid) {
-            match e2e::check_sign_out(s, self.secrets.as_ref(), uid.as_deref(), action) {
+            match e2e::check_sign_out(s, self.secrets.as_ref(), uid.as_deref(), action, open) {
                 e2e::SignOutCheck::Now => {}
                 // The warning is a modal of the server screen.
                 e2e::SignOutCheck::Warned => return self.activate(sid.clone()),

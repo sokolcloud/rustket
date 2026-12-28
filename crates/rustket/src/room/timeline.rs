@@ -116,7 +116,7 @@ pub struct Timeline {
     stamp: u64,
     /// The message of the picture last seen in the viewer that was closed: its
     /// row is looked for.
-    returning: Option<String>,
+    pub(super) returning: Option<list::Returning>,
     /// Keeps the place in saved rows when the first page replaces them.
     reading: list::Reading,
     seek: Option<Seek>,
@@ -412,18 +412,29 @@ impl Timeline {
             }
             Message::Item(ItemMsg::Pick(mid)) => self.pick(&mid, ctx),
             Message::Item(m) => {
+                let was = self.items.viewer.image_open();
                 let a = self.items.update(m, ctx).map(Message::Item);
-                self.after_viewer(a)
+                let a = self.after_viewer(a);
+                let looks = self.items.viewer.image_open() || self.returning.is_some();
+                self.follow
+                    .look_away(was, looks, ctx.workspace.timeline(ctx.rid));
+                a
             }
             Message::LookFor(mid) => {
                 let task = list::is_on_screen(self.scroll_id.clone(), row_id(&mid));
                 Action::task(task.map(move |on| Message::Looked(mid.clone(), on)))
             }
             Message::Looked(mid, on_screen) => {
-                if self.returning.take_if(|m| *m == mid).is_none() || on_screen {
+                if self.returning.take_if(|r| r.mid == mid).is_none() {
                     return Action::none();
                 }
-                self.select(&mid, ctx)
+                let a = if on_screen {
+                    Action::none()
+                } else {
+                    self.select(&mid, ctx)
+                };
+                self.follow.looked_back();
+                a
             }
             Message::ClearPicks => {
                 self.picked = None;
@@ -502,7 +513,7 @@ impl Timeline {
             action = action.with(Effect::LoadOlder);
         }
         if let Some(mid) = self.items.viewer.take_last_seen() {
-            self.returning = Some(mid.clone());
+            self.returning = Some(list::Returning::new(mid.clone()));
             // After the frame that gives the row its id.
             let look = Task::perform(tokio::time::sleep(Duration::from_millis(60)), move |_| {
                 Message::LookFor(mid.clone())
@@ -520,8 +531,8 @@ impl Timeline {
     /// The list and the row that is looked for after the viewer closed.
     #[cfg(test)]
     pub(crate) fn returning_row(&self) -> Option<(iced::widget::Id, iced::widget::Id)> {
-        let mid = self.returning.as_ref()?;
-        Some((self.scroll_id.clone(), row_id(mid)))
+        let r = self.returning.as_ref()?;
+        Some((self.scroll_id.clone(), row_id(&r.mid)))
     }
 
     /// Shows the first unread message ([`Self::first_unread`]), loading older
@@ -640,6 +651,11 @@ impl Timeline {
         if !self.follow.hold_at(tl, mid) {
             return Action::none();
         }
+        // What the view ends above is not in it any more.
+        let shown = self.unread_in_view.as_ref();
+        if shown.is_some_and(|(m, _)| self.follow.below_frozen(tl, m)) {
+            self.unread_in_view = None;
+        }
         self.stamp += 1;
         let stamp = self.stamp;
         self.selected = Some((mid.to_owned(), stamp));
@@ -756,6 +772,20 @@ impl Timeline {
         Subscription::none()
     }
 
+    /// The look for a closed picture's row took too long
+    /// ([`list::Returning`]).
+    pub fn stop_looking(&mut self) {
+        if self.returning.take_if(|r| r.is_over()).is_some() {
+            self.follow.looked_back();
+        }
+    }
+
+    /// Whether [`Self::overlay`] shows something, or is just closed and the
+    /// message seen last in it is looked for.
+    pub fn has_overlay(&self) -> bool {
+        self.items.has_overlay() || self.returning.is_some()
+    }
+
     /// The open dialog or lightbox (shown over the whole room by the room
     /// view), with its key and the message that dismisses it.
     pub fn overlay<'a>(&'a self, ctx: &ViewCtx<'a>) -> Option<(u8, Element<'a, Message>, Message)> {
@@ -856,6 +886,7 @@ impl Timeline {
             .flatten()
             .map(|m| m.id.as_str());
         let generation = self.follow.generation();
+        let returning = self.returning.as_ref().map(|r| r.mid.as_str());
         for r in &plan.rows {
             let m = &r.item.message;
             let flags = row::RowFlags {
@@ -871,13 +902,11 @@ impl Timeline {
                 receipt: None,
             };
             let el = list::row(env, &common, r, flags);
-            let el =
-                if flags.selected || self.reading.named() || self.returning.as_ref() == Some(&m.id)
-                {
-                    list::anchored(el, &m.id)
-                } else {
-                    el
-                };
+            let el = if flags.selected || self.reading.named() || returning == Some(m.id.as_str()) {
+                list::anchored(el, &m.id)
+            } else {
+                el
+            };
             let el = el.map(Message::Item);
             // The room's read state waits until this row was seen
             // (`RoomView::readable`).

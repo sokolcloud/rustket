@@ -1248,3 +1248,57 @@ async fn a_good_check_deletes_the_file_moved_aside() {
     h.write(settings("live"));
     until("the old file is gone", || !aside(tmp.path()).exists()).await;
 }
+
+/// A file that 0.6.0 put aside has its week from the first start on, also
+/// through a scrub; then the check deletes it.
+#[tokio::test]
+async fn a_file_put_aside_by_an_older_version_has_its_week() {
+    let tmp = tempfile::tempdir().unwrap();
+    filled(tmp.path(), "u1");
+    std::fs::write(aside(tmp.path()), b"older texts").unwrap();
+    assert_eq!(checked_at(tmp.path()), None);
+    let (p, _entered) = probe(false);
+    let h = worker(tmp.path(), Duration::ZERO, &p).await.handle;
+    h.write(settings("live"));
+    no_more_checks(&p, 0).await;
+    h.write(Batch {
+        scrub: true,
+        ..Default::default()
+    });
+    h.flushed().await;
+    assert!(aside(tmp.path()).exists());
+    drop(h);
+
+    checked_ago(tmp.path(), 8 * DAY);
+    let (p, _entered) = probe(false);
+    let h = worker(tmp.path(), Duration::ZERO, &p).await.handle;
+    h.write(settings("live"));
+    until("the old file is gone", || !aside(tmp.path()).exists()).await;
+    // The next one is not kept for that.
+    std::fs::write(aside(tmp.path()), b"older texts").unwrap();
+    h.write(Batch {
+        scrub: true,
+        ..Default::default()
+    });
+    h.flushed().await;
+    assert!(!aside(tmp.path()).exists());
+}
+
+/// ... but not past "Clear" or another account.
+#[test]
+fn a_kept_file_goes_with_a_clear_and_with_another_account() {
+    for clear in [true, false] {
+        let tmp = tempfile::tempdir().unwrap();
+        filled(tmp.path(), "u1");
+        std::fs::write(aside(tmp.path()), b"older texts").unwrap();
+        let (mut db, _) = CacheDb::open(tmp.path(), "u1").unwrap();
+        assert!(aside(tmp.path()).exists());
+        if clear {
+            db.clear().unwrap();
+        } else {
+            drop(db);
+            drop(CacheDb::open(tmp.path(), "u2").unwrap());
+        }
+        assert!(!aside(tmp.path()).exists(), "clear: {clear}");
+    }
+}
