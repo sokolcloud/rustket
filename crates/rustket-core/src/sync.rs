@@ -122,6 +122,9 @@ pub struct DeltaData {
     /// it does for a `from` older than 10 minutes): it lists every user who is not
     /// offline, so everyone missing from it is offline.
     pub presence_full: bool,
+    /// The DM partners in `presence` when only theirs was asked and a request
+    /// failed: the others are still owed ([`Owed::partners_only`]).
+    pub partners_answered: Vec<String>,
     /// `since` for the next [`delta_sync`] (always set by [`delta_sync`],
     /// `None` from [`fetch_owed`]).
     pub next_since: Option<RcDate>,
@@ -274,13 +277,18 @@ async fn asked<T>(
     }
     let answer = in_time(until, request).await;
     if let (Some(rest), Ok(_)) = (rest, &answer) {
-        until.send_if_modified(|at| {
-            let first = at.is_none();
-            at.get_or_insert_with(|| Instant::now() + rest);
-            first
-        });
+        first_is_in(until, rest);
     }
     Some(answer)
+}
+
+/// A part asked alone arrived: the first one names the moment, `rest` later.
+fn first_is_in(until: &watch::Sender<Option<Instant>>, rest: Duration) {
+    until.send_if_modified(|at| {
+        let first = at.is_none();
+        at.get_or_insert_with(|| Instant::now() + rest);
+        first
+    });
 }
 
 /// DM partners' user ids (from `uids`, or derived from the rid of 1:1 DMs).
@@ -325,15 +333,30 @@ fn with_offline_fallback(requested: Vec<String>, mut users: Vec<UserSummary>) ->
     users
 }
 
-/// The presence of `partners`, asked in chunks (a short query string).
-async fn partner_presence(rest: &RestClient, partners: &[String]) -> rocketchat::Result<Presence> {
+/// A presence, and why it is not all of it.
+type PresenceAnswer = (Presence, Option<rocketchat::Error>);
+
+/// The presence of `partners`, asked in chunks (a short query string), until
+/// one fails or the moment `until` names: what was answered before is kept.
+async fn partner_presence(
+    rest: &RestClient,
+    partners: &[String],
+    until: &watch::Sender<Option<Instant>>,
+) -> rocketchat::Result<PresenceAnswer> {
     let mut users = Vec::new();
+    let mut failed = None;
     for chunk in partners.chunks(100) {
         let ids: Vec<&str> = chunk.iter().map(String::as_str).collect();
-        let there = rest.users_presence(None, &ids).await?;
-        users.extend(with_offline_fallback(chunk.to_vec(), there.users));
+        match in_time(until, rest.users_presence(None, &ids)).await {
+            Ok(there) => users.extend(with_offline_fallback(chunk.to_vec(), there.users)),
+            Err(e) if users.is_empty() => return Err(e),
+            Err(e) => {
+                failed = Some(e);
+                break;
+            }
+        }
     }
-    Ok(Presence { users, full: false })
+    Ok((Presence { users, full: false }, failed))
 }
 
 /// Everything a freshly logged-in workspace needs. `me`, `subscriptions.get` and
@@ -548,7 +571,7 @@ struct Answers {
     roles: Option<rocketchat::Result<Vec<Role>>>,
     emoji: Option<rocketchat::Result<UpdatedSince<CustomEmoji>>>,
     statuses: Option<rocketchat::Result<Vec<CustomUserStatus>>>,
-    presence: Option<rocketchat::Result<Presence>>,
+    presence: Option<rocketchat::Result<PresenceAnswer>>,
 }
 
 /// Asks `parts`; `until` and `wait` as in [`asked`].
@@ -563,14 +586,21 @@ async fn optional_parts(
     // A presence that was missed: everyone's, not only the changes, or the
     // partners' alone ([`Owed::partners_only`]).
     let presence = async {
-        match &from.partners {
-            Some(partners) => partner_presence(rest, partners).await,
-            None => {
-                let missed = from.owed.contains(Parts::PRESENCE);
-                rest.users_presence((!missed).then_some(from.since), &[])
-                    .await
-            }
+        let Some(partners) = &from.partners else {
+            let missed = from.owed.contains(Parts::PRESENCE);
+            let everyone = rest.users_presence((!missed).then_some(from.since), &[]);
+            let answer = asked(has(Parts::PRESENCE), until, wait, everyone).await;
+            return answer.map(|r| r.map(|p| (p, None)));
+        };
+        if !has(Parts::PRESENCE) {
+            return None;
         }
+        // It looks at `until` itself, to keep what it has by then.
+        let answer = partner_presence(rest, partners, until).await;
+        if let (Some(wait), Ok(_)) = (wait, &answer) {
+            first_is_in(until, wait);
+        }
+        Some(answer)
     };
     let (me, info, settings, permissions, roles, emoji, statuses, presence) = tokio::join!(
         asked(has(Parts::ME), until, wait, rest.me()),
@@ -600,7 +630,7 @@ async fn optional_parts(
             wait,
             rest.custom_user_status_list()
         ),
-        asked(has(Parts::PRESENCE), until, wait, presence),
+        presence,
     );
     Answers {
         me,
@@ -639,10 +669,18 @@ impl Answers {
         // What was asked was the whole list, or the partners already.
         opt.owed.partners_only =
             from.owed.contains(Parts::PRESENCE) && matches!(self.presence, Some(Err(_)));
+        let mut partners_answered = Vec::new();
         let (presence, presence_full) = self
             .presence
             .and_then(|r| opt.take(Parts::PRESENCE, "users.presence", r))
-            .map(|p| (p.users, p.full))
+            .map(|(p, failed)| {
+                if let Some(e) = failed {
+                    partners_answered = p.users.iter().map(|u| u.id.clone()).collect();
+                    opt.owed.partners_only = true;
+                    opt.take::<()>(Parts::PRESENCE, "users.presence", Err(e));
+                }
+                (p.users, p.full)
+            })
             .unwrap_or_default();
         DeltaData {
             me,
@@ -656,6 +694,7 @@ impl Answers {
             custom_statuses,
             presence,
             presence_full,
+            partners_answered,
             warnings: opt.warnings,
             owed: opt.owed,
             ..DeltaData::default()

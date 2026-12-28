@@ -4,6 +4,7 @@ use rocketchat::rest::HistoryCursor;
 
 use crate::e2e::memory::Why;
 use crate::e2e::outgoing;
+use crate::send_queue::DELETED_LOOKBACK_MS;
 use crate::timeline::{DeliveryState, PageTicket, Timeline, TimelineItem, WaitFor};
 
 use super::{Dirty, Seal, Workspace};
@@ -342,7 +343,35 @@ impl Workspace {
         applied
     }
 
-    /// Builds a local message for the composer (client `_id`, author = me, ts = now).
+    /// The local time of a message written in `rid` at `now`: after that of
+    /// every message of the room that is not sent yet, also when the device's
+    /// clock was set back since, to the millisecond the outbox keeps. One left
+    /// to the user, or waiting for what only the user or the room's encryption
+    /// brings, may stay for days and holds no other: it does not hand on a time
+    /// so far ahead that a deletion would be looked for only from after the
+    /// writing (`send_queue::look_up`). The server's time replaces it.
+    pub(crate) fn local_time(&self, rid: &str, now: RcDate) -> RcDate {
+        self.outbox
+            .values()
+            .filter(|i| i.message.rid == rid)
+            .filter_map(|i| {
+                let stays = matches!(
+                    i.waiting(),
+                    Some(WaitFor::Consent | WaitFor::Encryption | WaitFor::RoomKey)
+                );
+                Some((i.is_unsent() || stays, i.message.ts?))
+            })
+            .filter(|(left, ts)| {
+                let ahead = ts.timestamp_millis().saturating_sub(now.timestamp_millis());
+                !left || ahead <= DELETED_LOOKBACK_MS
+            })
+            .map(|(_, ts)| ts)
+            .max()
+            .map_or(now, |newest| time_after(newest, now))
+    }
+
+    /// Builds a local message for the composer (client `_id`, author = me, ts =
+    /// now, after the unsent ones of the room: [`Self::local_time`]).
     pub fn new_local_message(
         &self,
         rid: &str,
@@ -363,7 +392,7 @@ impl Workspace {
             id: rocketchat::ids::random_id(),
             rid: rid.to_owned(),
             msg: text.to_owned(),
-            ts: Some(RcDate::now()),
+            ts: Some(self.local_time(rid, RcDate::now())),
             u,
             tmid: tmid.map(str::to_owned),
             tshow: (tmid.is_some() && tshow).then_some(true),
@@ -525,7 +554,18 @@ impl Workspace {
     }
 
     /// New pending message `id` waits only for `ahead`, which is being sent.
+    /// One that the composer sends unencrypted into an encrypted room keeps the
+    /// user's word for that.
     pub fn note_behind(&mut self, id: &str, ahead: &str) {
+        let asks = self.outbox.get(id).is_some_and(|i| {
+            matches!(
+                outgoing::mode(self, &i.message.rid),
+                outgoing::Mode::Unencrypted
+            )
+        });
+        if asks {
+            self.note_send_now(id, true);
+        }
         self.send_notes
             .after
             .insert(id.to_owned(), ahead.to_owned());
@@ -584,4 +624,13 @@ impl Workspace {
         self.unseal(id);
         self.for_pending(rid, tmid, |t| t.discard_pending(id));
     }
+}
+
+/// `now`, or the millisecond after `earlier` when that is not later.
+pub(super) fn time_after(earlier: RcDate, now: RcDate) -> RcDate {
+    let last = earlier.timestamp_millis();
+    if now.timestamp_millis() > last {
+        return now;
+    }
+    RcDate::from_millis(last.saturating_add(1)).unwrap_or(earlier)
 }

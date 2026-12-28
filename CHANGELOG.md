@@ -238,6 +238,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: when the picture shown from such a list is deleted, the viewer goes on to
   the next one, or closes after the last.
 - Desktop app: the notice about a failed download shortens a long file name.
+- Desktop and Android apps: the messages of a room go out one after the other, also when
+  you retry an older one while a newer one is being sent.
+- Desktop and Android apps: unsent messages keep their order when the clock is set back,
+  and no longer wait for hours after a clock that was ahead is put right.
+- Desktop and Android apps: with more than 100 direct messages, a failed request no
+  longer discards the statuses that were already received.
+- Android app: notifications keep finding their workspace after an administrator changes
+  the server's address while the app is connected.
 
 ## [0.6.0] - 2026-12-25
 

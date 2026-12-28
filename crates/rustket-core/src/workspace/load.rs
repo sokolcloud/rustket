@@ -64,6 +64,7 @@ impl Workspace {
         self.permissions_since = next_since.filter(|_| permissions.is_some());
         self.emoji_since = next_since.filter(|_| custom_emoji.is_some());
         self.owed = owed;
+        self.partners_answered.clear();
         if let Some(permissions) = permissions {
             self.permissions = permissions.into_iter().map(|p| (p.id, p.roles)).collect();
         }
@@ -455,6 +456,8 @@ impl Workspace {
             self.mark(Dirty::SETTINGS);
         }
         let next_since = d.next_since;
+        // A sync asks for everyone.
+        self.partners_answered.clear();
         self.apply_parts(d);
         if next_since.is_some() {
             self.last_sync = next_since;
@@ -482,6 +485,11 @@ impl Workspace {
     fn apply_parts(&mut self, d: DeltaData) {
         let started = d.started_at;
         self.owed = d.owed;
+        if d.owed.partners_only {
+            self.partners_answered.extend(d.partners_answered);
+        } else {
+            self.partners_answered.clear();
+        }
         if d.server_info.is_some() && self.server_info != d.server_info {
             self.server_info = d.server_info;
             self.mark(Dirty::SERVER_INFO);

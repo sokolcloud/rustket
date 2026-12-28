@@ -1,10 +1,13 @@
 //! Scheduled messages of the workspace (`crate::scheduled`).
 
+use std::collections::HashMap;
+
 use rocketchat::RcDate;
 
 use crate::e2e::outgoing;
 use crate::scheduled::{Due, Scheduled, ScheduledQueue};
 
+use super::timelines::time_after;
 use super::{Dirty, Seal, Workspace};
 
 impl Workspace {
@@ -112,15 +115,24 @@ impl Workspace {
     }
 
     /// Takes the entries due now ([`ScheduledQueue::take_due`]); the ones
-    /// taken carry `now_ms` as their local time (the server stamps the
-    /// real one).
+    /// taken carry `now_ms` as their local time, in their order and after the
+    /// unsent ones of their room (the server stamps the real one).
     pub fn take_due_scheduled(&mut self, now_ms: i64, online: bool) -> Due {
         let mut due = self.scheduled.take_due(now_ms, online);
         if !due.send.is_empty() || !due.missed.is_empty() {
             self.mark(Dirty::SCHEDULED);
         }
+        let mut last: HashMap<String, RcDate> = HashMap::new();
         for s in &mut due.send {
-            s.message.ts = RcDate::from_millis(now_ms).or(s.message.ts);
+            let Some(now) = RcDate::from_millis(now_ms) else {
+                continue;
+            };
+            let rid = &s.message.rid;
+            let ts = last
+                .get(rid)
+                .map_or_else(|| self.local_time(rid, now), |l| time_after(*l, now));
+            last.insert(rid.clone(), ts);
+            s.message.ts = Some(ts);
         }
         due
     }
@@ -218,7 +230,9 @@ impl Workspace {
     /// Takes one entry out to be sent now, whatever its time.
     pub fn take_scheduled_now(&mut self, id: &str, now_ms: i64) -> Option<Scheduled> {
         let mut s = self.take_scheduled(id)?;
-        s.message.ts = RcDate::from_millis(now_ms).or(s.message.ts);
+        if let Some(now) = RcDate::from_millis(now_ms) {
+            s.message.ts = Some(self.local_time(&s.message.rid, now));
+        }
         Some(s)
     }
 }

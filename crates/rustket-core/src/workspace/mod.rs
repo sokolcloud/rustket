@@ -388,6 +388,8 @@ pub struct Workspace {
     emoji_since: Option<RcDate>,
     /// What the last sync did not bring.
     owed: crate::sync::Owed,
+    /// While `owed.partners_only`: the partners whose presence came since.
+    partners_answered: HashSet<String>,
     /// Signs of missed events for the open rooms' catch-up times.
     catch_up: catch_up::CatchUp,
     /// What the server just said of rooms, for the files that go as they are.
@@ -804,6 +806,14 @@ impl Workspace {
             self.rooms.values().filter_map(|e| e.sub.as_ref()),
             self.rooms.values().filter_map(|e| e.room.as_ref()),
         )
+    }
+
+    /// The DM partners whose presence is still owed
+    /// ([`crate::sync::Owed::partners_only`]).
+    pub(crate) fn partners_owed(&self) -> Vec<String> {
+        let mut partners = self.dm_partners();
+        partners.retain(|id| !self.partners_answered.contains(id));
+        partners
     }
 
     /// From where permissions and custom emoji are asked next.

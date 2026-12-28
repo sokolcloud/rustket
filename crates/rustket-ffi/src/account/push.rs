@@ -67,6 +67,7 @@ use rocketchat::rest::{PushInfo, PushTokenRemoved};
 use rocketchat::{RestClient, ServerUrl};
 use rustket_core::ServerId;
 use rustket_core::deeplink::push_host;
+use rustket_core::workspace::{Changes, Dirty};
 
 use super::actor::{Actor, Cmd, Done};
 use super::{lifecycle, view};
@@ -373,8 +374,20 @@ pub(super) fn session_synced(actor: &mut Actor) {
     drive(actor);
 }
 
+/// The settings changed over the live connection, or came after their sync:
+/// the server's own address is in the config before a suspension that follows.
+/// Saved settings may be older than what the config has.
+pub(super) fn after_changes(actor: &Actor, changes: &Changes) {
+    if changes.areas.intersects(Dirty::SETTINGS)
+        && actor.is_signed_in()
+        && rustket_core::cache::account::live(&actor.ws)
+    {
+        keep_site_url(actor);
+    }
+}
+
 /// The server entry's `site_url` follows the settings, at each sync and when
-/// they came after it. Settings without a `Site_Url` say nothing.
+/// they change after it. Settings without a `Site_Url` say nothing.
 pub(super) fn keep_site_url(actor: &Actor) {
     let settings = actor.ws.settings();
     let Some(site) = settings.str(SITE_URL) else {

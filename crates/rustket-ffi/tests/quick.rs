@@ -23,6 +23,7 @@ use support::rooms::*;
 use support::saved::{complete_cache, wait_look};
 
 const SEND: &str = "/api/v1/chat.sendMessage";
+const LOOK: &str = "/api/v1/chat.getMessage";
 const INFO: &str = "/api/v1/rooms.info";
 const SUB: &str = "/api/v1/subscriptions.getOne";
 const READ: &str = "/api/v1/subscriptions.read";
@@ -680,6 +681,44 @@ fn a_kept_reply_looks_for_its_message_before_it_goes() {
     wait_until("sent on the person's word", || {
         is_sent(&room.snapshot(), &id)
     });
+}
+
+/// The app is suspended again while what a kept reply answers is looked for:
+/// it does not go out on that answer, but after the next sync, once. Red with a
+/// look that still sends.
+#[test]
+fn a_kept_reply_does_not_go_on_a_look_across_a_suspension() {
+    let w = world("quick-kept-suspended");
+    w.s.mock.shut();
+    let id = match w.reply(note(QUIET, 2), "a kept reply") {
+        QuickReply::Kept { id } | QuickReply::Unsure { id } => id,
+        other => panic!("{other:?}"),
+    };
+    let gate = Gate::new();
+    let there = json!({"_id": mid(QUIET, 2), "rid": QUIET, "msg": "there",
+        "ts": "2026-01-01T00:00:00.000Z", "u": {"_id": "u-bob", "username": "bob"}});
+    let found = Reply::json(200, json!({"message": there, "success": true}));
+    let missing = Reply::json(400, json!({"success": false}));
+    let (held, asked) = (gate.clone(), mid(QUIET, 2));
+    w.s.mock.route_fn("GET", LOOK, move |r| {
+        if r.query_param("msgId").as_deref() == Some(asked.as_str()) {
+            found.clone().held(&held)
+        } else {
+            missing.clone()
+        }
+    });
+    w.s.mock.reopen();
+    w.come_back();
+    w.s.mock.wait_request(|r| r.is("GET", LOOK));
+    w.suspend();
+    gate.open();
+    std::thread::sleep(WINDOW);
+    assert!(w.sent().is_empty(), "sent while suspended");
+    w.come_back();
+    let room = w.open(QUIET);
+    wait_until("it goes out", || is_sent(&room.snapshot(), &id));
+    std::thread::sleep(WINDOW);
+    assert_eq!(w.sent().len(), 1);
 }
 
 /// The bound holds against a server that is silent, before and at the send;

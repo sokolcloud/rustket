@@ -642,6 +642,7 @@ async fn outcome_of(rest: &RestClient, q: QueuedSend) -> Outcome {
     if check_deleted {
         let how = LookUp {
             by_user,
+            now: Some(now_ms()),
             ..LookUp::default()
         };
         if let Some(earlier) = look_up(rest, &m.rid, &m.id, m.ts, how).await {

@@ -3,6 +3,7 @@ use rocketchat::models::{Room, RoomType, Setting};
 use super::*;
 use crate::e2e::memory::Why;
 use crate::e2e::outgoing::Blocked;
+use crate::e2e::{AccountE2eState, E2eConfig, E2eManager, E2eSettings};
 use crate::sync::InitialData;
 use crate::test_util::{me, msg, sub};
 use crate::workspace::Change;
@@ -195,6 +196,171 @@ fn a_room_sends_one_at_a_time_oldest_first() {
     assert_eq!(pass(&mut q, &mut ws, at(NOW, true)), ["a2"]);
 }
 
+/// One on its way holds the older ones of its room as well, whoever sends it.
+/// The user's word is kept meanwhile and needs no retry's time then.
+#[test]
+fn one_on_its_way_holds_the_older_ones() {
+    for word in [false, true] {
+        let mut ws = live_ws();
+        let mut q = SendQueue::<()>::default();
+        waits(&mut ws, "a1", "a", 1);
+        ws.add_pending(msg("a2", "a", 2, "me"));
+        q.follow(&mut ws);
+        if word {
+            q.retry.insert("a1".into(), NOW + 1);
+            ws.note_send_now("a1", false);
+            q.follow(&mut ws);
+        }
+        let composer = q.take_turns(&mut ws, at(NOW, true), |id| id == "a2");
+        assert!(composer.is_empty(), "beside a newer one");
+        assert_eq!(waiting(&ws, "a1"), Some(WaitFor::InFlight));
+        // Whatever becomes of the other.
+        if word {
+            ws.mark_pending_failed("a", None, "a2", "refused");
+        } else {
+            ws.apply_message(msg("a2", "a", 2, "me"));
+        }
+        assert_eq!(pass(&mut q, &mut ws, at(NOW, true)), ["a1"]);
+    }
+}
+
+/// The user's word held behind another is good only while connected: the room
+/// may be encrypted once the other one ends. The message waits then, for the
+/// rooms' state, like one written without a connection.
+#[test]
+fn a_held_word_ends_with_the_connection() {
+    for seen_offline in [true, false] {
+        let mut ws = live_ws();
+        let mut q = SendQueue::<()>::default();
+        ws.add_pending(msg("a1", "a", 1, "me"));
+        ws.mark_pending_failed("a", None, "a1", "refused");
+        ws.add_pending(msg("a2", "a", 2, "me"));
+        ws.note_send_now("a1", false);
+        ws.mark_pending_waiting("a", None, "a1", WaitFor::Connection);
+        q.follow(&mut ws);
+        let up = q.take_turns(&mut ws, at(NOW, true), |id| id == "a2");
+        assert!(up.is_empty());
+        assert_eq!(waiting(&ws, "a1"), Some(WaitFor::InFlight));
+        if seen_offline {
+            let down = q.take_turns(&mut ws, at(NOW, false), |id| id == "a2");
+            assert!(down.is_empty());
+            assert_eq!(waiting(&ws, "a1"), Some(WaitFor::Connection));
+        }
+        ws.mark_pending_failed("a", None, "a2", "refused");
+        assert!(pass(&mut q, &mut ws, at(NOW, false)).is_empty());
+        assert_eq!(waiting(&ws, "a1"), Some(WaitFor::Connection));
+        // Said again without a connection, with nothing on its way: at once.
+        if seen_offline {
+            ws.note_send_now("a1", false);
+            assert_eq!(pass(&mut q, &mut ws, at(NOW, false)), ["a1"]);
+        } else {
+            assert_eq!(pass(&mut q, &mut ws, at(NOW, true)), ["a1"]);
+        }
+    }
+}
+
+/// A clock that was a day ahead when a send failed or the server asked for a
+/// pause: put right, it holds nothing longer than the longest wait.
+#[test]
+fn a_clock_put_right_leaves_no_long_wait() {
+    let longest = i64::try_from(MAX_RETRY_AFTER.as_millis()).unwrap();
+    for e in [blip(), limited(60)] {
+        let mut ws = live_ws();
+        let mut q = SendQueue::default();
+        waits(&mut ws, "a1", "a", 1);
+        let ahead = NOW + 86_400_000;
+        assert_eq!(pass(&mut q, &mut ws, at(ahead, true)), ["a1"]);
+        q.sending.clear();
+        assert!(q.failed(&mut ws, "a", None, "a1", &e, true, ahead));
+        assert!(pass(&mut q, &mut ws, at(NOW, true)).is_empty());
+        assert_eq!(q.retry_at(NOW), Some(NOW + longest), "{e}");
+        assert_eq!(pass(&mut q, &mut ws, at(NOW + longest, true)), ["a1"]);
+    }
+}
+
+/// [`live_ws`], its room `a` encrypted without a key here, and the person
+/// agreed to write readable.
+fn without_a_key() -> Workspace {
+    let mut ws = live_ws();
+    ws.apply_room(Change::Updated, room("a", true));
+    setting(&mut ws, "E2E_Allow_Unencrypted_Messages", true);
+    let tls = rocketchat::TlsConfig::new().build().unwrap();
+    let url = rocketchat::ServerUrl::parse("http://127.0.0.1:9").unwrap();
+    let mgr = E2eManager::new(
+        RestClient::new(url, &tls).unwrap(),
+        std::sync::Arc::new(crate::secrets::MemoryStore::new()),
+        &crate::ServerId("s".into()),
+        "me",
+        E2eSettings::default(),
+        E2eConfig::default(),
+    );
+    // Without the person's keys the room's is missing for good.
+    mgr.set_account_state(AccountE2eState::EnterPassword { failed: false });
+    ws.set_e2e(Some(mgr));
+    assert!(ws.agree_to_readable("a", Why::NoKey));
+    assert!(matches!(outgoing::mode(&ws, "a"), Mode::Unencrypted));
+    ws
+}
+
+/// Where the composer sends unencrypted into an encrypted room, one message at
+/// a time too: the next one keeps the word it was written with. What waits
+/// for the user's word there holds nothing.
+#[tokio::test]
+async fn one_at_a_time_also_where_the_room_has_no_key() {
+    let mut ws = without_a_key();
+    let mut q = SendQueue::<()>::default();
+    waits(&mut ws, "a1", "a", 1);
+    ws.add_pending(msg("a2", "a", 2, "me"));
+    let m = msg("a3", "a", 3, "me");
+    assert_eq!(ahead_of(&ws, &m, |_| false), None);
+    assert_eq!(ahead_of(&ws, &m, |id| id == "a2").as_deref(), Some("a2"));
+    waits(&mut ws, "a3", "a", 3);
+    ws.note_behind("a3", "a2");
+    q.follow(&mut ws);
+    assert!(
+        q.take_turns(&mut ws, at(NOW, true), |id| id == "a2")
+            .is_empty()
+    );
+    assert_eq!(waiting(&ws, "a3"), Some(WaitFor::InFlight));
+    ws.apply_message(msg("a2", "a", 2, "me"));
+    assert_eq!(pass(&mut q, &mut ws, at(NOW, true)), ["a3"]);
+    assert_eq!(waiting(&ws, "a1"), Some(WaitFor::RoomKey));
+}
+
+/// A connection lost meanwhile takes that word from none: the message goes
+/// out by itself after the sync, or right behind the other as in a plain room.
+/// After a suspension it waits for the sync.
+#[tokio::test]
+async fn a_word_for_a_room_without_a_key_outlives_the_connection() {
+    for (suspended, sent_offline) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("{suspended} {sent_offline}");
+        let mut ws = without_a_key();
+        let mut q = SendQueue::<()>::default();
+        ws.add_pending(msg("a1", "a", 1, "me"));
+        waits(&mut ws, "a2", "a", 2);
+        ws.note_behind("a2", "a1");
+        q.follow(&mut ws);
+        let up = q.take_turns(&mut ws, at(NOW, true), |id| id == "a1");
+        assert!(up.is_empty(), "{what}");
+        if suspended {
+            q.suspended(&mut ws);
+        }
+        let down = q.take_turns(&mut ws, at(NOW, false), |id| id == "a1");
+        assert!(down.is_empty(), "{what}");
+        assert_eq!(waiting(&ws, "a2"), Some(WaitFor::InFlight), "{what}");
+        ws.apply_message(msg("a1", "a", 1, "me"));
+        let mut went = Vec::new();
+        if sent_offline {
+            went = pass(&mut q, &mut ws, at(NOW, false));
+            assert_eq!(went.is_empty(), suspended, "{what}");
+        }
+        if went.is_empty() {
+            went = pass(&mut q, &mut ws, at(NOW, true));
+        }
+        assert_eq!(went, ["a2"], "{what}");
+    }
+}
+
 /// One that waits holds the later ones of its room, not those of others, and
 /// not when only its own seal holds it.
 #[test]
@@ -224,10 +390,11 @@ fn at_most_four_rooms_are_sent_to_at_once() {
 }
 
 /// One written behind a message that is being sent goes out once that is sent,
-/// also without a connection; after a failure it waits like the others.
+/// also without a connection; after a failure, and once the app was suspended,
+/// it waits like the others.
 #[test]
 fn one_written_behind_another_follows_it() {
-    for sent in [true, false] {
+    for (sent, suspended) in [(true, false), (false, false), (true, true)] {
         let mut ws = live_ws();
         let mut q = SendQueue::<()>::default();
         ws.add_pending(msg("m1", "a", 1, "me"));
@@ -240,16 +407,70 @@ fn one_written_behind_another_follows_it() {
         let first = q.take_turns(&mut ws, at(NOW, false), |id| id == "m1");
         assert!(first.is_empty());
         assert_eq!(waiting(&ws, "m2"), Some(WaitFor::InFlight));
+        if suspended {
+            q.suspended(&mut ws);
+        }
         if sent {
             ws.apply_message(msg("m1", "a", 1, "me"));
         } else {
             failed_in_passing(&mut ws, "a", None, "m1", &blip(), NOW);
         }
         let went = pass(&mut q, &mut ws, at(NOW, false));
-        assert_eq!(went.len(), usize::from(sent));
+        assert_eq!(went.len(), usize::from(sent && !suspended));
         if !sent {
             assert_eq!(waiting(&ws, "m1"), Some(WaitFor::Connection));
+        }
+        if !sent || suspended {
             assert_eq!(waiting(&ws, "m2"), Some(WaitFor::Connection));
+        }
+    }
+}
+
+/// What was written or said before a suspension goes out only once the rooms
+/// are up to date again, also when it was said in the same batch: by itself
+/// where the room is still plain, not where it was encrypted meanwhile. The
+/// user's word after the suspension counts at once.
+#[test]
+fn nothing_from_before_a_suspension_goes_out_during_it() {
+    for (word, noted, encrypted) in [
+        (false, true, false),
+        (false, false, true),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let what = format!("{word} {noted} {encrypted}");
+        let mut ws = live_ws();
+        let mut q = SendQueue::<()>::default();
+        ws.add_pending(msg("m1", "a", 1, "me"));
+        waits(&mut ws, "m2", "a", 2);
+        if word {
+            ws.note_send_now("m2", false);
+        } else {
+            ws.note_behind("m2", "m1");
+        }
+        if noted {
+            q.follow(&mut ws);
+            assert!(
+                q.take_turns(&mut ws, at(NOW, true), |id| id == "m1")
+                    .is_empty()
+            );
+        }
+        q.suspended(&mut ws);
+        ws.apply_message(msg("m1", "a", 1, "me"));
+        for _ in 0..2 {
+            assert!(pass(&mut q, &mut ws, at(NOW, false)).is_empty(), "{what}");
+            assert_eq!(waiting(&ws, "m2"), Some(WaitFor::Connection), "{what}");
+        }
+        if encrypted {
+            ws.apply_room(Change::Updated, room("a", true));
+            assert!(pass(&mut q, &mut ws, at(NOW, true)).is_empty(), "{what}");
+            let no_key = WaitFor::Room(Blocked::NoKey);
+            assert_eq!(waiting(&ws, "m2"), Some(no_key), "{what}");
+        } else if noted && word {
+            ws.note_send_now("m2", false);
+            assert_eq!(pass(&mut q, &mut ws, at(NOW, false)), ["m2"], "{what}");
+        } else {
+            assert_eq!(pass(&mut q, &mut ws, at(NOW, true)), ["m2"], "{what}");
         }
     }
 }
@@ -289,6 +510,73 @@ fn failures_are_judged() {
     // A refusal is the user's at once.
     assert!(!failed(&mut q, &mut ws, &refusal(), true, now));
     assert!(!failed(&mut q, &mut ws, &refusal(), false, now));
+}
+
+/// A clock that was set back while messages wait puts none before them, in
+/// the room, its threads and among the scheduled ones; other rooms, and the
+/// room once they are sent, go by the clock.
+#[test]
+fn a_clock_set_back_keeps_the_order() {
+    let ms = |m: &Message| m.ts.unwrap().timestamp_millis();
+    let now = RcDate::now().timestamp_millis();
+    let ahead = now + 3_600_000;
+    let mut ws = live_ws();
+    ws.open_room("a");
+    waits(&mut ws, "old", "a", ahead);
+    let next = ws.new_local_message("a", "next", None, false);
+    assert_eq!(ms(&next), ahead + 1);
+    ws.add_pending(next.clone());
+    ws.mark_pending_waiting("a", None, &next.id, WaitFor::Earlier);
+    let reply = ws.new_local_message("a", "reply", Some("t"), true);
+    assert_eq!(ms(&reply), ahead + 2);
+    assert!(ms(&ws.new_local_message("b", "elsewhere", None, false)) < ahead);
+
+    let mut late = Vec::new();
+    for text in ["one", "two"] {
+        let m = ws.new_local_message("a", text, None, false);
+        ws.schedule_message(m, now + late.len() as i64);
+        late.push(text);
+    }
+    let due = ws.take_due_scheduled(now + 10, true).send;
+    let times: Vec<_> = due.iter().map(|s| ms(&s.message)).collect();
+    assert_eq!(times, [ahead + 2, ahead + 3]);
+
+    let mut q = SendQueue::default();
+    for (id, at_ms) in [("old", now), (next.id.as_str(), now + 5)] {
+        assert_eq!(pass(&mut q, &mut ws, at(NOW, true)), [id]);
+        q.sending.clear();
+        ws.apply_message(msg(id, "a", at_ms, "me"));
+        q.sent(id, NOW);
+    }
+    // Nothing is left of the wrong time.
+    let shown = ws.timeline("a").unwrap().messages();
+    assert_eq!(shown.map(ms).collect::<Vec<_>>(), [now, now + 5]);
+    assert!(ms(&ws.new_local_message("a", "later", None, false)) < ahead);
+    // One left to the user holds the order too, but hands on no time from
+    // which a deletion would be looked for too late.
+    let days = now + 2 * DELETED_LOOKBACK_MS;
+    for (id, at_ms, counts) in [("near", ahead, true), ("far", days, false)] {
+        ws.add_pending(msg(id, "b", at_ms, "me"));
+        assert!(ms(&ws.new_local_message("b", "behind", None, false)) > at_ms);
+        ws.mark_pending_failed("b", None, id, "refused");
+        let next = ms(&ws.new_local_message("b", "next", None, false));
+        assert_eq!(next > at_ms, counts, "{id}");
+        assert!(next - DELETED_LOOKBACK_MS <= RcDate::now().timestamp_millis());
+    }
+    // So does one that may wait for days and holds no other; one that goes by
+    // itself is kept behind.
+    for (why, counts) in [
+        (WaitFor::Consent, false),
+        (WaitFor::Encryption, false),
+        (WaitFor::RoomKey, false),
+        (WaitFor::Connection, true),
+    ] {
+        let mut ws = live_ws();
+        waits(&mut ws, "far", "a", days);
+        ws.mark_pending_waiting("a", None, "far", why);
+        let next = ms(&ws.new_local_message("a", "next", None, false));
+        assert_eq!(next > days, counts, "{why:?}");
+    }
 }
 
 /// One whose turn came to nothing waits as after a failure, and not for ever.
@@ -386,6 +674,13 @@ struct Walk {
     ws: Workspace,
     q: SendQueue<()>,
     now: i64,
+    /// What the device's clock shows beside `now`: it is set by the dice.
+    wrong: i64,
+    /// The message the user said "send now" of in this step.
+    word: Option<String>,
+    /// Not sent when the app was last suspended, until the rooms are up to
+    /// date again.
+    old: HashSet<String>,
     connected: bool,
     connection: u64,
     written: i64,
@@ -406,6 +701,9 @@ impl Walk {
             ws: live_ws(),
             q: SendQueue::default(),
             now: NOW,
+            wrong: 0,
+            word: None,
+            old: HashSet::new(),
             connected: true,
             connection: 1,
             written: 0,
@@ -418,6 +716,11 @@ impl Walk {
         }
     }
 
+    /// The device's clock.
+    fn clock(&self) -> i64 {
+        self.now + self.wrong
+    }
+
     fn start(&mut self, id: &str, rid: &str, queue: bool, check_first: bool) {
         assert_eq!(
             check_first,
@@ -426,6 +729,8 @@ impl Walk {
             self.log
         );
         assert!(!self.encrypted.contains(rid), "{id}: {:?}", self.log);
+        let beside = self.running.values().any(|r| r.rid == rid);
+        assert!(!beside, "{id} beside another: {:?}", self.log);
         self.running.insert(
             id.to_owned(),
             Running {
@@ -446,7 +751,9 @@ impl Walk {
         self.written += 1;
         let id = format!("m{:03}", self.written);
         self.log.push(format!("write {id} in {rid}"));
-        let m = msg(&id, rid, self.written, "me");
+        let clock = RcDate::from_millis(self.clock()).unwrap();
+        let ts = self.ws.local_time(rid, clock).timestamp_millis();
+        let m = msg(&id, rid, ts, "me");
         let ahead = ahead_of(&self.ws, &m, |id| self.running.contains_key(id));
         self.ws.add_pending(m);
         if let Some(ahead) = ahead {
@@ -469,13 +776,15 @@ impl Walk {
         let run = self.running.remove(&id).unwrap();
         self.q.sending.remove(&id);
         let r = &run.rid;
+        let clock = self.clock();
         if run.check_first && self.deleted.contains(&id) {
             self.log.push(format!("{id} was deleted"));
             self.q.forget(&id);
             self.ws.discard_pending(r, None, &id);
             return;
         }
-        let e = match self.rng.below(if self.connected { 6 } else { 4 }) {
+        // Without the realtime connection, too, an answer may still come.
+        let e = match self.rng.below(6) {
             0 => blip(),
             1 => limited(30),
             2 => refusal(),
@@ -496,7 +805,7 @@ impl Walk {
                     self.ws.apply_message(msg(&id, r, ts, "me"));
                 }
                 if run.queue {
-                    self.q.sent(&id, self.now);
+                    self.q.sent(&id, clock);
                 }
                 return;
             }
@@ -511,13 +820,13 @@ impl Walk {
         let left = if run.queue {
             !self
                 .q
-                .failed(&mut self.ws, r, None, &id, &e, self.connected, self.now)
+                .failed(&mut self.ws, r, None, &id, &e, self.connected, clock)
         } else {
             if e.may_have_arrived() {
                 self.ws.note_unanswered(&id);
             }
             if e.is_passing() {
-                failed_in_passing(&mut self.ws, r, None, &id, &e, self.now);
+                failed_in_passing(&mut self.ws, r, None, &id, &e, clock);
             }
             !e.is_passing()
         };
@@ -533,8 +842,9 @@ impl Walk {
         if !self.connected {
             return;
         }
+        self.old.clear();
         self.connection += 1;
-        self.q.after_reconnect(self.connection, self.now);
+        self.q.after_reconnect(self.connection, self.clock());
         let now = self.connection;
         let old: Vec<String> = (self.running.iter())
             .filter(|(_, r)| r.connection != now)
@@ -547,6 +857,15 @@ impl Walk {
             }
         }
         self.q.give_up(&mut self.ws, old);
+    }
+
+    fn suspend(&mut self) {
+        self.log.push("suspended".into());
+        self.connected = false;
+        self.q.suspended(&mut self.ws);
+        self.old = (self.ws.outbox_items())
+            .map(|i| i.message.id.clone())
+            .collect();
     }
 
     fn some_unsent(&mut self) -> Option<(String, String)> {
@@ -563,7 +882,10 @@ impl Walk {
             0..=5 => self.write(),
             6..=11 => self.answer(),
             12 => self.lose_or_make_the_connection(),
-            13 => self.now += 20_000,
+            13 => {
+                self.now += 20_000;
+                self.wrong = [0, 0, 82_800_000, -3_600_000][self.rng.below(4)];
+            }
             14 => {
                 // The room is encrypted now; the third one only.
                 if self.encrypted.insert("c".into()) {
@@ -584,8 +906,11 @@ impl Walk {
                     let shown = waiting(&self.ws, &id).unwrap_or(WaitFor::Connection);
                     self.ws.note_send_now(&id, false);
                     self.ws.mark_pending_waiting(&rid, None, &id, shown);
+                    self.old.remove(&id);
+                    self.word = Some(id);
                 }
             }
+            18 => self.suspend(),
             17 => {
                 // Someone deletes a message whose sender does not know that it
                 // arrived; nothing of it is under way.
@@ -614,7 +939,9 @@ impl Walk {
             .collect();
         let after = self.q.after.clone();
         let running = &self.running;
-        let moment = at(self.now, self.connected);
+        let clock = self.clock();
+        let word = self.word.take();
+        let moment = at(clock, self.connected);
         let turns = self
             .q
             .take_turns(&mut self.ws, moment, |id| running.contains_key(id));
@@ -623,21 +950,19 @@ impl Walk {
             self.log.push(format!("turn {id} by_user {}", t.by_user));
             let log = &self.log;
             assert!(matches!(t.mode, Mode::Plain), "{id}: {log:?}");
-            // The user may have sent a later one first. Ids grow with the time.
-            let ahead = |queue: bool| {
-                let mut running = self.running.iter();
-                running.any(|(o, r)| r.rid == rid && *o < id && (r.queue || !queue))
-            };
-            assert!(!ahead(true), "{id}: {log:?}");
+            assert!(!self.old.contains(&id), "{id} suspended: {log:?}");
+            // The word is not kept without a connection.
+            let kept = t.by_user && word.as_ref() != Some(&id);
+            assert!(self.connected || !kept, "{id} on an old word: {log:?}");
+            // Ids grow as they are written, whatever the clock says.
             if !t.by_user {
-                assert!(!ahead(false), "{id}: {log:?}");
                 let earlier = before
                     .iter()
-                    .any(|i| i.message.rid == rid && i.is_waiting() && i.message.ts < t.message.ts);
+                    .any(|i| i.message.rid == rid && i.is_waiting() && i.message.id < id);
                 assert!(!earlier, "{id} before an earlier one: {log:?}");
                 if !after.contains_key(&id) {
                     assert!(self.connected, "{id}: {log:?}");
-                    assert!(due[&id] <= Some(self.now), "{id}: {log:?}");
+                    assert!(due[&id] <= Some(clock), "{id}: {log:?}");
                 }
             }
             self.q.sending.insert(id.clone(), ());
@@ -650,9 +975,9 @@ impl Walk {
         if !self.connected {
             self.lose_or_make_the_connection();
         }
-        for _ in 0..2_000 {
+        for _ in 0..20_000 {
             self.pass();
-            if self.running.is_empty() && self.q.retry_at(self.now).is_none() {
+            if self.running.is_empty() && self.q.retry_at(self.clock()).is_none() {
                 break;
             }
             self.answer();
@@ -670,10 +995,12 @@ impl Walk {
     }
 }
 
-/// Whatever happens in whatever order: a room's messages go one at a time and
-/// oldest first, by themselves only while connected and when due, never into a
-/// room that was encrypted since, one that may have arrived is looked up, and
-/// in the end none hangs.
+/// Whatever happens in whatever order, the clock set wrong and right again: a
+/// room's messages go one at a time and oldest first, by themselves only while
+/// connected and when due, never into a room that was encrypted since nor on
+/// a word from before the connection was lost, nothing written before a
+/// suspension until the rooms are up to date, one that may have arrived is
+/// looked up, and in the end none hangs.
 #[test]
 fn a_random_walk_keeps_the_rule() {
     for seed in 1..=60 {

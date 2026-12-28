@@ -63,7 +63,8 @@ pub struct Owed {
     /// The longest wait a rate limiter of the server asked for.
     pub retry_after: Option<Duration>,
     /// The presence of everyone was asked and did not come (a long list on a
-    /// slow link): asked alone, only that of the DM partners is.
+    /// slow link): asked alone, only that of the DM partners is, and of them
+    /// only those that did not come yet (`Workspace::partners_owed`).
     pub partners_only: bool,
 }
 
@@ -157,7 +158,7 @@ impl SyncSince {
         let partners = owed.contains(Parts::PRESENCE) && ws.owed().partners_only;
         (!owed.is_empty()).then(|| Self {
             owed,
-            partners: partners.then(|| ws.dm_partners()),
+            partners: partners.then(|| ws.partners_owed()),
             ..Self::of(ws, since)
         })
     }

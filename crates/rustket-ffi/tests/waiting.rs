@@ -21,6 +21,7 @@ use support::rooms::*;
 
 const SEND: &str = "/api/v1/chat.sendMessage";
 const LOOK: &str = "/api/v1/chat.getMessage";
+const ROOMS: &str = "/api/v1/rooms.get";
 /// A window in which nothing must happen.
 const WINDOW: Duration = Duration::from_millis(400);
 
@@ -169,6 +170,161 @@ fn a_room_sends_one_after_the_other() {
         is_sent(t, &first) && is_sent(t, &second)
     });
     assert_eq!(sent_ids(&s.mock), [first, there, second]);
+}
+
+/// "Retry" of a failed message while a newer one of its room is on its way at
+/// its first send: it goes once that has its answer, never beside it. Red
+/// with a queue that looks at the older ones only.
+#[test]
+fn a_retry_does_not_go_beside_a_newer_one() {
+    let s = setup_looking("wait-older", |_| {});
+    let room = look_at(&s, QUIET);
+    let (rooms, refuses) = (s.rooms.clone(), Mutex::new(true));
+    s.mock.route_fn("POST", SEND, move |r| {
+        if std::mem::take(&mut *refuses.lock().unwrap()) {
+            not_allowed()
+        } else {
+            rooms.send_reply(r)
+        }
+    });
+    let old = send(&room, "older").unwrap();
+    shows(&room, "refused", |t| {
+        matches!(row(t, &old).unwrap().delivery, Delivery::Failed { .. })
+    });
+    let gate = Gate::new();
+    *s.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    let new = send(&room, "newer").unwrap();
+    let is_new = new.clone();
+    s.mock
+        .wait_request(move |r| r.is("POST", SEND) && r.json()["message"]["_id"] == *is_new);
+    assert_eq!(retry(&room, &old), Ok(()));
+    std::thread::sleep(WINDOW);
+    assert_eq!(sent_ids(&s.mock), [old.clone(), new.clone()]);
+    gate.open();
+    shows(&room, "both sent", |t| is_sent(t, &old) && is_sent(t, &new));
+    assert_eq!(sent_ids(&s.mock), [old.clone(), new, old]);
+}
+
+/// "Retry" of an older message is held behind a newer one, the app is
+/// suspended, someone encrypts the room and the newer one's send ends: nothing
+/// readable leaves, neither while suspended nor after the resume before the
+/// rooms are up to date. Red with a queue that keeps the word all the same.
+fn a_held_retry_ends_at_a_suspension(name: &str, resumed: bool) {
+    let s = setup_looking(name, |m| m.set_setting("E2E_Enable", json!(true)));
+    let room = look_at(&s, QUIET);
+    let gate = Gate::new();
+    let (rooms, count, held) = (s.rooms.clone(), Mutex::new(0), gate.clone());
+    s.mock.route_fn("POST", SEND, move |r| {
+        let mut n = count.lock().unwrap();
+        *n += 1;
+        match *n {
+            1 => not_allowed(),
+            2 => not_allowed().held(&held),
+            _ => rooms.send_reply(r),
+        }
+    });
+    let old = send(&room, "readable-marker").unwrap();
+    let failed = |t: &TimelineSnapshot, id: &str| {
+        matches!(row(t, id).unwrap().delivery, Delivery::Failed { .. })
+    };
+    shows(&room, "refused", |t| failed(t, &old));
+    let new = send(&room, "newer").unwrap();
+    let is_new = new.clone();
+    s.mock
+        .wait_request(move |r| r.is("POST", SEND) && r.json()["message"]["_id"] == *is_new);
+    assert_eq!(retry(&room, &old), Ok(()));
+    shows(&room, "held", |_| {
+        delivery(&room, &old) == Some(Delivery::Sending)
+    });
+    let rk = s.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    shows(&room, "it waits", |t| waits(t, &old));
+
+    let encrypted = room_event(QUIET, json!({"encrypted": true}));
+    let slow = Gate::new();
+    let held = slow.clone();
+    s.mock.route_fn("GET", "/api/v1/rooms.get", move |_| {
+        Reply::json(
+            200,
+            json!({"update": [encrypted], "remove": [], "success": true}),
+        )
+        .held(&held)
+    });
+    let asked = || s.mock.requests_to("GET", "/api/v1/rooms.get").len();
+    let before = asked();
+    if resumed {
+        s.rk.resume();
+        wait_until("the rooms are asked for", || asked() > before);
+    }
+    gate.open();
+    shows(&room, "the newer one refused", |t| failed(t, &new));
+    std::thread::sleep(WINDOW);
+    assert_eq!(sent_ids(&s.mock), [old.clone(), new.clone()]);
+    slow.open();
+    if !resumed {
+        s.rk.resume();
+    }
+    shows(&room, "it waits for the keys", |_| {
+        waits_for(&room, &old, WaitReason::Encryption)
+    });
+    std::thread::sleep(WINDOW);
+    assert_eq!(sent_ids(&s.mock), [old, new]);
+}
+
+#[test]
+fn a_held_retry_does_not_go_out_while_suspended() {
+    a_held_retry_ends_at_a_suspension("wait-word-suspended", false);
+}
+
+#[test]
+fn a_held_retry_does_not_go_out_before_the_sync() {
+    a_held_retry_ends_at_a_suspension("wait-word-resumed", true);
+}
+
+/// Written behind a message on its way, then the app is suspended and the first
+/// one is answered: the second does not follow it, but goes by itself after the
+/// resume's sync, unless the room was encrypted elsewhere meanwhile. Red with a
+/// queue that hears nothing of the suspension.
+#[test]
+fn one_behind_another_waits_out_a_suspension() {
+    for encrypted in [true, false] {
+        let name = format!("wait-behind-{encrypted}");
+        let s = setup_looking(&name, |m| m.set_setting("E2E_Enable", json!(true)));
+        let room = look_at(&s, QUIET);
+        let gate = Gate::new();
+        *s.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+        let first = send(&room, "first").unwrap();
+        let is_first = first.clone();
+        s.mock
+            .wait_request(move |r| r.is("POST", SEND) && r.json()["message"]["_id"] == *is_first);
+        let second = send(&room, "second").unwrap();
+        assert_eq!(delivery(&room, &second), Some(Delivery::Sending));
+        let rk = s.rk.clone();
+        call("suspend", async move { rk.suspend().await }).unwrap();
+        if encrypted {
+            let changed = room_event(QUIET, json!({"encrypted": true}));
+            s.mock.route_fn("GET", "/api/v1/rooms.get", move |_| {
+                let body = json!({"update": [changed], "remove": [], "success": true});
+                Reply::json(200, body)
+            });
+        }
+        gate.open();
+        shows(&room, "the first one sent", |t| is_sent(t, &first));
+        std::thread::sleep(WINDOW);
+        assert_eq!(sent_ids(&s.mock), [first.as_str()], "while suspended");
+        assert!(waits_for(&room, &second, WaitReason::Connection));
+        s.rk.resume();
+        if encrypted {
+            shows(&room, "it waits for the keys", |_| {
+                waits_for(&room, &second, WaitReason::Encryption)
+            });
+            std::thread::sleep(WINDOW);
+            assert_eq!(sent_ids(&s.mock), [first]);
+        } else {
+            shows(&room, "sent by itself", |t| is_sent(t, &second));
+            assert_eq!(sent_ids(&s.mock), [first, second]);
+        }
+    }
 }
 
 /// The server took the message, the answer was lost and the connection went:
@@ -382,6 +538,193 @@ fn a_discarded_message_does_not_go_out() {
     std::thread::sleep(WINDOW);
     assert_eq!(sent_ids(&s.mock), sent, "sent after the discard");
     assert_eq!(mark(&s.account, QUIET), None);
+}
+
+/// A message whose first send was cut is looked for (held by `gate`, `arrived`:
+/// the server has it) and the app is suspended meanwhile. The rooms the next
+/// syncs ask for wait for `slow`; `encrypted`: somebody encrypted the room.
+struct LookedFor {
+    s: Setup,
+    room: Arc<Room>,
+    id: String,
+    gate: Gate,
+    slow: Gate,
+}
+
+impl LookedFor {
+    fn new(name: &str, arrived: bool, encrypted: bool) -> Self {
+        let s = setup_looking(name, |m| m.set_setting("E2E_Enable", json!(true)));
+        s.rooms.answer_syncs(&s.mock);
+        let room = look_at(&s, QUIET);
+        let (rooms, first) = (s.rooms.clone(), Mutex::new(true));
+        s.mock.route_fn("POST", SEND, move |r| {
+            if !std::mem::take(&mut *first.lock().unwrap()) {
+                return rooms.send_reply(r);
+            }
+            if arrived {
+                rooms.send_reply(r);
+            }
+            Reply::cut()
+        });
+        let (gate, slow) = (Gate::new(), Gate::new());
+        let (rooms, held) = (s.rooms.clone(), gate.clone());
+        s.mock.route_fn("GET", LOOK, move |r| {
+            let there = stored(&rooms, &r.query_param("msgId").unwrap());
+            let (status, body) = match there {
+                Some(m) => (200, json!({"message": m, "success": true})),
+                None => (400, json!({"success": false})),
+            };
+            Reply::json(status, body).held(&held)
+        });
+        let id = send(&room, "readable-marker").unwrap();
+        s.mock.wait_request(|r| r.is("GET", LOOK));
+        let update = match encrypted {
+            true => vec![room_event(QUIET, json!({"encrypted": true}))],
+            false => vec![],
+        };
+        let held = slow.clone();
+        s.mock.route_fn("GET", ROOMS, move |_| {
+            let body = json!({"update": update, "remove": [], "success": true});
+            Reply::json(200, body).held(&held)
+        });
+        let w = Self {
+            s,
+            room,
+            id,
+            gate,
+            slow,
+        };
+        w.suspend();
+        w
+    }
+
+    fn suspend(&self) {
+        let rk = self.s.rk.clone();
+        call("suspend", async move { rk.suspend().await }).unwrap();
+    }
+
+    /// Resumed, and the sync asks for the rooms.
+    fn resume(&self) {
+        let asked = || self.s.mock.requests_to("GET", ROOMS).len();
+        let before = asked();
+        self.s.rk.resume();
+        wait_until("the rooms are asked for", || asked() > before);
+    }
+
+    /// The look-up is answered "not there", and nothing leaves on that.
+    fn not_there(&self) {
+        let deletions = |r: &support::mock_rc::Request| {
+            r.is("GET", "/api/v1/chat.syncMessages")
+                && r.query_param("roomId").as_deref() == Some(QUIET)
+        };
+        let asked = || (self.s.mock.requests().iter().filter(|r| deletions(r))).count();
+        let before = asked();
+        self.gate.open();
+        wait_until("deletions are asked for", || asked() > before);
+        std::thread::sleep(WINDOW);
+        let once = std::slice::from_ref(&self.id);
+        assert_eq!(sent_ids(&self.s.mock), once, "sent on an old answer");
+    }
+}
+
+/// The app is suspended while a message that may have arrived is looked for,
+/// and the answer is "not there", before the resume or after it but before its
+/// sync: nothing goes out on it. After the sync the message goes once, by
+/// itself, or waits for the keys in a room encrypted meanwhile. Red with a
+/// look-up that still sends.
+fn a_look_up_across_a_suspension_sends_nothing(resumed: bool) {
+    for encrypted in [true, false] {
+        let name = format!("wait-look-{resumed}-{encrypted}");
+        let w = LookedFor::new(&name, false, encrypted);
+        if resumed {
+            w.resume();
+        }
+        w.not_there();
+        w.slow.open();
+        if !resumed {
+            w.resume();
+        }
+        if encrypted {
+            shows(&w.room, "it waits for the keys", |_| {
+                waits_for(&w.room, &w.id, WaitReason::Encryption)
+            });
+            std::thread::sleep(WINDOW);
+            assert_eq!(sent_ids(&w.s.mock), [w.id]);
+        } else {
+            shows(&w.room, "sent by itself", |t| is_sent(t, &w.id));
+            std::thread::sleep(WINDOW);
+            assert_eq!(sent_ids(&w.s.mock), [w.id.clone(), w.id], "once more");
+        }
+    }
+}
+
+#[test]
+fn a_look_up_answered_while_suspended_sends_nothing() {
+    a_look_up_across_a_suspension_sends_nothing(false);
+}
+
+#[test]
+fn a_look_up_answered_before_the_sync_sends_nothing() {
+    a_look_up_across_a_suspension_sends_nothing(true);
+}
+
+/// The same look-up finds the message: its row is sent, while the app is still
+/// suspended. Red with the look-up ended at the suspension.
+#[test]
+fn a_look_up_across_a_suspension_still_finds() {
+    let w = LookedFor::new("wait-look-found", true, false);
+    w.gate.open();
+    shows(&w.room, "found", |t| is_sent(t, &w.id));
+    assert_eq!(sent_ids(&w.s.mock), [w.id]);
+}
+
+/// A look-up that ended without a result holds nothing up: suspended twice,
+/// then retried or discarded before the sync, the message behind it goes out
+/// after it, each once.
+#[test]
+fn a_look_up_that_ended_holds_nothing_up() {
+    for discarded in [false, true] {
+        let w = LookedFor::new(&format!("wait-look-behind-{discarded}"), false, false);
+        w.not_there();
+        w.resume();
+        w.suspend();
+        w.resume();
+        let next = send(&w.room, "the next").unwrap();
+        if discarded {
+            w.room.discard(w.id.clone());
+            shows(&w.room, "gone", |t| row(t, &w.id).is_none());
+        } else {
+            assert_eq!(retry(&w.room, &w.id), Ok(()));
+        }
+        w.slow.open();
+        shows(&w.room, "the next sent", |t| is_sent(t, &next));
+        std::thread::sleep(WINDOW);
+        let sent = sent_ids(&w.s.mock);
+        if discarded {
+            assert_eq!(sent, [w.id, next]);
+        } else {
+            assert_eq!(sent, [w.id.clone(), w.id, next]);
+        }
+    }
+}
+
+/// Resumed where only REST passes: a message whose look-up ran at the
+/// suspension waits, and goes on the person's word, as one written then. Red
+/// with a look-up that ends without a word.
+#[test]
+fn a_look_up_that_ended_does_not_block_its_room() {
+    let w = LookedFor::new("wait-look-rest-only", false, false);
+    w.not_there();
+    shows(&w.room, "it waits", |_| {
+        waits_for(&w.room, &w.id, WaitReason::Connection)
+    });
+    w.s.mock.refuse_websocket(true);
+    w.s.rk.resume();
+    assert_eq!(retry(&w.room, &w.id), Ok(()));
+    shows(&w.room, "sent", |t| is_sent(t, &w.id));
+    let next = send(&w.room, "the next").unwrap();
+    shows(&w.room, "the next sent", |t| is_sent(t, &next));
+    assert_eq!(sent_ids(&w.s.mock), [w.id.clone(), w.id, next]);
 }
 
 /// A sign-out ends what waits: it is counted before, and the next session

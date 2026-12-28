@@ -1363,16 +1363,38 @@ the notice.
     Anything else the server says is `Failed` at once and is not repeated.
   - It goes out once the session is connected and the rooms are up to date since
     (`Workspace::is_up_to_date`): the oldest of a room first, one of a room at a
-    time, replies of its threads among them, at most four rooms at once. One that
-    may have arrived is looked for first (below), also one whose send began on
-    an earlier connection and has no answer when the rooms are up to date.
+    time, replies of its threads among them, at most four rooms at once. One on
+    its way holds the older ones too, also one that `retry_send` asks for (it
+    shows `Sending` and goes next): until its answer, the time limits of its
+    requests (60 s for the send, 10 s for each look-up before it or after a
+    refusal), or a reconnect that gives it up. When the connection is lost or
+    the app is suspended before that, the one asked for is `Waiting` like the
+    others: the room may be encrypted by then. A suspension does the same to
+    one written behind a message on its way; after a connection that was only
+    lost such a one still follows. Nor does one go out on the answer of a
+    look-up that ran at a suspension (after a lost connection it may): when
+    the message is there its row is `Sent`, else it is `Waiting` and looked
+    for again after the sync. All go
+    by themselves after the sync, as the room is then; one accepted
+    unencrypted in a room without a key too after a lost connection, but not
+    after a suspension, which stops the keys' manager: it waits for
+    `retry_send` (`RoomKey`). The order is that of writing, also when the
+    device's clock was set back meanwhile
+    (`Workspace::local_time`). One that may have arrived is looked for first
+    (below), also one whose send began on an earlier connection and has no
+    answer when the rooms are up to date.
   - One that failed in passing while connected goes out again at once, then
     after 15 s and twice as long each time up to 5 minutes (`NextTry`), and is
     `Failed` when the try after the fifth pause failed; a rate limit holds
-    what goes out by itself in every room for the server's time. A reconnect starts the count again. There is
+    what goes out by itself in every room for the server's time, at most 10
+    minutes. When the device's clock is set back meanwhile, the next look at
+    the queue cuts either wait to 10 minutes from then. Any event of the
+    account looks; an idle phone looks only when its old timer fires, so there
+    it can be about 20 minutes. A reconnect starts the count again. There is
     no limit of age: a message written long ago goes out like any other.
   - Whether it goes encrypted is decided when its turn comes: into a room
-    that was encrypted meanwhile never readable. It waits for the keys
+    that was encrypted meanwhile never readable. One whose keys went away
+    before it could be encrypted, also at its first send, waits. It waits for the keys
     (`Encryption`; `RoomKey` where the server allows unencrypted messages: then
     `retry_send` sends it readable, on the person's word only). While the room
     asks (`SendAvailability::AskUnencrypted`), and for one accepted encrypted in
@@ -1380,9 +1402,10 @@ the notice.
     `EncryptionRequired`; it goes out by itself once the person agreed, one
     accepted encrypted only when the room encrypts again.
   - `retry_send` sends a waiting one now, `discard` deletes it. While the app
-    is suspended none starts; only one that was written behind a message on
-    its way follows that one. The next `resume` sends the rest. There is no
-    background work for it: promise no more than "while the app is open".
+    is suspended none written before starts by itself, also not behind a
+    message on its way that is answered then. The next `resume` sends them
+    after its sync. There is no background work for it: promise no more than
+    "while the app is open".
   - One that stays off the disk (of an encrypted room:
     `rustket_core::cache::outbox::persistable`) ends with the process, whatever
     the host keeps: `MessageRow.lost_with_app` beside `Waiting`. Say so there.
@@ -7025,7 +7048,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, `maybe_sent` (which ends of a send leave it open; a lost answer and then the stream's copy, a refused retry that finds the message, finds it deleted, finds none, gets an unclear answer or none within 10 s, a retry refused by a filter's page, a deletion heard by an event, a list of ids or a sync, a certain failure, other rows published during the retry, a discard in each state, a sign-out; in a thread), reading (rule A), groups (`follows_previous` after a page above and after a changed `Message_GroupingPeriod`, a new `revision` on the changed rows only), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages or replaced the timeline, also on both sides of the newest report, after it, and with an older first unread that stays, reports handled before and after it, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing, nor at the ready event after a resume; a first unread seen before a gap was filled stays seen; a "mark unread" made elsewhere over rows reported or on screen), the snapshot's `viewing` (a layout from before a resync reported after it, also with the user's own message and in a read room, an unknown number, a reconnect that missed nothing or one message, the first reports of a viewing handled after its resync or after a live burst, a message sent late above a row on screen, an older page that keeps the number, a jump beside a second handle, two messages of one millisecond), a failed explicit mark (tried again by itself, not over messages that came later), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it, also after a mark that failed), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time (also with a first page that is slow or failed) or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
-| `waiting.rs` | Sent by itself: written offline in two rooms and a thread, one of a room at a time, an answer lost, refused, suspended before the reconnect, a room encrypted meanwhile, a rate limit, discarded while waiting and while looked for, a sign-out (`unsent.rs`: over the end of the process) |
+| `waiting.rs` | Sent by itself: written offline in two rooms and a thread, one of a room at a time (a retry behind a newer one too, also when the app is suspended meanwhile and the room encrypted; one written behind another across a suspension), an answer lost, refused, suspended before the reconnect, a room encrypted meanwhile, a rate limit, discarded while waiting and while looked for, suspended while looked for (the answer before the resume or before its sync, the room plain or encrypted meanwhile, found, suspended twice, retried or discarded before the sync), a sign-out (`unsent.rs`: over the end of the process) |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
 | `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, the snapshot's `viewing` across a reconnect with and without a missed reply, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors; a page that added no reply (a server that repeats a page) asking nothing by itself, a page the core dropped (a loaded reply deleted while it was out, also the first page) asked again, and hidden replies asked at most 200 in a row, each call answered |
@@ -7867,14 +7890,16 @@ Android app's side is below (Android); no code in the iOS app yet.
   `Site_Url`) as `host` into a push, whatever address the account was added
   under. The config keeps it per server (`site_url` of the entry): written,
   where it differs, at the end of every sync, in the first of a session before
-  the token is registered, and when settings that a sync did not bring arrive
-  after it; from the public settings `Site_Url` (only a full `http(s)` address) and
+  the token is registered, when settings that a sync did not bring arrive
+  after it, and when the administrator changes them while the app is connected
+  (a suspension that follows waits for the config as for every change of it);
+  from the public settings `Site_Url` (only a full `http(s)` address) and
   `Force_SSL` (then the server writes `https` for `http`, except for
   `localhost` and `127.0.0.1`), normalised as an added server's address is. A
-  change of the settings is known with the next sync; pushes in between are
-  `None`. An entry of an older version of the app has none until its first
-  sync with this one, and until then only the address it was added with
-  counts. An older version that writes the config keeps the value and does not
+  change of the settings while the app is suspended or offline is known with the
+  next sync; pushes in between are `None`. An entry of an older version of the app
+  has none until its first sync with this one, and until then only the address
+  it was added with counts. An older version that writes the config keeps the value and does not
   renew it. `push_note` and `push_note_apple` choose the account so:
   1. the one whose own address is `host` and whose user is `userId`; two of
      them: `None`;

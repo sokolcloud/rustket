@@ -1131,6 +1131,39 @@ fn an_account_under_another_address_gets_its_pushes() {
     assert_eq!(found(&rk, new, None).as_ref(), Some(&sid));
 }
 
+/// The administrator changes the server's address while the app is connected:
+/// pushes under the new one are found also when the app is suspended before
+/// another sync. Seen red without `push::after_changes`.
+#[test]
+fn an_address_changed_over_the_live_connection_is_kept() {
+    let Some(s) = setup("push-site-url-live", true, |_| {}) else {
+        return;
+    };
+    let sid = s.account.server_id();
+    let connections = s.mock.ddp_connections();
+    let change = |id: &str, value: Value| {
+        s.mock.stream(
+            "stream-notify-all",
+            "public-settings-changed",
+            json!(["updated", {"_id": id, "value": value}]),
+        );
+    };
+    change("Site_Url", json!("http://moved.example.com"));
+    wait_until("the new address", || {
+        found(&s.rk, "http://moved.example.com/", Some(UID)).is_some()
+    });
+    change("Force_SSL", json!(true));
+    let new = "https://moved.example.com/";
+    wait_until("with its scheme", || found(&s.rk, new, Some(UID)).is_some());
+    assert_eq!(s.mock.ddp_connections(), connections, "no other sync");
+    s.suspend();
+    let dirs = s.rk.dirs();
+    drop(s.account);
+    drop(s.rk);
+    let rk = Rustket::with_memory_secrets(dirs).unwrap();
+    assert_eq!(found(&rk, new, Some(UID)), Some(sid));
+}
+
 /// Settings that the session's first sync did not bring and that come alone
 /// later: the server's own address is known from then on. Seen red without
 /// `keep_site_url` after `apply_owed`.

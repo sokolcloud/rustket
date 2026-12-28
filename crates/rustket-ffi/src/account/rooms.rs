@@ -1615,8 +1615,9 @@ pub(super) fn uploads_active(actor: &Actor) -> u32 {
 }
 
 /// The app is about to be suspended, before the session stops
-/// (`uploads::suspending`).
+/// (`uploads::suspending`, `sends::suspending`).
 pub(super) fn suspending(actor: &mut Actor) {
+    sends::suspending(actor);
     uploads::suspending(actor);
 }
 
@@ -2514,6 +2515,8 @@ pub(crate) enum SendError {
     /// What it answers is not where it goes (`quick::Answers`): nothing was
     /// sent.
     NotThere,
+    /// The app was suspended while the task asked: nothing was sent.
+    Suspended,
 }
 
 /// What a send's task sends.
@@ -2537,8 +2540,9 @@ enum Job {
 /// fails. A message that may have arrived before is asked for first
 /// ([`arrived`]; `by_user`: sent on the person's word), and a refusal of it is
 /// looked into ([`look_up`]). Nothing leaves before `gate`
-/// ([`unsent::passed`]), nor once the row went meanwhile ([`sends::Going`]), nor
-/// against `leave` (a reply from a notification). One whose room and thread
+/// ([`unsent::passed`]), nor once the row went or the app was suspended while
+/// the task asked ([`sends::Going`]), nor against `leave` (a reply from a
+/// notification, whose send never asks). One whose room and thread
 /// were not looked at yet (`sends::Sends::looks`) looks first.
 #[allow(clippy::too_many_arguments)]
 fn spawn_send(
@@ -2578,6 +2582,7 @@ fn spawn_send(
     let going = Arc::new(());
     let wanted = Arc::downgrade(&going);
     let mid = id.clone();
+    let asks = unsure || look.is_some();
     let task = tokio::spawn(async move {
         unsent::passed(gate).await;
         if unsure && let Some(result) = arrived(&rest, &rid, &id, &me, ts, by_user).await {
@@ -2601,7 +2606,8 @@ fn spawn_send(
             };
         }
         if wanted.strong_count() == 0 {
-            return;
+            // Heard only of one whose entry is still there.
+            held = held.or(Some(SendError::Suspended));
         }
         if held.is_none() && leave.is_some_and(|l| !l.leaves()) {
             held = Some(SendError::NotYet);
@@ -2660,7 +2666,8 @@ fn spawn_send(
         }));
     });
     let going = sends::Going {
-        _wanted: going,
+        _wanted: Some(going),
+        asks,
         number,
         connection,
         task: task.abort_handle(),
@@ -2877,7 +2884,7 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
             let info = ErrorInfo::from(&match &e {
                 SendError::Server(e) | SendError::NotStored(e) => FfiError::of_action(e),
                 SendError::NotEncrypted | SendError::Deleted => FfiError::EncryptionRequired,
-                SendError::NotYet => FfiError::NotConnected,
+                SendError::NotYet | SendError::Suspended => FfiError::NotConnected,
                 SendError::NotThere => FfiError::Refused {
                     refusal: Refusal::MessageGone,
                 },
@@ -2961,8 +2968,8 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     if actor.rest.is_none() {
         return Err(FfiError::NotConnected);
     }
-    // `sends::pass` sends it with this batch, or behind an earlier one of the
-    // room that it is sending.
+    // `sends::pass` sends it with this batch, or once the message of the room
+    // that is on its way has its answer.
     let plain = matches!(how, SendHow::Plain);
     // The person sees the room it goes into.
     actor.rooms.sends.looks.remove(id);
@@ -4446,6 +4453,29 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    /// A first send whose keys went away before it could encrypt waits as one
+    /// that the queue sent does; when it cannot be sent too often, it is the
+    /// person's. Seen red with only the queue's own waiting.
+    #[test]
+    fn a_first_send_that_cannot_encrypt_waits() {
+        use crate::account::actor::tests::{app, bare_actor};
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (mut actor, _cmd_tx) = bare_actor(&app, rustket_core::ServerId("s1".into()), &url);
+        let m = actor.ws.new_local_message("r1", "text", None, false);
+        actor.ws.add_pending(m.clone());
+        let waiting = |actor: &Actor| actor.ws.outbox_item(&m.id).unwrap().is_waiting();
+        for n in 0..rustket_core::send_queue::MAX_SEND_TRIES {
+            sent(&mut actor, "r1", &m.id, Err(SendError::NotEncrypted));
+            assert!(waiting(&actor), "failure {n}");
+            assert!(!may_have_arrived(&actor.rooms, &m.id));
+            let due = actor.rooms.sends.queue.due(&m.id);
+            assert!(due > Some(sends::now_ms(&actor)), "not at once");
+        }
+        sent(&mut actor, "r1", &m.id, Err(SendError::NotEncrypted));
+        assert!(!waiting(&actor));
     }
 
     /// What is known of a pending message over its attempts: a text that

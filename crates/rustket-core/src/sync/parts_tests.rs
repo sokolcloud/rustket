@@ -467,6 +467,73 @@ async fn after_a_full_list_that_did_not_come_the_partners_are_asked() {
     assert_eq!(ws.owed(), Owed::default());
 }
 
+/// Of many partners, asked a hundred at a time, a failure keeps what was
+/// answered before it: only the others are asked again, by the next sync
+/// everyone.
+#[tokio::test]
+async fn a_failure_among_many_partners_keeps_the_answers() {
+    let mock = Mock::start().await;
+    let uids: Vec<String> = (0..250).map(|n| format!("u{n:03}")).collect();
+    let rooms: Vec<Value> = (uids.iter())
+        .map(|u| json!({"_id": format!("dm-{u}"), "t": "d", "uids": ["u1", u]}))
+        .collect();
+    let subs: Vec<Value> = (uids.iter())
+        .map(|u| json!({"_id": format!("s-{u}"), "rid": format!("dm-{u}"), "name": u, "t": "d", "u": {"_id": "u1"}}))
+        .collect();
+    // The chunks answered from now on, before one fails.
+    let left = Arc::new(Mutex::new(0));
+    let answers = left.clone();
+    mock.answer(move |path, query| match path {
+        "subscriptions.get" => Some(delta_of(json!(subs))),
+        "rooms.get" => Some(delta_of(json!(rooms))),
+        "users.presence" => {
+            let mut left = answers.lock().unwrap();
+            if *left == 0 || !query.contains("ids") {
+                return Some(Answer::Status(503, ""));
+            }
+            *left -= 1;
+            let first = query.split(['=', '&']).nth(1).unwrap();
+            Some(Answer::Json(json!({
+                "users": [{"_id": first, "status": "busy"}],
+                "full": false, "success": true})))
+        }
+        _ => None,
+    });
+    let mut ws = Workspace::new();
+    ws.apply_initial(Box::pin(initial_load(&mock.rest)).await.unwrap());
+    let status = |ws: &Workspace, id: &str| ws.presence().get(id).map(|p| p.status);
+    // How many partners each request of a retry asked for.
+    let retry = async |ws: &mut Workspace, answered: usize| -> Vec<usize> {
+        *left.lock().unwrap() = answered;
+        mock.take_log();
+        let from = SyncSince::owed_by(ws).unwrap();
+        ws.apply_owed(Box::pin(fetch_owed(&mock.rest, from)).await);
+        let log = mock.take_log();
+        log.iter().map(|r| r.matches("ids").count()).collect()
+    };
+    assert_eq!(retry(&mut ws, 1).await, [100, 100]);
+    assert_eq!(status(&ws, "u000"), Some(UserStatus::Busy));
+    assert_eq!(status(&ws, "u099"), Some(UserStatus::Offline));
+    assert_eq!(status(&ws, "u100"), None);
+    assert_eq!(ws.owed().retry, Parts::PRESENCE, "not done");
+    assert_eq!(retry(&mut ws, 0).await, [100]);
+    assert_eq!(retry(&mut ws, 1).await, [100, 50]);
+    assert_eq!(status(&ws, "u100"), Some(UserStatus::Busy));
+    assert_eq!(retry(&mut ws, 1).await, [50]);
+    assert_eq!(status(&ws, "u200"), Some(UserStatus::Busy));
+    assert_eq!(ws.owed(), Owed::default());
+
+    // What was answered counts until the next sync only.
+    let delta = Box::pin(mock.delta(&ws)).await;
+    ws.apply_delta(delta);
+    assert_eq!(retry(&mut ws, 0).await, [0], "everyone");
+    assert_eq!(retry(&mut ws, 1).await, [100, 100]);
+    let delta = Box::pin(mock.delta(&ws)).await;
+    ws.apply_delta(delta);
+    assert_eq!(retry(&mut ws, 3).await, [100, 100, 50]);
+    assert_eq!(ws.owed(), Owed::default());
+}
+
 /// Without a DM partner nothing is asked, least of all everyone.
 #[tokio::test]
 async fn without_partners_no_presence_is_asked_again() {

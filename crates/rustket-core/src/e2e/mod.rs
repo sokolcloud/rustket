@@ -327,7 +327,7 @@ impl<A: E2eApi> E2eManager<A> {
         let _ = self.inner.events.send(ev);
     }
 
-    fn set_account_state(&self, state: AccountE2eState) {
+    pub(crate) fn set_account_state(&self, state: AccountE2eState) {
         self.set_account_state_with(state, None);
     }
 

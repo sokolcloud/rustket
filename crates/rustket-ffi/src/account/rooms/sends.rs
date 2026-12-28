@@ -4,9 +4,9 @@
 //! wait there and go out from [`pass`], at the end of every batch.
 //!
 //! - By themselves they go out only while the session is connected and the
-//!   rooms are up to date since, so never while the app is suspended. Only one
-//!   behind a message that is on its way at a suspension still follows it once
-//!   that one is sent, as both would have gone out.
+//!   rooms are up to date since, so never while the app is suspended, nor
+//!   behind a message that was on its way at the suspension, nor on the answer
+//!   of a look-up that ran then ([`suspending`]).
 //! - Whether one goes encrypted, plain or not at all is the core's
 //!   `outgoing::message_mode`, asked when its turn comes.
 //! - A send of an earlier connection that got no answer is given up once the
@@ -31,8 +31,12 @@ use crate::{ErrorInfo, FfiError};
 /// A send whose result is not in.
 pub(super) struct Going {
     /// Dropped with the entry: a task that has not sent yet (it waits for the
-    /// disk, or asks first) does not then.
-    pub(super) _wanted: Arc<()>,
+    /// disk, or asks first) does not then. `None`: the app was suspended while
+    /// it asked.
+    pub(super) _wanted: Option<Arc<()>>,
+    /// It asks the server before it sends: an earlier attempt may have
+    /// arrived, or what it answers is still to be looked for.
+    pub(super) asks: bool,
     /// Tells it from an earlier send of the same message.
     pub(super) number: u64,
     /// `Workspace::connection_number` when it began.
@@ -118,6 +122,18 @@ fn connected(actor: &Actor) -> bool {
     !lifecycle::is_suspended(actor)
         && actor.session.handle.is_some()
         && *actor.ws.connection() == ConnectionState::Connected
+}
+
+/// The app is about to be suspended (`SendQueue::suspended`). A send that asks
+/// first may still learn that its message is there, but sends nothing any more:
+/// the room may be encrypted by the answer. It waits then
+/// ([`SendError::Suspended`]).
+pub(super) fn suspending(actor: &mut Actor) {
+    let sends = &mut actor.rooms.sends;
+    sends.queue.suspended(&mut actor.ws);
+    for g in sends.going.values_mut().filter(|g| g.asks) {
+        g._wanted = None;
+    }
 }
 
 /// Before the batch's pass over the offline cache, which writes what changes
@@ -265,17 +281,21 @@ pub(super) fn failed(
         }
         // The keys went away between the turn and the send (a suspension, a
         // new session): it waits for them, a text that is too large does not.
-        SendError::NotEncrypted if queued => {
+        SendError::NotEncrypted => {
             let text = (ws.outbox_item(id))
                 .map(|i| i.message.msg.clone())
                 .unwrap_or_default();
             !outgoing::too_large(ws, rid, &text) && q.again(ws, rid, tmid, id, now)
+        }
+        SendError::Suspended => {
+            ws.mark_pending_waiting(rid, tmid, id, WaitFor::Connection);
+            true
         }
         SendError::NotYet if queued => q.again(ws, rid, tmid, id, now),
         SendError::NotYet => {
             ws.mark_pending_waiting(rid, tmid, id, WaitFor::Connection);
             true
         }
-        SendError::NotEncrypted | SendError::Deleted | SendError::NotThere => false,
+        SendError::Deleted | SendError::NotThere => false,
     }
 }

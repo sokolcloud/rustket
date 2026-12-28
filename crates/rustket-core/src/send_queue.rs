@@ -38,7 +38,7 @@ pub const RETRY_RECONNECTED_MS: i64 = 3_000;
 pub const MAX_SENDING: usize = 4;
 /// How far before a message's local time deletions are looked up: the device's
 /// clock may be ahead of the server's by minutes or by a wrong time zone.
-const DELETED_LOOKBACK_MS: i64 = 24 * 60 * 60 * 1000;
+pub(crate) const DELETED_LOOKBACK_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Wait before the next try of a queued message after `tries` transient
 /// failures: 15 s doubling, at most 5 min (at least what a rate limit asks,
@@ -67,17 +67,15 @@ pub fn retries(e: &Error, tries: u32) -> bool {
 /// The newest message of the room of new message `m` that is not sent and has
 /// to go before it: one that waits, or one on its way (`in_flight`: a send of
 /// it runs). `None`: `m` goes out at once. (In a room whose key is missing
-/// while the server allows plaintext nothing is held back: what waits there
-/// waits for the user. Nor is it by a message that waits only because it was
-/// written for an encrypted room.)
+/// while the server allows plaintext only one on its way holds others: what
+/// waits there waits for the user. Nor does a message that waits only because
+/// it was written for an encrypted room.)
 pub fn ahead_of(ws: &Workspace, m: &Message, in_flight: impl Fn(&str) -> bool) -> Option<String> {
-    if matches!(outgoing::mode(ws, &m.rid), Mode::Unencrypted) {
-        return None;
-    }
+    let asks = matches!(outgoing::mode(ws, &m.rid), Mode::Unencrypted);
     ws.outbox_items()
         .filter(|i| {
             i.message.rid == m.rid
-                && (i.is_waiting() && !held_by_seal(ws, &i.message)
+                && (i.is_waiting() && !asks && !held_by_seal(ws, &i.message)
                     || i.state == DeliveryState::Sending && in_flight(&i.message.id))
         })
         .max_by_key(|i| (i.message.ts, &i.message.id))
@@ -135,12 +133,16 @@ pub struct SendQueue<T> {
     pub queued: HashSet<String>,
     /// Queued ids written while the message before them (its id) was being
     /// sent: once that one is sent they go out as from the composer. If it
-    /// was not, they are ordinary queued ones.
+    /// was not, or the app was suspended meanwhile ([`SendQueue::suspended`]),
+    /// they are ordinary queued ones.
     pub after: HashMap<String, String>,
     /// Queued ids the user wants sent now: they wait neither for `retry`
     /// nor for the realtime connection. `true`: the row said that it goes out
     /// unencrypted.
     pub now: HashMap<String, bool>,
+    /// Those of `now` that an earlier pass held behind one on its way, and
+    /// those from before a suspension.
+    held: HashSet<String>,
     /// Outbox ids being sent by this queue, with their tasks.
     pub sending: HashMap<String, T>,
     /// Queued ids that came from the scheduled queue (a final failure is
@@ -164,6 +166,7 @@ impl<T> Default for SendQueue<T> {
             queued: HashSet::new(),
             after: HashMap::new(),
             now: HashMap::new(),
+            held: HashSet::new(),
             sending: HashMap::new(),
             scheduled: HashSet::new(),
             tries: HashMap::new(),
@@ -210,6 +213,7 @@ impl<T> SendQueue<T> {
         for (id, plain) in notes.now {
             // The user's word starts the count again.
             self.tries.remove(&id);
+            self.held.remove(&id);
             self.now.insert(id, plain);
         }
         let mut ids = HashSet::new();
@@ -227,6 +231,7 @@ impl<T> SendQueue<T> {
         self.queued.retain(|id| ids.contains(id.as_str()));
         self.after.retain(|id, _| ids.contains(id.as_str()));
         self.now.retain(|id, _| ids.contains(id.as_str()));
+        self.held.retain(|id| self.now.contains_key(id));
         self.retry.retain(|id, _| ids.contains(id.as_str()));
         self.tries.retain(|id, _| ids.contains(id.as_str()));
         self.unconfirmed.retain(|id| ids.contains(id.as_str()));
@@ -241,6 +246,26 @@ impl<T> SendQueue<T> {
         }
         self.tries.clear();
         self.sooner(now + RETRY_RECONNECTED_MS);
+    }
+
+    /// The app is suspended: a room may be encrypted from now on without this
+    /// device knowing. What was written or said before is not enough any more
+    /// to send without a connection, neither the user's word nor a place
+    /// behind a message on its way; the messages wait for the rooms' state.
+    pub fn suspended(&mut self, ws: &mut Workspace) {
+        // Also what was said since the last pass.
+        self.follow(ws);
+        self.after.clear();
+        self.held.extend(self.now.keys().cloned());
+    }
+
+    /// No wait is longer than [`MAX_RETRY_AFTER`]: a time beyond it is of a
+    /// clock that was set back since.
+    fn bound_waits(&mut self, now: i64) {
+        let longest = i64::try_from(MAX_RETRY_AFTER.as_millis()).unwrap_or(i64::MAX);
+        let latest = now.saturating_add(longest);
+        self.sooner(latest);
+        self.paused = self.paused.map(|t| t.min(latest));
     }
 
     fn sooner(&mut self, at: i64) {
@@ -276,14 +301,25 @@ impl<T> SendQueue<T> {
     /// The queued messages that may go now, the oldest of each room; says on
     /// the others what they wait for ([`WaitFor`]). One message of a room is on
     /// its way at a time, a new one of the composer included (`in_flight`: a
-    /// send of it runs), so that the server keeps their order. By themselves
-    /// they go out while connected; those the user wants now wait for neither
-    /// that nor a retry, only for an earlier one of their room that this queue
-    /// is sending; those written behind one that was being sent, once it is
-    /// sent, for neither as well. One that goes out only encrypted
-    /// (`Workspace::is_sealed`) waits until its room encrypts. Nothing goes out
-    /// on saved data, which may not know that the room was encrypted since, and
-    /// the user's word is not kept for later.
+    /// send of it runs), and holds the older and the newer ones, so that the
+    /// server keeps their order. By themselves they go out while connected;
+    /// those the user wants now wait for neither that nor a retry, only for the
+    /// one of their room on its way, and the word is kept meanwhile, but only
+    /// while connected: later the room may be encrypted without this device
+    /// knowing, so the message then waits like the others. In a room that is
+    /// known to be encrypted and has no key here the word to send readable
+    /// stays, and counts again with the connection. Those written behind one
+    /// that was being sent, once it is sent, for neither as well, unless the app
+    /// was suspended since ([`Self::suspended`]). One that goes out only
+    /// encrypted (`Workspace::is_sealed`) waits until its room encrypts. Nothing
+    /// goes out on saved data, which may not know that the room was encrypted
+    /// since; there, and in a room that cannot be written to, the user's word
+    /// is not kept for later.
+    ///
+    /// The wait for one on its way ends with its answer or the time limits of
+    /// its requests (the look-up before it and after a refusal have their
+    /// own), and once the connection was made anew with
+    /// [`Self::give_up`].
     ///
     /// The app starts a send for each and puts its handle into
     /// [`Self::sending`] at once.
@@ -294,6 +330,7 @@ impl<T> SendQueue<T> {
         in_flight: impl Fn(&str) -> bool,
     ) -> Vec<Turn> {
         let mut turns: Vec<Turn> = Vec::new();
+        self.bound_waits(at.now);
         if self.queued.is_empty() {
             return turns;
         }
@@ -314,22 +351,19 @@ impl<T> SendQueue<T> {
             .filter(|i| i.is_unsent())
             .map(|i| i.message.id.as_str())
             .collect();
+        // Rooms with a message on its way, whatever its time.
+        let mut busy: HashSet<&str> = items
+            .iter()
+            .filter(|i| i.state == DeliveryState::Sending)
+            .filter(|i| self.sending.contains_key(&i.message.id) || in_flight(&i.message.id))
+            .map(|i| i.message.rid.as_str())
+            .collect();
         // What the later messages of a room wait for.
-        let mut ahead: HashMap<&str, WaitFor> = HashMap::new();
-        // Rooms with an earlier message this queue is sending.
-        let mut resending: HashSet<&str> = HashSet::new();
+        let mut ahead: HashMap<&str, WaitFor> =
+            busy.iter().map(|rid| (*rid, WaitFor::InFlight)).collect();
         for item in items {
             let m = &item.message;
             let (id, rid) = (m.id.as_str(), m.rid.as_str());
-            if item.state == DeliveryState::Sending {
-                if self.sending.contains_key(id) {
-                    resending.insert(rid);
-                    ahead.insert(rid, WaitFor::InFlight);
-                } else if in_flight(id) {
-                    ahead.insert(rid, WaitFor::InFlight);
-                }
-                continue;
-            }
             let Some(shown) = item.state.waiting() else {
                 continue;
             };
@@ -343,8 +377,14 @@ impl<T> SendQueue<T> {
             {
                 self.after.remove(id);
             }
-            let word = self.now.get(id).copied();
             let mode = live.then(|| message_mode(ws, m));
+            if !at.connected
+                && (busy.contains(rid) || self.held.contains(id))
+                && !matches!(mode, Some(Mode::Unencrypted))
+            {
+                self.now.remove(id);
+            }
+            let word = self.now.get(id).copied();
             let why = match &mode {
                 None => Some(WaitFor::Connection),
                 // Not ready to encrypt (keys loading, room key missing, room
@@ -364,7 +404,15 @@ impl<T> SendQueue<T> {
                         WaitFor::RoomKey
                     })
                 }
-                Some(_) if word.is_some() => resending.contains(rid).then_some(WaitFor::InFlight),
+                Some(_) if word.is_some() => {
+                    if busy.contains(rid) {
+                        self.held.insert(id.to_owned());
+                        Some(WaitFor::InFlight)
+                    } else {
+                        let old = self.held.contains(id) && !self.after.contains_key(id);
+                        (old && !at.connected).then_some(WaitFor::Connection)
+                    }
+                }
                 Some(_) if self.after.contains_key(id) => ahead.get(rid).copied(),
                 Some(_) if !at.connected => Some(WaitFor::Connection),
                 Some(_) => ahead
@@ -395,7 +443,7 @@ impl<T> SendQueue<T> {
             };
             self.now.remove(id);
             self.after.remove(id);
-            resending.insert(rid);
+            busy.insert(rid);
             ahead.insert(rid, WaitFor::InFlight);
             turns.push(Turn {
                 check_first: self.unconfirmed.contains(id),
