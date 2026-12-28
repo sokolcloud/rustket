@@ -137,4 +137,67 @@ final class TimelineAnchorTests: XCTestCase {
         XCTAssertEqual(hold(at: 70, height: 200, free: 60...380), .line(id: "1", edge: .top, at: -40))
         XCTAssertEqual(TimelineAnchor.hold(.bottom, from: from, to: from), .bottom)
     }
+
+    /// When all lines get other heights the message stays that lies over the upper end.
+    func testWhichLineStaysForAnotherSize() {
+        let messages = lines(10..<15)
+        let day = [line(10, message: false)] + lines(11..<15)
+        let cases: [(what: String, lines: [TimelineLine], top: CGFloat, id: String, at: CGFloat)] = [
+            ("one lies over it", messages, 80, "10", 80),
+            ("a point of it is left", messages, 41, "10", 41),
+            ("nothing of it that one sees", messages, 40.3, "11", 100.3),
+            ("one begins there", messages, 100, "10", 100),
+            ("one begins there but for the rounding", messages, 99.7, "10", 99.7),
+            ("a day lies over it", day, 80, "11", 140),
+        ]
+        for (what, old, top, id, at) in cases {
+            XCTAssertEqual(
+                TimelineAnchor.hold(standing(old, top: top), new: old, resized: true),
+                .line(id: id, edge: .top, at: at), what)
+        }
+        XCTAssertEqual(TimelineAnchor.hold(standing(messages, atBottom: true), new: messages, resized: true), .bottom)
+        // It has gone meanwhile.
+        XCTAssertEqual(
+            TimelineAnchor.hold(standing(messages), new: lines(11..<15), resized: true),
+            .line(id: "11", edge: .top, at: 140))
+    }
+
+    /// Other sizes and back again: the same lines are where they were, however high they are in between. Only what is left
+    /// of a line that is down to half a point on the way, no more than the rounding allows for, can go.
+    func testThereAndBackThroughOtherSizes() {
+        let all = lines(0..<8)
+        let heights: [CGFloat] = [60, 40, 700, 60, 90, 300, 60, 60]
+        func stands(_ top: CGFloat, _ size: CGFloat) -> TimelineStanding {
+            var next = top
+            let placed = all.enumerated().map { index, line in
+                let old = next
+                next += heights[index] * size
+                return TimelineStanding.Line(line, top: old, bottom: next)
+            }
+            return TimelineStanding(
+                lines: placed.filter { $0.bottom > 0 && $0.top < 700 }, free: 100...700, isAtBottom: false)
+        }
+        /// Where the first line begins at the next size.
+        func goOn(_ top: CGFloat, from size: CGFloat, to next: CGFloat) -> CGFloat? {
+            let old = stands(top, size)
+            guard let hold = TimelineAnchor.hold(old, new: all, resized: true), case .line(let id, _, _) = hold,
+                let line = old.lines.first(where: { $0.line.id == id }), let index = Int(id),
+                case .line(_, _, let at) = TimelineAnchor.hold(
+                    hold, from: (line.bottom - line.top, old.free), to: (heights[index] * next, old.free))
+            else { return nil }
+            return at - heights[..<index].reduce(0, +) * next
+        }
+        for hidden in stride(from: CGFloat(1), to: 850, by: 7) {
+            let first = 100 - hidden
+            var (top, size) = (first, CGFloat(1))
+            for next in [2, 8, 3, 0.5, 6, 1] as [CGFloat] {
+                guard let place = goOn(top, from: size, to: next) else { return XCTFail("\(hidden) hidden: nothing") }
+                (top, size) = (place, next)
+            }
+            let smallest: CGFloat = 0.5
+            let left = stands(first, 1).lines.map { $0.bottom - 100 }.first { $0 > 0 } ?? 0
+            let isLost = left * smallest <= TimelineAnchor.tolerance
+            XCTAssertEqual(top, first, accuracy: isLost ? left : 0.01, "\(hidden) hidden")
+        }
+    }
 }

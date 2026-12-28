@@ -51,6 +51,14 @@ public struct TimelineStanding: Sendable, Unprinted {
             ?? messages.first { $0.top >= free.upperBound }
     }
 
+    /// The message that lies over the upper end of the free area: there one reads. None does: `anchor`.
+    var reading: Line? {
+        lines.first {
+            $0.line.isMessage && $0.top < free.lowerBound - TimelineAnchor.tolerance
+                && $0.bottom > free.lowerBound + TimelineAnchor.tolerance
+        } ?? anchor
+    }
+
     func isInSight(_ line: Line) -> Bool { line.bottom > free.lowerBound && line.top < free.upperBound }
 }
 
@@ -61,9 +69,11 @@ public enum TimelineAnchor {
     public static let nearEnd: CGFloat = 2
 
     /// What stays while `standing` changes to the lines `new`. `tapped`: the line that a tap opens, whatever
-    /// else is on screen. Nil: nothing was on screen that could stay.
+    /// else is on screen. `resized`: all lines get other heights. If the first message that begins in sight stayed
+    /// then, what is left of the one above it would go for good when that message has to move up for its new height.
+    /// Nil: nothing was on screen that could stay.
     public static func hold(
-        _ standing: TimelineStanding, new: [TimelineLine], tapped: String? = nil
+        _ standing: TimelineStanding, new: [TimelineLine], tapped: String? = nil, resized: Bool = false
     ) -> TimelineHold? {
         if let tapped, let line = standing.lines.first(where: { $0.line.id == tapped }),
             new.contains(where: { $0.id == tapped })
@@ -71,7 +81,7 @@ public enum TimelineAnchor {
             return .line(id: tapped, edge: .top, at: line.top)
         }
         if standing.isAtBottom { return .bottom }
-        guard let anchor = standing.anchor else { return other(standing, new: new) }
+        guard let anchor = resized ? standing.reading : standing.anchor else { return other(standing, new: new) }
         let wanted = Set(standing.lines.map(\.line.id))
         let staying = Dictionary(new.lazy.filter { wanted.contains($0.id) }.map { ($0.id, $0) }) { first, _ in first }
         // Below the anchor first, then above it.

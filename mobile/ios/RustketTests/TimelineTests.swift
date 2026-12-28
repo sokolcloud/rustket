@@ -512,6 +512,44 @@ final class TimelineTests: XCTestCase {
         }
     }
 
+    /// The line that lies over the upper edge, or begins there, and its place.
+    private func reading() throws -> (id: String, top: CGFloat) {
+        let frame = try now()
+        let line = try XCTUnwrap(
+            frame.lines.filter { $0.key.hasPrefix("m:") && $0.value.upperBound > frame.free.lowerBound + 1 }.min {
+                $0.value.lowerBound < $1.value.lowerBound
+            })
+        return (line.key, line.value.lowerBound - frame.free.lowerBound)
+    }
+
+    /// Another text size and back, or another width: what lay over the upper edge does so again. On the way the lines
+    /// can be higher than the list.
+    func testAnotherSizeAndBack() async throws {
+        let sizes: [(at: UIContentSizeCategory, between: UIContentSizeCategory)] = [
+            (.accessibilityExtraExtraExtraLarge, .extraSmall), (.large, .accessibilityExtraExtraExtraLarge),
+        ]
+        for (at, between) in sizes {
+            try await open()
+            window.traitOverrides.preferredContentSizeCategory = at
+            room.controller.additionalSafeAreaInsets.bottom = 300
+            try await frames(70)
+            for round in [1, 4, 7, 10] {
+                try await goToTheMiddle()
+                list.contentOffset.y += CGFloat(round) * 83
+                try await frames(5)
+                let old = try reading()
+                for size in [between, at] {
+                    window.traitOverrides.preferredContentSizeCategory = size
+                    try await frames(70)
+                }
+                let new = try reading()
+                print("timeline: 7 there and back, \(at.rawValue), \(round): \(old) to \(new)")
+                XCTAssertEqual(new.id, old.id, "\(at.rawValue), \(round)")
+                XCTAssertEqual(new.top, old.top, accuracy: 3, "\(at.rawValue), \(round)")
+            }
+        }
+    }
+
     func testBarsMoveNothing() async throws {
         for atEnd in [false, true] {
             try await open()

@@ -314,9 +314,10 @@ there are and what stays in place, the views only draw.
 - **What a person reads stays where it is**: a page above, a new message, a line that grows, a bar that comes,
   another width, language, text size or bold text. `TimelineAnchor` in the Kit names the line and its edge, and the
   controller keeps it there, in the same layout. At the end the end is kept; a line that somebody taps keeps its
-  own top. At large text there may be no message between the bars: then the next one below stays, though nobody sees
-  it, and below the newest message the last line. A line of which nothing was measured before is held by nothing: a
-  jump to one takes several layouts.
+  own top. When all lines get other heights, with another text size or width, the message stays that lies over the
+  upper edge, with the same part of it hidden: so the way back leads to where one was. At large text there may be no
+  message between the bars: then the next one below stays, though nobody sees it, and below the newest message the
+  last line. A line of which nothing was measured before is held by nothing: a jump to one takes several layouts.
 - The controller alone sets the list's insets (`cover(top:bottom:)`): what lies over the list is told to it.
 - The list says when its top line is on screen, once per layout and with the number of the lines that are laid
   out (`topShown`).

@@ -270,7 +270,9 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         loadViewIfNeeded()
         guard top != list.contentInset.top || bottom != list.contentInset.bottom || lift != 0 else { return 0 }
         let old = self.old
-        var hold = isPlaced ? TimelineAnchor.hold(old.standing, new: layout.table.lines) : nil
+        var hold =
+            isPlaced
+            ? TimelineAnchor.hold(old.standing, new: layout.table.lines, resized: resized != nil) : nil
         var mark = newestMessage
         if !old.follows, case .line(let id, let edge, let at) = hold {
             hold = .line(id: id, edge: edge, at: at - lift)
@@ -543,7 +545,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         guard let resized else { return }
         put {
             if resized.follows { return newest() }
-            guard let hold = TimelineAnchor.hold(resized.standing, new: layout.table.lines),
+            guard let hold = TimelineAnchor.hold(resized.standing, new: layout.table.lines, resized: true),
                 case .line(let id, _, _) = hold, let old = resized.standing.lines.first(where: { $0.line.id == id }),
                 let new = layout.table.index(of: id)
             else { return .bottom }

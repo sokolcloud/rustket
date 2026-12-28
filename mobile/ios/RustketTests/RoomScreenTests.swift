@@ -284,8 +284,9 @@ final class RoomScreenTests: XCTestCase {
         try await stage.open(Records.timeline(rows(0..<60)))
         try await dragToTheMiddle()
         let frame = try stage.now()
+        // The one that the upper edge cuts: at the largest text the rest of it can fill the list.
         let id = try XCTUnwrap(
-            frame.lines.filter { $0.key.hasPrefix("m:") && $0.value.lowerBound >= frame.free.lowerBound }.min {
+            frame.lines.filter { $0.key.hasPrefix("m:") && $0.value.upperBound >= frame.free.lowerBound + 1 }.min {
                 $0.value.lowerBound < $1.value.lowerBound
             }?.key)
         let sizes: [UIContentSizeCategory] = [.accessibilityExtraExtraExtraLarge, .large]
@@ -295,6 +296,8 @@ final class RoomScreenTests: XCTestCase {
             let now = try stage.now()
             XCTAssertTrue(now.lines[id]?.overlaps(now.free) ?? false, "the line that was read is gone")
         }
+        let place = try XCTUnwrap(stage.now().lines[id]?.lowerBound)
+        XCTAssertEqual(place, try XCTUnwrap(frame.lines[id]?.lowerBound), accuracy: 3)
     }
 
     // The timeline
