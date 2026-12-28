@@ -217,10 +217,11 @@ final class QuoteFlowTests: WritingFlowTestCase {
         (room, field) = (nil, nil)
         let kept = try KeptTexts(decoding: Data(contentsOf: phone.dirs.texts.appendingPathComponent("\(id).json")))
         XCTAssertTrue(kept.messages.isEmpty)
-        try await mock.answer(.history, .ok)
         try await background()
         account = nil
         try await phone.stop()
+        // Not before: a process that has ended does not get its page and send.
+        try await mock.answer(.history, .ok)
         try await phone.start()
         account = try XCTUnwrap(phone.app.accounts.first)
         try await live()
