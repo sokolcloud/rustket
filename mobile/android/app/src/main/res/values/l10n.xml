@@ -432,6 +432,7 @@
         <item quantity="one">With its quotes this message is longer than %1$d character.</item>
         <item quantity="other">With its quotes this message is longer than %1$d characters.</item>
     </plurals>
+    <string name="mobile_composer_unsaved">What you have not sent cannot be saved on this device now. It stays only until the app is closed. Check the free space.</string>
     <string name="mobile_composer_unsaved_edit">The message you are editing has unsaved changes. Discard them?</string>
     <string name="mobile_composer_unsent_waiting">A message from before is not confirmed yet. It is checked once the server answers.</string>
     <string name="mobile_composer_waits">The message before this one is still on its way.</string>

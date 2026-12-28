@@ -1112,6 +1112,12 @@ mobile.composer.kept_until_closed:
   es: "Este texto se conserva solo hasta que se cierre la aplicación."
   th: "ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น"
   zh: "此文本仅保留到应用关闭为止。"
+mobile.composer.unsaved:
+  en: "What you have not sent cannot be saved on this device now. It stays only until the app is closed. Check the free space."
+  ru: "То, что вы не отправили, сейчас нельзя сохранить на этом устройстве. Оно останется только до закрытия приложения. Проверьте, есть ли свободное место."
+  es: "Lo que no has enviado no se puede guardar ahora en este dispositivo. Se conserva solo hasta que se cierre la aplicación. Comprueba el espacio libre."
+  th: "ขณะนี้บันทึกสิ่งที่คุณยังไม่ได้ส่งลงในอุปกรณ์นี้ไม่ได้ ข้อความจะอยู่จนกว่าจะปิดแอปเท่านั้น โปรดตรวจสอบพื้นที่ว่าง"
+  zh: "目前无法在此设备上保存你未发送的内容。这些内容仅保留到应用关闭为止。请检查可用空间。"
 mobile.composer.hide_keyboard:
   en: "Hide the keyboard"
   ru: "Скрыть клавиатуру"

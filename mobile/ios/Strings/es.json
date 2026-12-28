@@ -424,6 +424,7 @@
     "mobile.composer.quote_unavailable": "El mensaje citado ya no está disponible aquí: quita la cita y vuelve a enviarlo.",
     "mobile.composer.remove_quote": "Quitar la cita de %{user}",
     "mobile.composer.suggested": "%{kind}: %{count}",
+    "mobile.composer.unsaved": "Lo que no has enviado no se puede guardar ahora en este dispositivo. Se conserva solo hasta que se cierre la aplicación. Comprueba el espacio libre.",
     "mobile.composer.unsaved_edit": "El mensaje que estás editando tiene cambios sin guardar. ¿Descartarlos?",
     "mobile.composer.unsent_waiting": "Un mensaje anterior todavía no está confirmado. Se comprobará cuando responda el servidor.",
     "mobile.composer.waits": "El mensaje anterior todavía se está enviando.",

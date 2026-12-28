@@ -84,6 +84,7 @@ public final class AccountModel: Identifiable {
         self.strip = strip
         self.rooms = rooms
         composers.onMarks = { [weak rooms] in rooms?.offer(texts: $0) }
+        composers.onUnsaved = { tell(L10n.mobile_composer_unsaved) }
         login = LoginModel(
             calls: calls, tracker: tracker, windows: browser, state: state,
             address: { owner.account?.info.url ?? "" }, readState: { owner.account?.readState() }, onLink: onLink,

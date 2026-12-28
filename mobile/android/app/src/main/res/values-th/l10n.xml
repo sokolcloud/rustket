@@ -430,6 +430,7 @@
     <plurals name="mobile_composer_too_long_quotes">
         <item quantity="other">เมื่อรวมการอ้างอิงแล้ว ข้อความนี้ยาวเกิน %1$d ตัวอักษร</item>
     </plurals>
+    <string name="mobile_composer_unsaved">ขณะนี้บันทึกสิ่งที่คุณยังไม่ได้ส่งลงในอุปกรณ์นี้ไม่ได้ ข้อความจะอยู่จนกว่าจะปิดแอปเท่านั้น โปรดตรวจสอบพื้นที่ว่าง</string>
     <string name="mobile_composer_unsaved_edit">ข้อความที่คุณกำลังแก้ไขมีการเปลี่ยนแปลงที่ยังไม่บันทึก ละทิ้งหรือไม่</string>
     <string name="mobile_composer_unsent_waiting">ข้อความก่อนหน้านี้ยังไม่ได้รับการยืนยัน ระบบจะตรวจสอบเมื่อเซิร์ฟเวอร์ตอบกลับ</string>
     <string name="mobile_composer_waits">ข้อความก่อนหน้านี้ยังกำลังส่งอยู่</string>

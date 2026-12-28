@@ -18,9 +18,14 @@ final class Composers {
     private let time: (any SendingTime)?
     private let log: @Sendable (String) -> Void
     private var marked: Set<String> = []
+    /// Since the disk refuses: the rooms whose field has said it, and whether `onUnsaved` has.
+    private var said: Set<String> = []
+    private var isTold = false
 
     /// The rooms in which a text of the person's waits are others.
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
+    /// The disk refuses, and something would go with the process of which no field tells. Once until it takes something.
+    var onUnsaved: @MainActor () -> Void = {}
 
     init(
         clock: ModelClock = .system, time: (any SendingTime)? = nil, store: TextStore? = nil,
@@ -54,10 +59,24 @@ final class Composers {
 
     private func changed() {
         for desk in desks.values { desk.texts.storeChanged() }
+        lookForUnsaved()
         let rooms = store.rooms
         guard rooms != marked else { return }
         marked = rooms
         onMarks(rooms)
+    }
+
+    /// The field of an open room tells of its draft (`ComposerModel.keptNote`), never of a message.
+    private func lookForUnsaved() {
+        guard store.isRefused else {
+            (said, isTold) = ([], false)
+            return
+        }
+        let unsaved = store.unsaved(desks.mapValues(\.composer.whole.text))
+        said.formUnion(unsaved.drafts.filter { desks[$0]?.texts.isOpen == true })
+        guard !isTold, !unsaved.messages.isEmpty || !unsaved.drafts.isSubset(of: said) else { return }
+        isTold = true
+        onUnsaved()
     }
 
     // What the account tells

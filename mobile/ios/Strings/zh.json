@@ -424,6 +424,7 @@
     "mobile.composer.quote_unavailable": "被引用的消息在此已不可用：请移除引用后重新发送。",
     "mobile.composer.remove_quote": "移除对 %{user} 的引用",
     "mobile.composer.suggested": "%{kind}：%{count}",
+    "mobile.composer.unsaved": "目前无法在此设备上保存你未发送的内容。这些内容仅保留到应用关闭为止。请检查可用空间。",
     "mobile.composer.unsaved_edit": "你正在编辑的消息有未保存的更改。要放弃吗？",
     "mobile.composer.unsent_waiting": "之前有一条消息尚未确认。服务器响应后将进行检查。",
     "mobile.composer.waits": "上一条消息仍在发送中。",

@@ -1382,6 +1382,9 @@ public enum L10n {
         LocalizedText(key: "mobile.composer.too_long_quotes", args: [TextArg(name: "count", value: .count(value: count))])
     }
 
+    /// What you have not sent cannot be saved on this device now. It stays only until the app is closed. Check the free space.
+    public static let mobile_composer_unsaved = LocalizedText(key: "mobile.composer.unsaved", args: [])
+
     /// The message you are editing has unsaved changes. Discard them?
     public static let mobile_composer_unsaved_edit = LocalizedText(key: "mobile.composer.unsaved_edit", args: [])
 

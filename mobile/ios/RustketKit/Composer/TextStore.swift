@@ -182,6 +182,21 @@ final class TextStore {
         owners.isOpen ? Set(messages.filter { states[$0.number] != .going }.map(\.rid)) : []
     }
 
+    /// The rooms with something that goes with the process, since the disk refuses: a draft, or a message that failed,
+    /// waits or was left behind. `typed`: what stands in the composers, which is not here before the file was read. What
+    /// an encrypted room has is in memory only anyway.
+    func unsaved(_ typed: [String: String]) -> (drafts: Set<String>, messages: Set<String>) {
+        guard isRefused, !owners.isHeld else { return ([], []) }
+        let texts = drafts.mapValues(\.text).merging(typed) { $1 }.filter { rid, text in
+            !FieldRules.isBlank(text) && secrecy(rid) == .plain && onDisk?.drafts[rid]?.text != text
+        }
+        let there = Set(onDisk?.messages.map(\.number) ?? [])
+        let waiting = messages.filter {
+            states[$0.number] != .going && secrecy($0.rid) == .plain && !there.contains($0.number)
+        }
+        return (Set(texts.keys), Set(waiting.map(\.rid)))
+    }
+
     /// The file may hold texts that are not in memory. In doubt it does.
     var isUnread: Bool { !owners.isRead && (owners.isKnown || hasFile != false) }
 

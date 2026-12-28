@@ -430,6 +430,7 @@
     <plurals name="mobile_composer_too_long_quotes">
         <item quantity="other">加上引用后，此消息超过 %1$d 个字符。</item>
     </plurals>
+    <string name="mobile_composer_unsaved">目前无法在此设备上保存你未发送的内容。这些内容仅保留到应用关闭为止。请检查可用空间。</string>
     <string name="mobile_composer_unsaved_edit">你正在编辑的消息有未保存的更改。要放弃吗？</string>
     <string name="mobile_composer_unsent_waiting">之前有一条消息尚未确认。服务器响应后将进行检查。</string>
     <string name="mobile_composer_waits">上一条消息仍在发送中。</string>

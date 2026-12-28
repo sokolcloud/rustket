@@ -48,6 +48,18 @@ final class UnsentTests: KeptTextsTestCase {
 
     // Around the call
 
+    /// No field tells of it: a short message does, over any page.
+    func testAMessageThatWaitsOnAFullDiskIsTold() async throws {
+        let (model, room) = try await open()
+        disk.refuseWrites(CocoaError(.fileWriteOutOfSpace))
+        tap("Walnuts", model.writing.composer)
+        try await waitUntil("called") { room.count("send") == 1 }
+        try await written()
+        XCTAssertNil(app.messages.current, "it is on its way")
+        try room.settle("own-1", .failed(error: ErrorInfo(kind: .network, reason: nil)))
+        try await waitUntil("told") { app.messages.current?.text == L10n.mobile_composer_unsaved }
+    }
+
     /// The file has the message before the call is made, and its id after it.
     func testTheMessageIsOnTheDiskBeforeItsCall() async throws {
         let (model, room) = try await open()

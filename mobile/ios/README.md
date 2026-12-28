@@ -822,9 +822,13 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   after the start. The same person who signs in again finds the drafts; for somebody else the file is deleted unseen.
 - Known: when the system kills the app with the field open, the last half second of typing may be gone.
 - Known: a text in a room that is encrypted lives only until the app is closed, as does one of more than 1 MiB.
-- Known: when the disk refuses, only the field says so. A message that waits for the connection, or a draft of a room
-  that is not open and whose file had to go, is lost without a word when the app ends before the disk takes it again. A
-  draft that was in the file and was sent meanwhile is then in its field again.
+- **What no field tells of** when the disk refuses, a message that failed or waits and a draft of a room that is not open,
+  has a short message over any page (`Composers.onUnsaved`): once, until the disk takes something again. A draft whose
+  field has said it is not told of again when the room is left.
+- Known: a disk that refuses only when the app goes to the background is told of at the return. When the system ends the
+  app before, what was not saved is lost without a word. A draft that was in the file and was sent meanwhile is then in
+  its field again.
+- Known: with unsaved texts on two workspaces the same short message comes twice.
 
 ## Build
 

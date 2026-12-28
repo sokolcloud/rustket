@@ -436,6 +436,7 @@
         <item quantity="many">Вместе с цитатами сообщение длиннее %1$d символов.</item>
         <item quantity="other">Вместе с цитатами сообщение длиннее %1$d символов.</item>
     </plurals>
+    <string name="mobile_composer_unsaved">То, что вы не отправили, сейчас нельзя сохранить на этом устройстве. Оно останется только до закрытия приложения. Проверьте, есть ли свободное место.</string>
     <string name="mobile_composer_unsaved_edit">В редактируемом сообщении есть несохранённые изменения. Отменить их?</string>
     <string name="mobile_composer_unsent_waiting">Одно из прежних сообщений ещё не подтверждено. Оно будет проверено, когда сервер ответит.</string>
     <string name="mobile_composer_waits">Предыдущее сообщение ещё отправляется.</string>
