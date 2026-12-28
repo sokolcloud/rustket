@@ -821,6 +821,9 @@ optimizer of Swift 6.4 once crashed on a file that every Debug build took.
 - `RUSTKET_CARGO_FLAGS`: extra cargo flags, e.g. `--locked`.
 - `CARGO_TARGET_DIR`: honoured.
 
+It keeps a hash of the sources beside the library (`core-sources.sh`). `walks.sh` does nothing when the sources have
+changed since, as after a merge: the app would be built and tested with the core of an earlier commit.
+
 It exports `IPHONEOS_DEPLOYMENT_TARGET=17.0` and `AWS_LC_SYS_CMAKE_BUILDER=0`, and prints
 the system libraries the static library needs (`rustc --print native-static-libs`); the
 target `RustketCore` links them as `sdk:` dependencies in `project.yml`.

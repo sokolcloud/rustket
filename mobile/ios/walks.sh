@@ -280,10 +280,18 @@ generate() {
     exec xcodegen generate
 }
 
+# The app builds and runs with the library of an earlier commit too.
+check_library() {
+    [ -d "$build/RustketCoreFFI.xcframework" ] || die "no Rust library: run mobile/ios/build-rust.sh first"
+    local built
+    built="$(cat "$build/generated/core-sources.sha256" 2>/dev/null || true)"
+    [ "$built" = "$("$ios/core-sources.sh")" ] ||
+        die "the Rust library was not built from the sources as they are now: run mobile/ios/build-rust.sh, then walks.sh build"
+}
+
 build_app() {
     local log="$build/walks-build.log"
     command -v xcodegen >/dev/null 2>&1 || die "xcodegen not found on PATH"
-    [ -d "$build/RustketCoreFFI.xcframework" ] || die "no Rust library: run mobile/ios/build-rust.sh first"
     pick_simulator
     echo "==> xcodegen generate"
     run generate >"$log" 2>&1 || {
@@ -562,6 +570,7 @@ prepare() {
     boot_simulator
 }
 
+check_library
 case "$command" in
 build) build_app ;;
 tests)

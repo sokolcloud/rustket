@@ -74,6 +74,9 @@ bindgen_out="$build/uniffi-out"
 xcframework="$build/RustketCoreFFI.xcframework"
 mkdir -p "$build"
 
+# Asked for before the build: what changes while it runs may not be in the library.
+sources="$("$here/core-sources.sh")"
+
 native_log="$build/native-static-libs.log"
 libraries=()
 bindings_from=
@@ -124,6 +127,8 @@ rm -rf "$bindgen_out"
 echo "==> XCFramework"
 rm -rf "$xcframework"
 xcodebuild -create-xcframework "${libraries[@]}" -output "$xcframework"
+# Last, and in a folder that was made anew: a build that stops halfway leaves none.
+echo "$sources" >"$generated/core-sources.sha256"
 
 echo "==> Done"
 echo "Swift bindings: $generated/RustketCore.swift"
