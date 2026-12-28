@@ -2,7 +2,7 @@ import RustketCore
 
 /// The rooms of one account that were left while something of them was on its way. Each keeps its handle until that
 /// has settled, at most `OutLine.longest`, or as long as the core has something there to send by itself; then one
-/// message tells of what did not go out.
+/// message tells of what did not go out. Of a text that came back it tells before that, for the other can take hours.
 @MainActor
 final class LeftRooms {
     @MainActor
@@ -74,7 +74,8 @@ final class LeftRooms {
     }
 
     private func look(_ left: Left, isOver: Bool = false) {
-        guard rooms.contains(where: { $0 === left }), isOver || left.exit.isThrough else { return }
+        guard rooms.contains(where: { $0 === left }) else { return }
+        guard isOver || left.exit.isThrough else { return tellCameBack(left) }
         if left.exit.knowsOfEnd { return gone(left) }
         let room = left.exit.snapshot()
         // Told already: the line has heard of that timeline and has asked here. Or something waits again.
@@ -85,7 +86,21 @@ final class LeftRooms {
         let other = rooms.last { $0 !== left && $0.opened.calls.rid() == room.rid }
         if let end { other?.exit.inherit(end) }
         letGo(left)
-        guard let end, other == nil, !isOpen(room.rid) else { return }
+        if let end, other == nil { announce(end, of: room) }
+    }
+
+    /// Once nothing of the room is on its way or in the line, by none of its handles. They stay for what waits.
+    private func tellCameBack(_ left: Left) {
+        guard left.exit.hasCameBack, left.exit.isSettled else { return }
+        let room = left.exit.snapshot()
+        let all = rooms.filter { $0.opened.calls.rid() == room.rid }.map(\.exit)
+        // Of a room that has ended the end tells.
+        guard all.allSatisfy({ $0.isSettled && !$0.knowsOfEnd }) else { return }
+        if let end = all.compactMap({ $0.takeCameBack() }).max() { announce(end, of: room) }
+    }
+
+    private func announce(_ end: LeftEnd, of room: TimelineSnapshot) {
+        guard !isOpen(room.rid) else { return }
         switch end {
         case .notSent: tell(L10n.mobile_room_left_not_sent(room: room.header.name))
         case .maybeSent: tell(L10n.mobile_room_left_maybe_sent(room: room.header.name))

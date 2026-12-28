@@ -127,12 +127,19 @@ struct RoomPage: View, Unprinted {
             ToolbarItem(placement: .principal) { RoomTitle(account: account, model: model) }
         }
         .navigationTitle(Text(verbatim: name))
-        .onChange(of: model.failures) {
-            if phase == .active, let sentence = model.lastFailure { Say.sentence(sentence, in: texts) }
-        }
-        .onChange(of: model.writing.composer.failures) {
-            if phase == .active, let error = model.writing.composer.error, fieldEnd.tells(error) {
-                Say.sentence(error, in: texts)
+        .onChange(of: Failures(page: model.failures, composer: model.writing.composer.failures)) { old, new in
+            guard phase == .active else { return }
+            let composer = model.writing.composer
+            // Of two announcements at once one can be lost: of a page that a message waits for the message tells.
+            if new.composer != old.composer, let error = composer.error, fieldEnd.tells(error) {
+                return Say.sentence(error, in: texts)
+            }
+            guard new.page != old.page, let sentence = model.lastFailure else { return }
+            guard composer.state == .loading else { return Say.sentence(sentence, in: texts) }
+            Task { [texts] in
+                // It hears of the page a turn later, or asks for it once more.
+                try? await Task.sleep(for: .milliseconds(100))
+                if composer.failures == new.composer { Say.sentence(sentence, in: texts) }
             }
         }
         .onChange(of: LowerEnd(model), initial: true) { _, end in tell(end) }
@@ -160,6 +167,11 @@ struct RoomPage: View, Unprinted {
             changes += 1
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in changes += 1 }
+    }
+
+    private struct Failures: Equatable {
+        let page: Int
+        let composer: Int
     }
 
     /// What is told by ear of the place where one writes.

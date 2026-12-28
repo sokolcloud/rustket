@@ -226,8 +226,17 @@ final class RoomExit: RoomOut {
     func onChange(_ isOver: Bool) { left?.changed(isOver) }
 
     /// Nothing of this handle is on its way or waits.
-    var isThrough: Bool {
-        !line.holds(self) && !hasWaiting && !(left?.rows.contains { line.isSending($0) } ?? false)
+    var isThrough: Bool { isSettled && !hasWaiting }
+
+    /// Nothing of it is on its way or in the line. What the core sends by itself may still wait.
+    var isSettled: Bool { !line.holds(self) && !(left?.rows.contains { line.isSending($0) } ?? false) }
+
+    var hasCameBack: Bool { left?.cameBack != nil }
+
+    /// What came back, for whoever tells it now: it is told once.
+    func takeCameBack() -> LeftEnd? {
+        defer { left?.cameBack = nil }
+        return left?.cameBack
     }
 
     /// The core sends something of it by itself. That may take hours, as without a network.

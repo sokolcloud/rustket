@@ -41,6 +41,16 @@ final class ComposerFitTests: XCTestCase {
             ),
             ("a quote", value { $0.quotes = bars(1) }),
             (
+                "a high quote",
+                value {
+                    $0.quotes = [
+                        ComposerValue.Bar(
+                            id: "0", title: "Quote of " + String(repeating: "Leo ", count: 40),
+                            excerpt: String(repeating: "words ", count: 13), remove: "Remove")
+                    ]
+                }
+            ),
+            (
                 "quotes and a line",
                 value {
                     $0.typing = "Leo is typing"

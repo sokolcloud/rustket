@@ -535,10 +535,11 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   (`heedKeyboard`), and never by that of another app's.
 - `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the row. What stands in it is one
   `ComposerValue` of words that are resolved already; for a room `RoomComposer.swift` makes it. Where the height is low the
-  parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the list, what lies over the
-  list, the line, and never field and buttons. All of it is decided by what the row has with one line (`least`), and a
-  field that grows leaves the list the row that it has beside one line: were the list covered by a longer text, the bar
-  over it would go with it, make room, and come again, for ever (`ComposerFitTests`). What was typed and stands over a
+  parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the bars of the quotes but the
+  first, that one down to 44 points, for the rest of it can be scrolled to, the list, what lies over the list, the line
+  with those 44 points, and never field and buttons. All of it is decided by what the row has with one line (`least`),
+  and a field that grows leaves the list the row that it has beside one line: were the list covered by a longer text, the
+  bar over it would go with it, make room, and come again, for ever (`ComposerFitTests`). What was typed and stands over a
   question counts as the row while it has room under the question.
 - No view keeps a text. `FieldLink` writes the model's text into the field and hears of each change, in the same turn; of
   two pages of a room, one sliding away, it does so for the newer one alone.
@@ -549,11 +550,16 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   a menu, an alert, another page or the way out of the app stood over it (`QuestionGate`): a tap that was meant for "Send"
   is not the yes. A finger that comes down meanwhile makes it wait again. The same holds for VoiceOver's double tap. Known:
   the button looks the same while it waits.
+- The quotes stand as bars under the line (`HostedLine`, `QuoteBar`), an author's name in at most two lines and by ear
+  whole. Only what was before the person's eyes goes out: a tap on "Send" while the first bar was never in sight, by 24
+  points at least, sends nothing, closes the keyboard and scrolls to that bar (`ComposerView.seenQuotes`, `showUnseen`),
+  and the next tap sends. The bars behind the first one count with it.
 - Once a question has gone, whatever took it away, "Send" is off for the same 800 ms: it stands where the yes was, and a
   second tap on the yes would send. The field takes keys at once, and Command-Return sends. "Retry" and "Discard" of the
   messages take no tap for as long after the button that hides the keyboard, the one to the newest message, and those of the
-  bar over unread messages (`TimelineActs.linesMove`): the lines come under the finger. Known: they look the same meanwhile,
-  and do not wait after the button that closes a short message.
+  bar over unread messages (`TimelineActs.linesMove`), and after a quote's bar has come or gone or the line with "Cancel"
+  has gone, also by itself: the lines come under the finger. The button to the newest message rests with them. Known: they
+  look the same meanwhile, and do not wait after the button that closes a short message.
 - When the field of the room on screen goes and no question comes in its place, VoiceOver hears why, once for each field
   that was there (`FieldEnd`). A room that is closed when it is opened says nothing, nor does another reason.
 - After a message of one's own the list goes to its end and VoiceOver stays in the field (`ScrollTarget.isAsked`). While
@@ -572,9 +578,10 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   layer, says so when the list is back, or VoiceOver would find the messages where they stood on the way
   (`WritingEarTests`).
 - An error that has no room above the keyboard closes it, once, when it comes: the person has sent and waits, and the text is
-  in the field again. A wait or a note closes nothing. VoiceOver hears each error (`ComposerModel.failures`).
+  in the field again. So does the line with "Cancel" while older pages load. Another wait or a note closes nothing.
+  VoiceOver hears each error (`ComposerModel.failures`), and of a page that fails a message only the message's.
 - What has no room in the field (`FieldRules.most`) is cut, and `composer.line` and VoiceOver say so each time, with
-  `room_composer_cannot_send_too_long`: no text says it better yet.
+  `room_composer_cannot_send_too_long`: no text says it better yet. The line with "Cancel" stays all the same.
 - The buttons stand under the field at accessibility sizes, but not on a turned phone, where 100 points are left above the
   keyboard. The place of the button that hides the keyboard is always kept.
 - Heights are asked for (`HostedView.size`), not waited for: a line that comes or goes moves the newest message in the
@@ -685,7 +692,8 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   up; none if the room is open again. That time runs out only while the app is in front and begins anew when it comes
   back there: in the pocket the core sleeps and the clock does not. It makes no old tap young. Of a message that waits to
   be sent by itself nothing is told, for the list says it of the room; the newest handle stays as long as it waits, so
-  that its text is kept until the server has it, and a refusal is told.
+  that its text is kept until the server has it, and a refusal is told. A text that came back is told of without waiting for
+  that one, once nothing of the room is in the line (`LeftRooms.tellCameBack`).
 - **A room that ends after it was left** takes its messages with it: `mobile.room.left_gone` says so, once, if something
   of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which mostly comes before the
   room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.

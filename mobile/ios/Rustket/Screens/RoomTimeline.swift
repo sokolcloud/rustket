@@ -96,7 +96,9 @@ final class RoomKeeper {
         }
         field.wasCut = { [weak self] in self?.wasCut() }
         page.toNewest = { [weak self, weak model] in
-            self?.linesMove()
+            // It comes under a finger that taps once more, too: the place in the list would be lost.
+            guard let self, page.timeline?.drawing.acts.isResting != true else { return }
+            linesMove()
             model?.reading.goToNewest()
         }
         page.composer.hides = { [weak self] in self?.linesMove() }
@@ -180,25 +182,42 @@ final class RoomKeeper {
 
     private func show() {
         var value = value
-        if cut != nil, value.hasField { value.line = ComposerValue.Line(kind: .note, text: tooLong) }
-        let isNewError = value.line?.kind == .error && value.line != page.composer.value.line
+        let old = page.composer.value
+        // A message that had to wait for older pages takes the text away without a tap.
+        if let cut, page.field.textStorage.length < cut { self.cut = nil }
+        // What waits for older pages can be stopped only there.
+        if cut != nil, value.hasField, value.line?.cancel == nil {
+            value.line = ComposerValue.Line(kind: .note, text: tooLong)
+        }
+        let isAwaited = value.line?.kind == .error || value.line?.cancel != nil
+        let isNew = isAwaited && value.line != old.line
         // The bar moves the lines above it.
         if let new = value.chosen, new != chosen {
             chosen = new
             linesMove()
         }
+        // So do those that go, also by themselves: a tap that was meant for "Cancel" may find a message.
+        if old.line?.cancel != nil && value.line?.cancel == nil
+            || !Set(old.quotes.map(\.id)).isSubset(of: value.quotes.map(\.id))
+        {
+            linesMove()
+        }
         page.show(value)
         if let stop = page.composer.stop() { Say.changed(stop) }
-        // The person has sent and waits: the keyboard goes for the reason, once. The text is in the field again.
-        if isNewError, !page.place.lineFits { page.field.closeKeyboard() }
+        // The person has sent and waits: the keyboard goes for the reason, or for "Cancel", once. The text is in the
+        // field again.
+        if isNew, !page.place.lineFits { page.field.closeKeyboard() }
     }
 
     /// Only what the person has seen goes out: the bars on the page are told, not the quotes of the model.
     private func sent(_ text: String, _ base: UInt64) {
         let composer = page.composer
         link?.sent(text, base: base, seen: composer.seenQuotes)
-        // The keyboard has left the bars no room so far. The text is in the field again.
-        if composer.seenQuotes.count < composer.value.quotes.count { page.field.closeKeyboard() }
+        // The keyboard, or the line, has left the bars no room so far. The text is in the field again, and the next tap
+        // finds them seen.
+        guard composer.seenQuotes.count < composer.value.quotes.count else { return }
+        page.field.closeKeyboard()
+        composer.showUnseen()
     }
 
     private func typed(_ text: String, _ base: UInt64, _ withWord: String?) {

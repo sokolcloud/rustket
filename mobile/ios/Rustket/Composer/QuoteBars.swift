@@ -24,6 +24,8 @@ final class HostedLine: UIScrollView {
     var removes: (_ id: String) -> Void = { _ in }
     /// The button in the line was tapped.
     var cancels: () -> Void = {}
+    /// The parts have their places, or were scrolled.
+    var placed: () -> Void = {}
 
     /// For a test.
     var now: () -> ContinuousClock.Instant = { .now }
@@ -104,8 +106,18 @@ final class HostedLine: UIScrollView {
         bars[index].height(width: width, traitCollection)
     }
 
+    /// So much of a bar has to be in sight for it to be seen: less than the least one has.
+    private static let seen: CGFloat = 24
+
+    /// The ids of the bars that can be seen where they stand now.
+    var inSight: [String] {
+        guard !isHidden, window != nil else { return [] }
+        return bars.filter { $0.frame.intersection(bounds).height >= Self.seen }.map(\.value.id)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        defer { placed() }
         if isTracking || isDragging { aim = nil }
         let (at, area) = (contentOffset.y, bounds.size)
         var new: [Place] = []
@@ -191,6 +203,9 @@ final class QuoteBar: UIView {
             label.numberOfLines = 0
             words.addSubview(label)
         }
+        // A name can be very long. By ear it is whole.
+        title.numberOfLines = 2
+        title.lineBreakMode = .byTruncatingTail
         excerpt.textColor = UIColor(resource: .secondaryText)
         stroke.backgroundColor = UIColor(resource: .secondaryText)
         stroke.layer.cornerRadius = 1.5

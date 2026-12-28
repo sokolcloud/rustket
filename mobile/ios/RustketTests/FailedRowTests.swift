@@ -153,7 +153,7 @@ final class FailedRowTests: RoomReadingTestCase {
             try await waitUntil("encrypted \(encrypted)") {
                 guard let row = try? self.element("row.20") else { return false }
                 return row.label.contains(encrypted ? key : plain) && row.label.contains(why) == encrypted
-                    && row.actions.map(\.name) == (encrypted ? ["Discard"] : ["Send now", "Discard"])
+                    && row.own.map(\.name) == (encrypted ? ["Discard"] : ["Send now", "Discard"])
             }
             XCTAssertEqual(try element("row.20").label.contains(plain), !encrypted)
         }

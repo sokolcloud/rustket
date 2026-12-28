@@ -35,6 +35,9 @@ final class TimelineActs {
     /// When a button beside the lines was tapped last that moves them or goes from over them.
     private var movedAt: ContinuousClock.Instant?
 
+    /// The lines have moved so a moment ago.
+    var isResting: Bool { movedAt.map { now() - $0 < QuestionGate.delay } ?? false }
+
     /// Such a button was tapped: "Retry" or "Discard" may come under a finger that taps once more.
     func linesMove() { movedAt = now() }
 
@@ -49,7 +52,7 @@ final class TimelineActs {
     }
 
     func act(_ kind: FailedAction.Kind, on row: RowValue) {
-        if let movedAt, now() - movedAt < QuestionGate.delay { return }
+        if isResting { return }
         switch kind {
         case .retry: retry(row.id)
         case .discard:

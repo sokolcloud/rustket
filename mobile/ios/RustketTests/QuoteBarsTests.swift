@@ -98,8 +98,12 @@ final class QuoteBarsTests: WritingTestCase {
                         let line = hasError ? area.lineHeight(width: composer.bounds.width) : 0
                         let first = area.barHeight(0, width: composer.bounds.width)
                         XCTAssertGreaterThanOrEqual(first, 44, what)
-                        // The list loses its row to nothing but the line and one bar.
-                        let isLeft = whole - row - line - first >= list
+                        // The list loses its row to nothing but the line and 44 points of one bar.
+                        let isLeft = whole - row - line - 44 >= list
+                        if isLeft {
+                            let most = min(line + first, whole - row - list)
+                            XCTAssertGreaterThan(area.bounds.height, most - 1.5, "\(what): a bar gave way for nothing")
+                        }
                         XCTAssertEqual(composer.leavesList, isLeft, what)
                         // Covered it is only once all has arrived on screen.
                         if !isLeft { try await waitUntil("no list") { self.room.controller.isCovered } }
@@ -154,7 +158,88 @@ final class QuoteBarsTests: WritingTestCase {
         window.frame = whole
     }
 
+    /// 80 units of an excerpt, or a name as long as a server takes it: the bar gives way before the list loses its row.
+    func testAHighBarLeavesTheListItsRow() async throws {
+        let words = String(repeating: "Eight or ", count: 9).trimmingCharacters(in: .whitespaces)
+        let name = "Quote of " + String(repeating: "Long Name ", count: 25)
+        func high(_ title: String, _ excerpt: String) -> ComposerValue {
+            value(0..<0) {
+                $0.quotes = [ComposerValue.Bar(id: "0", title: title, excerpt: excerpt, remove: "Remove")]
+            }
+        }
+        var gave = 0
+        for size in Self.sizes.suffix(7) {
+            try await open(100_000..<100_060, size: size)
+            page.isTopOptional = true
+            for isOpen in [false, true] {
+                if isOpen { try await openKeyboard() }
+                for (title, excerpt) in [("Quote of Leo", words), (name, "So and so")] {
+                    let what = "\(size.rawValue), keyboard \(isOpen), \(title.count)"
+                    page.show(high(title, excerpt))
+                    let list = UIFontMetrics(forTextStyle: .body).scaledValue(
+                        for: LayoutRules.row, compatibleWith: page.traitCollection)
+                    let whole = page.view.keyboardLayoutGuide.layoutFrame.minY - page.view.safeAreaInsets.top
+                    let bar = try bar("0")
+                    let row = composer.fitted - area.bounds.height
+                    XCTAssertGreaterThanOrEqual(area.bounds.height, 44, what)
+                    XCTAssertEqual(bar.frame.height, area.barHeight(0, width: composer.bounds.width), what)
+                    if whole - row - 44 >= list {
+                        XCTAssertTrue(composer.leavesList, "\(what): the list has gone")
+                        XCTAssertGreaterThanOrEqual(whole - composer.fitted, list - 0.5, what)
+                    }
+                    if area.bounds.height < bar.frame.height {
+                        gave += 1
+                        XCTAssertTrue(area.isScrollEnabled, what)
+                    }
+                    let label = try XCTUnwrap(bar.words.subviews.first as? UILabel)
+                    XCTAssertLessThan(label.bounds.height, 2.5 * label.font.lineHeight, "\(what): the name")
+                    XCTAssertTrue(bar.words.accessibilityLabel?.hasPrefix(title) == true, "it is cut by ear")
+                }
+            }
+            try await closeKeyboard()
+        }
+        XCTAssertGreaterThan(gave, 0)
+    }
+
     // What is in sight
+
+    /// Behind a line that fills the area nobody has seen a bar, whatever height the area has.
+    func testABarIsSeenOnceItIsInSight() async throws {
+        try await open(100_000..<100_060, size: .accessibilityExtraExtraExtraLarge)
+        try await openKeyboard()
+        let long = ComposerValue.Line(
+            kind: .error, text: String(repeating: "Here is why it did not go out. ", count: 12), number: 1)
+        for isScrolled in [false, true] {
+            page.show(value(0..<0))
+            page.show(value(0..<2) { $0.line = long })
+            XCTAssertFalse(area.isHidden)
+            XCTAssertEqual(area.inSight, [])
+            XCTAssertEqual(composer.seenQuotes, [])
+            let place = try bar("0").frame.minY
+            // Not by its edge.
+            area.contentOffset.y = place - area.bounds.height + 20
+            area.layoutIfNeeded()
+            XCTAssertEqual(composer.seenQuotes, [])
+            if isScrolled {
+                area.contentOffset.y = place - area.bounds.height + 25
+            } else {
+                composer.showUnseen()
+            }
+            area.layoutIfNeeded()
+            XCTAssertEqual(area.inSight, ["0"])
+            // The one behind it can be scrolled to.
+            XCTAssertEqual(composer.seenQuotes, ["0", "1"])
+            // One that comes back in front of them is another matter.
+            page.show(
+                value(0..<0) {
+                    $0.line = long
+                    $0.quotes = [bar(7), bar(0), bar(1)]
+                })
+            area.contentOffset.y = 0
+            area.layoutIfNeeded()
+            XCTAssertEqual(composer.seenQuotes, ["0", "1"])
+        }
+    }
 
     func testTheBarThatIsChosenComesIntoSight() async throws {
         for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {

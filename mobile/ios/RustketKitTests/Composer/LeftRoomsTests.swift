@@ -129,6 +129,110 @@ final class LeftRoomsTests: WritingAppTestCase {
         XCTAssertNil(app.messages.current)
     }
 
+    // A text that comes back beside one that waits
+
+    /// Not with the other one, hours later.
+    func testATextThatCameBackIsToldOfWhileAnotherOneWaits() async throws {
+        let ends: [(FfiError, LocalizedText)] = [
+            (.MessageTooLong(max: 3), L10n.mobile_room_left_not_sent(room: "general")),
+            (.Internal(reason: "x"), L10n.mobile_room_left_maybe_sent(room: "general")),
+        ]
+        for (error, message) in ends {
+            for isRefused in [false, true] {
+                let (model, room) = try await open(waiting("a"))
+                let gate = hold(room, error)
+                let composer = model.writing.composer
+                composer.typed("hello", base: composer.version)
+                composer.send("hello", base: composer.version)
+                leave()
+                try await quietWindow(0.05)
+                XCTAssertNil(app.messages.current)
+                gate.open()
+                try await waitUntil("told") { app.messages.current != nil }
+                XCTAssertEqual(try said(), message)
+                XCTAssertTrue(composer.text == "hello")
+                clock.advance(by: OutLine.longest * 2)
+                try await quietWindow(0.05)
+                detached(room, 0)
+                XCTAssertNil(app.messages.current, "told twice")
+                // What waited is another matter.
+                try room.settle("a", isRefused ? Self.failure : .sent)
+                try await waitUntil("let go of") { room.count("detach") == 1 }
+                XCTAssertEqual(
+                    app.messages.current?.text, isRefused ? L10n.mobile_room_left_not_sent(room: "general") : nil)
+                app.messages.current.map { app.messages.close($0.id) }
+                composer.typed("", base: composer.version)
+            }
+        }
+        _ = log.taken()
+    }
+
+    func testAMessageThatLoadedIsToldOfWhileAnotherOneWaits() async throws {
+        let (model, room) = try await open()
+        let other = Records.message(
+            "a", at: 5000, body: RowRecords.plain("words"), mine: true, delivery: .waiting(reason: .connection))
+        try room.publish(Records.timeline([other], more: true, version: 900, from: 1000))
+        room.onOlder([], at: Gate())
+        let composer = model.writing.composer
+        composer.restore(Written(text: "hello", quotes: [Quote(id: "0", atMs: 0, words: nil)]))
+        composer.send("hello", base: composer.version, seen: ["0"])
+        XCTAssertEqual(composer.state, .loading)
+        leave()
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        detached(room, 0)
+        XCTAssertEqual(room.count("send"), 0)
+        try room.settle("a")
+        try await waitUntil("let go of") { room.count("detach") == 1 }
+        XCTAssertNil(app.messages.current)
+    }
+
+    /// Two handles, and the same message waits in both.
+    func testATextThatCameBackIsToldOfOnceForTwoHandles() async throws {
+        let (model, old) = try await open(waiting("a"))
+        let gate = hold(old, .MessageTooLong(max: 3))
+        model.writing.composer.send("hello", base: 0)
+        leave()
+        let (_, new) = try await open(waiting("a"))
+        leave()
+        try await quietWindow(0.05)
+        XCTAssertNil(app.messages.current)
+        gate.open()
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        try await quietWindow(0.05)
+        XCTAssertNil(app.messages.current)
+        detached(new, 0)
+        for room in [old, new] { try room.settle("a") }
+        try await waitUntil("let go of") { old.count("detach") == 1 && new.count("detach") == 1 }
+        XCTAssertNil(app.messages.current)
+        _ = log.taken()
+    }
+
+    /// Something of the other handle is in the line still, and may come to nothing as well.
+    func testATextThatCameBackWaitsForTheLineOfTheRoom() async throws {
+        let (model, old) = try await open(waiting("a"), failed("x"))
+        let gate = hold(old, .MessageTooLong(max: 3))
+        model.writing.composer.send("hello", base: 0)
+        try await waitUntil("called") { old.count("send") == 1 }
+        leave()
+        let (again, new) = try await open(waiting("a"), failed("x"))
+        again.writing.retry("x")
+        leave()
+        gate.open()
+        try await waitUntil("the retry") { new.count("retry x") == 1 }
+        try await quietWindow(0.05)
+        XCTAssertNil(app.messages.current)
+        try new.settle("x")
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general"))
+        detached(new, 0)
+        for room in [old, new] { try room.settle("a") }
+        try await waitUntil("let go of") { old.count("detach") == 1 && new.count("detach") == 1 }
+        XCTAssertNil(app.messages.current)
+        _ = log.taken()
+    }
+
     /// Hours without a network, and the room is looked at again and again.
     func testOneHandleIsKeptHoweverOftenARoomIsOpened() async throws {
         var rooms: [FakeRoom] = []

@@ -20,7 +20,16 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
     private var model: RoomModel { stage.model! }
     private var composer: ComposerModel { model.writing.composer }
 
+    private var gates: [Gate] = []
+
+    /// A test that failed must not leave one shut: the page's end waits for the call behind it.
+    private func newGate() -> Gate {
+        gates.append(Gate())
+        return gates[gates.count - 1]
+    }
+
     override func tearDown() async throws {
+        for gate in gates { gate.open() }
         Say.told = nil
         stage?.page?.field.resignFirstResponder()
         try await super.tearDown()
@@ -164,6 +173,91 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         }
     }
 
+    private func failed(_ number: Int) -> MessageRow {
+        Records.message(
+            "\(number)", at: Int64(number) * 1000, body: RowRecords.plain("words"), mine: true,
+            delivery: .failed(error: ErrorInfo(kind: .network, reason: nil)))
+    }
+
+    /// The composer gets lower, and the button to the newest message comes under the finger.
+    func testASecondTapOnRemoveLosesNoPlace() async throws {
+        for isOpen in [false, true] {
+            try await begin(Records.timeline(rows(0..<60)))
+            controller.drawing.acts.now = { [hand] in hand.now }
+            if isOpen { try await stage.openKeyboard() }
+            list.contentOffset.y = list.contentSize.height / 2
+            try await waitUntil("the button") { self.part("button.newest") != nil }
+            try await rest()
+            for id in try seen().sorted().prefix(2) { XCTAssertEqual(model.quote(id), .added) }
+            try await waitForBars()
+            pass()
+            let button = try XCTUnwrap(area.bars.first).button
+            let place = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            try remove(1)
+            try await waitForBars()
+            try await stage.frames(3)
+            let newest = try XCTUnwrap(part("button.newest"))
+            XCTAssertTrue(newest.object.accessibilityFrame.contains(place), "it does not come there")
+            let before = list.contentOffset.y
+            newest.activate()
+            try await stage.frames(30)
+            XCTAssertNotNil(model.reading.toNewest, "keyboard \(isOpen): the place is lost")
+            XCTAssertEqual(list.contentOffset.y, before, accuracy: 0.5)
+            pass()
+            try XCTUnwrap(part("button.newest")).activate()
+            try await waitUntil("the list's end") { self.model.reading.toNewest == nil }
+            field.resignFirstResponder()
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// A tap that was meant for "Cancel" comes when the message has just gone out by itself.
+    func testNoButtonOfAMessageRightAfterTheLinesMovedByThemselves() async throws {
+        for what in ["the pages are there", "the waiting ends", "a bar goes"] {
+            try await begin(
+                Records.timeline(rows(1..<31) + [failed(40)], more: true, from: 1000), .accessibilityExtraLarge)
+            var done = 0
+            let acts = controller.drawing.acts
+            acts.now = { [hand] in hand.now }
+            acts.discard = { _ in done += 1 }
+            func discard() throws {
+                let row = try XCTUnwrap(Ear.elements(list).last { $0.id == "row.40" })
+                try XCTUnwrap(row.actions.first { $0.name == label(L10n.room_timeline_discard) }).act()
+            }
+            let gate = newGate()
+            room.onOlder([Records.timeline(rows(0..<31) + [failed(40)], more: true, version: 50, from: 0)], at: gate)
+            let sending = newGate()
+            room.onSend { _ in await sending.pass() }
+            field.insertText("hello")
+            let isLoading = what != "a bar goes"
+            composer.restore(Written(text: "", quotes: [Quote(id: isLoading ? "0" : "30", atMs: 0, words: nil)]))
+            try await waitForBars()
+            if isLoading {
+                tapSend()
+                try await waitUntil("the line") { self.part("composer.cancel") != nil }
+            }
+            try await rest()
+            pass()
+            switch what {
+            case "the pages are there": gate.open()
+            case "the waiting ends": composer.stopLoading()
+            default: tapSend()
+            }
+            let isLeft = what == "the waiting ends"
+            try await waitUntil("they go") { self.shown.isEmpty != isLeft && self.part("composer.cancel") == nil }
+            try discard()
+            XCTAssertEqual(done, 0, "\(what): a message is lost")
+            pass()
+            try discard()
+            XCTAssertEqual(done, 1, what)
+            gate.open()
+            sending.open()
+            try await stage.close()
+            stage = nil
+        }
+    }
+
     /// To the next bar, else the one before, else the line, else "Send". Never to the field.
     func testWhereVoiceOverGoesAfterARemoval() async throws {
         let locked = Records.message("30", at: 30_000, body: .encrypted(reason: .locked))
@@ -223,7 +317,8 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
     func testAllBarsGoOutInTheirOrder() async throws {
         try await begin()
         field.insertText("hello")
-        try await quote(29, 27, 28, 25, 26)
+        try await quote(29)
+        try await quote(27, 28, 25, 26)
         XCTAssertGreaterThan(area.contentSize.height, area.bounds.height)
         tapSend()
         try await waitUntil("sent") { self.room.quotes.count == 1 }
@@ -238,7 +333,8 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         for size in [UIContentSizeCategory.large, .accessibilityMedium] {
             try await begin(nil, size)
             field.insertText("hello")
-            try await quote(29, 26, 27)
+            try await quote(29)
+            try await quote(26, 27)
             let height = page.composer.fitted
             try await quote(28)
             XCTAssertEqual(page.composer.fitted, height)
@@ -287,6 +383,41 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await waitUntil("sent") { self.room.quotes == [["29"]] }
     }
 
+    /// Why a message came back fills the area over the keyboard: the first tap brings its quote before the person's eyes.
+    func testABarBelowALongErrorIsShownFirst() async throws {
+        stage = try await RoomStage(.ru, size: .accessibilityExtraExtraExtraLarge)
+        room = try await stage.open(Records.timeline(rows(0..<30)))
+        try await stage.openKeyboard()
+        composer.returns(
+            Written(text: "hello", quotes: [Quote(id: "29", atMs: 29_000, words: nil)]), isCertain: false)
+        try await waitForBars()
+        try await stage.frames(30)
+        XCTAssertFalse(area.isHidden)
+        XCTAssertEqual(area.inSight, [])
+        tapSend()
+        XCTAssertTrue(field.text == "hello")
+        try await waitUntil("the bar") { self.area.inSight == ["29"] }
+        try await waitUntil("no keyboard") { !self.isKeyboardUp }
+        try await stage.frames(30)
+        XCTAssertEqual(area.inSight, ["29"])
+        XCTAssertEqual(page.composer.seenQuotes, ["29"])
+        XCTAssertEqual(room.quotes, [])
+        tapSend()
+        try await waitUntil("sent") { self.room.quotes == [["29"]] }
+    }
+
+    /// At the usual size both are in sight, and one tap sends.
+    func testABarBesideAnErrorGoesOutAtOnce() async throws {
+        try await begin()
+        try await stage.openKeyboard()
+        composer.returns(
+            Written(text: "hello", quotes: [Quote(id: "29", atMs: 29_000, words: nil)]), isCertain: false)
+        try await waitForBars()
+        tapSend()
+        try await waitUntil("sent") { self.room.quotes == [["29"]] }
+        XCTAssertTrue(isKeyboardUp)
+    }
+
     // An error
 
     /// The keyboard goes for the reason, once, as without a quote; and the bar is back with it.
@@ -316,7 +447,8 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await begin()
         try await stage.openKeyboard()
         field.insertText("hello")
-        try await quote(29, 28, 27, 26)
+        try await quote(29)
+        try await quote(28, 27, 26)
         room.onSend { _ in throw FfiError.MessageTooLong(max: 5000) }
         tapSend()
         try await waitUntil("why") { self.part("composer.line") != nil }
@@ -357,7 +489,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         var (said, heard): ([LocalizedText], [UIView]) = ([], [])
         Say.said = { said.append($0) }
         Say.heard = { heard.append($0) }
-        let gate = Gate()
+        let gate = newGate()
         room.onOlder {
             await gate.pass()
             return false
@@ -396,12 +528,108 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         XCTAssertTrue(field.text == "hello")
     }
 
+    /// Loads with an old quote until the gate opens.
+    private func load(
+        _ size: UIContentSizeCategory, isTurned: Bool = false, _ words: String
+    ) async throws -> Gate {
+        try await begin(Records.timeline(rows(1..<31), more: true, from: 1000), size)
+        if isTurned { try await stage.turn(.landscapeRight) }
+        let gate = newGate()
+        room.onOlder([Records.timeline(rows(0..<31), more: true, version: 50, from: 0)], at: gate)
+        composer.restore(Written(text: "", quotes: [Quote(id: "0", atMs: 0, words: nil)]))
+        try await waitForBars()
+        try await stage.frames(10)
+        XCTAssertEqual(page.composer.seenQuotes, ["0"])
+        try await stage.openKeyboard()
+        field.insertText(words)
+        return gate
+    }
+
+    /// Over the keyboard of a turned phone there is no room for it: the keyboard goes, once.
+    func testCancelClosesTheKeyboardWhereItHasNoRoom() async throws {
+        for (size, stays) in [(UIContentSizeCategory.accessibilityExtraExtraExtraLarge, false), (.large, true)] {
+            let gate = try await load(size, isTurned: true, "hello")
+            tapSend()
+            try await waitUntil("it loads") { self.page.composer.value.line?.cancel != nil }
+            try await waitUntil("the keyboard") { self.isKeyboardUp == stays }
+            try await waitUntil("the line") { self.page.place.lineFits && self.part("composer.cancel") != nil }
+            if !stays {
+                try await stage.openKeyboard()
+                XCTAssertFalse(page.place.lineFits)
+                try await settle()
+                XCTAssertTrue(field.isFirstResponder, "closed again for the same line")
+            }
+            composer.stopLoading()
+            gate.open()
+            field.resignFirstResponder()
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// What has no room in a full field is told, and what loads can be stopped all the same.
+    func testCancelStaysWhenThePasteHasNoRoom() async throws {
+        let gate = try await load(.large, String(repeating: "word ", count: FieldRules.most / 5))
+        room.limit(FieldRules.most)
+        field.insertText("words words")
+        XCTAssertEqual(page.composer.value.line?.text, label(L10n.room_composer_cannot_send_too_long))
+        tapSend()
+        try await waitUntil("it loads") { self.part("composer.cancel") != nil }
+        var said: [LocalizedText] = []
+        Say.said = { said.append($0) }
+        field.insertText("words words")
+        XCTAssertEqual(composer.state, .loading)
+        try await settle()
+        XCTAssertNotNil(part("composer.cancel"))
+        XCTAssertTrue(said.contains(L10n.room_composer_cannot_send_too_long))
+        // It goes out without another tap, and the sentence is not true any more.
+        gate.open()
+        try await waitUntil("sent") { self.room.quotes == [["0"]] }
+        try await waitUntil("no bars") { self.shown.isEmpty }
+        try await waitUntil("empty") { self.field.text.isEmpty }
+        try await settle()
+        XCTAssertNil(page.composer.value.line)
+    }
+
+    /// Two announcements at once, and one can be lost.
+    func testAPageThatFailsAMessageIsToldOfOnce() async throws {
+        let page = Records.timeline(
+            rows(1..<31), more: true, error: ErrorInfo(kind: .network, reason: nil), version: 50, from: 1000)
+        for isLimited in [false, true] {
+            try await begin(Records.timeline(rows(1..<31), more: true, from: 1000))
+            let gate = newGate()
+            room.onOlder { [room] in
+                await gate.pass()
+                try room!.publish(page)
+                throw isLimited ? FfiError.RateLimited(retryAfterMs: 60_000) : FfiError.Network(reason: "x")
+            }
+            field.insertText("hello")
+            composer.restore(Written(text: "", quotes: [Quote(id: "0", atMs: 0, words: nil)]))
+            try await waitForBars()
+            var said: [LocalizedText] = []
+            Say.said = { said.append($0) }
+            tapSend()
+            try await waitUntil("the line is said") { said == [L10n.mobile_composer_quote_loading] }
+            gate.open()
+            try await waitUntil("the page failed") { self.model.failures == 1 }
+            try await waitUntil("said") { said.count > 1 }
+            try await settle()
+            let last = try XCTUnwrap(isLimited ? model.lastFailure : L10n.mobile_composer_quote_not_loaded)
+            // The message waits on in the other case, and only the page has something to tell.
+            XCTAssertEqual(composer.state, isLimited ? .loading : .ready)
+            XCTAssertEqual(said, [L10n.mobile_composer_quote_loading, last])
+            composer.stopLoading()
+            try await stage.close()
+            stage = nil
+        }
+    }
+
     /// "Cancel" can be reached at every size, turned too.
     func testCancelHasRoom() async throws {
         for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
             try await begin(Records.timeline(rows(1..<31), more: true, from: 1000), size)
             try await stage.turn(.landscapeRight)
-            let gate = Gate()
+            let gate = newGate()
             room.onOlder {
                 await gate.pass()
                 return false
