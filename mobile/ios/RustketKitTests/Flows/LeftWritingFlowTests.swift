@@ -6,14 +6,6 @@ import XCTest
 /// Leaving while a message is on its way: the room, the workspace, the app, the session.
 @MainActor
 final class LeftWritingFlowTests: WritingFlowTestCase {
-    private func hold(_ text: String) async throws {
-        try await mock.answer(.send, .hold)
-        write(text)
-        try await row(text, .sending)
-        // The row can come before the call's answer.
-        try await waitUntil("the send waits") { composer.state == .waiting }
-    }
-
     /// On its way until `refuse`: its answer was lost, and the core's question for it is held.
     private func holdToRefuse(_ text: String) async throws {
         try await mock.answer(.message, .hold)
@@ -146,6 +138,7 @@ final class LeftWritingFlowTests: WritingFlowTestCase {
         try await mock.answer(.send, .hold)
         for id in ids { room.writing.retry(id) }
         try await row("Over the wall", .sending)
+        try await arrived("Over the wall")
         leave()
         try await mock.remove(Self.quiet)
         try await said(L10n.mobile_room_left_gone(room: "quiet-corner"))

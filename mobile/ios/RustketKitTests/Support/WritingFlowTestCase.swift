@@ -107,6 +107,25 @@ class WritingFlowTestCase: TimelineFlowTestCase {
         return try XCTUnwrap(rows(text).first?.id)
     }
 
+    /// Written, and on its way until the mock is told otherwise.
+    func hold(_ text: String) async throws {
+        try await mock.answer(.send, .hold)
+        write(text)
+        try await row(text, .sending)
+        // The row can come before the call's answer, and before the server has the message.
+        try await waitUntil("the send waits") { composer.state == .waiting }
+        try await arrived(text)
+    }
+
+    /// The server has the message: only one that is there stays there when its answer breaks off.
+    func arrived(_ text: String, line: UInt = #line) async throws {
+        let end = Date().addingTimeInterval(30)
+        while try await !mock.sent().contains(where: { $0.text == text && $0.stored }) {
+            guard Date() < end else { throw TimedOut(what: "a message at the server, line \(line)") }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
     func ready() async throws {
         try await waitUntil("the button", timeout: 30) { composer.state == .ready }
         field.update()

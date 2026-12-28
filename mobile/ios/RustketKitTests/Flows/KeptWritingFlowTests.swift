@@ -48,12 +48,6 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
         }
     }
 
-    private func hold(_ text: String) async throws {
-        try await mock.answer(.send, .hold)
-        write(text)
-        try await row(text, .sending)
-    }
-
     // 15
 
     func testADraftOutlivesTheRoomAndTheProcess() async throws {

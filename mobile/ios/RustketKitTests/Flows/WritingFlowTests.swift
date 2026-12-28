@@ -69,6 +69,7 @@ final class WritingFlowTests: WritingFlowTestCase {
         room.writing.retry(ids[0])
         XCTAssertTrue(room.writing.isRetrying(ids[0]))
         try await row("Take the van", .sending)
+        try await arrived("Take the van")
         type("Or walk")
         field.send()
         XCTAssertTrue(field.shown == "Or walk")
