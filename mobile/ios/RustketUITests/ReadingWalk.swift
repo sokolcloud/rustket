@@ -135,14 +135,15 @@ final class ReadingWalk: WalkCase {
         let walk = try Walk(self)
         let server = try await walk.enterReading()
         try await walk.openRoom(Self.direct, "Priya Raman")
-        let (first, below) = (Walk.message(101, in: Self.direct), Walk.message(103, in: Self.direct))
+        let first = Walk.message(101, in: Self.direct)
         try await walk.bring(Walk.message(112, in: Self.direct), to: 60...450)
-        // In small steps until it is the next but one above what is seen.
+        // In small steps until its lower edge is seen: a slow machine shows the finger of a flick for only three frames,
+        // and in those it has to bring the message on screen.
         var mark = try await walk.needRest()
         for _ in 0..<40 {
             let frame = try walk.frame
-            if let line = frame.line(below), let free = frame.free, line.top > free.lowerBound - 40 { break }
-            walk.drag(by: 80, in: walk.free, velocity: 60)
+            if let line = frame.line(first), let free = frame.free, line.bottom > free.lowerBound { break }
+            walk.drag(by: frame.line(first) == nil ? 80 : 40, in: walk.free, velocity: 60)
             mark = try await walk.needRest()
         }
         XCTAssertFalse(try walk.frame.shows(first), "the first unread message is on screen already")

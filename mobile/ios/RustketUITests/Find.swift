@@ -174,14 +174,9 @@ extension Walk {
     /// Every line of the list, from the top to the end.
     func wholeList() async throws -> [RoomsShown.Line] {
         var all: [RoomsShown.Line] = []
-        var last: [RoomsShown.Line] = []
         for _ in 1...40 {
-            let lines = try rooms.lines
-            if lines == last { return all }
-            last = lines
-            for line in lines where !all.contains(where: { $0.id == line.id }) { all.append(line) }
-            let free = free
-            drag(by: free.height * -0.7, in: free)
+            for line in try rooms.lines where !all.contains(where: { $0.id == line.id }) { all.append(line) }
+            guard try dragRooms(down: true) else { return all }
         }
         throw Stuck(what: "the list has no end")
     }

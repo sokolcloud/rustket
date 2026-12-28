@@ -207,6 +207,20 @@ extension Walk {
 
     // Moving in the list
 
+    /// By most of what is seen; false at the end of the list. A drag that moves nothing is made again, once: now and
+    /// then the simulator of a slow machine loses one, and `audit.txt` then has a line of it.
+    func dragRooms(down: Bool) throws -> Bool {
+        let before = try rooms.lines
+        for isAgain in [false, true] {
+            let free = free
+            drag(by: free.height * (down ? -0.7 : 0.7), in: free)
+            if try rooms.lines == before { continue }
+            if isAgain { try note("the rooms", "lost drag", "the list has moved only with the second one") }
+            return true
+        }
+        return false
+    }
+
     /// Drags the list until the line is there and wholly seen, first down to the end, then up: a line that is
     /// far away is not built and does not exist. On iOS 26 the list ends with the last line's lower margin under the
     /// search field: that line counts when its middle, where a tap goes, is free.
@@ -215,10 +229,7 @@ extension Walk {
             for _ in 0..<150 {
                 let row = element(id)
                 if row.exists, reach(row) || isLastLine(row) { return }
-                let before = try rooms.lines
-                let free = free
-                drag(by: free.height * (down ? -0.7 : 0.7), in: free)
-                if try rooms.lines == before { break }
+                guard try dragRooms(down: down) else { break }
             }
         }
         XCTFail("\(id) is not in the list", file: file, line: line)
@@ -262,29 +273,20 @@ extension Walk {
     /// audit goes the way again by itself: it changes the text size, and near the end the list moves with it.
     func shootWholeList(_ name: String) async throws -> [RoomsShown.Line] {
         var all: [RoomsShown.Line] = []
-        var last: [RoomsShown.Line] = []
         for number in 1...40 {
-            let lines = try rooms.lines
-            if lines == last {
-                try await auditWholeList(name, from: all.first?.id ?? "", steps: number - 1)
-                return all
-            }
-            last = lines
-            for line in lines where !all.contains(where: { $0.id == line.id }) { all.append(line) }
+            for line in try rooms.lines where !all.contains(where: { $0.id == line.id }) { all.append(line) }
             try await shoot(String(format: "\(name)-%02d", number), audited: true)
-            let free = free
-            drag(by: free.height * -0.7, in: free)
+            if try dragRooms(down: true) { continue }
+            try await auditWholeList(name, from: all.first?.id ?? "", steps: number)
+            return all
         }
         throw Stuck(what: "the list has no end")
     }
 
     private func auditWholeList(_ name: String, from first: String, steps: Int) async throws {
-        for number in 1...max(steps, 1) {
+        for number in 1...steps {
             try await goToTop(first)
-            for _ in 1..<number {
-                let free = free
-                drag(by: free.height * -0.7, in: free)
-            }
+            for _ in 1..<number { _ = try dragRooms(down: true) }
             try auditAlone(String(format: "\(name)-%02d", number))
         }
         try await goToTop(first)
