@@ -365,7 +365,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
     }
 
     /// Of the largest text on a turned phone the row leaves no room over the keyboard, and the bar was never seen: the
-    /// keyboard goes for it, and the next tap sends.
+    /// keyboard goes for it, by ear the bar says why, and the next tap sends.
     func testABarThatNeverHadRoom() async throws {
         try await begin(nil, .accessibilityExtraExtraExtraLarge)
         let acts = controller.drawing.acts
@@ -379,17 +379,65 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         XCTAssertEqual(page.composer.seenQuotes, [])
         pass()
         XCTAssertFalse(acts.isResting)
+        var told: [String] = []
+        Say.told = { told.append($0) }
         tapSend()
         XCTAssertTrue(acts.isResting, "the lines come under the finger")
         XCTAssertTrue(field.text == "hello")
+        XCTAssertEqual(told.count, 0, "it is not in sight yet")
         try await waitUntil("no keyboard") { !self.isKeyboardUp }
         try await waitUntil("the bar") { self.page.composer.seenQuotes == ["29"] }
         XCTAssertEqual(room.quotes, [])
+        XCTAssertTrue(told == page.composer.value.quotes.map(\.spoken), "told \(told.count) times")
         // Seen once it may be covered again.
         try await stage.openKeyboard()
         XCTAssertTrue(area.isHidden)
         tapSend()
         try await waitUntil("sent") { self.room.quotes == [["29"]] }
+        XCTAssertEqual(told.count, 1)
+    }
+
+    /// The text has still lost its end, and the next tap sends it so.
+    func testATextThatWasCutSaysSoUntilItGoesOut() async throws {
+        try await begin(nil, .accessibilityExtraExtraExtraLarge)
+        room.limit(FieldRules.most)
+        try await stage.turn(.landscapeRight)
+        try await stage.openKeyboard()
+        field.insertText(String(repeating: "word ", count: FieldRules.most / 5))
+        XCTAssertEqual(model.quote("29"), .added)
+        try await waitForBars()
+        XCTAssertEqual(page.composer.seenQuotes, [])
+        field.insertText("words words")
+        let sentence = label(L10n.room_composer_cannot_send_too_long)
+        XCTAssertEqual(page.composer.value.line?.text, sentence)
+        tapSend()
+        try await waitUntil("the bar") { self.page.composer.seenQuotes == ["29"] }
+        try await settle()
+        XCTAssertEqual(room.quotes, [])
+        XCTAssertEqual(page.composer.value.line?.text, sentence)
+        tapSend()
+        try await waitUntil("sent") { self.room.quotes == [["29"]] }
+        try await waitUntil("no line") { self.page.composer.value.line == nil }
+    }
+
+    /// The text never left the field: an older sentence must not hide why.
+    func testWhyATextDoesNotGoStandsInPlaceOfThatItWasCut() async throws {
+        try await begin(Records.timeline(rows(1..<31), more: true, from: 1000))
+        room.limit(FieldRules.most)
+        room.onOlder { throw FfiError.Network(reason: "x") }
+        composer.restore(Written(text: "", quotes: [Quote(id: "0", atMs: 0, words: nil)]))
+        try await waitForBars()
+        field.insertText(String(repeating: "word ", count: FieldRules.most / 5))
+        field.insertText("words words")
+        XCTAssertEqual(page.composer.value.line?.text, label(L10n.room_composer_cannot_send_too_long))
+        tapSend()
+        let why = label(L10n.mobile_composer_quote_not_loaded)
+        try await waitUntil("why") { self.page.composer.value.line?.text == why }
+        try await settle()
+        XCTAssertEqual(page.composer.value.line?.text, why)
+        // The next one is told of again.
+        field.insertText("words words")
+        XCTAssertEqual(page.composer.value.line?.text, label(L10n.room_composer_cannot_send_too_long))
     }
 
     /// Why a message came back fills the area over the keyboard: the first tap brings its quote before the person's eyes.
@@ -403,6 +451,8 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await stage.frames(30)
         XCTAssertFalse(area.isHidden)
         XCTAssertEqual(area.inSight, [])
+        var told: [String] = []
+        Say.told = { told.append($0) }
         tapSend()
         XCTAssertTrue(field.text == "hello")
         try await waitUntil("the bar") { self.area.inSight == ["29"] }
@@ -411,6 +461,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         XCTAssertEqual(area.inSight, ["29"])
         XCTAssertEqual(page.composer.seenQuotes, ["29"])
         XCTAssertEqual(room.quotes, [])
+        XCTAssertTrue(told == page.composer.value.quotes.map(\.spoken), "told \(told.count) times")
         tapSend()
         try await waitUntil("sent") { self.room.quotes == [["29"]] }
     }

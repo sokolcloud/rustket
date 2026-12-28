@@ -76,12 +76,21 @@ final class RoomKeeper {
     private var value = ComposerValue()
     private var tooLong = String()
     private var say: @MainActor (LocalizedText) -> Void = { _ in }
-    /// So long was the text, in UTF-16 units, when something had no room in it. The line stays until it is shorter.
-    private var cut: Int?
+    private var texts: Texts?
+    private var cut: Cut?
     /// The page of "Select text…". There is never more than one.
     private weak var textPage: TextPage?
     /// The choice of a quote whose bar has come.
     private var chosen: ComposerModel.Chosen?
+
+    /// Something had no room in the text. The line about it stays until the text is shorter, or until a message comes
+    /// back, which has a line of its own.
+    private struct Cut {
+        /// Of the text, in UTF-16 units.
+        let length: Int
+        /// Of the composer, until then.
+        let failures: Int
+    }
 
     init(_ model: RoomModel) {
         self.model = model
@@ -91,10 +100,7 @@ final class RoomKeeper {
         // In the same turn on both ways: a key between two turns would be lost.
         link = FieldLink(model.writing.composer) { [weak field] in field?.write($0, version: $1) }
         field.typed = { [weak self] in self?.typed($0, $1, $2) }
-        field.sent = { [weak self] text, base in
-            self?.cut = nil
-            self?.sent(text, base)
-        }
+        field.sent = { [weak self] in self?.sent($0, $1) }
         field.wasCut = { [weak self] in self?.wasCut() }
         page.toNewest = { [weak self, weak model] in
             // It comes under a finger that taps once more, too: the place in the list would be lost.
@@ -106,6 +112,10 @@ final class RoomKeeper {
         page.composer.removes = { [weak self, weak model] in
             self?.linesMove()
             model?.writing.composer.removeQuote($0)
+        }
+        // By ear nothing else says that "Send" has sent nothing.
+        page.composer.unseenCame = { [weak self] bar in
+            if let texts = self?.texts { Say.words(bar.spoken, in: texts) }
         }
         page.composer.cancels = { [weak self, weak model] in
             self?.linesMove()
@@ -120,7 +130,7 @@ final class RoomKeeper {
     }
 
     func update(_ new: RoomTimeline) {
-        (value, tooLong, say) = (new.value, new.tooLong, new.say)
+        (value, tooLong, say, texts) = (new.value, new.tooLong, new.say, new.drawing.texts)
         page.stands = new.stands
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
@@ -186,8 +196,8 @@ final class RoomKeeper {
     private func show() {
         var value = value
         let old = page.composer.value
-        // A message that had to wait for older pages takes the text away without a tap.
-        if let cut, page.field.textStorage.length < cut { self.cut = nil }
+        // A message that had to wait for older pages takes the text away without a tap, or says why it does not go.
+        if let cut, page.field.textStorage.length < cut.length || failures != cut.failures { self.cut = nil }
         // What waits for older pages can be stopped only there.
         if cut != nil, value.hasField, value.line?.cancel == nil {
             value.line = ComposerValue.Line(kind: .note, text: tooLong)
@@ -229,13 +239,15 @@ final class RoomKeeper {
 
     private func typed(_ text: String, _ base: UInt64, _ withWord: String?) {
         link?.typed(text, base: base, withWord: withWord)
-        guard let cut, text.utf16.count < cut else { return }
+        guard let cut, text.utf16.count < cut.length else { return }
         self.cut = nil
         show()
     }
 
+    private var failures: Int { model?.writing.composer.failures ?? 0 }
+
     private func wasCut() {
-        cut = page.field.textStorage.length
+        cut = Cut(length: page.field.textStorage.length, failures: failures)
         show()
         say(L10n.room_composer_cannot_send_too_long)
     }

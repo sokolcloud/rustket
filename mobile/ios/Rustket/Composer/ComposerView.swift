@@ -48,6 +48,9 @@ final class ComposerView: UIView {
     private var leaving: Leaving?
     /// The quotes whose bars were on the page, or below one that was.
     private var drawn: Set<String> = []
+    /// The quote whose bar "Send" waits for: nothing goes out before it was in sight.
+    private var unseen: String?
+    var unseenCame: (ComposerValue.Bar) -> Void = { _ in }
     /// The keyboard was sent away by its button.
     var hides: () -> Void = {}
     /// "Send" takes no tap now; its key does.
@@ -155,6 +158,7 @@ final class ComposerView: UIView {
         if new.quotes != old.quotes {
             line.show(new.quotes)
             drawn.formIntersection(new.quotes.map(\.id))
+            if !new.quotes.contains(where: { $0.id == unseen }) { unseen = nil }
             // Also where the height stays the same: the new ones are on the page now.
             setNeedsLayout()
         }
@@ -185,12 +189,16 @@ final class ComposerView: UIView {
         let quotes = value.quotes.map(\.id)
         guard let first = quotes.first, !inSight.isEmpty else { return }
         if drawn.contains(first) || inSight.contains(first) { drawn.formUnion(quotes) }
+        guard let bar = value.quotes.first(where: { $0.id == unseen }), inSight.contains(bar.id) else { return }
+        unseen = nil
+        unseenCame(bar)
     }
 
     /// Brings the first bar into sight that was not, as soon as there is room for it.
     func showUnseen() {
-        guard let unseen = value.quotes.first(where: { !drawn.contains($0.id) }) else { return }
-        line.aim(at: .bar(unseen.id))
+        guard let bar = value.quotes.first(where: { !drawn.contains($0.id) }) else { return }
+        unseen = bar.id
+        line.aim(at: .bar(bar.id))
     }
 
     /// Where VoiceOver goes once the button that was tapped has gone; nil: nowhere. To be asked after each change. Never

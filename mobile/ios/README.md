@@ -561,7 +561,8 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
 - The quotes stand as bars under the line (`HostedLine`, `QuoteBar`), an author's name in at most two lines and by ear
   whole. Only what was before the person's eyes goes out: a tap on "Send" while the first bar was never in sight, by 24
   points at least, sends nothing, closes the keyboard and scrolls to that bar (`ComposerView.seenQuotes`, `showUnseen`),
-  and the next tap sends. The bars behind the first one count with it.
+  and the next tap sends. By ear the bar's words are told once it is in sight: nothing else says that nothing went out.
+  The bars behind the first one count with it.
 - Once a question has gone, whatever took it away, "Send" is off for the same 800 ms: it stands where the yes was, and a
   second tap on the yes would send. The field takes keys at once, and Command-Return sends. "Retry" and "Discard" of the
   messages take no tap for as long after the button that hides the keyboard, the one to the newest message, and those of the
@@ -590,7 +591,9 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   in the field again. So does the line with "Cancel" while older pages load. Another wait or a note closes nothing.
   VoiceOver hears each error (`ComposerModel.failures`), and of a page that fails a message only the message's.
 - What has no room in the field (`FieldRules.most`) is cut, and `composer.line` and VoiceOver say so each time, with
-  `room_composer_cannot_send_too_long`: no text says it better yet. The line with "Cancel" stays all the same.
+  `room_composer_cannot_send_too_long`: no text says it better yet. The line with "Cancel" stays all the same. The
+  sentence stays until the text is shorter or has gone out, also after a tap that sent nothing. Why a message came back
+  takes its place.
 - The buttons stand under the field at accessibility sizes, but not on a turned phone, where 100 points are left above the
   keyboard. The place of the button that hides the keyboard is always kept.
 - Heights are asked for (`HostedView.size`), not waited for: a line that comes or goes moves the newest message in the
@@ -715,8 +718,11 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   when a workspace is removed, and in `AppModel.close()`. A removal that fails takes nothing. A dropped composer takes no
   text and no room any more, whatever its field still tells; whoever comes next has another one. What it means for the
   disk is in "What was typed survives".
-- `mobile/rules/composer.json` holds what the apps share. `ComposerTable` reads the lists `back` and `failure`; the others
-  are about quotes. Not in it, since the apps differ: no connection, no session, a room whose handle is gone.
+- `mobile/rules/composer.json` holds what the apps share, and `ComposerTable` reads all five lists. The iPhone departs from
+  `older` in two places (`QuoteRules.needPages`, `QuoteRulesTests`). A tap on "Send" asks for older pages also after one
+  that has failed: it is a new wish. And when one of the quotes is gone, no page is asked for the others, and the refusal
+  says that it is gone, not that a message is not loaded: the core refuses the message anyway. Not in the table, since the
+  apps differ: no connection, no session, a room whose handle is gone.
 - Known: a refused text that comes back while the first word behind it is composed stands before that word without a line
   break: the field had nothing in it when it was written.
 - Known: a text like `/word` cannot be sent, since commands do not run
@@ -729,9 +735,11 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
 Also in `RustketKit/Composer/`. A draft, and a message between the tap on "Send" and the server's word, outlive the
 process: `TextStore`, one for each account, keeps them in `<data>/composer/<server id>.json`.
 
-- **The file** holds `{ v, user, drafts, unsent }`: for each room its draft, and the messages with their room, their id
-  (none until the core has given one) and their text. It is out of the backup, readable once the phone was unlocked after
-  its start, and replaced in one step (`TextFolder`). Only the app writes there. Without a text there is no file.
+- **The file** holds `{ v, user, drafts, unsent }` (`KeptTexts`): for each room its draft, and the messages with their
+  room and their id (none until the core has given one). Each has its text and the messages that it quotes, by id and
+  time: their words are somebody else's and are never written. After a start a bar names the time until its message is
+  loaded. The file is out of the backup, readable once the phone was unlocked after its start, and replaced in one step
+  (`TextFolder`). Only the app writes there. It exists for a quote alone too, and without a text or a quote there is none.
 - **It is written** at most half a second after a change, when the app is not in front any more (`.inactive`, and
   `.background`, whose time lasts until it is written), and around each send. A write takes the texts at its last moment
   (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
@@ -1239,6 +1247,8 @@ the rules below that can be read there.
 - A reply in a thread is gone to only when it stands in the room too: there are no threads yet.
 - There is no button to join a room that is only looked at.
 - A failed message can also say that it may have been sent, and "Retry" is not offered where nobody may write.
+- That "Copy text" has copied only the beginning of a text is said by ear alone. On the screen the row says that its text
+  is cut.
 - Without a connection a message waits and goes out by itself while the app is open; without a session it says "Not
   connected to the server: the message was not sent."
 - An encrypted room has no field, also where Android writes in it.

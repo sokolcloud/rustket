@@ -100,6 +100,7 @@ final class TextPageTests: RoomReadingTestCase {
         XCTAssertTrue(words.isSelectable)
         XCTAssertEqual(words.selectedRange.length, 0)
         XCTAssertTrue(words.adjustsFontForContentSizeCategory)
+        XCTAssertEqual([words.description, words.debugDescription], ["SelectableText", "SelectableText"])
         words.attributedText.enumerateAttribute(
             .link, in: NSRange(location: 0, length: words.attributedText.length)
         ) { link, _, _ in XCTAssertNil(link, "a link that leads somewhere") }

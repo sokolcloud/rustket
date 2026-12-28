@@ -388,7 +388,7 @@ final class QuoteBarsTests: WritingTestCase {
                     label.bounds.height + 0.5,
                     label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude)).height)
                 XCTAssertTrue(bar.words.bounds.insetBy(dx: 0, dy: -0.5).contains(label.frame))
-                XCTAssertFalse("\(label)".contains("build"), "a description tells the words")
+                XCTAssertEqual([label.description, label.debugDescription], ["QuietLabel", "QuietLabel"])
             }
         }
     }

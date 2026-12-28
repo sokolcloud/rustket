@@ -157,6 +157,9 @@ final class SelectableText: UITextView {
         guard let range = selectedTextRange, let part = text(in: range), !part.isEmpty else { return }
         Clipboard.put(part, staysHere: staysHere)
     }
+
+    /// UIKit's own holds the text, and is in every line that the system writes about a view.
+    override var description: String { "\(Self.self)" }
 }
 
 extension SelectableText: CustomReflectable {

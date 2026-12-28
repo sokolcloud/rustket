@@ -5436,7 +5436,7 @@ is cut or dropped, and the record says so. What a host adapts to:
    of it holds only the beginning (desktop keys `room_render.text_cut` and,
    for the copy's confirmation, `room_timeline.copied_beginning`; the Android app
    posts that line also from Android 13 on, where the system's own
-   confirmation does not say it).
+   confirmation does not say it; the iPhone tells it by ear alone).
 2. `MessageRow.more_attachments` counts the message's own attachments not
    in `attachments`, past the core's bounds (128 on a level, 512 in all) or
    the row's own (32 rows, half its weight); a quote's nested attachments
@@ -8448,7 +8448,7 @@ rule changes, change the table and both rules.
 |---|---|---|
 | `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`, `RoomListRulesTests` |
 | `reading.json` | Reading a room, in Kotlin and in Swift | `ReadingRulesTest`; written for the iPhone's Kit tests as well |
-| `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; written for the iPhone's Kit tests as well |
+| `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; `ComposerTextTests`, `QuoteRulesTests` and `SendFailureTests` |
 | `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`; written for the iPhone's Kit tests as well |
 | `avatar-pictures.json` | Which avatar files are decoded, in Swift (`PictureFile`) | `PictureFileTests`; Android does not read it yet |
 | `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin | `ReadElsewhereTest`; the iPhone has no such rule yet |
@@ -8628,6 +8628,10 @@ of `rows` once it is there and also when it failed to load: no page brings it):
   gone: no page is asked for it, and it makes no refusal say "not loaded".
 - `needsOlder`: the send asks for an older page first; `notLoaded`: a refusal
   says that the message is not loaded, not that it is gone.
+- The iPhone departs from this list in two places. A tap on "Send" asks for an older
+  page also when `failed` is true. And when one of `ids` is gone, it asks for no
+  page, and a refusal says that it is gone, also when `notLoaded` is true for
+  another one.
 
 `failure`, the sentence for a send that was refused or failed
 (`SendText.failure`):
