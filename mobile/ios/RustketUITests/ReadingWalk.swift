@@ -111,9 +111,18 @@ final class ReadingWalk: WalkCase {
     @MainActor
     func testDragged() async throws {
         let (walk, server) = try await flungPastFirst()
-        let mark = try await walk.needRest()
         let first = Walk.message(101, in: Self.direct)
-        try await walk.bring(first, to: 60...400, older: false)
+        // A list mostly runs on after the finger, and now and then does not: in small steps until the message is right
+        // below what is seen, so that only the finger can bring it on screen.
+        var mark = try await walk.needRest()
+        for _ in 0..<40 where try walk.frame.line(first) == nil {
+            walk.drag(by: -80, in: walk.free, velocity: 60)
+            mark = try await walk.needRest()
+        }
+        XCTAssertNotNil(try walk.frame.line(first), "the first unread message is not near")
+        XCTAssertFalse(try walk.frame.shows(first), "the first unread message is on screen already")
+        try await walk.expectNoRead(server, after: 0, "before the finger brings the message", for: 1)
+        walk.drag(by: -300, in: walk.free)
         let read = try await walk.needRead(server, Self.direct)
         try walk.expectSeen(first, before: read, since: mark, underFinger: true)
         try await walk.needNoBar()
