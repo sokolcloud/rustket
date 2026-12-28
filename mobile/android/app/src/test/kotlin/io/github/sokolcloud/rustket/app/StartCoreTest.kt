@@ -321,7 +321,8 @@ class StartCoreTest {
         // As an activity's start: the core starts suspended (a process may be started for a push).
         core.toForeground()
         val fields = FormFields("abc", "a topic", listOf(Chosen("ann", "Ann")), readOnly = true, broadcast = false)
-        core.restoreNav(SavedNav(id, null, null, create = OpenNew(id, NewKind.CHANNEL), form = fields))
+        // The words are of the person who signs in below ("login_success.json").
+        core.restoreNav(SavedNav(id, null, null, create = OpenNew(id, NewKind.CHANNEL), form = fields, formUser = "Er3h8XYKahaopbSA7"))
         core.lifecycle.state.await("started") { it == StartState.Started }
         val entry = core.accounts.await("the account") { it.isNotEmpty() }.single()
         val screen = core.newScreen.await("the form's model") { it != null } as NewScreen.Room
@@ -331,5 +332,6 @@ class StartCoreTest {
         val st = screen.form.state.await("checked") { it.nameState is NameState.Checked || it.nameState is NameState.Failed }
         assertEquals(NameState.Checked("abc", NameCheck.OK), st.nameState)
         assertEquals(OpenNew(id, NewKind.CHANNEL), core.nav.value.create)
+        assertEquals("the same form", fields.name to fields.topic, screen.form.fields().let { it.name to it.topic })
     }
 }

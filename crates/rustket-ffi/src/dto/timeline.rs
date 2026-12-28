@@ -12,6 +12,7 @@ use rocketchat::ServerUrl;
 use rocketchat::models::Message;
 use rocketchat::models::RoomType;
 use rustket_core::Workspace;
+use rustket_core::cache::outbox::persistable;
 use rustket_core::e2e::outgoing::Blocked;
 use rustket_core::e2e::outgoing::{Mode, UploadMode, UploadRefusal, room_encrypted};
 use rustket_core::e2e::shown::{self, Shown};
@@ -438,6 +439,13 @@ pub struct MessageRow {
     /// other row, and once the discussion was deleted.
     #[uniffi(default)]
     pub discussion: Option<DiscussionStub>,
+    /// Beside `Delivery::Waiting` only: the message stays off the disk (that
+    /// of an encrypted room), so it ends with the process, whatever the host
+    /// keeps (`Rustket.set_keep_unsent`). Say so where you say that it goes
+    /// out by itself. False promises nothing: the message is one that may
+    /// stand on the disk, which can refuse it (a full disk).
+    #[uniffi(default = false)]
+    pub lost_with_app: bool,
 }
 
 /// Why a row is collapsed for its author (`MessageRow.collapsed`).
@@ -786,6 +794,8 @@ pub(crate) struct TimelineInput<'a> {
     pub shown: &'a Shown,
     /// What the account knows of the rows' calls.
     pub calls: &'a CallCards,
+    /// Whether an unsent message stands on the disk, by its id.
+    pub on_disk: &'a dyn Fn(&str) -> bool,
 }
 
 /// The `in_thread` excerpts of a room's `tshow` rows by parent id. Kept by
@@ -915,6 +925,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
         excerpts: kept,
         shown: input.shown,
         calls: input.calls,
+        on_disk: input.on_disk,
         encrypted_room: room_encrypted(ws, input.rid),
     };
     let rows = message_rows(&items, &cx);
@@ -973,6 +984,8 @@ pub(crate) struct ThreadInput<'a> {
     pub shown: &'a Shown,
     /// What the account knows of the rows' calls.
     pub calls: &'a CallCards,
+    /// Whether an unsent message stands on the disk, by its id.
+    pub on_disk: &'a dyn Fn(&str) -> bool,
 }
 
 /// The snapshot of open thread `input.tmid`; `None` when the workspace has
@@ -998,6 +1011,7 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
         excerpts: &none,
         shown: input.shown,
         calls: input.calls,
+        on_disk: input.on_disk,
         encrypted_room: room_encrypted(ws, input.rid),
     };
     let items: Vec<&TimelineItem> = t.iter().filter(|i| shown(&i.message)).collect();
@@ -1374,6 +1388,7 @@ struct RowContext<'a> {
     /// The account's decryption: whether a row is decrypted.
     shown: &'a Shown,
     calls: &'a CallCards,
+    on_disk: &'a dyn Fn(&str) -> bool,
     /// The room is end-to-end encrypted now.
     encrypted_room: bool,
 }
@@ -1514,8 +1529,11 @@ fn row_of(
             && shown::came_unencrypted(m)
             && !cx.ws.is_ephemeral(&m.rid, &m.id),
         discussion: super::discussions::stub(m),
+        lost_with_app: false,
         body,
     };
+    row.lost_with_app = matches!(row.delivery, Delivery::Waiting { .. })
+        && !persistable(cx.ws, m, (cx.on_disk)(&m.id));
     let used = limit - budget.get();
     pool.set(pool.get() - used.saturating_sub(ROW_ALLOWANCE));
     let mut h = DefaultHasher::new();
@@ -2000,6 +2018,7 @@ mod tests {
                     scheme: self.scheme,
                     shown: &self.shown,
                     calls: &self.calls,
+                    on_disk: &|_| false,
                 },
                 &mut self.excerpts.borrow_mut(),
             )
@@ -4176,6 +4195,7 @@ mod tests {
             also_send_default: Some(false),
             shown: &shown,
             calls: &CallCards::default(),
+            on_disk: &|_| false,
         };
         let s = thread_snapshot(&input).unwrap();
         assert_eq!(
@@ -4471,6 +4491,7 @@ mod tests {
             also_send_default: None,
             shown: &shown,
             calls: &CallCards::default(),
+            on_disk: &|_| false,
         })
         .unwrap();
         assert_eq!(follows(&s), [("r1", false), ("r2", true), ("r3", false)]);
@@ -4516,6 +4537,7 @@ mod tests {
             also_send_default: Some(false),
             shown: &shown,
             calls: &CallCards::default(),
+            on_disk: &|_| false,
         };
         let s = thread_snapshot(&input).unwrap();
         let info = s.thread.as_ref().unwrap();

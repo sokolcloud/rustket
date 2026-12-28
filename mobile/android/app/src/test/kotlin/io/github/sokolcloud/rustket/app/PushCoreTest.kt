@@ -148,18 +148,24 @@ class PushCoreTest {
         )
     }
 
-    /** Rooms and threads on fake handles. */
+    /** The rooms opened, the last one last. */
+    private val rooms = CopyOnWriteArrayList<FakeRoom>()
+
+    /** Rooms and threads on fake handles, with the server's rows. */
     private val opens = object : StartCalls {
         override suspend fun openTarget(account: Account, target: AppTarget, observer: RoomObserver): RoomHandle =
             FakeRoom().also {
                 it.roomId = (target as AppTarget.Room).rid
                 it.observer = observer
+                rooms += it
+                it.publish(timeline())
             }
 
         override suspend fun openThread(account: Account, rid: String, tmid: String, observer: RoomObserver): RoomHandle =
             FakeRoom().also {
                 it.roomId = rid
                 it.observer = observer
+                it.publish(timeline())
             }
 
         override suspend fun createRoom(account: Account, room: NewRoom): String = throw AssertionError("no create")
@@ -841,6 +847,7 @@ class PushCoreTest {
     fun aThreadOnScreenTakesItsOwnNotificationOnly() = runBlocking<Unit> {
         val core = core()
         val (sid, _) = signedIn(core)
+        core.accounts.value.single().flows.onRoomList(list(1, WALL))
         val room = openRoom(core, sid, "r9")
         val thread = openThread(core, room, "t1")
         platform.shelf.tags += listOf("$sid|r9", "$sid|r9|t1", "$sid|r9|t2")
@@ -862,6 +869,9 @@ class PushCoreTest {
         val core = core(roomWaitMs = 20_000, seenMs = 300)
         val (sid, _) = signedIn(core)
         val entry = core.accounts.value.single()
+        // Caught up, so that only the tap holds them back; the view is the test's own.
+        entry.watcher.cancel()
+        entry.flows.onRoomList(list(1, WALL))
         val room = openRoom(core, sid, "r9")
         core.toBackground()
         platform.shelf.tags += listOf("$sid|r9", "$sid|r9|t1", "$sid|r9|t2")
@@ -881,10 +891,32 @@ class PushCoreTest {
         assertEquals(listOf("$sid|r9|t1"), gone())
     }
 
+    /** Without a connection the notification may be the only copy of its message: it waits until the room can show it. */
+    @Test
+    fun aRoomThatCannotShowTheMessageKeepsItsNotification() = runBlocking<Unit> {
+        val core = core()
+        val (sid, _) = signedIn(core)
+        val entry = core.accounts.value.single()
+        entry.flows.onRoomList(list(1, WALL, "r1", caughtUp = false))
+        val room = openRoom(core, sid, "r9")
+        platform.shelf.tags += listOf("$sid|r9", "$sid|r9|t1")
+        room.screen(true)
+        delay(300)
+        assertEquals("not caught up", emptyList<String>(), gone())
+        rooms.last().publish(timeline(saved = true))
+        room.timeline.await("the saved rows") { it?.savedRows == true }
+        entry.flows.onRoomList(list(2, WALL, "r1"))
+        delay(300)
+        assertEquals("saved rows", emptyList<String>(), gone())
+        rooms.last().publish(timeline())
+        waitUntil("the room's and its thread's") { gone().containsAll(listOf("$sid|r9", "$sid|r9|t1")) }
+    }
+
     @Test
     fun notificationsGoWithTheirRoomTheirAccountAndTheSwitch() = runBlocking<Unit> {
         val core = core()
         val (sid, _) = signedIn(core)
+        core.accounts.value.single().flows.onRoomList(list(1, WALL))
         val room = openRoom(core, sid, "r9")
         platform.shelf.tags += listOf("$sid|r9", "$sid|r8", "$sid|r9|t0", "$sid|r8|t0", "$sid|r1", "$sid|", "plain")
         // Open is not on screen.

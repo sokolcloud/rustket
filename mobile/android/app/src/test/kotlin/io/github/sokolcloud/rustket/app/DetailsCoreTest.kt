@@ -781,6 +781,7 @@ class DetailsCoreTest {
                 id, key, null,
                 panels = OpenPanels(id, "A", listOf(PanelKind.START_DISCUSSION), about = "m"),
                 discussion = DiscussionFields("mine", listOf(Chosen("bob", "Bob")), "hello"),
+                user = "u",
             ),
         )
         fresh.launch()
@@ -792,5 +793,406 @@ class DetailsCoreTest {
         // And stay in what is saved next.
         assertEquals(f.fields(), fresh.savedNav().discussion)
         assertEquals("m", fresh.savedNav().panels?.about)
+    }
+
+    /** The account's list with the rooms A and [rid] in it, newer than what the facade publishes of its own. */
+    private fun listed(rid: String) {
+        val rooms = setOf("A", rid).map { row(it) }.toTypedArray()
+        core.accounts.value.single().flows.onRoomList(snapshot(listRevision++, "", section("s", *rooms)))
+    }
+
+    private var listRevision = 1_000uL
+
+    private suspend fun written(id: String): DiscussionForm {
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        core.startDiscussion(key, "m")
+        val f = form(PanelKey(key, PanelKind.START_DISCUSSION, "m"))
+        f.first("the words")
+        assertEquals(Screen.Panel(id, "A", PanelKind.START_DISCUSSION, "m"), screen())
+        return f
+    }
+
+    /** What the form of the same message holds, when the way back or another start leads to it. */
+    private suspend fun again(id: String): String {
+        val key = OpenRoom(id, "A")
+        if (screen() !is Screen.Panel) core.back(screen())
+        if (screen() !is Screen.Panel) {
+            core.openTarget(id, AppTarget.Room("A"), "A")
+            onScreen(id, "A")
+            core.startDiscussion(key, "m")
+        }
+        return form(PanelKey(key, PanelKind.START_DISCUSSION, "m")).state.value.first
+    }
+
+    @Test
+    fun aNotificationsTapKeepsTheWordsOfANewDiscussion() = runBlocking<Unit> {
+        val id = signedIn()
+        written(id)
+        core.openPush(PushTap.ACTION, id, "A", null)
+        core.roomRequest.await("asked") { it != null }
+        listed("A")
+        core.nav.await("the room") { it.room == OpenRoom(id, "A") && it.panels?.front != true }
+        assertEquals("the words", again(id))
+    }
+
+    @Test
+    fun backFromANewDiscussionWithWordsAsks() = runBlocking<Unit> {
+        val id = signedIn()
+        written(id)
+        val on = screen()
+        assertTrue("a row of the list beside it asks too", core.holdsLeave(on))
+        core.backFrom(on)
+        assertEquals(on, screen())
+        core.answerDiscard(on as Screen.Panel, false)
+        assertEquals(on, screen())
+        assertFalse(core.panels.value.values.filterIsInstance<DiscussionForm>().single().state.value.asking)
+        // Thrown away knowingly: gone, also for the next form.
+        core.backFrom(on)
+        core.answerDiscard(on, true)
+        assertEquals(Screen.Room(id, "A"), screen())
+        core.panels.await("the form ended") { it.isEmpty() }
+        assertEquals("", again(id))
+    }
+
+    /** A link to room [rid], which replaces what is on screen without a question. */
+    private suspend fun linked(id: String, rid: String) {
+        core.openLinkTarget(id, AppTarget.Room(rid), null)
+        onScreen(id, rid)
+    }
+
+    @Test
+    fun aLinkToAnotherRoomKeepsTheWordsForTheNextForm() = runBlocking<Unit> {
+        val id = signedIn()
+        written(id)
+        linked(id, "B")
+        core.panels.await("the form ended") { it.isEmpty() }
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        // Another message's form is another form.
+        core.startDiscussion(key, "n")
+        assertEquals("", form(PanelKey(key, PanelKind.START_DISCUSSION, "n")).state.value.first)
+        core.back(screen())
+        core.startDiscussion(key, "m")
+        val f = form(PanelKey(key, PanelKind.START_DISCUSSION, "m"))
+        assertEquals("the words", f.state.value.first)
+        // Once the discussion is there, nothing of them comes back.
+        room("A").startAnswer = { StartedDiscussion("D", null, emptyList()) }
+        f.name("plan")
+        f.state.await("its draft") { it.draft != null }
+        f.create()
+        core.nav.await("the discussion") { it.room == OpenRoom(id, "D") }
+        assertEquals("", again(id))
+    }
+
+    /** The person leaves while the call runs: the words stay until it is known that the discussion is there. */
+    @Test
+    fun aFormLeftDuringItsCallKeepsItsWordsUntilTheDiscussionIsThere() = runBlocking<Unit> {
+        val id = signedIn()
+        val f = written(id)
+        val gate = CompletableDeferred<Unit>()
+        room("A").startAnswer = {
+            gate.await()
+            StartedDiscussion("D", null, emptyList())
+        }
+        f.name("plan")
+        f.state.await("its draft") { it.draft != null }
+        f.create()
+        linked(id, "B")
+        core.panels.await("the form ended") { it.isEmpty() }
+        gate.complete(Unit)
+        f.state.await("made") { it.created != null }
+        assertEquals("", again(id))
+    }
+
+    @Test
+    fun aSignOutTakesTheWordsOfAForm() = runBlocking<Unit> {
+        val id = signedIn()
+        val f = written(id)
+        linked(id, "B")
+        core.panels.await("the form ended") { it.isEmpty() }
+        assertEquals("the words", f.unsaved()?.first)
+        val g = run {
+            core.openTarget(id, AppTarget.Room("A"), "A")
+            onScreen(id, "A")
+            core.startDiscussion(OpenRoom(id, "A"), "m")
+            form(PanelKey(OpenRoom(id, "A"), PanelKind.START_DISCUSSION, "m"))
+        }
+        assertEquals("the words", g.state.value.first)
+        core.logout(id)
+        // Nothing for whoever signs in next.
+        waitUntil("the words are gone") { g.unsaved() == null }
+    }
+
+    @Test
+    fun aFormUnderAnotherRoomIsInTheSavedState() = runBlocking<Unit> {
+        val id = signedIn()
+        val f = written(id)
+        core.openTarget(id, AppTarget.Room("B"), "B", over = true)
+        onScreen(id, "B")
+        val saved = core.savedNav()
+        assertEquals(listOf<FormWords?>(f.fields()), saved.layers.map { it.words })
+        // On the way to another room, or over a preview, the room under it is the one that comes back.
+        val under = SavedNav.of(core.nav.value, preview = true, layerWords = mapOf(OpenRoom(id, "A") to f.fields()!!))
+        assertEquals(f.fields(), under.discussion)
+        val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
+        val fresh = AppCore(r, debug = false, clock = { 0L }, log = {}, startCalls = calls)
+        fresh.restoreNav(saved)
+        fresh.launch()
+        fresh.toForeground()
+        val at = PanelKey(OpenRoom(id, "A"), PanelKind.START_DISCUSSION, "m")
+        val restored = fresh.panels.await("the form") { it[at] != null }[at] as DiscussionForm
+        assertEquals("the words", restored.state.value.first)
+    }
+
+    @Test
+    fun aNoticesShowGoesOverAPicture() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        room("A").publish(timeline(message("m", 1)))
+        core.openMedia(OpenMedia(key, null, MediaKind.PICTURE, "https://chat.example.com/file-upload/x", null))
+        assertTrue(screen() is Screen.Viewer)
+        core.act(UserAction.Show(key, null, "m", 1))
+        core.nav.await("the room") { it.media == null }
+        assertEquals(Screen.Room(id, "A"), screen())
+    }
+
+    /**
+     * The app was killed under the viewer; the notification of its room is tapped: the room shows, not the old picture.
+     * [onPage]: the picture is on the room's first page.
+     */
+    private fun aTapAfterADeath(onPage: Boolean) = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        core.restoreNav(SavedNav(id, key, null, picture = SavedPicture("old", 0, PictureFrom.MESSAGES, 1)))
+        core.openPush(PushTap.ACTION, id, "A", null)
+        core.roomRequest.await("asked") { it != null }
+        listed("A")
+        core.roomRequest.await("taken") { it == null }
+        delay(200)
+        assertEquals(Screen.Room(id, "A"), screen())
+        val old = message("old", 1, attachments = listOf(AttachmentFixtures.image(name = "old picture")))
+        val new = message("new", 9)
+        room("A").publish(if (onPage) timeline(old, new) else timeline(new, more = true))
+        // A window in which it would come.
+        delay(1_000)
+        assertEquals(Screen.Room(id, "A"), screen())
+        assertEquals(emptyList<String>(), room("A").calls.filter { it.startsWith("reveal") })
+    }
+
+    @Test
+    fun aTapAfterADeathIsNotCoveredByTheOldPicture() = aTapAfterADeath(true)
+
+    @Test
+    fun aTapAfterADeathDoesNotGoToTheOldPicture() = aTapAfterADeath(false)
+
+    /** The user of `login_success.json`. */
+    private val signedInUser = "Er3h8XYKahaopbSA7"
+
+    /**
+     * A new process without a session, restored with forms over two rooms and one of a new room, and a sign-in, of
+     * [another] person than theirs: what the forms then say.
+     */
+    private fun formsAfterASignIn(another: Boolean) = runBlocking<List<String>> {
+        val s = RestStub().apply {
+            route("POST", "/api/v1/login", RestStub.Reply.fixture(200, "login_success.json"))
+        }.also { stubs += it }
+        val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
+        r.start()
+        val id = r.probeServer(s.url).use { c -> r.addServer(c).serverId() }
+        core = AppCore(r, debug = false, clock = { System.nanoTime() / 1_000_000 }, log = {}, startCalls = calls)
+        val top = OpenRoom(id, "B")
+        val under = OpenRoom(id, "A")
+        fun panels(rid: String) = OpenPanels(id, rid, listOf(PanelKind.START_DISCUSSION), about = "m")
+        fun words(rid: String) = DiscussionFields("a name", listOf(Chosen("bob", "Bob")), "words over $rid")
+        val user = if (another) "someone-else" else signedInUser
+        core.restoreNav(
+            SavedNav(
+                id, top, null,
+                create = OpenNew(id, NewKind.CHANNEL),
+                form = FormFields(name = "a new room"),
+                below = listOf(under),
+                panels = panels("B"),
+                discussion = words("B"),
+                layers = listOf(SavedLayer(under, panels("A"), words = words("A"))),
+                user = user,
+                formUser = user,
+            ),
+        )
+        core.launch()
+        core.toForeground()
+        core.lifecycle.state.await("started") { it == StartState.Started }
+        val entry = core.accounts.await("the account") { it.isNotEmpty() }.single()
+        entry.timed.await("options") { it.snapshot.phase is AccountPhase.SignedOut && it.snapshot.login?.options != null }
+        val keys = listOf(top, under).map { PanelKey(it, PanelKind.START_DISCUSSION, "m") }
+        core.panels.await("the forms") { p -> keys.all { it in p } }
+        core.loginPassword(id, "alice", "alicepass")
+        entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
+        waitUntil("whose drafts") { core.draftsOwner(id) == signedInUser }
+        if (another) core.panels.await("the forms went") { it.isEmpty() }
+        // The forms of the same messages, opened again where they went.
+        val texts = keys.map { key ->
+            if (key !in core.panels.value) {
+                core.openTarget(id, AppTarget.Room(key.room.rid), key.room.rid)
+                onScreen(id, key.room.rid)
+                core.startDiscussion(key.room, "m")
+            }
+            (core.panels.await("the form") { it[key] != null }[key] as DiscussionForm).state.value.first
+        }
+        texts + (core.nav.value.create?.let { "a new room's form" } ?: "")
+    }
+
+    @Test
+    fun theFormsOfASavedStateGoWhenAnotherPersonSignsIn() = assertEquals(listOf("", "", ""), formsAfterASignIn(another = true))
+
+    @Test
+    fun theFormsOfASavedStateStayForTheirOwnPerson() =
+        assertEquals(listOf("words over B", "words over A", "a new room's form"), formsAfterASignIn(another = false))
+
+    /** The form of a new room of one workspace lay over a room of another, whose person the saved state names too. */
+    @Test
+    fun aNewRoomsFormIsOfThePersonOfItsOwnWorkspace() = runBlocking<Unit> {
+        val s = RestStub().apply {
+            route("POST", "/api/v1/login", RestStub.Reply.fixture(200, "login_success.json"))
+        }.also { stubs += it }
+        val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
+        r.start()
+        val id = r.probeServer(s.url).use { c -> r.addServer(c).serverId() }
+        core = AppCore(r, debug = false, clock = { System.nanoTime() / 1_000_000 }, log = {}, startCalls = calls)
+        val new = OpenNew(id, NewKind.CHANNEL)
+        core.restoreNav(
+            SavedNav(id, OpenRoom("another-workspace", "A"), null, create = new, form = FormFields(name = "a plan"), user = signedInUser, formUser = "someone-else"),
+        )
+        core.launch()
+        core.toForeground()
+        core.lifecycle.state.await("started") { it == StartState.Started }
+        val entry = core.accounts.await("the account") { it.isNotEmpty() }.single()
+        entry.timed.await("options") { it.snapshot.phase is AccountPhase.SignedOut && it.snapshot.login?.options != null }
+        assertEquals("a plan", (core.newScreen.await("the form") { it != null } as NewScreen.Room).form.state.value.name)
+        core.loginPassword(id, "alice", "alicepass")
+        entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
+        core.newScreen.await("the form went") { it == null }
+        core.openNew(id, NewKind.CHANNEL)
+        assertEquals("", (core.newScreen.await("a new form") { it != null } as NewScreen.Room).form.state.value.name)
+        assertEquals(signedInUser, core.savedNav().formUser)
+    }
+
+    @Test
+    fun wordsOfASavedStateThatDoesNotSayWhoseTheyAreDoNotComeBack() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
+        val fresh = AppCore(r, debug = false, clock = { 0L }, log = {}, startCalls = calls)
+        val panels = OpenPanels(id, "A", listOf(PanelKind.START_DISCUSSION), about = "m")
+        fresh.restoreNav(SavedNav(id, key, null, panels = panels, discussion = DiscussionFields("mine", first = "hello")))
+        fresh.launch()
+        fresh.toForeground()
+        val at = PanelKey(key, PanelKind.START_DISCUSSION, "m")
+        assertEquals("", (fresh.panels.await("the form") { it[at] != null }[at] as DiscussionForm).state.value.first)
+    }
+
+    @Test
+    fun aNoticesOpenAfterADeathIsNotCoveredByTheOldPicture() = runBlocking<Unit> {
+        val id = signedIn()
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        core.restoreNav(SavedNav(id, OpenRoom(id, "A"), null, picture = SavedPicture("old", 0, PictureFrom.MESSAGES, 1)))
+        core.act(UserAction.OpenRoom(id, "A", null))
+        core.roomRequest.await("asked") { it != null }
+        listed("A")
+        core.roomRequest.await("taken") { it == null }
+        room("A").publish(timeline(message("old", 1, attachments = listOf(AttachmentFixtures.image(name = "old picture"))), message("new", 9)))
+        // A window in which it would come.
+        delay(1_000)
+        assertEquals(Screen.Room(id, "A"), screen())
+    }
+
+    /** "Create" runs, and the tapped notification of the room puts the form behind it: [answer] comes then. */
+    private suspend fun createdBehind(id: String, answer: () -> StartedDiscussion): DiscussionForm {
+        val f = written(id)
+        f.name("plan")
+        f.state.await("its draft") { it.draft != null }
+        val gate = CompletableDeferred<Unit>()
+        room("A").startAnswer = {
+            gate.await()
+            answer()
+        }
+        f.create()
+        waitUntil("asked") { "start" in room("A").calls }
+        tapped(id)
+        assertEquals("the form is behind its room", false, core.nav.value.panels?.front)
+        gate.complete(Unit)
+        return f
+    }
+
+    private suspend fun tapped(id: String) {
+        core.openPush(PushTap.ACTION, id, "A", null)
+        core.roomRequest.await("asked") { it != null }
+        listed("A")
+        core.nav.await("the room") { it.room == OpenRoom(id, "A") && it.panels?.front != true }
+    }
+
+    @Test
+    fun aFailureOfAFormBehindItsRoomIsSaidAndTheWordsStay() = runBlocking<Unit> {
+        val id = signedIn()
+        createdBehind(id) { throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        core.messages.await("said") { m -> m.any { it.text == text("create_room.parent_not_allowed") } }
+        assertEquals("the words", again(id))
+    }
+
+    @Test
+    fun anUnsentFirstMessageOfAFormBehindItsRoomIsSaid() = runBlocking<Unit> {
+        val id = signedIn()
+        createdBehind(id) { StartedDiscussion("D", "the words", emptyList()) }
+        core.messages.await("said") { m -> m.any { it.text == text("mobile.discussion.first_unsent") } }
+        core.panels.await("the form ended") { it.isEmpty() }
+        assertEquals("the words", core.draft(OpenRoom(id, "D")))
+        assertEquals(Screen.Room(id, "A"), screen())
+    }
+
+    @Test
+    fun aRestoredFormWithNothingOfThePersonsDoesNotAsk() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        room("A").draftAnswer = { discussionDraft("words of the message") }
+        core.startDiscussion(key, "m")
+        val at = PanelKey(key, PanelKind.START_DISCUSSION, "m")
+        form(at).state.await("its draft") { it.name == "words of the message" }
+        val saved = core.savedNav()
+        // A new process in which the draft cannot be read yet.
+        val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
+        val fresh = AppCore(r, debug = false, clock = { 0L }, log = {}, startCalls = calls)
+        fresh.restoreNav(saved)
+        fresh.launch()
+        fresh.toForeground()
+        val f = fresh.panels.await("the form") { it[at] != null }[at] as DiscussionForm
+        assertEquals("words of the message", f.state.value.name)
+        assertFalse(fresh.holdsLeave(Screen.Panel(id, "A", PanelKind.START_DISCUSSION, "m")))
+        // What is typed now is the person's.
+        f.first("hello")
+        assertEquals("hello", f.fields()?.first)
+        assertTrue(fresh.holdsLeave(Screen.Panel(id, "A", PanelKind.START_DISCUSSION, "m")))
+    }
+
+    /** Back from the tapped room leads to a form only when something was written there. */
+    @Test
+    fun aFormWithoutWordsDoesNotGoBehindItsRoom() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        core.startDiscussion(key, "m")
+        form(PanelKey(key, PanelKind.START_DISCUSSION, "m"))
+        tapped(id)
+        core.backFrom(screen())
+        assertEquals(Screen.Home(id), screen())
     }
 }

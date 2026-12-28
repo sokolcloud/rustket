@@ -205,4 +205,70 @@ class PanelNavTest {
         assertEquals(layer.panels, preview.panels)
         assertTrue(preview.layers.isEmpty())
     }
+
+    /** A share into the room under the form does not take the form's words. */
+    @Test
+    fun aShareIntoTheSameRoomKeepsTheFormOfADiscussion() {
+        val pick = OpenPick.share("S", listOf("S"), Shared("x", emptyList()))
+        val form = ScreenRules.normal(ScreenRules.startDiscussion(inRoom, room, "m"))
+        val opening = OpenTarget("S", AppTarget.Room("A"), "A", 1, pick = pick)
+        val under = ScreenRules.normal(ScreenRules.openPicked(ScreenRules.openShare(form, pick), opening))
+        val key = PanelKey(room, PanelKind.START_DISCUSSION, "m")
+        assertTrue("while it opens", key in PanelRules.liveKeys(under))
+        assertTrue("once it is open", key in PanelRules.liveKeys(ScreenRules.normal(ScreenRules.opened(under, opening, "A"))))
+    }
+
+    /** A notification's tap shows its room, whatever was open over it. */
+    @Test
+    fun aTapShowsTheRoomInPlaceOfWhatWasOpenOverIt() {
+        val media = OpenMedia(room, null, MediaKind.PICTURE, "https://chat.example.com/file-upload/x", null)
+        val picture = ScreenRules.normal(ScreenRules.openMedia(inRoom, media))
+        val text = ScreenRules.normal(ScreenRules.openText(inRoom, OpenText(room, null, "m", 1, "a", "x", false, emptyMap())))
+        assertTrue(screen(picture) is Screen.Viewer)
+        assertTrue(screen(text) is Screen.SelectText)
+        val shown = listOf(picture, text).map { screen(ScreenRules.normal(ScreenRules.requested(it, room, null))) }
+        assertEquals(listOf<Screen>(Screen.Room("S", "A"), Screen.Room("S", "A")), shown)
+    }
+
+    private fun formKey(n: Int, server: String = "S") = PanelKey(OpenRoom(server, "$n"), PanelKind.START_DISCUSSION, "m")
+
+    @Test
+    fun theWordsOfClosedFormsAreFewAndGoWithTheirAccount() {
+        val kept = KeptForms()
+        for (i in 0..KeptForms.MAX) kept.put(formKey(i), DiscussionFields("$i"))
+        assertNull("the oldest", kept.take(formKey(0)))
+        assertEquals(DiscussionFields("1"), kept.take(formKey(1)))
+        assertNull("taken once", kept.take(formKey(1)))
+        kept.forget(formKey(2), DiscussionFields("another form's"))
+        assertEquals(DiscussionFields("2"), kept.take(formKey(2)))
+        kept.forget(formKey(3), DiscussionFields("3"))
+        assertNull(kept.take(formKey(3)))
+        kept.put(formKey(1, "T"), SettingsEdits(topic = "t"))
+        kept.drop("S")
+        assertFalse(kept.holds("S"))
+        assertEquals(SettingsEdits(topic = "t"), kept.take(formKey(1, "T")))
+    }
+
+    /** The system ends an app whose saved state is too large: of many long forms only the newest go in. */
+    @Test
+    fun theSavedStateTakesTheNewestFormsWhileTheyFit() {
+        val long = DiscussionFields("", first = "x".repeat(DraftRules.MAX_SAVED))
+        val short = DiscussionFields("short")
+        fun room(n: Int) = OpenRoom("S", "$n")
+        assertEquals(mapOf(room(1) to long), KeptForms.fitting(listOf(room(1) to long, room(2) to long, room(3) to short)))
+        assertEquals(mapOf(room(1) to short, room(3) to short), KeptForms.fitting(listOf(room(1) to short, room(2) to long, room(3) to short)))
+    }
+
+    /** A room with a form opened from inside another: Back leads to the form, and from there to the other room. */
+    @Test
+    fun aRoomThatComesToTheFrontHasItsFormBehindIt() {
+        val form = ScreenRules.normal(ScreenRules.startDiscussion(inRoom, room, "m"))
+        val target = OpenTarget("S", AppTarget.Room("B"), "B", 1)
+        val b = ScreenRules.normal(ScreenRules.opened(ScreenRules.normal(ScreenRules.opening(form, target, over = true)), target, "B"))
+        for (shown in listOf(ScreenRules.front(b, room), ScreenRules.requested(b, room, null)).map(ScreenRules::normal)) {
+            assertEquals(Screen.Room("S", "A"), screen(shown))
+            val back = ScreenRules.normal(ScreenRules.back(shown, screen(shown))!!)
+            assertEquals(Screen.Panel("S", "A", PanelKind.START_DISCUSSION, "m"), screen(back))
+        }
+    }
 }

@@ -20,7 +20,76 @@ interface PanelModel {
     fun close()
 }
 
+/** What a person has in a form over a room ([FormModel]), for the next form of the same key and the saved state. */
+sealed interface FormWords {
+    /** Its characters. */
+    val length: Int
+}
+
+/** A form over a room whose words are not lost: leaving it asks, and what cannot ask leaves them to [KeptForms]. */
+interface FormModel : PanelModel {
+    /** The person's words that nothing has yet; null when there are none, or they were thrown away. */
+    fun unsaved(): FormWords?
+
+    /** The person leaves the form: true when it stays (it asks, or a save runs). */
+    fun holdLeave(): Boolean
+
+    /** The answer to that question: true when the form is to close now, its words thrown away. */
+    fun answerDiscard(discard: Boolean): Boolean
+
+    /** Its words go with the account that signs out. */
+    fun dropWords()
+}
+
+/**
+ * The words of forms that closed without a question ([AppCore.panels]: a notification's tap, a link, a
+ * share), by their key, until the next form with it takes them: in memory, at most [MAX].
+ */
+class KeptForms {
+    private val kept = LinkedHashMap<PanelKey, FormWords>()
+
+    @Synchronized
+    fun put(key: PanelKey, words: FormWords) {
+        kept -= key
+        kept[key] = words
+        while (kept.size > MAX) kept -= kept.keys.first()
+    }
+
+    @Synchronized
+    fun take(key: PanelKey): FormWords? = kept.remove(key)
+
+    /** [words] of [key] are wanted no more; what another form left since stays. */
+    @Synchronized
+    fun forget(key: PanelKey, words: FormWords?) {
+        if (kept[key] == words) kept -= key
+    }
+
+    @Synchronized
+    fun drop(serverId: String) {
+        kept.keys.removeAll { it.room.serverId == serverId }
+    }
+
+    @Synchronized
+    fun holds(serverId: String): Boolean = kept.keys.any { it.room.serverId == serverId }
+
+    companion object {
+        const val MAX = 10
+
+        /**
+         * What of [forms], the ones over the rooms under the one on screen, the newest first, the saved
+         * state carries: the first, and the others while all fit into [DraftRules.MAX_SAVED] together.
+         */
+        fun fitting(forms: List<Pair<OpenRoom, FormWords>>): Map<OpenRoom, FormWords> {
+            var left = DraftRules.MAX_SAVED
+            return forms.filterIndexed { i, (_, words) -> (i == 0 || words.length <= left).also { if (it) left -= words.length } }.toMap()
+        }
+    }
+}
+
 object PanelRules {
+    /** The screens whose model is a [FormModel]. */
+    val FORMS = setOf(PanelKind.START_DISCUSSION, PanelKind.EDIT)
+
     /** The rooms whose search is on the navigation: over the room on screen, or over one under it. */
     fun searchRooms(nav: NavState): Set<OpenRoom> = buildSet {
         nav.search?.let { add(it.room) }
@@ -39,7 +108,9 @@ object PanelRules {
     }
 
     /** The last screen over the room on screen, in front or behind it; null when it has none. */
-    fun top(nav: NavState): PanelKey? = nav.panels?.let { PanelKey(it.room, it.top, it.about(it.top)) }
+    fun top(nav: NavState): PanelKey? = nav.panels?.let(::top)
+
+    fun top(panels: OpenPanels): PanelKey = PanelKey(panels.room, panels.top, panels.about(panels.top))
 
     /** The screens over rooms on the navigation: over the room on screen, or over one under it. */
     fun liveKeys(nav: NavState): Set<PanelKey> = buildSet {

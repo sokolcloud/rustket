@@ -22,6 +22,7 @@ import io.github.sokolcloud.rustket.ffi.RoomDetails
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomListPrefs
 import io.github.sokolcloud.rustket.ffi.RoomNotificationsChanges
+import io.github.sokolcloud.rustket.ffi.RoomReading
 import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchBlock
@@ -58,6 +59,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
@@ -413,6 +415,7 @@ class AppCore(
 
     /** The picture a restored state had open and the navigation it opens over, until it is there or given up ([reopen]). */
     @Volatile private var reopening: Pair<SavedPicture, NavState>? = null
+    @Volatile private var reopenJob: Job? = null
     private val messagesFlow = MutableStateFlow<List<UserMessage>>(emptyList())
     private val warningFlow = MutableStateFlow<LinkRoute.Warning?>(null)
     private val roomRequestFlow = MutableStateFlow<RoomRequest?>(null)
@@ -475,11 +478,10 @@ class AppCore(
     private val newFlow = MutableStateFlow<NewScreen?>(null)
     /** The fields the next form of [NavState.create] starts with ([restoreNav]). */
     @Volatile private var formStart: Pair<OpenNew, FormFields>? = null
-    /** The edits the next settings form of a room starts with ([restoreNav]). */
-    @Volatile private var editStart: Pair<OpenRoom, SettingsEdits>? = null
-
-    /** What a restored form of a new discussion holds, for its first model. */
-    @Volatile private var discussionStart: Pair<PanelKey, DiscussionFields>? = null
+    /** What a form over a room starts with: restored after a process death ([restoreNav]), or left by one that could not ask ([switchPanels]). */
+    private val keptForms = KeptForms()
+    /** How often the words of each workspace's forms went ([dropForms]), under [panelFlow]'s lock. */
+    private val formDrops = HashMap<String, Int>()
     /** What the next thread list session of [NavState.threadList] shows first ([openThreadList], [restoreNav]). */
     @Volatile private var listStart: Pair<OpenThreadList, ThreadQuery>? = null
     private val draftOwners = DraftOwners()
@@ -926,7 +928,8 @@ class AppCore(
     /**
      * Tells [seen] each room (thread) of [sessions] that a person has before them for [seenMs]. Not
      * one that only shows on the way to another: the app comes back to the room it was left in
-     * before the tapped notification's opens.
+     * before the tapped notification's opens. Nor before it can show what the notification says:
+     * without a connection that may be the only copy of the message ([showsAll]).
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun onSeen(sessions: Flow<RoomSession?>, seen: (RoomSession) -> Unit) =
@@ -936,8 +939,17 @@ class AppCore(
             .collectLatest { s ->
                 if (s == null) return@collectLatest
                 delay(seenMs)
+                showsAll(s).firstOrNull { it } ?: return@collectLatest
                 seen(s)
             }
+
+    /** Whether [s] shows what the server has: its account has caught up, and the rows are the server's own. */
+    private fun showsAll(s: RoomSession): Flow<Boolean> {
+        val lists = entry(s.key.serverId)?.flows?.roomList ?: return flowOf(false)
+        return combine(lists, s.timeline) { list, t ->
+            list.caughtUp && t != null && t.firstPageLoaded && !t.savedRows && t.reading != RoomReading.CATCHING_UP
+        }
+    }
 
     /** From the connectivity callback (not the main thread); the core returns at once. */
     fun networkChanged(online: Boolean) = rustket.networkChanged(online)
@@ -1080,6 +1092,7 @@ class AppCore(
     fun openPush(action: String?, account: String?, room: String?, thread: String?) {
         if (action != PushTap.ACTION) return
         if (!fromOutside("notification tap")) return
+        endReopen()
         scope.launch {
             lifecycle.state.first { it == StartState.Started }
             val target = PushTap.target(action, account, room, thread, accountsFlow.value.map { it.serverId }) ?: return@launch
@@ -1180,20 +1193,41 @@ class AppCore(
         val nav = navFlow.value
         if (saved.picture != null && nav.room != null && nav.room == saved.room) {
             reopening = saved.picture to nav
-            scope.launch { reopen(saved.picture, nav) }
+            reopenJob = scope.launch { reopen(saved.picture, nav) }
         }
     }
 
-    private fun applySaved(saved: SavedNav) = updateNav {
-        val restored = saved.applyTo(ScreenRules.untouched(it) ?: return@updateNav it)
+    /** What a person asks for is not covered by the picture of before: it does not open any more ([reopen]). */
+    private fun endReopen() {
+        reopenJob?.cancel()
+        reopening = null
+    }
+
+    private fun applySaved(saved: SavedNav) {
+        // What was typed in a form comes back as the drafts do: only its own user's.
+        val mine = saved.owned?.let { restoresDrafts(it, saved.user) } == true
+        val form = saved.form?.takeIf { saved.create?.let { c -> restoresDrafts(c.serverId, saved.formUser) } == true }
+        updateNav { restored(it, saved, mine, form) }
+    }
+
+    /** [it] with [saved], when nothing was opened yet; the words of the forms over rooms only when they are [mine], [form] those of a new room's. */
+    private fun restored(it: NavState, saved: SavedNav, mine: Boolean, form: FormFields?): NavState {
+        val restored = saved.applyTo(ScreenRules.untouched(it) ?: return it)
         // The list's filter and search text come back with it.
         restored.threadList?.let { list -> listStart = list to (saved.listQuery ?: ThreadQuery()) }
         // The new room's form comes back with what was typed in it.
-        restored.create?.let { create -> formStart = create to (saved.form ?: FormFields()) }
+        restored.create?.let { create -> formStart = create to (form ?: FormFields()) }
         // The room's settings form comes back with the user's edits; its record is read again.
-        restored.panels?.takeIf { p -> p.top == PanelKind.EDIT }?.let { p -> saved.settings?.let { editStart = p.room to it } }
-        // A new discussion's form comes back with the person's words in it.
-        PanelRules.top(restored)?.takeIf { it.kind == PanelKind.START_DISCUSSION }?.let { key -> saved.discussion?.let { discussionStart = key to it } }
+        // A new discussion's form comes back with the person's words in it; so do the forms over the rooms under it.
+        if (mine) for (layer in saved.layers) layer.panels?.let { p -> layer.words?.let { keptForms.put(PanelRules.top(p), it) } }
+        PanelRules.top(restored)?.let { key ->
+            val words = when (key.kind) {
+                PanelKind.EDIT -> saved.settings
+                PanelKind.START_DISCUSSION -> saved.discussion
+                else -> null
+            }
+            words?.takeIf { mine }?.let { keptForms.put(key, it) }
+        }
         // The searches come back with their texts only: their hits are asked again.
         synchronized(searchModels) {
             restored.search?.let { search -> searchStart[search.room] = saved.searchText.orEmpty() }
@@ -1201,7 +1235,7 @@ class AppCore(
         }
         // The search of every room comes back with its text, asked once when it is shown.
         restored.searchAll?.let { searchAllHolder.startWith(it, saved.searchAllText.orEmpty()) }
-        it.pick?.let { share -> ScreenRules.openShare(restored, share) } ?: restored
+        return it.pick?.let { share -> ScreenRules.openShare(restored, share) } ?: restored
     }
 
     /** Every change of the navigation: a thread stays only over its own room ([ScreenRules.normal]). */
@@ -1274,7 +1308,7 @@ class AppCore(
         if (over && target is AppTarget.Room) {
             val room = OpenRoom(serverId, target.rid)
             if (ScreenRules.stacked(navFlow.value, room)) {
-                updateNav { ScreenRules.front(it, room) }
+                updateNav { ScreenRules.front(it, room, ::written) }
                 return null
             }
         }
@@ -1294,6 +1328,7 @@ class AppCore(
     fun pickRoom(pick: OpenPick, line: FoundLine) {
         if (NewRules.isMe((line.target as? AppTarget.User)?.username.orEmpty(), me(pick.serverId))) return
         dropRoomRequest()
+        endReopen()
         val opening = OpenTarget(pick.serverId, line.target, line.title, ids.getAndIncrement(), pick = pick)
         updateNav { if (it.pick === pick) ScreenRules.openPicked(it, opening) else it }
     }
@@ -1443,7 +1478,7 @@ class AppCore(
             if (target is AppTarget.Room) {
                 val room = OpenRoom(serverId, target.rid)
                 if (ScreenRules.stacked(navFlow.value, room)) {
-                    updateNav { ScreenRules.front(it, room) }
+                    updateNav { ScreenRules.front(it, room, ::written) }
                     return room.takeIf { navFlow.value.room == it }
                 }
             }
@@ -1463,12 +1498,13 @@ class AppCore(
                 if (threadId == null) {
                     // The room's own timeline: a thread or the thread list over it gives way, and the
                     // search goes behind it (Back from the room brings it back).
-                    updateNav { if (it.room == room) ScreenRules.searchBehind(it.copy(thread = null, threadList = null)) else it }
+                    updateNav { if (it.room == room) ScreenRules.searchBehind(ScreenRules.uncovered(it).copy(thread = null, threadList = null)) else it }
                     sessionFlow.first { it?.key == room }!!.show(messageId, tsMs)
                 } else {
                     val open = ScreenRules.thread(navFlow.value)
                     // A thread of the room on screen opens over it: Back returns to the room.
                     if (open == null || open.room != room || open.tmid != threadId) openThread(room, threadId, ThreadFocus.None, threadId)
+                    updateNav { if (it.room == room) ScreenRules.uncovered(it) else it }
                     threadSessionFlow.first { it?.key == room && it.thread?.tmid == threadId }!!.show(messageId, tsMs)
                 }
             }
@@ -1487,6 +1523,7 @@ class AppCore(
      * leaving the room ends it.
      */
     fun showMessage(where: ShowRoom, messageId: String, place: MessagePlace? = null, quote: Boolean = false): Job {
+        endReopen()
         val job = scope.launch(start = CoroutineStart.LAZY) { showChain.run(where, messageId, place, quote) }
         synchronized(showLock) {
             showJob?.cancel()
@@ -1502,6 +1539,7 @@ class AppCore(
      * A newer chain replaces it.
      */
     fun showQuote(session: RoomSession, rowId: String, quotedId: String): Job {
+        endReopen()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             showChain.quote(session.key, quotedId) { session.withHandle { it.quoteTarget(rowId, quotedId) } }
         }
@@ -1583,7 +1621,7 @@ class AppCore(
             val pick = opening.pick?.takeIf { navFlow.value.opening == opening }
             pick?.quote?.let { if (!composer(OpenRoom(opening.serverId, opened.rid)).addQuote(it)) post(SendText.quoteLimit()) }
             val shared = pick?.shared?.takeIf { shareNow.compareAndSet(it, null) }
-            updateNav { ScreenRules.opened(it, opening, opened.rid) }
+            updateNav { ScreenRules.opened(it, opening, opened.rid, ::written) }
             shared?.let { handOver(OpenRoom(opening.serverId, opened.rid), it) }
             // Left meanwhile: the handle goes (nobody took it).
             if (targetSessionFlow.value !== session) session.close()
@@ -1606,9 +1644,10 @@ class AppCore(
         val allText = searchAll.value?.takeIf { it.serverId == nav.searchAll }?.state?.value?.text
         val edits = nav.panels?.takeIf { it.top == PanelKind.EDIT }?.let { settingsForm(it.room)?.edits() }
         val discussion = PanelRules.top(nav)?.let { panelFlow.value[it] as? DiscussionForm }?.fields()
+        val words = nav.below.asReversed().mapNotNull { l -> l.panels?.let { p -> (panelFlow.value[PanelRules.top(p)] as? FormModel)?.unsaved() }?.let { l.room to it } }
         // One that is still to open again after an earlier death is kept.
         fun picture() = nav.media?.takeIf { it.kind == MediaKind.PICTURE }?.let(::savedPicture) ?: reopening?.takeIf { ScreenRules.sameScreen(it.second, nav) }?.first
-        return SavedNav.of(nav, threadListQuery(), preview, form, previews, searchText, texts, allText, edits, picture(), discussion)
+        return SavedNav.of(nav, threadListQuery(), preview, form, previews, searchText, texts, allText, edits, picture(), discussion, KeptForms.fitting(words)).let { it.copy(user = it.owned?.let(::draftsOwner), formUser = it.create?.serverId?.let(::draftsOwner)) }
     }
 
     // Searching a room's messages
@@ -1679,36 +1718,53 @@ class AppCore(
 
     /** Ends the models of the screens left ([live]: those on the navigation), starts the new ones. */
     private fun switchPanels(live: Set<PanelKey>) {
-        val (gone, start) = synchronized(panelFlow) {
+        val (gone, start, words) = synchronized(panelFlow) {
             val now = panelFlow.value
-            val gone = now.filterKeys { it !in live }.values
+            val gone = now.filterKeys { it !in live }
+            // Before a sign-out can come between: it drops the words of the forms still here ([dropForms]).
+            val words = gone.mapNotNull { (key, model) -> (model as? FormModel)?.unsaved()?.let { key to it } }.toMap()
+            words.forEach(keptForms::put)
             val start = live.filter { it !in now }
             panelFlow.value = now.filterKeys { it in live }
-            gone to start
+            Triple(gone, start, words)
         }
-        gone.forEach { it.close() }
+        for ((key, model) in gone) {
+            model.close()
+            // Started or saved while it closed.
+            if (model is FormModel && model.unsaved() == null) words[key]?.let { keptForms.forget(key, it) }
+        }
         val partners = synchronized(partnerCards) {
             partnerCards.keys.filter { PanelKey(it, PanelKind.DETAILS) !in live }.mapNotNull { partnerCards.remove(it) }
         }
         partners.forEach { it.close() }
         for (key in start) {
+            val drops = synchronized(panelFlow) { formDrops[key.room.serverId] }
             val model = newPanel(key) ?: continue
             val kept = synchronized(panelFlow) {
+                // The words it took from [keptForms] went meanwhile, with their person.
+                if (formDrops[key.room.serverId] != drops) (model as? FormModel)?.dropWords()
                 // Left again meanwhile: not kept.
                 if (key in PanelRules.liveKeys(navFlow.value) && key !in panelFlow.value) {
                     panelFlow.value = panelFlow.value + (key to model)
                     true
                 } else {
+                    (model as? FormModel)?.unsaved()?.let { keptForms.put(key, it) }
                     false
                 }
             }
-            if (!kept) model.close() else if (PanelRules.frontKey(navFlow.value) == key) panelToFront(key)
+            if (!kept) {
+                model.close()
+            } else if (PanelRules.frontKey(navFlow.value) == key) panelToFront(key)
         }
     }
 
-    /** The screen [key] came to the front: a list not asked yet (made behind another screen) asks now. */
+    /** The screen [key] came to the front: what could not be read behind another screen, or was not asked yet, is asked now. */
     private fun panelToFront(key: PanelKey) {
-        (panelFlow.value[key] as? Pager<*>)?.toFront()
+        when (val model = panelFlow.value[key]) {
+            is Pager<*> -> model.toFront()
+            is DiscussionForm -> model.toFront()
+            else -> {}
+        }
     }
 
     /** Why words typed to search [room] are not asked, as its header says it; nothing while its session is not on screen. */
@@ -1775,8 +1831,7 @@ class AppCore(
                 )
             }
             PanelKind.EDIT -> {
-                val start = editStart?.takeIf { it.first == room }?.second ?: SettingsEdits()
-                editStart = null
+                val start = keptForms.take(key) as? SettingsEdits ?: SettingsEdits()
                 RoomSettingsForm(
                     room,
                     modelScope,
@@ -1789,6 +1844,8 @@ class AppCore(
                     actionScope = scope,
                     post = { postFor(room, it) },
                     start = start,
+                    seen = { onDisplay(key) },
+                    savedLeft = { sent -> keptForms.forget(key, sent) },
                 ).also { form ->
                     // Saved: the form closes (the details show the room as it is now).
                     modelScope.launch {
@@ -1814,8 +1871,7 @@ class AppCore(
                 front = false,
             )
             PanelKind.START_DISCUSSION -> {
-                val start = discussionStart?.takeIf { it.first == key }?.second
-                discussionStart = null
+                val start = keptForms.take(key) as? DiscussionFields
                 // Restored after a process death, the form is there before its account.
                 val find: suspend (String) -> FindResults = { text -> (entry(room.serverId) ?: throw FfiException.NotConnected()).account.find(text) }
                 val people = PeoplePicker(modelScope, searchPauseMs, find, log, NewRules.MAX_MEMBERS, start?.members.orEmpty()) { me(room.serverId) }
@@ -1838,6 +1894,8 @@ class AppCore(
                     started = { rid, name -> discussionStarted(key, rid, name) },
                     changed = { (panelFlow.value[PanelKey(room, PanelKind.DISCUSSIONS)] as? Pager<*>)?.refresh() },
                     start = start,
+                    made = { fields -> keptForms.forget(key, fields) },
+                    seen = { onDisplay(key) },
                 )
             }
             // The notification settings are part of the details: their model is the details'.
@@ -1853,20 +1911,39 @@ class AppCore(
 
     /** The discussion of the form [form] is there: the form closes and, where it was on screen, the discussion [rid] opens over what is under it. */
     private fun discussionStarted(form: PanelKey, rid: String, name: String) {
-        val seen = signedIn(form.room.serverId) && navFlow.value.let { ScreenRules.showsRoom(it, accounts.value.map { a -> a.serverId }, form.room) && PanelRules.frontKey(it) == form }
+        val seen = onDisplay(form)
         updateNav { ScreenRules.closePanel(it, form.room, PanelKind.START_DISCUSSION) }
         if (seen) openFrom(form.room, rid, name)
     }
 
+    /** Whether the person looks at the screen [key], nothing over it. */
+    private fun onDisplay(key: PanelKey): Boolean = signedIn(key.room.serverId) &&
+        navFlow.value.let { ScreenRules.showsRoom(it, accounts.value.map { a -> a.serverId }, key.room) && PanelRules.frontKey(it) == key }
+
+    /** Whether the form [key] has words of the person's; one whose model is still to come counts. */
+    private fun written(key: PanelKey): Boolean = (panelFlow.value[key] as? FormModel)?.let { it.unsaved() != null } ?: true
+
     /** The settings form of [room] on the navigation, null when none is. */
     private fun settingsForm(room: OpenRoom): RoomSettingsForm? = panelFlow.value[PanelKey(room, PanelKind.EDIT)] as? RoomSettingsForm
 
+    /** The words of the forms over [serverId]'s rooms go with its session. */
+    private fun dropForms(serverId: String): Unit = synchronized(panelFlow) {
+        panelFlow.value.forEach { (key, model) -> if (key.room.serverId == serverId) (model as? FormModel)?.dropWords() }
+        keptForms.drop(serverId)
+        formDrops.merge(serverId, 1, Int::plus)
+    }
+
+    /** Whether a form over a room of [serverId], open or closed, has words that nothing else holds. */
+    private fun formsHeld(serverId: String): Boolean = synchronized(panelFlow) {
+        keptForms.holds(serverId) || panelFlow.value.any { (key, model) -> key.room.serverId == serverId && (model as? FormModel)?.unsaved() != null }
+    }
+
     /**
-     * The answer to the settings form's "Discard changes?" on [screen]: the edits go and the form
-     * closes, or the form stays as it was.
+     * The answer to the question of the form on [screen] ([FormModel.holdLeave]): the words go and the
+     * form closes, or the form stays as it was.
      */
     fun answerDiscard(screen: Screen.Panel, discard: Boolean) {
-        val form = settingsForm(OpenRoom(screen.serverId, screen.rid)) ?: return
+        val form = panelFlow.value[screen.key] as? FormModel ?: return
         if (form.answerDiscard(discard)) back(screen)
     }
 
@@ -2726,15 +2803,15 @@ class AppCore(
 
     /**
      * Whether leaving [screen] waits ([LeaveRules]): a changed message edit of the room or thread
-     * asks first ([MessageActions.leaving]), the settings form asks with unsaved edits and holds
-     * while it saves, the profile asks with unsaved edits. The question shows on [screen]. Back
+     * asks first ([MessageActions.leaving]), a form over a room asks with unsaved words and that of
+     * the settings holds while it saves, the profile asks with unsaved edits. The question shows on [screen]. Back
      * asks it, and so does the room list beside [screen] (two panes) before it opens anything.
      */
     fun holdsLeave(screen: Screen): Boolean = LeaveRules.holds(
         screen,
         room = { key -> sessionFlow.value?.takeIf { it.key == key }?.actions?.holdLeave() == true },
         thread = { key -> threadSessionFlow.value?.takeIf { it.thread == key }?.actions?.holdLeave() == true },
-        settings = { room -> settingsForm(room)?.holdLeave() == true },
+        form = { panel -> (panelFlow.value[panel.key] as? FormModel)?.holdLeave() == true },
         profile = { id -> entry(id)?.profile?.holdLeave() == true },
     )
 
@@ -2768,25 +2845,33 @@ class AppCore(
         open.filter { it.key.serverId == serverId }.forEach(RoomSession::tellDraft)
         val u = startCalls.unsent(entry.account)
         return UnsentKinds(
-            drafts = u.drafts > 0u || draftsHeld(serverId) > 0 || editsHeld(serverId),
+            drafts = u.drafts > 0u || draftsHeld(serverId) > 0 || editsHeld(serverId) || formsHeld(serverId),
             messages = u.messages > 0u,
             files = u.files > 0u,
         )
     }
 
-    private fun dropDrafts(serverId: String) = synchronized(composers) {
-        draftOwners.forget(serverId)
-        composers.keys.removeAll { it.serverId == serverId }
-        threadComposers.keys.removeAll { it.serverId == serverId }
+    private fun dropDrafts(serverId: String) {
+        dropForms(serverId)
+        synchronized(composers) {
+            draftOwners.forget(serverId)
+            composers.keys.removeAll { it.serverId == serverId }
+            threadComposers.keys.removeAll { it.serverId == serverId }
+        }
     }
 
-    /** [userId] is signed in at [serverId]: another user's drafts there go. */
-    private fun draftsOf(serverId: String, userId: String) = synchronized(composers) {
-        if (draftOwners.signedIn(serverId, userId)) {
+    /** [userId] is signed in at [serverId]: another user's drafts there go, and the forms with their words. */
+    private fun draftsOf(serverId: String, userId: String) {
+        synchronized(composers) {
+            if (!draftOwners.signedIn(serverId, userId)) return
             // Emptied, not dropped: a screen restored after a process death holds its composer already.
             composers.filterKeys { it.serverId == serverId }.values.forEach(Composer::clear)
             threadComposers.filterKeys { it.serverId == serverId }.values.forEach(Composer::clear)
         }
+        formStart = formStart?.takeIf { it.first.serverId != serverId }
+        // Off the screen first: a form that is still being made does not come after the words went.
+        updateNav { ScreenRules.withoutForms(it, serverId) }
+        dropForms(serverId)
     }
 
     /** The messages waiting in the composers of [serverId] to be forwarded go ([Composer.dropForwarded]). */
@@ -3246,7 +3331,7 @@ class AppCore(
             is RoomRequestDecision.Open -> {
                 entry.openRowFlow.value = decision.second.row(d.rid)
                 val room = OpenRoom(request.serverId, d.rid)
-                updateNav { ScreenRules.requested(it, room, request.tmid) }
+                updateNav { ScreenRules.requested(it, room, request.tmid, ::written) }
                 // A link to a message: shown in the room once it is on screen.
                 request.messageId?.let { showMessage(ShowRoom.Id(room), it) }
             }
@@ -3321,6 +3406,7 @@ class AppCore(
         when (action) {
             is UserAction.OpenRoom -> {
                 val entry = entry(action.serverId) ?: return
+                endReopen()
                 closeSearch(entry)
                 roomRequestFlow.value = RoomRequest(action.serverId, action.rid, null, action.tmid)
             }
@@ -3340,6 +3426,7 @@ class AppCore(
     /** Hands a `rocketchat://` link to the core once it has started; the link is never logged. */
     fun handleLink(url: String) {
         if (!fromOutside("link")) return
+        endReopen()
         linksTaken.incrementAndGet()
         scope.launch {
             lifecycle.state.first { it == StartState.Started }
@@ -3748,6 +3835,7 @@ class AppCore(
      * messages they were to forward ([dropForwarded]).
      */
     private fun signedOut(entry: AccountEntry) {
+        dropForms(entry.serverId)
         pushCancels.account(entry.serverId)
         closeSearch(entry)
         // A report being written is about this account's people: it goes with the sign-out (a

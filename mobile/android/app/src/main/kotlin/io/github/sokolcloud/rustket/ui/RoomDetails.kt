@@ -194,7 +194,7 @@ fun PanelScreen(core: AppCore, entry: AccountEntry, screen: Screen.Panel, paddin
         PanelKind.CHANNELS -> @Suppress("UNCHECKED_CAST") (model as? TeamChannelsModel)?.let { m ->
             TeamChannelsScreen(m, open, padding) { row -> Avatar(entry.serverId, row.avatarUrl, row.name, RowRules.kind(DiscussionRules.kind(row)), 40.dp, core.clock) }
         }
-        PanelKind.START_DISCUSSION -> (model as? DiscussionForm)?.let { StartDiscussionScreen(core, entry.serverId, it, padding) }
+        PanelKind.START_DISCUSSION -> (model as? DiscussionForm)?.let { StartDiscussionScreen(core, screen, it, padding) }
         // Part of the details, whose model it shares.
         PanelKind.NOTIFICATIONS -> (models[PanelKey(screen.room, PanelKind.DETAILS)] as? RoomDetailsModel)?.let { NotifyScreen(entry, it, padding) }
     }

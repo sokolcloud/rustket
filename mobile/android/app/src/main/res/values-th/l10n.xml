@@ -469,6 +469,7 @@
     <string name="mobile_discussion_name_readable">การสนทนาจะถูกเข้ารหัส แต่ชื่อจะไม่ถูกเข้ารหัส: เซิร์ฟเวอร์อ่านชื่อได้</string>
     <string name="mobile_discussion_not_added">การสนทนาเริ่มไว้แล้วโดยไม่มี: %1$s คุณเพิ่มพวกเขาได้จากรายละเอียดของการสนทนา</string>
     <string name="mobile_discussion_open">เปิดการสนทนา</string>
+    <string name="mobile_discussion_unsaved">ยังไม่ได้เริ่มการสนทนา ละทิ้งสิ่งที่เขียนไว้หรือไม่</string>
     <string name="mobile_discussion_within">การสนทนาใน %1$s</string>
     <string name="mobile_e2e_answer_first">ยังไม่ได้ส่ง โปรดตัดสินใจในห้องก่อนว่าจะเขียนที่นั่นแบบไม่เข้ารหัสหรือไม่</string>
     <string name="mobile_e2e_change_failed">ไม่สามารถเปลี่ยนรหัสผ่าน E2E ได้</string>
@@ -763,6 +764,7 @@
     <string name="mobile_room_task_open">ยังไม่เสร็จ</string>
     <string name="mobile_room_waiting">รอการเชื่อมต่อ</string>
     <string name="mobile_room_waiting_count">ข้อความที่รอส่ง: %1$s</string>
+    <string name="mobile_room_waiting_lost">จะส่งโดยอัตโนมัติขณะที่แอปเปิดอยู่ และจะหายไปเมื่อปิดแอป</string>
     <string name="mobile_room_waiting_why">จะส่งโดยอัตโนมัติขณะที่แอปเปิดอยู่</string>
     <string name="mobile_room_kind_group_direct">ข้อความส่วนตัวแบบกลุ่ม</string>
     <string name="mobile_room_kind_private_team">ทีมส่วนตัว</string>

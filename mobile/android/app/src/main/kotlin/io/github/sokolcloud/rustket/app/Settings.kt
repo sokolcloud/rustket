@@ -55,7 +55,9 @@ data class SettingsEdits(
     val readOnly: Boolean? = null,
     val reactWhenReadOnly: Boolean? = null,
     val hideSystemMessages: Boolean? = null,
-) {
+) : FormWords {
+    override val length: Int get() = listOfNotNull(name, topic, announcement, description).sumOf { it.length }
+
     val isEmpty: Boolean
         get() = name == null && topic == null && announcement == null && description == null &&
             private == null && readOnly == null && reactWhenReadOnly == null && hideSystemMessages == null
@@ -275,11 +277,16 @@ class RoomSettingsForm(
     private val actionScope: CoroutineScope = scope,
     private val post: (LocalizedText) -> Unit = {},
     private val start: SettingsEdits = SettingsEdits(),
-) : PanelModel {
+    /** Whether the form is on screen: a failure of one that is not is a notice too. */
+    private val seen: () -> Boolean = { true },
+    /** The save of a form left meanwhile went through: what it sent. */
+    private val savedLeft: (SettingsEdits) -> Unit = {},
+) : FormModel {
     private val lock = Any()
     private val stateFlow = MutableStateFlow(SettingsState())
     private var loadJob: Job? = null
     private var closed = false
+    private var dropped = false
 
     val state: StateFlow<SettingsState> = stateFlow.asStateFlow()
 
@@ -391,8 +398,8 @@ class RoomSettingsForm(
                     null
                 }
             }
-            val shown = synchronized(lock) {
-                if (closed) return@synchronized false
+            val left = synchronized(lock) {
+                if (closed) return@synchronized true
                 val saved = outcome.kind == SaveOutcome.Kind.SAVED
                 stateFlow.update {
                     val record = now ?: before
@@ -411,10 +418,11 @@ class RoomSettingsForm(
                         generation = it.generation + 1,
                     )
                 }
-                true
+                false
             }
-            // `Ok` closes the form: its sentence is a notice; so is every outcome once the form is gone.
-            if (!shown || outcome.kind == SaveOutcome.Kind.SAVED) post(outcome.line)
+            if (left && outcome.kind == SaveOutcome.Kind.SAVED) savedLeft(sent)
+            // `Ok` closes the form: its sentence is a notice; so is every outcome of a form nobody sees.
+            if (left || !seen() || outcome.kind == SaveOutcome.Kind.SAVED) post(outcome.line)
         }
     }
 
@@ -422,13 +430,11 @@ class RoomSettingsForm(
      * The user leaves the form: true when it stays (a save runs: its edits are not lost; or unsaved
      * edits: "Discard changes?" is asked); false when it may close.
      */
-    fun holdLeave(): Boolean = synchronized(lock) {
+    override fun holdLeave(): Boolean = synchronized(lock) {
         val s = stateFlow.value
-        // Not read yet (restored, its record not back): the edits it started with are unsaved too.
-        val unsaved = if (s.record == null) !start.isEmpty else !s.edits.isEmpty
         when {
             s.busy -> true
-            s.saved || !unsaved -> false
+            unsaved() == null -> false
             else -> {
                 stateFlow.value = s.copy(asking = SettingsAsk.DISCARD)
                 true
@@ -436,14 +442,23 @@ class RoomSettingsForm(
         }
     }
 
+    /** The unsaved edits (of a form not read yet: the ones it started with), also while a save has them: it may fail. */
+    override fun unsaved(): SettingsEdits? = synchronized(lock) {
+        val s = stateFlow.value
+        if (dropped || s.saved) null else edits().takeUnless { it.isEmpty }
+    }
+
+    override fun dropWords(): Unit = synchronized(lock) { dropped = true }
+
     /** The answer to "Discard changes?": true when the form is to close now. */
-    fun answerDiscard(discard: Boolean): Boolean = synchronized(lock) {
+    override fun answerDiscard(discard: Boolean): Boolean = synchronized(lock) {
         val s = stateFlow.value
         if (s.asking != SettingsAsk.DISCARD) return false
         if (!discard || s.busy) {
             stateFlow.value = s.copy(asking = null)
             return false
         }
+        dropped = true
         val r = s.record
         stateFlow.value = s.copy(asking = null, values = r?.let(SettingsValues::of) ?: s.values, generation = s.generation + 1)
         true

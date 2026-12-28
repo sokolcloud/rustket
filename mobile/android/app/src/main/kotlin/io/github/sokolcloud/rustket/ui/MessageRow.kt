@@ -1248,16 +1248,10 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
     val timeline = session.timeline.collectAsStateWithLifecycle()
     val send by remember(timeline) { derivedStateOf { timeline.value?.header?.send } }
     val encrypts by remember(timeline) { derivedStateOf { timeline.value?.header?.encryption?.sending == SendEncryption.ENCRYPTED } }
-    val lines = RowTexts.failed(row.delivery, send, encrypts, row.maybeSent)
+    val lines = RowTexts.failed(row.delivery, send, encrypts, row.maybeSent, row.lostWithApp)
     val waits = row.delivery is Delivery.Waiting
-    val color = if (waits) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (waits) AppIcons.Clock else AppIcons.Error, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(4.dp))
-            Text(tr(lines[0]), style = MaterialTheme.typography.labelMedium, color = color)
-        }
-        lines.getOrNull(1)?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        UnsentLines(lines, waits)
         // Under each other where the words are wide.
         FlowRow {
             val again = RowTexts.sendButton(row.delivery)
@@ -1281,4 +1275,16 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
             ) { Text(str(R.string.room_timeline_discard)) }
         }
     }
+}
+
+/** [lines] of a row that was not sent, or [waits] and is sent by itself ([RowTexts.failed]). */
+@Composable
+internal fun UnsentLines(lines: List<LocalizedText>, waits: Boolean) {
+    val color = if (waits) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(if (waits) AppIcons.Clock else AppIcons.Error, contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(tr(lines[0]), style = MaterialTheme.typography.labelMedium, color = color)
+    }
+    lines.getOrNull(1)?.let { Text(tr(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
 }

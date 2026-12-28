@@ -319,6 +319,7 @@ pub(super) struct Common<'a> {
     /// `CallsState::rev` (the rows' call cards).
     pub(super) calls_rev: u64,
     pub(super) calls: &'a CallCards,
+    pub(super) on_disk: &'a dyn Fn(&str) -> bool,
     pub(super) revisions: [u64; 5],
     pub(super) presence: u64,
     pub(super) real_names: Option<bool>,
@@ -2031,6 +2032,7 @@ pub(super) fn publish(
                 also_send_default: also_send_default(ws, timeline, t.sent_here),
                 shown: c.shown,
                 calls: c.calls,
+                on_disk: c.on_disk,
             });
             t.key = Some(key);
             if let Some(s) = snapshot

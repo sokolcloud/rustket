@@ -20,7 +20,7 @@ final class RowChangeTests: RoomReadingTestCase {
             moreAttachments: row.moreAttachments, partHidden: row.partHidden, reactions: row.reactions,
             moreReactions: row.moreReactions, delivery: row.delivery, ephemeral: row.ephemeral,
             encrypted: row.encrypted, collapsed: row.collapsed, call: row.call, maybeSent: row.maybeSent,
-            openLock: row.openLock)
+            openLock: row.openLock, lostWithApp: row.lostWithApp)
     }
 
     /// The end of the list, once it stands still.

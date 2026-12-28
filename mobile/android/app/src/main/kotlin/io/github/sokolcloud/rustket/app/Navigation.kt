@@ -103,7 +103,14 @@ data class RoomLayer(
 )
 
 /** What was over a room of the stack, as the saved state keeps it ([SavedNav.layers]): kinds and the search's text only. */
-data class SavedLayer(val room: OpenRoom, val panels: OpenPanels? = null, val search: OpenSearch? = null, val searchText: String? = null)
+data class SavedLayer(
+    val room: OpenRoom,
+    val panels: OpenPanels? = null,
+    val search: OpenSearch? = null,
+    val searchText: String? = null,
+    /** What the form on top of [panels] holds. */
+    val words: FormWords? = null,
+)
 
 /** What the user chose to look at; the screen itself follows from this and the core's state. */
 data class NavState(
@@ -230,7 +237,14 @@ data class SavedNav(
     val profile: String? = null,
     /** The viewer's picture over [room] or its [thread]. */
     val picture: SavedPicture? = null,
+    /** Whose drafts and form words these are ([DraftOwners]): nobody else gets them. */
+    val user: String? = null,
+    /** Whose words [form] has: that of [create] may be over a room of another workspace. */
+    val formUser: String? = null,
 ) {
+    /** The workspace of [user]. */
+    val owned: String? get() = room?.serverId ?: selected
+
     companion object {
         /**
          * [query]: what the open thread list shows (its session's), null without a list.
@@ -239,7 +253,7 @@ data class SavedNav(
          * [previews]: the rooms under it that are previews, left out the same way. An open under
          * way is not restored either: the room under it shows. [searchText]: what the field of
          * the search over the room holds. [layerTexts]: what the fields of the searches over the
-         * rooms under it hold.
+         * rooms under it hold, [layerWords] the forms over them.
          */
         fun of(
             nav: NavState,
@@ -253,6 +267,7 @@ data class SavedNav(
             settings: SettingsEdits? = null,
             picture: SavedPicture? = null,
             discussion: DiscussionFields? = null,
+            layerWords: Map<OpenRoom, FormWords> = emptyMap(),
         ): SavedNav {
             val top = nav.room?.takeIf { !preview }
             val under = nav.below.map { it.room }.filter { it !in previews }
@@ -263,7 +278,7 @@ data class SavedNav(
             val panels = nav.panels?.takeIf { top != null && it.room == top }
             // A room under a preview that comes to the top brings what was over it.
             val layers = nav.below.filter { it.room !in previews && (it.search != null || it.panels != null) }
-                .map { SavedLayer(it.room, it.panels, it.search, layerTexts[it.room].takeIf { _ -> it.search != null }) }
+                .map { SavedLayer(it.room, it.panels, it.search, layerTexts[it.room].takeIf { _ -> it.search != null }, layerWords[it.room].takeIf { _ -> it.panels != null }) }
             val topLayer = if (top == null) layers.firstOrNull { it.room == room } else null
             return SavedNav(
                 nav.selected,
@@ -282,8 +297,8 @@ data class SavedNav(
                 nav.searchAll,
                 searchAllText?.takeIf { nav.searchAll != null },
                 // Only for the form on top of the room's screens, and only what differs.
-                settings?.takeIf { panels?.top == PanelKind.EDIT && !it.isEmpty },
-                discussion?.takeIf { panels?.top == PanelKind.START_DISCUSSION },
+                settings?.takeIf { panels?.top == PanelKind.EDIT && !it.isEmpty } ?: topLayer?.words as? SettingsEdits,
+                discussion?.takeIf { panels?.top == PanelKind.START_DISCUSSION } ?: topLayer?.words as? DiscussionFields,
                 appSettings = nav.appSettings?.takeIf { it == nav.accountScreen },
                 profile = nav.profile?.takeIf { it == nav.accountScreen },
                 picture = picture?.takeIf { top != null },
@@ -370,6 +385,7 @@ sealed interface Screen {
     /** A screen of the room's details over its room ([OpenPanels]): the details, or a list reached from them. */
     data class Panel(val serverId: String, val rid: String, val kind: PanelKind, val about: String? = null) : Screen {
         val room: OpenRoom get() = OpenRoom(serverId, rid)
+        val key: PanelKey get() = PanelKey(room, kind, about)
     }
 
     /** A thread over its room ([OpenThread]), or over the room's thread list, search or details. */
@@ -490,14 +506,45 @@ object ScreenRules {
     )
 
     /**
+     * The panels over [room] when a form with words ([written]) is on top of them, behind the room: Back from it
+     * leads to what was written there.
+     */
+    private fun formBehind(nav: NavState, room: OpenRoom, written: (PanelKey) -> Boolean): OpenPanels? =
+        (nav.below.map { it.panels } + nav.panels).lastOrNull { it != null && it.room == room }
+            ?.takeIf { it.top in PanelRules.FORMS && written(PanelRules.top(it)) }?.copy(front = false)
+
+    /** [nav] without the forms over [serverId]'s rooms and that of a new room there: another person signed in. */
+    fun withoutForms(nav: NavState, serverId: String): NavState {
+        fun drop(p: OpenPanels?): OpenPanels? = if (p?.serverId != serverId) p else p.with(p.kinds - PanelRules.FORMS)
+        return nav.copy(
+            create = nav.create?.takeIf { it.serverId != serverId },
+            panels = drop(nav.panels),
+            below = nav.below.map { it.copy(panels = drop(it.panels)) },
+        )
+    }
+
+    /**
+     * [nav] with what is only over the room or thread on screen closed, for a message that is shown there: its
+     * picture, the text to select from, the choice of a room; the page of a share stays.
+     */
+    fun uncovered(nav: NavState): NavState = nav.copy(media = null, text = null, pick = nav.pick?.takeIf { it.shared != null })
+
+    /**
      * [opening] opened room [rid]: its screen takes the place of "Opening…" (a room already under
      * it comes to the front from there: it is not opened twice); unchanged when [opening] is no
-     * longer on screen.
+     * longer on screen. A form over it goes behind it ([formBehind]).
      */
-    fun opened(nav: NavState, opening: OpenTarget, rid: String): NavState {
+    fun opened(nav: NavState, opening: OpenTarget, rid: String, written: (PanelKey) -> Boolean = { true }): NavState {
         if (nav.opening != opening) return nav
         val room = OpenRoom(opening.serverId, rid)
-        return nav.copy(opening = null, room = room, thread = null, threadList = null, below = nav.below.filter { it.room != room })
+        return nav.copy(
+            opening = null,
+            room = room,
+            thread = null,
+            threadList = null,
+            panels = formBehind(nav, room, written),
+            below = nav.below.filter { it.room != room },
+        )
     }
 
     /**
@@ -508,16 +555,16 @@ object ScreenRules {
 
     /**
      * [nav] with [room] of the stack in front: the room on screen goes under it as it is; [room]
-     * shows alone (no thread over it). Unchanged for the room on screen or one not on the stack.
+     * shows alone (no thread over it; a form goes behind it: [formBehind]). Unchanged for the room on screen or one not on the stack.
      */
-    fun front(nav: NavState, room: OpenRoom): NavState {
+    fun front(nav: NavState, room: OpenRoom, written: (PanelKey) -> Boolean = { true }): NavState {
         if (nav.room == room || nav.below.none { it.room == room }) return nav
         return nav.copy(
             room = room,
             thread = null,
             threadList = null,
             search = null,
-            panels = null,
+            panels = formBehind(nav, room, written),
             media = null,
             text = null,
             pick = null,
@@ -693,9 +740,10 @@ object ScreenRules {
     /**
      * [nav] with [room] (and its thread [tmid]) on screen for a notification, a notice's "open" or
      * a `rocketchat://` link: what was over the list is replaced, a search over it (also the same
-     * room's) closes, so that the room shows.
+     * room's), a picture and a message's text close, so that the room shows; a form goes behind it
+     * ([formBehind]).
      */
-    fun requested(nav: NavState, room: OpenRoom, tmid: String?): NavState = nav.copy(
+    fun requested(nav: NavState, room: OpenRoom, tmid: String?, written: (PanelKey) -> Boolean = { true }): NavState = nav.copy(
         selected = room.serverId,
         room = room,
         accountScreen = null,
@@ -707,7 +755,9 @@ object ScreenRules {
         diagnostics = false,
         below = emptyList(),
         search = null,
-        panels = null,
+        panels = formBehind(nav, room, written),
+        media = null,
+        text = null,
     )
 
     /**
@@ -933,7 +983,7 @@ object ScreenRules {
 
 /**
  * Whether leaving [screen] waits for its own question or a save ([AppCore.holdsLeave]): a room's
- * or a thread's changed message edit, the room settings form, the profile. Each hold shows its
+ * or a thread's changed message edit, a form over a room ([FormModel]), the profile. Each hold shows its
  * question when asked and is true while one is up or a save runs; other screens never hold.
  */
 object LeaveRules {
@@ -941,12 +991,12 @@ object LeaveRules {
         screen: Screen,
         room: (OpenRoom) -> Boolean,
         thread: (OpenThread) -> Boolean,
-        settings: (OpenRoom) -> Boolean,
+        form: (Screen.Panel) -> Boolean,
         profile: (String) -> Boolean,
     ): Boolean = when {
         screen is Screen.Thread -> thread(screen.key)
         screen is Screen.Room -> room(OpenRoom(screen.serverId, screen.rid))
-        screen is Screen.Panel && screen.kind == PanelKind.EDIT -> settings(screen.room)
+        screen is Screen.Panel -> form(screen)
         screen is Screen.Profile -> profile(screen.serverId)
         else -> false
     }

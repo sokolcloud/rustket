@@ -3522,3 +3522,90 @@ fn plain_messages_carry_the_open_lock() {
     });
     w.room.detach();
 }
+
+/// An encrypted message written without a connection waits as any other does
+/// (`WaitReason::Connection`), but in memory alone: the next process has
+/// neither the message nor a word about it, and nothing goes out.
+#[test]
+fn a_waiting_encrypted_message_ends_with_the_app() {
+    use rustket_ffi::{Delivery, WaitReason};
+    use support::rooms::{QUIET, RoomRec, first_page, is_sent, open, send};
+
+    fn process(
+        dirs: &HostDirs,
+        sid: &str,
+        store: &Arc<HostStore>,
+    ) -> (Arc<Rustket>, Arc<Recorder>) {
+        let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
+        rk.set_keep_unsent(true);
+        let r = rk.clone();
+        block_on_foreign(async move { r.start().await }).unwrap();
+        let rec = Recorder::new();
+        rk.account(sid.to_owned())
+            .unwrap()
+            .set_observer(Some(rec.clone()));
+        wait_encryption(&rec, "the keys", Encryption::Ready);
+        (rk, rec)
+    }
+    fn end(rk: Arc<Rustket>) {
+        block_on_foreign(async move { rk.suspend().await }).unwrap();
+    }
+
+    let w = writer("e2e-write-waiting", |_| {});
+    let (dirs, sid, store, mock) = (w.s.dirs.clone(), w.s.sid.clone(), w.store.clone(), w.mock);
+    end(w.s.rk.clone());
+    drop((w.room, w.obs, w.s));
+
+    let (rk, rec) = process(&dirs, &sid, &store);
+    let account = rk.account(sid.clone()).unwrap();
+    let (obs, quiet) = (RoomRec::new(), RoomRec::new());
+    let room = open(&account, ENC, &obs).unwrap();
+    obs.wait_timeline("the room decrypted and writable", |t| {
+        shows_decrypted(t, "o-1", "my secret")
+            && t.header.send == rustket_ffi::SendAvailability::Allowed
+    });
+    let plain = open(&account, QUIET, &quiet).unwrap();
+    quiet.wait_timeline("the plain room", first_page);
+    let marker = "larkspur-3307";
+    mock.shut();
+    rec.wait("offline", |s| {
+        s.states.last().filter(|s| !online(s)).map(|_| ())
+    });
+    let id = send(&room, marker).unwrap();
+    let kept = send(&plain, "plain-3307").unwrap();
+    let reason = WaitReason::Connection;
+    for (room, id) in [(&room, &id), (&plain, &kept)] {
+        wait_until("it waits for the connection", || {
+            delivery(&room.snapshot(), id) == Some(Delivery::Waiting { reason })
+        });
+    }
+    let lost = |room: &Arc<rustket_ffi::Room>, id: &str| {
+        enc_row(&room.snapshot(), id).unwrap().lost_with_app
+    };
+    assert!(
+        lost(&room, &id),
+        "the encrypted one says that it ends with the app"
+    );
+    assert!(!lost(&plain, &kept), "the plain one outlives it");
+    wait_until("the plain one on the disk", || {
+        contains(&saved_bytes(&dirs, &sid), "plain-3307")
+    });
+    end(rk.clone());
+    drop((room, plain, account, rk));
+    assert!(!contains(&saved_bytes(&dirs, &sid), marker));
+
+    mock.reopen();
+    let (rk, rec) = process(&dirs, &sid, &store);
+    let account = rk.account(sid.clone()).unwrap();
+    let plain = open(&account, QUIET, &RoomRec::new()).unwrap();
+    wait_until("the plain one sent", || is_sent(&plain.snapshot(), &kept));
+    let obs = RoomRec::new();
+    let room = open(&account, ENC, &obs).unwrap();
+    obs.wait_timeline("the room", |t| enc_row(t, "o-1").is_some());
+    std::thread::sleep(Duration::from_millis(500));
+    let seen = rec.seen.lock().unwrap();
+    let sent = sent_messages(&mock);
+    assert!(enc_row(&room.snapshot(), &id).is_none());
+    assert!(sent.iter().all(|m| m["_id"] != id.as_str()));
+    assert!(seen.notices.is_empty(), "{:?}", seen.notices);
+}

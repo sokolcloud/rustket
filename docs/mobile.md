@@ -1383,6 +1383,9 @@ the notice.
     is suspended none starts; only one that was written behind a message on
     its way follows that one. The next `resume` sends the rest. There is no
     background work for it: promise no more than "while the app is open".
+  - One that stays off the disk (of an encrypted room:
+    `rustket_core::cache::outbox::persistable`) ends with the process, whatever
+    the host keeps: `MessageRow.lost_with_app` beside `Waiting`. Say so there.
   - Uploads, commands, edits, reactions and deletions do not wait like this.
 - `RoomRow.unsent` marks the room in the list, for the room and its threads,
   in every phase and over saved data too: `Failed` when a message needs the
@@ -8138,6 +8141,9 @@ pieces and the emulator's debug hook):
   included). In the background nothing asks: no session runs there.
   - A thread's own notification always stays: only the thread, or its room, on
     the phone's screen takes it away. What follows is the room's own.
+  - A room on the screen takes it away only once it shows what the server has
+    (`AppCore.showsAll`): saved rows or an account that has not caught up may
+    lack the message, whose only copy is then the notification.
   - The push carries no time of its message (the server's `ejson` has none),
     so the time Firebase took it from the gateway stands for it
     (`RemoteMessage.sentTime`): never earlier than the message, by Google's

@@ -472,6 +472,7 @@
     <string name="mobile_discussion_name_readable">The discussion will be encrypted, its name will not: the server can read the name.</string>
     <string name="mobile_discussion_not_added">The discussion had already been started, without: %1$s. You can add them from its details.</string>
     <string name="mobile_discussion_open">Open the discussion</string>
+    <string name="mobile_discussion_unsaved">The discussion has not been started. Discard what you wrote?</string>
     <string name="mobile_discussion_within">Discussion in %1$s</string>
     <string name="mobile_e2e_answer_first">Not sent. First decide in the room whether to write there unencrypted.</string>
     <string name="mobile_e2e_change_failed">The E2E password could not be changed</string>
@@ -772,6 +773,7 @@
     <string name="mobile_room_task_open">Not done</string>
     <string name="mobile_room_waiting">Waiting for the connection</string>
     <string name="mobile_room_waiting_count">Messages waiting to be sent: %1$s</string>
+    <string name="mobile_room_waiting_lost">Sent automatically while the app is open; lost when it is closed</string>
     <string name="mobile_room_waiting_why">Sent automatically while the app is open</string>
     <string name="mobile_room_kind_group_direct">Group direct message</string>
     <string name="mobile_room_kind_private_team">Private team</string>

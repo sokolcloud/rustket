@@ -63,6 +63,15 @@ final class SendFailureTests: XCTestCase {
         }
     }
 
+    func testAMessageThatEndsWithTheAppSaysSoAlsoWhereNobodyCanWrite() {
+        let closed = ComposerLine.closed(L10n.mobile_refusal_room_not_writable)
+        XCTAssertEqual(SendFailure.lines(.roomKey, line: closed, isLost: false).why, closed.why)
+        for line in [closed, .field] {
+            XCTAssertEqual(
+                SendFailure.lines(.roomKey, line: line, isLost: true).why, L10n.mobile_composer_kept_until_closed)
+        }
+    }
+
     func testOnlyARefusalOfTheCoreIsCertain() {
         let certain: [FfiError] = [
             .UnknownRoom, .NotSignedIn, .NotConnected, .InvalidArgument(reason: ""), .EncryptionRequired,

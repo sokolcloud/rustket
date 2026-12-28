@@ -224,8 +224,8 @@ class DiscussionsTest {
             f.create()
             assertEquals(s.second, f.state.await("answer $i") { it.tries == i + 1 && !it.busy }.error)
         }
-        // Only what may have been made reads the list again.
-        assertEquals(3, changed.get())
+        // Only what may have been made reads the list again, a moment after its state shows.
+        waitUntil("read again") { changed.get() == 3 }
         answer = { started("D") }
         f.create()
         waitUntil("started") { started.isNotEmpty() }
@@ -310,6 +310,20 @@ class DiscussionsTest {
         assertEquals("mine" to "hello", s.name to s.first)
         assertEquals(own, f.fields())
         assertEquals(2, reads.get())
+    }
+
+    /** Restored behind another room, whose messages are not there yet: what failed there is asked again in front. */
+    @Test
+    fun aReadThatFailedBehindAnotherRoomIsDoneAgainInFront() = runBlocking<Unit> {
+        draft = { throw FfiException.Refused(Refusal.MESSAGE_GONE) }
+        val f = form(DiscussionFields("", first = "hello"))
+        f.state.await("failed") { it.draftError != null }
+        draft = { discussionDraft("from the message") }
+        f.toFront()
+        assertEquals("hello", f.ready().first)
+        assertEquals(2, reads.get())
+        f.toFront()
+        assertEquals("nothing failed", 2, reads.get())
     }
 
     @Test

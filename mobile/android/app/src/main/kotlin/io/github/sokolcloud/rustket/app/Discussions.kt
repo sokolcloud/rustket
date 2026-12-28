@@ -159,7 +159,17 @@ object DiscussionRules {
 }
 
 /** What the person has in the form of a new discussion: what survives a rotation and a process death. */
-data class DiscussionFields(val name: String, val members: List<Chosen> = emptyList(), val first: String = "") {
+data class DiscussionFields(
+    val name: String,
+    val members: List<Chosen> = emptyList(),
+    val first: String = "",
+    /** A call may have started it already: the next one looks for it first. Not in the activity's saved state. */
+    val unsure: Boolean = false,
+    /** The name is the person's, not the one the draft proposed. */
+    val named: Boolean = true,
+) : FormWords {
+    override val length: Int get() = name.length + first.length + members.sumOf { it.username.length + it.title.length }
+
     // The user's words are never written out.
     override fun toString(): String = "DiscussionFields(name=${name.length}, members=${members.size}, first=${first.length})"
 }
@@ -168,7 +178,8 @@ data class DiscussionFields(val name: String, val members: List<Chosen> = emptyL
  * The form of a new discussion: [draft] what the facade fills it in with (null before it answered,
  * also while the account is not loaded yet; [draftError] why it did not, with Retry), the [name] and the [first] message as they stand,
  * [busy] while the call runs, [error] its failure ([tries] counts the answers, so that the same
- * sentence is said again), [created] the discussion's room once it is there.
+ * sentence is said again), [created] the discussion's room once it is there, [asking] whether the
+ * person's words are to go.
  */
 data class DiscussionState(
     val draft: DiscussionDraft? = null,
@@ -179,6 +190,7 @@ data class DiscussionState(
     val error: LocalizedText? = null,
     val tries: Int = 0,
     val created: String? = null,
+    val asking: Boolean = false,
 ) {
     override fun toString(): String =
         "DiscussionState(draft=${draft != null}, draftError=${draftError != null}, name=${name.length}, first=${first.length}, busy=$busy, error=${error != null}, created=${created != null})"
@@ -189,10 +201,11 @@ data class DiscussionState(
  * [read] (`Room.discussion_draft`) fills the name in, unless the person's own fields come back
  * ([start]); a form restored before its account is loaded waits for it ([loaded]) and asks again. "Create" sends once per tap ([make], `Room.create_discussion`), in [actionScope] (the
  * app's): leaving the form does not stop it, and a failure is then said by [post]. The first
- * message goes only where the draft offers one. [started] gets the new room and its name while the
- * form is open; [changed] after every answer that may have made one. Words the discussion does not
+ * message goes only where the draft offers one, and so is one of a form that is not [seen] (behind
+ * its room, under another one). [started] gets the new room and its name while the form is open; [changed] after every answer that may have made one. Words the discussion does not
  * have (it was there already, or the server refused them) go to [keep], also from a form left
- * (`left`: nobody opens it now, and [post] says so), and who was not added is said by [post].
+ * or not seen (`left`: nobody opens it now, and [post] says so), and who was not added is said by [post]. [made]
+ * gets what the form held once the discussion is there.
  */
 class DiscussionForm(
     val key: OpenRoom,
@@ -209,14 +222,19 @@ class DiscussionForm(
     private val started: (rid: String, name: String) -> Unit,
     private val changed: () -> Unit,
     start: DiscussionFields? = null,
-) : PanelModel {
+    private val made: (DiscussionFields?) -> Unit = {},
+    private val seen: () -> Boolean = { true },
+) : FormModel {
     private val lock = Any()
     private var closed = false
     private var readJob: Job? = null
     /** A call may have started the discussion: the ones after it ask for it again, whatever came between. */
-    private var unsure = false
-    /** The person's own words are in the field: a draft does not replace them. */
-    private var touched = start != null
+    private var unsure = start?.unsure == true
+    /** The person threw the words away, or they went with the account. */
+    private var dropped = false
+    /** The person's own name is in the field: a draft does not replace it. */
+    private var touched = start?.named == true
+    private val restored = start != null
     private val stateFlow = MutableStateFlow(
         DiscussionState(
             name = TextLimits.cut(start?.name.orEmpty(), DiscussionRules.MAX_NAME),
@@ -256,6 +274,11 @@ class DiscussionForm(
         }
     }
 
+    /** The form came to the front: a read that failed behind another room, whose messages were not there yet, is done again. */
+    fun toFront() {
+        if (stateFlow.value.draftError != null) load()
+    }
+
     /** [read], asked again while the account is not loaded. */
     private suspend fun readLoaded(): DiscussionDraft {
         while (true) {
@@ -281,9 +304,40 @@ class DiscussionForm(
     /** The fields for the activity's saved state; a first message only where one may be written. */
     fun fields(): DiscussionFields? {
         val s = stateFlow.value
-        if (s.draft == null && !synchronized(lock) { touched }) return null
-        return DiscussionFields(s.name, members.chosen.value, if (s.draft?.firstMessage == false) "" else s.first)
+        if (s.draft == null && !restored && !synchronized(lock) { touched }) return null
+        return DiscussionFields(
+            s.name,
+            members.chosen.value,
+            if (s.draft?.firstMessage == false) "" else s.first,
+            // A form left during its call does not learn its end.
+            unsure = synchronized(lock) { unsure } || s.busy,
+            named = synchronized(lock) { touched },
+        )
     }
+
+    override fun unsaved(): DiscussionFields? = synchronized(lock) {
+        val s = stateFlow.value
+        if (dropped || s.created != null) return null
+        // The name the draft proposes is not the person's.
+        val named = touched && s.name.isNotBlank() && s.name != s.draft?.let { TextLimits.cut(it.name, DiscussionRules.MAX_NAME) }
+        fields()?.takeIf { named || it.first.isNotBlank() || it.members.isNotEmpty() }
+    }
+
+    /** With words of the person's: asks whether they go. Not while the call runs, which goes on without the form. */
+    override fun holdLeave(): Boolean = synchronized(lock) {
+        if (stateFlow.value.busy || unsaved() == null) return false
+        stateFlow.update { it.copy(asking = true) }
+        true
+    }
+
+    override fun answerDiscard(discard: Boolean): Boolean = synchronized(lock) {
+        if (!stateFlow.value.asking) return false
+        stateFlow.update { it.copy(asking = false) }
+        if (discard) dropped = true
+        discard
+    }
+
+    override fun dropWords(): Unit = synchronized(lock) { dropped = true }
 
     /** "Create": once per tap; nothing while a call runs or a discussion was made. */
     fun create() {
@@ -308,14 +362,16 @@ class DiscussionForm(
             val rid = made?.rid
             val e = answer.exceptionOrNull() as Exception?
             if (e != null) log("start discussion failed: ${e.javaClass.simpleName}")
-            val open = synchronized(lock) {
+            val left = synchronized(lock) {
                 unsure = e != null && (unsure || DetailsRules.unknownOutcome(e))
                 // Busy until the form gives way to the new room.
                 stateFlow.update {
                     if (rid != null) it.copy(created = rid) else it.copy(busy = false, error = e?.let(DiscussionRules::failure), tries = it.tries + 1)
                 }
-                !closed
+                closed
             }
+            val open = !left && seen()
+            if (rid != null) this@DiscussionForm.made(fields())
             // Before the discussion opens: its composer shows them.
             made?.unsent?.let {
                 keep(made.rid, it, !open)
@@ -324,9 +380,11 @@ class DiscussionForm(
             made?.let { DiscussionRules.notAdded(it.notAdded, chosen) }?.let(post)
             if (rid != null || e != null && DetailsRules.unknownOutcome(e)) changed()
             when {
-                rid != null -> if (open) started(rid, new.name)
-                open -> if (e is FfiException.EncryptionRequired) load()
-                else -> e?.let { post(DiscussionRules.failure(it, left = true)) }
+                rid != null -> if (!left) started(rid, new.name)
+                else -> {
+                    if (!left && e is FfiException.EncryptionRequired) load()
+                    if (!open) e?.let { post(DiscussionRules.failure(it, left = true)) }
+                }
             }
         }
     }

@@ -55,6 +55,7 @@ import io.github.sokolcloud.rustket.app.MessageSearchRules
 import io.github.sokolcloud.rustket.app.Pager
 import io.github.sokolcloud.rustket.app.PanelKind
 import io.github.sokolcloud.rustket.app.RowRules
+import io.github.sokolcloud.rustket.app.Screen
 import io.github.sokolcloud.rustket.app.SpokenRules
 import io.github.sokolcloud.rustket.app.TeamChannelsModel
 import io.github.sokolcloud.rustket.app.TextLimits
@@ -195,9 +196,9 @@ internal fun DiscussionStubLine(stub: DiscussionStub, name: String, formats: Roo
 
 /** The form of a new discussion ([PanelKind.START_DISCUSSION]) with the people picker of the app. */
 @Composable
-fun StartDiscussionScreen(core: AppCore, serverId: String, form: DiscussionForm, padding: PaddingValues) {
-    StartDiscussionForm(form, padding) { enabled ->
-        PeoplePickerPart(core, serverId, form.members, str(R.string.create_room_members), enabled, chipsMaxHeight = 168.dp)
+fun StartDiscussionScreen(core: AppCore, screen: Screen.Panel, form: DiscussionForm, padding: PaddingValues) {
+    StartDiscussionForm(form, padding, answer = { core.answerDiscard(screen, it) }) { enabled ->
+        PeoplePickerPart(core, screen.serverId, form.members, str(R.string.create_room_members), enabled, chipsMaxHeight = 168.dp)
     }
 }
 
@@ -206,8 +207,14 @@ fun StartDiscussionScreen(core: AppCore, serverId: String, form: DiscussionForm,
  * none can be written here, "Create" with the outcome of the last call above it.
  */
 @Composable
-internal fun StartDiscussionForm(form: DiscussionForm, padding: PaddingValues, people: @Composable ColumnScope.(enabled: Boolean) -> Unit) {
+internal fun StartDiscussionForm(
+    form: DiscussionForm,
+    padding: PaddingValues,
+    answer: (Boolean) -> Unit = {},
+    people: @Composable ColumnScope.(enabled: Boolean) -> Unit,
+) {
     val state by form.state.collectAsStateWithLifecycle()
+    if (state.asking) DiscardQuestion(str(R.string.mobile_discussion_unsaved), answer)
     val draft = state.draft
     ScreenColumn(padding) {
         if (draft == null) {

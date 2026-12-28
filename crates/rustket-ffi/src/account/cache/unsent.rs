@@ -121,6 +121,11 @@ pub(in crate::account) struct UnsentState {
 }
 
 impl UnsentState {
+    /// Whether message `id` stands on the disk.
+    pub(in crate::account) fn holds(&self, id: &str) -> bool {
+        self.written.iter().any(|w| w.id == id)
+    }
+
     /// The saved data goes; what a sign-out dropped stays to be told.
     pub(super) fn purged(&mut self) {
         let old = std::mem::take(self);

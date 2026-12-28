@@ -475,6 +475,7 @@
     <string name="mobile_discussion_name_readable">La discusión se cifrará, pero su nombre no: el servidor puede leer el nombre.</string>
     <string name="mobile_discussion_not_added">La discusión ya se había iniciado, sin: %1$s. Puedes añadirlos desde sus detalles.</string>
     <string name="mobile_discussion_open">Abrir la discusión</string>
+    <string name="mobile_discussion_unsaved">La discusión no se ha iniciado. ¿Descartar lo que has escrito?</string>
     <string name="mobile_discussion_within">Discusión en %1$s</string>
     <string name="mobile_e2e_answer_first">No enviado. Primero decide en la sala si quieres escribir allí sin cifrar.</string>
     <string name="mobile_e2e_change_failed">No se pudo cambiar la contraseña E2E</string>
@@ -781,6 +782,7 @@
     <string name="mobile_room_task_open">Sin hacer</string>
     <string name="mobile_room_waiting">Esperando la conexión</string>
     <string name="mobile_room_waiting_count">Mensajes pendientes de envío: %1$s</string>
+    <string name="mobile_room_waiting_lost">Se envía automáticamente mientras la aplicación está abierta; se pierde al cerrarla</string>
     <string name="mobile_room_waiting_why">Se envía automáticamente mientras la aplicación está abierta</string>
     <string name="mobile_room_kind_group_direct">Mensaje directo de grupo</string>
     <string name="mobile_room_kind_private_team">Equipo privado</string>

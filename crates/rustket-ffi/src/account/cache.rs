@@ -238,7 +238,7 @@ pub(super) struct CacheState {
     held_asks: Vec<SeedAsk>,
     /// Closed by the actor's shutdown: no pass opens or writes again.
     closed: bool,
-    unsent: unsent::UnsentState,
+    pub(super) unsent: unsent::UnsentState,
 }
 
 impl CacheState {

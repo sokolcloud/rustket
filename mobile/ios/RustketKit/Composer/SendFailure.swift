@@ -58,16 +58,22 @@ enum SendFailure {
         return (L10n.room_timeline_not_sent, why == L10n.room_timeline_not_sent ? L10n.mobile_error_internal : why)
     }
 
-    /// The lines of one that is sent by itself: no error, it only waits. `line`: what stands at the room's end now.
-    static func lines(_ reason: WaitReason, line: ComposerLine) -> (text: LocalizedText, why: LocalizedText?) {
+    /// The lines of one that is sent by itself: no error, it only waits. `line`: what stands at the room's end now;
+    /// `isLost`: it ends with the process (`MessageRow.lostWithApp`).
+    static func lines(_ reason: WaitReason, line: ComposerLine, isLost: Bool) -> (
+        text: LocalizedText, why: LocalizedText?
+    ) {
+        let lost = isLost ? L10n.mobile_composer_kept_until_closed : nil
         switch reason {
-        case .connection: return (L10n.mobile_room_waiting, L10n.mobile_room_waiting_why)
-        case .earlier: return (L10n.cache_waiting_earlier, nil)
-        case .nextTry: return (L10n.cache_waiting_retry, nil)
-        case .encryption: return (L10n.cache_waiting_key, nil)
-        // "Send now" is off there: it promises nothing of it.
-        case .roomKey where line != .field: return (L10n.cache_waiting_key, line.why)
-        case .roomKey: return (L10n.cache_waiting_key_plain, nil)
+        case .connection:
+            return (L10n.mobile_room_waiting, isLost ? L10n.mobile_room_waiting_lost : L10n.mobile_room_waiting_why)
+        case .earlier: return (L10n.cache_waiting_earlier, lost)
+        case .nextTry: return (L10n.cache_waiting_retry, lost)
+        case .encryption: return (L10n.cache_waiting_key, lost)
+        // "Send now" is off there: it promises nothing of it. Why nobody can write stands at the room's end too, that
+        // the message is lost only here.
+        case .roomKey where line != .field: return (L10n.cache_waiting_key, lost ?? line.why)
+        case .roomKey: return (L10n.cache_waiting_key_plain, lost)
         }
     }
 

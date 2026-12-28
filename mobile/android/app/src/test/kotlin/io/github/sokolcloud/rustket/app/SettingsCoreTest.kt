@@ -321,4 +321,64 @@ class SettingsCoreTest {
         waitUntil("said gone") { said(text("mobile.room.closed_gone")) == 1 }
         assertEquals(1, room("A").calls.count { it == "delete room" })
     }
+
+    /** The form of A with a description, its save under way until the gate opens. */
+    private suspend fun saving(id: String, gate: CompletableDeferred<Unit>, answer: () -> Unit = {}): RoomSettingsForm {
+        detailsOf(id, "A", roomActions(edit = true))
+        val f = formOf(OpenRoom(id, "A"))
+        f.description("a long text")
+        room("A").saveAnswer = {
+            gate.await()
+            answer()
+        }
+        f.save()
+        waitUntil("sent") { "save settings" in room("A").calls }
+        return f
+    }
+
+    private suspend fun linkedAway(id: String) {
+        core.openLinkTarget(id, AppTarget.Room("B"), null)
+        core.nav.await("B") { it.room == OpenRoom(id, "B") && it.opening == null }
+        core.panels.await("the form ended") { it.isEmpty() }
+    }
+
+    @Test
+    fun theEditsOfAFormLeftDuringASaveThatFailedAreKept() = runBlocking<Unit> {
+        val id = signedIn()
+        val gate = CompletableDeferred<Unit>()
+        saving(id, gate) { throw FfiException.Network("lost") }
+        linkedAway(id)
+        gate.complete(Unit)
+        core.messages.await("said") { it.isNotEmpty() }
+        detailsOf(id, "A", roomActions(edit = true))
+        assertEquals("a long text", formOf(OpenRoom(id, "A")).state.value.values?.description)
+    }
+
+    @Test
+    fun theEditsOfAFormLeftDuringASaveThatWentThroughAreForgotten() = runBlocking<Unit> {
+        val id = signedIn()
+        val gate = CompletableDeferred<Unit>()
+        saving(id, gate)
+        linkedAway(id)
+        gate.complete(Unit)
+        core.messages.await("said") { it.isNotEmpty() }
+        detailsOf(id, "A", roomActions(edit = true))
+        // The test's server still gives the old record.
+        assertEquals("", formOf(OpenRoom(id, "A")).state.value.values?.description.orEmpty())
+    }
+
+    @Test
+    fun aFailedSaveOfAFormBehindItsRoomIsSaid() = runBlocking<Unit> {
+        val id = signedIn()
+        val gate = CompletableDeferred<Unit>()
+        val f = saving(id, gate) { throw FfiException.Network("lost") }
+        core.openTarget(id, AppTarget.Room("B"), "B", over = true)
+        core.nav.await("B") { it.room == OpenRoom(id, "B") && it.opening == null }
+        core.openTarget(id, AppTarget.Room("A"), "A", over = true)
+        core.nav.await("A, its form behind") { it.room == OpenRoom(id, "A") && it.panels?.front == false }
+        gate.complete(Unit)
+        f.state.await("failed") { !it.busy }
+        core.messages.await("said") { it.isNotEmpty() }
+        assertEquals("a long text", f.state.value.values?.description)
+    }
 }

@@ -16,7 +16,7 @@ extension MessageRow {
             tmid: tmid, inThread: inThread, attachments: attachments, moreAttachments: moreAttachments,
             partHidden: partHidden, reactions: reactions, moreReactions: moreReactions, delivery: delivery,
             ephemeral: ephemeral, encrypted: encrypted, collapsed: collapsed, call: call,
-            followsPrevious: followsPrevious, maybeSent: maybeSent, openLock: openLock)
+            followsPrevious: followsPrevious, maybeSent: maybeSent, openLock: openLock, lostWithApp: lostWithApp)
     }
 }
 

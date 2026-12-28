@@ -62,6 +62,7 @@ import io.github.sokolcloud.rustket.app.BuildLine
 import io.github.sokolcloud.rustket.app.Chosen
 import io.github.sokolcloud.rustket.app.DraftRules
 import io.github.sokolcloud.rustket.app.FormFields
+import io.github.sokolcloud.rustket.app.FormWords
 import io.github.sokolcloud.rustket.app.LanguageRules
 import io.github.sokolcloud.rustket.app.LinkGate
 import io.github.sokolcloud.rustket.app.NewKind
@@ -229,7 +230,7 @@ class MainActivity : ComponentActivity() {
             core.restoreNav(nav)
             // The text typed in the room that was open (kept over the process's death), its
             // quotes, then a message being edited there (they go aside). Only its own user's.
-            val mine = nav.room != null && core.restoresDrafts(nav.room.serverId, state.getString(KEY_DRAFT_USER))
+            val mine = nav.room != null && core.restoresDrafts(nav.room.serverId, nav.user)
             if (nav.room != null && mine) {
                 val room = nav.room
                 state.getString(KEY_DRAFT)?.let { core.restoreDraft(room, it, state.getBoolean(KEY_DRAFT_TOLD)) }
@@ -362,6 +363,7 @@ class MainActivity : ComponentActivity() {
                 outState.putBoolean("$KEY_BELOW.$i.$SEARCH_FRONT", search.front)
                 outState.putString("$KEY_BELOW.$i.$SEARCH_TEXT", layer.searchText.orEmpty())
             }
+            putWords(outState, "$KEY_BELOW.$i.", layer.words)
         }
         // The screens of the room's details over it, by kind.
         nav.panels?.let { putPanels(outState, "nav.", it) }
@@ -395,7 +397,7 @@ class MainActivity : ComponentActivity() {
         // The one piece of user text kept: an unsent draft (losing it is worse), up to a size
         // the saved state can carry, with whose it is and whether the core has it too: its own
         // wins then (Composer.kept); of an encrypted room it keeps none over the process's end.
-        outState.putString(KEY_DRAFT_USER, nav.room?.let { core.draftsOwner(it.serverId) })
+        outState.putString(KEY_DRAFT_USER, nav.user)
         outState.putBoolean(KEY_DRAFT_TOLD, nav.room?.let(core::draftTold) == true)
         outState.putBoolean(KEY_THREAD_DRAFT_TOLD, nav.thread?.let(core::threadDraftTold) == true)
         outState.putString(KEY_DRAFT, DraftRules.forSavedState(nav.room?.let(core::draft)))
@@ -404,6 +406,7 @@ class MainActivity : ComponentActivity() {
         putEdit(outState, ROOM, nav.room?.let(core::edit))
         // The form of a new channel or private group, with its fields (the user typed them).
         nav.create?.let { c ->
+            outState.putString(KEY_NEW_USER, nav.formUser)
             outState.putString(KEY_NEW_SERVER, c.serverId)
             outState.putString(KEY_NEW_KIND, c.kind.name)
             nav.form?.let { f ->
@@ -417,13 +420,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         // The room's settings form on top: the user's edits (the form's own field texts), nothing else of the room.
-        nav.settings?.let { e -> putSettings(outState, e) }
-        nav.discussion?.let { f ->
-            outState.putString(KEY_DISCUSSION_NAME, f.name)
-            outState.putString(KEY_DISCUSSION_FIRST, f.first)
-            outState.putStringArray(KEY_DISCUSSION_MEMBERS, f.members.map { it.username }.toTypedArray())
-            outState.putStringArray(KEY_DISCUSSION_MEMBER_TITLES, f.members.map { it.title }.toTypedArray())
-        }
+        putWords(outState, "", nav.settings)
+        putWords(outState, "", nav.discussion)
         // The same of the thread on screen, which has a composer of its own.
         nav.thread?.let { t ->
             outState.putString(KEY_THREAD_DRAFT, DraftRules.forSavedState(core.threadDraft(t)))
@@ -448,7 +446,12 @@ class MainActivity : ComponentActivity() {
         val room = OpenRoom(server, rid)
         val panels = readPanels(state, "$KEY_BELOW.$i.", room)
         val search = if (state.containsKey("$KEY_BELOW.$i.$SEARCH_FRONT")) OpenSearch(server, rid, state.getBoolean("$KEY_BELOW.$i.$SEARCH_FRONT")) else null
-        if (panels == null && search == null) null else SavedLayer(room, panels, search, state.getString("$KEY_BELOW.$i.$SEARCH_TEXT"))
+        val words = when (panels?.top) {
+            PanelKind.EDIT -> readSettings(state, "$KEY_BELOW.$i.")
+            PanelKind.START_DISCUSSION -> readDiscussion(state, "$KEY_BELOW.$i.")
+            else -> null
+        }
+        if (panels == null && search == null) null else SavedLayer(room, panels, search, state.getString("$KEY_BELOW.$i.$SEARCH_TEXT"), words)
     }
 
     private fun putQuotes(outState: Bundle, prefix: String, all: List<QuoteDraft>) {
@@ -511,11 +514,13 @@ class MainActivity : ComponentActivity() {
             layers = if (server != null && rid != null) readLayers(state, server, state.getStringArray(KEY_BELOW).orEmpty().toList()) else emptyList(),
             searchAll = state.getString(KEY_SEARCH_ALL),
             searchAllText = state.getString(KEY_SEARCH_ALL_TEXT),
-            settings = readSettings(state),
-            discussion = readDiscussion(state),
+            settings = readSettings(state, ""),
+            discussion = readDiscussion(state, ""),
             appSettings = state.getString(KEY_APP_SETTINGS),
             profile = state.getString(KEY_PROFILE),
             picture = readPicture(state),
+            user = state.getString(KEY_DRAFT_USER),
+            formUser = state.getString(KEY_NEW_USER),
         )
     }
 
@@ -525,24 +530,37 @@ class MainActivity : ComponentActivity() {
         return SavedPicture(id, state.getInt(KEY_PICTURE_NTH), from, if (state.containsKey(KEY_PICTURE_TIME)) state.getLong(KEY_PICTURE_TIME) else null)
     }
 
-    private fun putSettings(outState: Bundle, e: SettingsEdits) {
-        e.name?.let { outState.putString(KEY_EDIT_NAME, it) }
-        e.topic?.let { outState.putString(KEY_EDIT_TOPIC, it) }
-        e.announcement?.let { outState.putString(KEY_EDIT_ANNOUNCEMENT, it) }
-        e.description?.let { outState.putString(KEY_EDIT_DESCRIPTION, it) }
-        e.private?.let { outState.putBoolean(KEY_EDIT_PRIVATE, it) }
-        e.readOnly?.let { outState.putBoolean(KEY_EDIT_READ_ONLY, it) }
-        e.reactWhenReadOnly?.let { outState.putBoolean(KEY_EDIT_REACT, it) }
-        e.hideSystemMessages?.let { outState.putBoolean(KEY_EDIT_HIDE_SYSTEM, it) }
+    /** What a form over a room holds, under [prefix]. */
+    private fun putWords(outState: Bundle, prefix: String, words: FormWords?) {
+        when (words) {
+            is DiscussionFields -> {
+                outState.putString(prefix + KEY_DISCUSSION_NAME, words.name)
+                outState.putBoolean(prefix + KEY_DISCUSSION_NAMED, words.named)
+                outState.putString(prefix + KEY_DISCUSSION_FIRST, words.first)
+                outState.putStringArray(prefix + KEY_DISCUSSION_MEMBERS, words.members.map { it.username }.toTypedArray())
+                outState.putStringArray(prefix + KEY_DISCUSSION_MEMBER_TITLES, words.members.map { it.title }.toTypedArray())
+            }
+            is SettingsEdits -> {
+                words.name?.let { outState.putString(prefix + KEY_EDIT_NAME, it) }
+                words.topic?.let { outState.putString(prefix + KEY_EDIT_TOPIC, it) }
+                words.announcement?.let { outState.putString(prefix + KEY_EDIT_ANNOUNCEMENT, it) }
+                words.description?.let { outState.putString(prefix + KEY_EDIT_DESCRIPTION, it) }
+                words.private?.let { outState.putBoolean(prefix + KEY_EDIT_PRIVATE, it) }
+                words.readOnly?.let { outState.putBoolean(prefix + KEY_EDIT_READ_ONLY, it) }
+                words.reactWhenReadOnly?.let { outState.putBoolean(prefix + KEY_EDIT_REACT, it) }
+                words.hideSystemMessages?.let { outState.putBoolean(prefix + KEY_EDIT_HIDE_SYSTEM, it) }
+            }
+            null -> Unit
+        }
     }
 
-    private fun readSettings(state: Bundle): SettingsEdits? {
-        fun flag(key: String): Boolean? = if (state.containsKey(key)) state.getBoolean(key) else null
+    private fun readSettings(state: Bundle, prefix: String): SettingsEdits? {
+        fun flag(key: String): Boolean? = if (state.containsKey(prefix + key)) state.getBoolean(prefix + key) else null
         val e = SettingsEdits(
-            name = state.getString(KEY_EDIT_NAME),
-            topic = state.getString(KEY_EDIT_TOPIC),
-            announcement = state.getString(KEY_EDIT_ANNOUNCEMENT),
-            description = state.getString(KEY_EDIT_DESCRIPTION),
+            name = state.getString(prefix + KEY_EDIT_NAME),
+            topic = state.getString(prefix + KEY_EDIT_TOPIC),
+            announcement = state.getString(prefix + KEY_EDIT_ANNOUNCEMENT),
+            description = state.getString(prefix + KEY_EDIT_DESCRIPTION),
             private = flag(KEY_EDIT_PRIVATE),
             readOnly = flag(KEY_EDIT_READ_ONLY),
             reactWhenReadOnly = flag(KEY_EDIT_REACT),
@@ -551,11 +569,11 @@ class MainActivity : ComponentActivity() {
         return e.takeUnless { it.isEmpty }
     }
 
-    private fun readDiscussion(state: Bundle): DiscussionFields? {
-        val name = state.getString(KEY_DISCUSSION_NAME) ?: return null
-        val titles = state.getStringArray(KEY_DISCUSSION_MEMBER_TITLES).orEmpty()
-        val members = state.getStringArray(KEY_DISCUSSION_MEMBERS).orEmpty().mapIndexed { i, u -> Chosen(u, titles.getOrNull(i) ?: u) }
-        return DiscussionFields(name, members, state.getString(KEY_DISCUSSION_FIRST).orEmpty())
+    private fun readDiscussion(state: Bundle, prefix: String): DiscussionFields? {
+        val name = state.getString(prefix + KEY_DISCUSSION_NAME) ?: return null
+        val titles = state.getStringArray(prefix + KEY_DISCUSSION_MEMBER_TITLES).orEmpty()
+        val members = state.getStringArray(prefix + KEY_DISCUSSION_MEMBERS).orEmpty().mapIndexed { i, u -> Chosen(u, titles.getOrNull(i) ?: u) }
+        return DiscussionFields(name, members, state.getString(prefix + KEY_DISCUSSION_FIRST).orEmpty(), named = state.getBoolean(prefix + KEY_DISCUSSION_NAMED, true))
     }
 
     private fun readCreate(state: Bundle): OpenNew? {
@@ -810,6 +828,7 @@ private const val KEY_DRAFT_TOLD = "nav.room.draft.told"
 private const val KEY_THREAD_DRAFT_TOLD = "nav.thread.draft.told"
 private const val KEY_THREAD_DRAFT = "nav.thread.draft"
 private const val KEY_NEW_SERVER = "nav.new.server"
+private const val KEY_NEW_USER = "nav.new.user"
 private const val KEY_NEW_KIND = "nav.new.kind"
 private const val KEY_NEW_NAME = "nav.new.name"
 private const val KEY_NEW_TOPIC = "nav.new.topic"
@@ -819,6 +838,7 @@ private const val KEY_NEW_READ_ONLY = "nav.new.read_only"
 private const val KEY_NEW_BROADCAST = "nav.new.broadcast"
 private const val KEY_NEW_ENCRYPTED = "nav.new.encrypted"
 private const val KEY_DISCUSSION_NAME = "nav.discussion.name"
+private const val KEY_DISCUSSION_NAMED = "nav.discussion.named"
 private const val KEY_DISCUSSION_FIRST = "nav.discussion.first"
 private const val KEY_DISCUSSION_MEMBERS = "nav.discussion.members"
 private const val KEY_DISCUSSION_MEMBER_TITLES = "nav.discussion.member_titles"

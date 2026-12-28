@@ -226,6 +226,19 @@ final class RowValueTests: XCTestCase {
         }
     }
 
+    /// A message of an encrypted room is not on the disk: no sentence lets the person rely on it after the app's end.
+    func testAMessageThatEndsWithTheAppSaysSo() {
+        let cases: [(WaitReason, LocalizedText)] = [
+            (.connection, L10n.mobile_room_waiting_lost), (.earlier, L10n.mobile_composer_kept_until_closed),
+            (.nextTry, L10n.mobile_composer_kept_until_closed), (.encryption, L10n.mobile_composer_kept_until_closed),
+            (.roomKey, L10n.mobile_composer_kept_until_closed),
+        ]
+        for (reason, why) in cases {
+            let row = R.row(delivery: .waiting(reason: reason), lostWithApp: true)
+            XCTAssertEqual(face(row, R.context()).failed?.reason, Texts.english.resolve(why), "\(reason)")
+        }
+    }
+
     /// "Send now" sends it unencrypted only where one may write.
     func testWhatWaitsForTheKeyPromisesNothingThatIsOff() {
         let row = R.row(delivery: .waiting(reason: .roomKey))

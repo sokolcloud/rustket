@@ -112,7 +112,7 @@ object SpokenRules {
     /** Messages that failed to be sent ([FailedSaid]): one with its reason ([send]: the room's header now), several by their number, those that may have been sent apart. */
     fun notSent(rows: List<MessageRow>, send: SendAvailability?, resolve: (LocalizedText) -> String): String =
         if (rows.size == 1) {
-            RowTexts.failed(rows.first().delivery, send, maybe = rows.first().maybeSent).joinToString(": ", transform = resolve)
+            RowTexts.failed(rows.first().delivery, send, maybe = rows.first().maybeSent, lost = rows.first().lostWithApp).joinToString(": ", transform = resolve)
         } else {
             val (waiting, failed) = rows.partition { it.delivery is Delivery.Waiting }
             val (maybe, not) = failed.partition { it.maybeSent }

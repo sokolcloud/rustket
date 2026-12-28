@@ -109,7 +109,7 @@ public struct WritingSaid: Equatable, Sendable, Unprinted {
         switch row.delivery {
         case .sent, .sending: return nil
         case .waiting(let reason):
-            let lines = SendFailure.lines(reason, line: ComposerLine.of(header))
+            let lines = SendFailure.lines(reason, line: ComposerLine.of(header), isLost: row.lostWithApp)
             self.init(id: id, [lines.text], why: lines.why)
         case .failed(let error):
             let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: header.send)

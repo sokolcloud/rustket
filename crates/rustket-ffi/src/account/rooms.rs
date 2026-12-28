@@ -3986,6 +3986,8 @@ fn publish(actor: &mut Actor) {
     let empty = HashMap::new();
     let now = Instant::now();
     let ws = &actor.ws;
+    let unsent = &actor.cache.unsent;
+    let on_disk = |id: &str| unsent.holds(id);
     let rs = &mut actor.rooms;
     for (rid, room) in &mut rs.rooms {
         let direct = ws
@@ -3998,6 +4000,7 @@ fn publish(actor: &mut Actor) {
             shown: &actor.e2e.shown,
             calls_rev,
             calls: &actor.calls.cards,
+            on_disk: &on_disk,
             revisions,
             presence: if direct { presence } else { 0 },
             real_names,
@@ -4050,6 +4053,7 @@ fn publish(actor: &mut Actor) {
                     scheme,
                     shown: &actor.e2e.shown,
                     calls: &actor.calls.cards,
+                    on_disk: &on_disk,
                 },
                 &mut room.excerpts,
             );

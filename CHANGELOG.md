@@ -31,8 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   forward it to another room or person.
 - Android app: a message written without a connection waits in its room and goes out by
   itself, once and in order, when the connection is back and the app is open, also after
-  the app was closed and opened again. While it waits it can be sent now or deleted, and
-  the room list shows where a message waits or was not sent.
+  the app was closed and opened again (in an encrypted room only until the app is closed,
+  and the message says so). While it waits it can be sent now or deleted, and the room list
+  shows where a message waits or was not sent.
 - Android app: a room can be muted from the room list's menu, and its notifications set
   from its details: what phones are told, @all and @here, the unread counter and the
   mention badges.
@@ -217,6 +218,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers, and one to a room that was renamed or made private and is encrypted now is no
   longer saved unencrypted on the phone.
 - Android app: a proxy's page no longer stops the registration for notifications.
+- Android app: leaving a half-written discussion asks first; after a notification, a
+  link or a share its words are still there while the app is running.
+- Android app: a tapped notification or link shows its room, not the picture or text
+  that was open over it, and after a restart the picture from before no longer covers
+  what you opened meanwhile.
+- Android app: without a connection, a room keeps its notification until it can show the
+  message.
 
 ## [0.6.0] - 2026-12-25
 

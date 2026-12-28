@@ -469,6 +469,7 @@
     <string name="mobile_discussion_name_readable">讨论将被加密，但其名称不会：服务器可以读取名称。</string>
     <string name="mobile_discussion_not_added">讨论此前已经发起，其中没有：%1$s。可以在讨论的详情中添加他们。</string>
     <string name="mobile_discussion_open">打开讨论</string>
+    <string name="mobile_discussion_unsaved">讨论尚未发起。要放弃已填写的内容吗？</string>
     <string name="mobile_discussion_within">%1$s 中的讨论</string>
     <string name="mobile_e2e_answer_first">未发送。请先在聊天室中决定是否以未加密方式发送消息。</string>
     <string name="mobile_e2e_change_failed">无法更改 E2EE 密码</string>
@@ -763,6 +764,7 @@
     <string name="mobile_room_task_open">未完成</string>
     <string name="mobile_room_waiting">等待连接</string>
     <string name="mobile_room_waiting_count">等待发送的消息：%1$s</string>
+    <string name="mobile_room_waiting_lost">应用打开时会自动发送；关闭应用后将丢失</string>
     <string name="mobile_room_waiting_why">应用打开时会自动发送</string>
     <string name="mobile_room_kind_group_direct">群组私信</string>
     <string name="mobile_room_kind_private_team">私人团队</string>

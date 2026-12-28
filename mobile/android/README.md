@@ -1040,6 +1040,19 @@ fields survive a rotation and a process death, after which the form waits until 
 loaded and is then filled in by itself (`SavedNav.discussion`; no
 first message where none may be sent).
 
+What a person wrote there is not lost (the settings form's edits neither): Back, the arrow and a
+tap in the list beside the form ask "Unsaved changes" (`FormModel.holdLeave`). What cannot ask
+(a notification, a link, a share) leaves a form with words behind its
+room when that room is the one asked for, so that Back leads to it, and what becomes of a call that
+runs is then said by a notice; otherwise the core keeps
+its fields under its `PanelKey` (`KeptForms`: in memory, at most ten, gone with the sign-out,
+with "Discard" and once the discussion is there), and the next form with that key starts with
+them. The saved state has the fields of the form over the room on screen and those of forms
+over the rooms under it, the last of these always, the others while they fit together
+(`KeptForms.fitting`); they come back only to the person who wrote them, as the drafts do
+(`SavedNav.user`, for the form of a new room `SavedNav.formUser`), and go when somebody else
+signs in.
+
 Not there yet: adding a room to a team or taking one out.
 
 ## Managing a room's people
@@ -2047,7 +2060,9 @@ described here.
   cancels its notification and those of its threads; a thread on screen cancels its own alone, and
   the others go when Back shows the room. It counts once it has been there for half a second with no
   tapped notification on its way (`AppCore.onSeen`): the app comes back to the room it was left in
-  before the tapped one opens. In two panes the room list stands beside a thread, never its room
+  before the tapped one opens. And only once the room shows what the server has (`AppCore.showsAll`:
+  the account has caught up, the rows are no saved ones): without a connection the notification may be
+  the only copy of its message. In two panes the room list stands beside a thread, never its room
   (`PushCancels`; also one posted a moment ago, which Android
   does not list yet); a room read elsewhere cancels the room's, never a thread's; an account's
   sign-out or removal cancels the account's; switching notifications off cancels all.
@@ -2239,7 +2254,7 @@ it is from the window's sides (`sheetSides`).
   list opens beside another screen (a row, a found row, "+", the directory, search everywhere,
   the account button) first asks that screen whether it may be left (`listOpensAsk`,
   `AppCore.holdsLeave`, the question Back asks: a changed message edit, unsaved room settings or
-  profile) and opens nothing while it holds. After "Discard" the screen beside goes back as
+  profile, a new discussion with words) and opens nothing while it holds. After "Discard" the screen beside goes back as
   Back does and the tap has to be repeated; while a form saves, a tap in the list does nothing.
   The list pane's workspace switch asks the same when it picks another workspace, and a row or
   a found row, like "+", drops what was over the list (`ScreenRules.fromList`: the room and
@@ -2757,7 +2772,8 @@ helpers are in `ui/Common.kt`:
   saved state's (`Composer.kept`): what was typed since wins, then the core's when it had been told
   of the saved text and holds it whole, else the saved text (being told is not being on the disk).
   A message that is sent by itself (`Delivery.Waiting`; `docs/mobile.md`, Sent by itself) says what it
-  waits for in grey with a clock, with "Send now" and "Discard" (`RowTexts.failed`, `sendButton`); a screen
+  waits for in grey with a clock, with "Send now" and "Discard" (`RowTexts.failed`, `sendButton`), and in an
+  encrypted room that it is lost when the app is closed (`MessageRow.lost_with_app`); a screen
   reader hears of it once (`FailedSaid`), and again when it failed for good.
   A command is told to the core before it is sent; its draft ends when the command starts, not with
   its answer, and one that fails is the draft again (the facade, also once the room is left). The saved state names the user, and comes back only to

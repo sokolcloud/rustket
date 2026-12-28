@@ -1514,6 +1514,9 @@ public enum L10n {
     /// Open the discussion
     public static let mobile_discussion_open = LocalizedText(key: "mobile.discussion.open", args: [])
 
+    /// The discussion has not been started. Discard what you wrote?
+    public static let mobile_discussion_unsaved = LocalizedText(key: "mobile.discussion.unsaved", args: [])
+
     /// Discussion in %{room}
     public static func mobile_discussion_within(room: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.discussion.within", args: [TextArg(name: "room", value: room.textValue)])
@@ -2487,6 +2490,9 @@ public enum L10n {
     public static func mobile_room_waiting_count(count: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.room.waiting_count", args: [TextArg(name: "count", value: count.textValue)])
     }
+
+    /// Sent automatically while the app is open; lost when it is closed
+    public static let mobile_room_waiting_lost = LocalizedText(key: "mobile.room.waiting_lost", args: [])
 
     /// Sent automatically while the app is open
     public static let mobile_room_waiting_why = LocalizedText(key: "mobile.room.waiting_why", args: [])

@@ -736,6 +736,13 @@ mobile.room.waiting_why:
   es: "Se envía automáticamente mientras la aplicación está abierta"
   th: "จะส่งโดยอัตโนมัติขณะที่แอปเปิดอยู่"
   zh: "应用打开时会自动发送"
+# The same of a message of an encrypted room: it is never on the disk.
+mobile.room.waiting_lost:
+  en: "Sent automatically while the app is open; lost when it is closed"
+  ru: "Отправится автоматически, пока приложение открыто; пропадёт при его закрытии"
+  es: "Se envía automáticamente mientras la aplicación está abierta; se pierde al cerrarla"
+  th: "จะส่งโดยอัตโนมัติขณะที่แอปเปิดอยู่ และจะหายไปเมื่อปิดแอป"
+  zh: "应用打开时会自动发送；关闭应用后将丢失"
 mobile.room.waiting_count:
   en: "Messages waiting to be sent: %{count}"
   ru: "Сообщений ожидает отправки: %{count}"
@@ -2484,6 +2491,13 @@ mobile.discussion.maybe_started_left:
   es: "Puede que la discusión se haya iniciado de todos modos. Búscala en la lista de salas antes de volver a iniciarla."
   th: "การสนทนาอาจเริ่มขึ้นแล้ว ค้นหาในรายการห้องก่อนเริ่มอีกครั้ง"
   zh: "讨论可能已经发起。再次发起之前，请先在聊天室列表中查找。"
+# Asked before the form of a new discussion closes with what was written in it.
+mobile.discussion.unsaved:
+  en: "The discussion has not been started. Discard what you wrote?"
+  ru: "Обсуждение ещё не создано. Отменить написанное?"
+  es: "La discusión no se ha iniciado. ¿Descartar lo que has escrito?"
+  th: "ยังไม่ได้เริ่มการสนทนา ละทิ้งสิ่งที่เขียนไว้หรือไม่"
+  zh: "讨论尚未发起。要放弃已填写的内容吗？"
 mobile.discussion.first_unsent:
   en: "The first message was not sent. It waits in the discussion's message field."
   ru: "Первое сообщение не отправлено. Оно ждёт в поле сообщения этого обсуждения."

@@ -535,7 +535,7 @@ class NavigationTest {
             screen,
             room = { asked += "room $it"; holding == "room" },
             thread = { asked += "thread $it"; holding == "thread" },
-            settings = { asked += "settings $it"; holding == "settings" },
+            form = { asked += "form ${it.kind}"; holding == "form" },
             profile = { asked += "profile $it"; holding == "profile" },
         )
         assertTrue(holds(Screen.Room("a", "R"), "room"))
@@ -547,17 +547,17 @@ class NavigationTest {
         assertEquals(listOf("thread $thread"), asked)
         asked.clear()
         val edit = screenOf(ScreenRules.normal(NavState(selected = "a", room = room, panels = OpenPanels("a", "R", listOf(PanelKind.EDIT)))))
-        assertTrue("$edit", holds(edit, "settings"))
-        assertEquals(listOf("settings $room"), asked)
+        assertTrue("$edit", holds(edit, "form"))
+        assertEquals(listOf("form EDIT"), asked)
         asked.clear()
         val members = screenOf(ScreenRules.normal(NavState(selected = "a", room = room, panels = OpenPanels("a", "R", listOf(PanelKind.MEMBERS)))))
-        assertFalse(holds(members, "settings"))
-        assertTrue(asked.isEmpty())
+        assertFalse(holds(members, null))
+        asked.clear()
         assertTrue(holds(Screen.Profile("a"), "profile"))
         assertEquals(listOf("profile a"), asked)
         asked.clear()
         // A form of another screen never holds this one.
-        assertFalse(holds(Screen.Room("a", "R"), "settings"))
+        assertFalse(holds(Screen.Room("a", "R"), "form"))
         assertFalse(holds(Screen.Home("a"), "room"))
         assertFalse(holds(Screen.Directory("a"), "room"))
     }

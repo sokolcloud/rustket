@@ -156,6 +156,32 @@ class DiscussionsScreenTest {
         }
     }
 
+    /** Leaving the form with words in it asks: the question says what goes, and each of its buttons answers. */
+    @Test
+    fun theFormAsksBeforeItsWordsGo() = run { scenario ->
+        val case = Case("en")
+        val f = DiscussionForm(
+            room, "m", CoroutineScope(scope.coroutineContext + SupervisorJob()),
+            PeoplePicker(scope, 0, { FindResults(emptyList(), emptyList(), true, null) }, {}, 10),
+            loaded = {}, keep = { _, _, _ -> },
+            read = { DiscussionDraft(ParentRoom("R", "general"), long, false, true) },
+            make = { throw FfiException.Timeout() },
+            log = {}, actionScope = scope, post = {}, started = { _, _ -> }, changed = {},
+        )
+        val answers = CopyOnWriteArrayList<Boolean>()
+        val t = show(scenario, case) { StartDiscussionForm(f, PaddingValues(), answer = { answers += it; f.answerDiscard(it) }) { } }
+        f.first("the words")
+        for ((label, answer) in listOf(R.string.mobile_composer_keep_editing to false, R.string.admin_discard to true)) {
+            answers.clear()
+            assertTrue(case.name, f.holdLeave())
+            find(case, t.getString(R.string.mobile_discussion_unsaved))
+            if (!answer) picture("question")
+            tapEach(case, listOf(t.getString(label)))
+            assertTrue("${case.name}: $answers", waitFor { answers.toList() == listOf(answer) })
+        }
+        assertTrue(case.name, !f.holdLeave())
+    }
+
     @Test
     fun theLinesUnderTheAnnouncementsSayWhoseTheyAre() = run { scenario ->
         val case = Case("en")

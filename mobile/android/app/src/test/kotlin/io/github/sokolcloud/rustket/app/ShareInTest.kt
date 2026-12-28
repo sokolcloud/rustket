@@ -465,7 +465,7 @@ class ShareInTest {
         assertEquals("S", ScreenRules.openShare(saved.applyTo(ScreenRules.untouched(ScreenRules.openShare(fresh, elsewhere))!!), elsewhere).selected)
         assertNull(ScreenRules.untouched(ScreenRules.openShare(fresh.copy(room = OpenRoom("S", "B")), pick)))
         val core = source("app/AppCore.kt")
-        assertTrue(core.contains("saved.applyTo(ScreenRules.untouched(it) ?: return@updateNav it)"))
+        assertTrue(core.contains("saved.applyTo(ScreenRules.untouched(it) ?: return it)"))
         assertTrue(core.contains("it.pick?.let { share -> ScreenRules.openShare(restored, share) } ?: restored"))
     }
 

@@ -269,8 +269,15 @@ object RowTexts {
      * restart ([send]: the room's header now; [encrypts]: what is sent there now goes out encrypted).
      * A message accepted encrypted never goes out otherwise.
      * [maybe] (`MessageRow.maybe_sent`): the server may have it, so it is never said to be not sent.
+     * [lost] (`MessageRow.lost_with_app`): one that waits ends with the app.
      */
-    fun failed(delivery: Delivery, send: SendAvailability? = null, encrypts: Boolean = true, maybe: Boolean = false): List<LocalizedText> = when (delivery) {
+    fun failed(
+        delivery: Delivery,
+        send: SendAvailability? = null,
+        encrypts: Boolean = true,
+        maybe: Boolean = false,
+        lost: Boolean = false,
+    ): List<LocalizedText> = when (delivery) {
         is Delivery.Failed -> {
             val only = delivery.error.kind == ErrorKind.EncryptionRequired &&
                 (send is SendAvailability.AskUnencrypted || send == SendAvailability.Allowed && !encrypts)
@@ -285,12 +292,15 @@ object RowTexts {
             )
         }
         // Not an error: it goes out by itself.
-        is Delivery.Waiting -> when (delivery.reason) {
-            WaitReason.CONNECTION -> listOf(text("mobile.room.waiting"), text("mobile.room.waiting_why"))
-            WaitReason.EARLIER -> listOf(text("cache.waiting_earlier"))
-            WaitReason.NEXT_TRY -> listOf(text("cache.waiting_retry"))
-            WaitReason.ENCRYPTION -> listOf(text("cache.waiting_key"))
-            WaitReason.ROOM_KEY -> listOf(text("cache.waiting_key_plain"))
+        is Delivery.Waiting -> {
+            val until = if (lost) text("mobile.composer.kept_until_closed") else null
+            when (delivery.reason) {
+                WaitReason.CONNECTION -> listOf(text("mobile.room.waiting"), text(if (lost) "mobile.room.waiting_lost" else "mobile.room.waiting_why"))
+                WaitReason.EARLIER -> listOfNotNull(text("cache.waiting_earlier"), until)
+                WaitReason.NEXT_TRY -> listOfNotNull(text("cache.waiting_retry"), until)
+                WaitReason.ENCRYPTION -> listOfNotNull(text("cache.waiting_key"), until)
+                WaitReason.ROOM_KEY -> listOfNotNull(text("cache.waiting_key_plain"), until)
+            }
         }
         Delivery.Sending, Delivery.Sent -> emptyList()
     }

@@ -526,7 +526,7 @@ private struct RowBuilding {
             let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: context.send)
             return line(row.maybeSent ? .maybeSent : .notSent, lines.text, lines.why, L10n.room_timeline_retry)
         case .waiting(let reason):
-            let lines = SendFailure.lines(reason, line: context.line)
+            let lines = SendFailure.lines(reason, line: context.line, isLost: row.lostWithApp)
             // Until its keys are there the core takes no "Send now".
             let takesIt = reason != .encryption
             return line(.waits, lines.text, lines.why, L10n.scheduled_send_now, isOn: takesIt)

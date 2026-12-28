@@ -1312,6 +1312,10 @@ class RoomSessionTest {
             // Also when an attempt may have arrived: it is looked for before it is sent again.
             for (maybe in listOf(false, true)) assertEquals(keys.map { text(it) }, RowTexts.failed(delivery, maybe = maybe))
             RowTexts.failed(delivery).forEach(::assertResolvable)
+            // One of an encrypted room is not on the disk: nothing lets the person rely on it after the app's end.
+            val until = if (reason == WaitReason.CONNECTION) "mobile.room.waiting_lost" else "mobile.composer.kept_until_closed"
+            assertEquals(listOf(text(keys[0]), text(until)), RowTexts.failed(delivery, lost = true))
+            RowTexts.failed(delivery, lost = true).forEach(::assertResolvable)
             val row = message("w", 1, delivery = delivery)
             assertTrue(RowPart.FAILED in CollapseRules.parts(row, shown = false, grouped = false, inRoom = true))
             assertTrue(RetryRules.stillFailed(timeline(row), "w"))
@@ -1338,7 +1342,7 @@ class RoomSessionTest {
             RowTexts.failed(Delivery.Failed(ErrorInfo(ErrorKind.EncryptionRequired, null)), SendAvailability.Allowed, encrypts = false, maybe = true),
         )
         for (t in RowTexts.failed(delivery, maybe = true)) assertResolvable(t)
-        assertTrue(source("ui/MessageRow.kt").contains("RowTexts.failed(row.delivery, send, encrypts, row.maybeSent)"))
+        assertTrue(source("ui/MessageRow.kt").contains("RowTexts.failed(row.delivery, send, encrypts, row.maybeSent, row.lostWithApp)"))
         // The second line only where there is one.
         assertTrue(source("ui/MessageRow.kt").contains("lines.getOrNull(1)?.let { Text(tr(it)"))
     }

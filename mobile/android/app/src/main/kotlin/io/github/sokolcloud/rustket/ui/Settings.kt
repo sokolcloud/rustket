@@ -150,20 +150,24 @@ private fun Question(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm
                 dismissButton = { TextButton(onClick = { form.confirm(false) }) { Text(str(R.string.room_panel_cancel)) } },
             )
         }
-        SettingsAsk.DISCARD -> AlertDialog(
-            onDismissRequest = { core.answerDiscard(screen, false) },
-            title = { Text(str(R.string.admin_unsaved_title)) },
-            text = { DialogText { Text(str(R.string.mobile_settings_unsaved)) } },
-            confirmButton = {
-                TextButton(onClick = { core.answerDiscard(screen, true) }) { Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { core.answerDiscard(screen, false) }) { Text(str(R.string.mobile_composer_keep_editing)) }
-            },
-        )
+        SettingsAsk.DISCARD -> DiscardQuestion(str(R.string.mobile_settings_unsaved)) { core.answerDiscard(screen, it) }
         null -> {}
     }
 }
+
+/** Asked before a form over a room closes with what was written in it: [words], and [answer] whether it goes. */
+@Composable
+internal fun DiscardQuestion(words: String, answer: (Boolean) -> Unit) = AlertDialog(
+    onDismissRequest = { answer(false) },
+    title = { Text(str(R.string.admin_unsaved_title)) },
+    text = { DialogText { Text(words) } },
+    confirmButton = {
+        TextButton(onClick = { answer(true) }) { Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error) }
+    },
+    dismissButton = {
+        TextButton(onClick = { answer(false) }) { Text(str(R.string.mobile_composer_keep_editing)) }
+    },
+)
 
 @Composable
 private fun Box48(content: @Composable () -> Unit) {
