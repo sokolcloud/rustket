@@ -153,7 +153,7 @@ final class RoomScreenTests: XCTestCase {
         XCTAssertNil(stage.model)
         try await waitUntil("the page is gone") { self.stage.controller == nil }
         let frames = try XCTUnwrap(stage.recorder).frames
-        XCTAssertGreaterThan(frames.count, 3, "it slid away without a frame")
+        XCTAssertGreaterThan(frames.duration, 0.04, "it slid away without a frame")
         XCTAssertFalse(frames.contains { $0.lines.isEmpty })
     }
 

@@ -86,7 +86,7 @@ final class RoomPageTests: XCTestCase {
         try room.end(.gone)
         try await waitUntil("the page is gone") { self.stage.app.places.isEmpty && self.stage.controller == nil }
         let frames = try XCTUnwrap(stage.recorder).frames
-        XCTAssertGreaterThan(frames.count, 5, "the messages went before the page")
+        XCTAssertGreaterThan(frames.duration, 0.08, "the messages went before the page")
         XCTAssertFalse(frames.contains { $0.lines.isEmpty })
         XCTAssertEqual(stage.app.messages.current?.text, L10n.mobile_room_closed_gone)
     }

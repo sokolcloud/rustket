@@ -259,3 +259,11 @@ extension RoomHeader {
             join: join, detailsDigest: detailsDigest, encryption: encryption, videoCall: videoCall)
     }
 }
+
+extension [TimelineRecorder.Frame] {
+    /// From the first to the last. How many there are in that time depends on the machine.
+    var duration: CFTimeInterval {
+        guard let first, let last else { return 0 }
+        return last.time - first.time
+    }
+}
