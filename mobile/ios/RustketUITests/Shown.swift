@@ -62,6 +62,7 @@ struct Shown {
     static let idOfSuggestions = "SystemInputAssistantView"
     /// What was copied last, in that bar.
     private static let idOfPaste = "RecentPaste"
+    private static let idsOfLines = ["composer.line", "composer.agree", "bar.jump", "bar.words"]
 
     init(_ snapshot: any XCUIElementSnapshot) {
         add(snapshot, inKeyboard: false, inMenu: false, inSearch: false, inRow: false)
@@ -111,10 +112,10 @@ struct Shown {
     /// phone. A room that loads or is empty has no list either: there the keyboard is closed.
     var hasListWithoutPlace: Bool { hasField && !hasTimeline && !keyboard.isEmpty }
 
-    /// The field for a message, also where its text is only kept, the line over it, the one over unread messages, or the
-    /// text in one of the `lines`, by its place.
+    /// The field for a message, also where its text is only kept, the line over it, the one over unread messages, the
+    /// question in the field's place and its button, or the text in one of the `lines`, by its place.
     func isFieldOrLine(_ part: Part) -> Bool {
-        ["composer.field", "composer.kept", "composer.line", "bar.jump", "bar.words"].contains(part.id)
+        ["composer.field", "composer.kept", "composer.question"].contains(part.id) || Self.idsOfLines.contains(part.id)
             || part.id.isEmpty && part.type == .staticText
                 && lines.contains { $0.insetBy(dx: -1, dy: -1).contains(part.frame) }
     }
@@ -139,7 +140,7 @@ struct Shown {
         if part.type == .alert { hasAlert = true }
         if part.id == "composer.field" { hasField = true }
         if part.id.hasPrefix("strip.") { strip.append(part.frame) }
-        if ["composer.line", "bar.jump", "bar.words"].contains(part.id) { lines.append(part.frame) }
+        if Self.idsOfLines.contains(part.id) { lines.append(part.frame) }
         if part.id == Self.idOfSuggestions { suggestions.append(part.frame) }
         if inKeyboard {
             keyboard.append(part)

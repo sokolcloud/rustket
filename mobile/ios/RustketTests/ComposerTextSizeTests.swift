@@ -5,8 +5,9 @@ import XCTest
 @testable import RustketApp
 @testable import RustketKit
 
-/// The field for a message, also with a text that is only kept, the line over it and the one over unread messages, at every text size: one page goes through
-/// all of them, and the text grows with each step. The walks count on it, see `Audit.swift`.
+/// The field for a message, also with a text that is only kept, the line over it, the one over unread messages and the
+/// question in the field's place with its button, at every text size: one page goes through all of them, and the text
+/// grows with each step. The walks count on it, see `Audit.swift`.
 final class ComposerTextSizeTests: WritingTestCase {
     private static let sizes: [UIContentSizeCategory] = [
         .extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
@@ -96,12 +97,39 @@ final class ComposerTextSizeTests: WritingTestCase {
     }
 
     private func expectTheBar(canJump: Bool) async throws {
+        let texts = Texts(directory: KitFiles.strings, language: .en) { XCTFail($0) }
+        // The arrow and the ticks grow too: only digits are between the two.
+        try await expectGrowth(of: [88, 888_888] as [Int64], .footnote) { count in
+            UnreadLine(bar: UnreadBar(count: count, canJump: canJump), isJumping: false, jump: {}, read: {})
+                .environment(\.texts, texts)
+        }
+    }
+
+    func testTheQuestion() async throws {
+        try await open()
+        try await expectGrowth(of: ["so", "so and so"], .subheadline) { text in
+            ComposerLineView(line: ComposerValue.Line(kind: .instead, text: text, id: "composer.question"))
+        }
+    }
+
+    func testTheYesUnderTheQuestion() async throws {
+        try await open()
+        for waits in [false, true] {
+            // Each wider than the ring, which stands over the words at the largest sizes.
+            try await expectGrowth(of: ["so and so", "so and so and so"], .body) { yes in
+                QuestionButton(
+                    question: ComposerValue.Question(why: .roomOff, yes: yes, waits: waits), touched: {}, act: {})
+            }
+        }
+    }
+
+    /// The view of the first value, which has fewer words, and of the second: what else is in it is as wide in both.
+    private func expectGrowth<Value, Look: View>(
+        of both: [Value], _ style: UIFont.TextStyle, line: UInt = #line, _ look: (Value) -> Look
+    ) async throws {
         var wide: [[UIContentSizeCategory: CGFloat]] = []
-        for count in [88, 888_888] as [Int64] {
-            let texts = Texts(directory: KitFiles.strings, language: .en) { XCTFail($0) }
-            let bar = UnreadBar(count: count, canJump: canJump)
-            let look = UnreadLine(bar: bar, isJumping: false, jump: {}, read: {}).fixedSize()
-            let host = UIHostingController(rootView: look.environment(\.texts, texts))
+        for value in both {
+            let host = UIHostingController(rootView: look(value).fixedSize())
             host.safeAreaRegions = []
             page.addChild(host)
             page.view.addSubview(host.view)
@@ -113,8 +141,7 @@ final class ComposerTextSizeTests: WritingTestCase {
             host.removeFromParent()
             wide.append(widths)
         }
-        // The arrow and the ticks grow too: only digits are between the two.
-        expectSteps(wide[1].merging(wide[0]) { $0 - $1 }, .footnote)
+        expectSteps(wide[1].merging(wide[0]) { $0 - $1 }, style, line: line)
     }
 
     /// The three smallest sizes have one font in some styles.

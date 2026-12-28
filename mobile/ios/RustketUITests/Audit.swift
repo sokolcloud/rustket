@@ -31,6 +31,28 @@ extension Walk {
         return isFound
     }
 
+    /// Whether the audit says twice more of the same element that it ignores the text size. What a view does it says each
+    /// time; before iOS 27 it also says so now and then of one that grows.
+    private func isDoubtedAgain(_ part: Shown.Part) -> Bool {
+        for _ in 1...2 {
+            var isNamed = false
+            do {
+                try app.performAccessibilityAudit(for: .dynamicType) { issue in
+                    if let element = issue.element, element.exists {
+                        let named = Shown.Part(element)
+                        // Its place may be another one by now.
+                        if (named.id, named.type, named.label) == (part.id, part.type, part.label) { isNamed = true }
+                    }
+                    return true
+                }
+            } catch {
+                return true
+            }
+            if !isNamed { return false }
+        }
+        return true
+    }
+
     /// A program of the simulator counts the contrast for all tests of a pass (`testmanagerd`). Where that does not
     /// end it goes on for ever, on one more core each time. On GitHub's Mac, with three, the third left nobody an
     /// answer any more: so after the first one no test of the pass asks for the contrast.
@@ -198,6 +220,10 @@ extension Walk {
             {
                 // The field behind the sheet keeps the cursor, and the audit at times sees its keyboard.
                 try note(name, type, issue.words, "\(place) (keyboard, behind the sheet)")
+            } else if issue.type == .dynamicType, Self.isBefore27, issue.words.contains("partially"),
+                let part = issue.place, !isDoubtedAgain(part)
+            {
+                try note(name, type, issue.words, "\(place) (not said again of the same view, before iOS 27)")
             } else {
                 let more = issue.place?.isWordless == true ? "; \(bars)" : issue.more
                 XCTFail("\(name): \(type): \(issue.words): \(place)\(more)", file: file, line: line)

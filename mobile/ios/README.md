@@ -1031,7 +1031,7 @@ what does not grow with the text: the title and the buttons of the rooms' bar, "
 its bar and the letter of an avatar. The bar draws that title once more without an identifier: known by its
 place and its words, so that a text cut off in the list still fails. Before iOS 27 the audit also says that a
 field with the keyboard and a text in it ignores the text size, which it does not: the walks measure the field
-instead. Seven more have a likely cause, not a proven one:
+instead. Eight more have a likely cause, not a proven one:
 
 - The texts of the strip "Connection lost" that ignore the text size, before iOS 27 only: iOS 26.5 says so of all
   three at once in some audits and not in others. The strip's countdown draws them anew each second while the
@@ -1045,10 +1045,13 @@ instead. Seven more have a likely cause, not a proven one:
 - The line that says who is typing and ignores the text size, before iOS 27 only: iOS 26.5 says so in some audits and
   not in others. The line comes and goes while the audit changes the size. A hosted test stands in for it: its words
   grow with each of the twelve sizes and are whole in their line.
-- The field for a message, also with the kept text of a closed room, the line over it and the one over unread
-  messages whose size is "partially unsupported", before iOS 27 only: iOS 26.5 on a slow Mac said so in some pictures
-  and not in others with the same views. Likely the audit looks before they are drawn in the size that it has set. A
-  hosted test stands in for it: each of them grows with each of the twelve sizes. "Unsupported" goes on failing.
+- The field for a message, also with the kept text of a closed room, the line over it, the one over unread messages and
+  the question in the field's place with its button, whose size is "partially unsupported", before iOS 27 only: iOS 26.5
+  on a slow Mac said so in some pictures and not in others with the same views. Likely the audit looks before they are
+  drawn in the size that it has set. A hosted test stands in for it: each of them grows with each of the twelve sizes.
+  "Unsupported" goes on failing.
+- Any other element of which it says "partially", before iOS 27 only: the audit is asked up to twice more, for the text
+  size alone, and it fails when the same element is named each time. What a view really does it says each time.
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
   is gone. The same where the field over an open keyboard has left the list no place, as at the largest text on a
