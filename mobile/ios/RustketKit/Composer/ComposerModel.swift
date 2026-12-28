@@ -100,6 +100,8 @@ public final class ComposerModel {
     var isInMemoryOnly = false
     /// The disk took or gave nothing when it was tried last (`TextStore.isRefused`).
     var isRefusedByDisk = false
+    /// The file has the text as it stands here.
+    var isOnDisk = false
 
     private var content = ComposerText()
     private var isTaking = false
@@ -155,9 +157,12 @@ public final class ComposerModel {
 
     /// Beside a text that stands there without a field: it goes with the process.
     public var keptNote: LocalizedText? {
-        guard isInMemoryOnly || isRefusedByDisk, !FieldRules.isBlank(text) else { return nil }
+        guard isInMemoryOnly || isRefusedByDisk && !isOnDisk, !FieldRules.isBlank(text) else { return nil }
         return isInMemoryOnly ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
     }
+
+    /// Whatever is typed here goes with the process.
+    public var isKeptNowhere: Bool { isInMemoryOnly || isRefusedByDisk }
 
     /// The text with a word that is being composed, and the quotes.
     var whole: Written { Written(text: content.whole, quotes: quotes) }

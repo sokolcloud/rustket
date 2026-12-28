@@ -747,7 +747,7 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
 - **A disk that refuses** (`TextStore.isRefused`): from the first look, read or write that fails until one succeeds, or
   until the file has the text anyway, what is typed lives only in memory, and the composers say so
-  (`ComposerModel.keptNote`). A failed deletion is no reason for that.
+  (`ComposerModel.keptNote`), but for a text that the file has as it is. A failed deletion is no reason for that.
   When the app comes to the front a read and a write are tried again, a write also with the next change.
 - **Around a send** the message is written before its call, for which the call waits at most a second: a full or slow disk
   stops no message. A message that the store knows is in one of three states: on its way; failed or waiting; or left
@@ -791,7 +791,8 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   the question's own words, what was typed and the answer leave, and the rest is reached by scrolling. One line of what
   was typed and the buttons never give way to the note; further lines do, as they do to the list. Behind a question what
   was typed gives way to the question's own words and the answer, not to the note. VoiceOver tells the note once when it
-  comes (`NoteEar`), or, when the page is not seen then, as soon as it is and the sentence still stands there. Why a
+  comes (`NoteEar`), or, when the page is not seen then, as soon as it is and the sentence still stands there. That the
+  text stays only until the app is closed it tells once for as long as that is so, not with each new message. Why a
   message came back is told with its failure, but once with why the field has gone when both are the same (`FieldEnd`).
   Known: at accessibility sizes, below a newest message that is too long to leave the reason room, whoever scrolled down
   to the reason loses it with the next message or a turn while a note stands below it; the button to the newest message
@@ -826,8 +827,10 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   has a short message over any page (`Composers.onUnsaved`): once, until the disk takes something again. A draft whose
   field has said it is not told of again when the room is left.
 - Known: a disk that refuses only when the app goes to the background is told of at the return. When the system ends the
-  app before, what was not saved is lost without a word. A draft that was in the file and was sent meanwhile is then in
-  its field again.
+  app before, what was not saved is lost without a word.
+- Known: a draft that is in the file when the disk begins to refuse, and is sent then, stays in the file when something
+  else is still to be kept. When the system ends the app before the disk takes anything, that draft is in its field again,
+  and nothing says that it was sent.
 - Known: with unsaved texts on two workspaces the same short message comes twice.
 
 ## Build

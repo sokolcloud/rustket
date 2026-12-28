@@ -86,8 +86,8 @@ final class DiskRefusalTests: XCTestCase {
         XCTAssertEqual(log.lines, [])
     }
 
-    /// The text is from the file, and nothing changes after the room is opened.
-    func testARoomOpenedLaterHasItAtOnce() async {
+    /// The text is from the file and stays there: not before it is another one.
+    func testATextThatTheFileHas() async {
         await start()
         type("Pecans", "r2")
         await save()
@@ -95,6 +95,23 @@ final class DiskRefusalTests: XCTestCase {
         files.refuse(true, [.write])
         type("Walnuts")
         await save()
+        says(nil, "r2")
+        type("Pecans, almonds", "r2")
+        says(kept, "r2")
+        XCTAssertTrue(composers.of("r2").isKeptNowhere)
+        type("Pecans", "r2")
+        says(nil, "r2")
+        // By ear it was told already.
+        XCTAssertTrue(composers.of("r2").isKeptNowhere)
+    }
+
+    /// Nothing changes after the room is opened.
+    func testARoomOpenedLaterHasItAtOnce() async throws {
+        try await fill()
+        files.refuse(true, [.write])
+        encrypt()
+        await store.idle()
+        XCTAssertNil(files.stored)
         says(kept, "r2")
     }
 
@@ -303,7 +320,8 @@ final class DiskRefusalTests: XCTestCase {
         encrypt()
         await store.idle()
         has("Walnuts")
-        says(kept, "r2")
+        // It lies there still.
+        says(nil, "r2")
         // It fills up only while the old file is there.
         files.refuse(false)
         files.fill(true)

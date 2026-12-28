@@ -188,7 +188,7 @@ final class TextStore {
     func unsaved(_ typed: [String: String]) -> (drafts: Set<String>, messages: Set<String>) {
         guard isRefused, !owners.isHeld else { return ([], []) }
         let texts = drafts.mapValues(\.text).merging(typed) { $1 }.filter { rid, text in
-            !FieldRules.isBlank(text) && secrecy(rid) == .plain && onDisk?.drafts[rid]?.text != text
+            !FieldRules.isBlank(text) && secrecy(rid) == .plain && !isOnDisk(rid, text)
         }
         let there = Set(onDisk?.messages.map(\.number) ?? [])
         let waiting = messages.filter {
@@ -196,6 +196,9 @@ final class TextStore {
         }
         return (Set(texts.keys), Set(waiting.map(\.rid)))
     }
+
+    /// The file has this text as the room's draft, as far as is known.
+    func isOnDisk(_ rid: String, _ text: String) -> Bool { onDisk?.drafts[rid]?.text == text }
 
     /// The file may hold texts that are not in memory. In doubt it does.
     var isUnread: Bool { !owners.isRead && (owners.isKnown || hasFile != false) }

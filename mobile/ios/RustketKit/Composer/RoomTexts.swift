@@ -32,6 +32,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         composer.isInMemoryOnly = store.secrecy(rid) == .secret
         composer.isRefusedByDisk = store.isRefused
         if let draft = store.draft(rid) { composer.restore(draft) }
+        composer.isOnDisk = store.isOnDisk(rid, composer.whole.text)
     }
 
     var isOpen: Bool { unsent != nil }
@@ -94,6 +95,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         let isSecret = store.secrecy(rid) == .secret
         if composer.isInMemoryOnly != isSecret { composer.isInMemoryOnly = isSecret }
         if composer.isRefusedByDisk != store.isRefused { composer.isRefusedByDisk = store.isRefused }
+        let isOnDisk = store.isOnDisk(rid, composer.whole.text)
+        if composer.isOnDisk != isOnDisk { composer.isOnDisk = isOnDisk }
         followed()
     }
 

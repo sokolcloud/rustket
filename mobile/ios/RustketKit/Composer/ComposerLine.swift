@@ -123,19 +123,22 @@ extension RoomModel {
     }
 }
 
-/// When a note is told by ear: once each time it comes. An error is told with its failure, and of locked messages the
-/// rows tell.
+/// When a note is told by ear: once each time it comes, but that the text goes with the app once as long as that is so,
+/// not with each new text. An error is told with its failure, and of locked messages the rows tell.
 public struct NoteEar: Unprinted {
     private var last: ComposerNote?
     private var isLoading = false
+    /// That a text goes with the app was told, and is so for the next one.
+    private var isKeptTold = false
     /// It stands there and is not told yet: that is done once the page is before the person's eyes.
     public private(set) var untold: LocalizedText?
 
     public init() {}
 
     /// To be told of each change. `isBusy`: a message is on its way, and what a text waits for comes and goes with the
-    /// text's first letter.
-    public mutating func next(_ note: ComposerNote?, isBusy: Bool) {
+    /// text's first letter. `isKeptNowhere`: as of the composer; so does what is told of that.
+    public mutating func next(_ note: ComposerNote?, isBusy: Bool, isKeptNowhere: Bool) {
+        if !isKeptNowhere { isKeptTold = false }
         let wasLoading = isLoading
         isLoading = note?.kind == .loading
         if let note, isLoading {
@@ -152,14 +155,18 @@ public struct NoteEar: Unprinted {
             untold = nil
             return
         }
-        // That a text is kept only in memory is one thing to tell, in whichever words.
-        let isTold = untold == nil && note.kind == .kept && last?.kind == .kept
-        if note != last, !isTold { untold = note.text }
+        if note.kind == .kept, isKeptTold {
+            untold = nil
+        } else if note != last {
+            untold = note.text
+        }
         last = note
     }
 
     /// What is to be told now.
     public mutating func tell() -> LocalizedText? {
+        // In whichever words, it is one thing to tell.
+        if untold != nil, last?.kind == .kept, !isLoading { isKeptTold = true }
         defer { untold = nil }
         return untold
     }

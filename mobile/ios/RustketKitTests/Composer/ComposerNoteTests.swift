@@ -37,6 +37,8 @@ final class ComposerNoteTests: XCTestCase {
         XCTAssertEqual(note(), ComposerNote(kind: .waiting, text: L10n.mobile_composer_unsent_waiting))
         composer.isRefusedByDisk = true
         XCTAssertEqual(note(), ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed))
+        composer.isOnDisk = true
+        XCTAssertEqual(note()?.kind, .waiting, "the file has this text")
         composer.isInMemoryOnly = true
         XCTAssertEqual(note(), ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed))
         composer.isRefusedByDisk = false
@@ -85,11 +87,11 @@ final class ComposerNoteTests: XCTestCase {
     private let waits = ComposerNote(kind: .waiting, text: L10n.mobile_composer_waits)
     private let unsent = ComposerNote(kind: .waiting, text: L10n.mobile_composer_unsent_waiting)
 
-    /// Each is told as soon as it comes.
-    private func said(_ notes: [ComposerNote?], isBusy: Bool = false) -> [LocalizedText?] {
+    /// Each is told as soon as it comes. `isKept`: without a text too nothing would be kept.
+    private func said(_ notes: [ComposerNote?], isBusy: Bool = false, isKept: Bool = false) -> [LocalizedText?] {
         var ear = NoteEar()
         return notes.map {
-            ear.next($0, isBusy: isBusy)
+            ear.next($0, isBusy: isBusy, isKeptNowhere: isKept || $0?.kind == .kept)
             return ear.tell()
         }
     }
@@ -97,7 +99,7 @@ final class ComposerNoteTests: XCTestCase {
     /// Nothing is told before all of them have come.
     private func untold(_ notes: [ComposerNote?], isBusy: Bool = false) -> LocalizedText? {
         var ear = NoteEar()
-        for note in notes { ear.next(note, isBusy: isBusy) }
+        for note in notes { ear.next(note, isBusy: isBusy, isKeptNowhere: true) }
         return ear.untold
     }
 
@@ -106,6 +108,15 @@ final class ComposerNoteTests: XCTestCase {
         XCTAssertEqual(said([unsent, kept, unsent]), [unsent.text, kept.text, unsent.text])
         // The same thing in the words that stand beside a question.
         XCTAssertEqual(said([kept, asked, kept, nil, asked]), [kept.text, nil, nil, nil, asked.text])
+    }
+
+    /// An empty field has no note, and the next message's first letter brings it back.
+    func testThatATextIsNotKeptIsSaidOnceAsLongAsItIsSo() async {
+        XCTAssertEqual(said([kept, nil, kept, nil, asked], isKept: true), [kept.text, nil, nil, nil, nil])
+        XCTAssertEqual(said([kept, waits, kept], isKept: true), [kept.text, waits.text, nil])
+        let error = ComposerNote(kind: .error, text: L10n.mobile_composer_came_back)
+        XCTAssertEqual(said([kept, error, kept], isKept: true), [kept.text, nil, nil])
+        XCTAssertEqual(untold([kept, nil, kept]), kept.text, "it was never said")
     }
 
     /// The note in whose place it stands comes back after it.
@@ -122,10 +133,10 @@ final class ComposerNoteTests: XCTestCase {
     func testWhatATextWaitsForIsSaidOnceForAMessage() async {
         XCTAssertEqual(said([waits, nil, waits], isBusy: true), [waits.text, nil, nil])
         var ear = NoteEar()
-        ear.next(waits, isBusy: true)
+        ear.next(waits, isBusy: true, isKeptNowhere: false)
         XCTAssertNotNil(ear.tell())
-        ear.next(nil, isBusy: false)
-        ear.next(waits, isBusy: true)
+        ear.next(nil, isBusy: false, isKeptNowhere: false)
+        ear.next(waits, isBusy: true, isKeptNowhere: false)
         XCTAssertNotNil(ear.tell(), "the next message")
     }
 

@@ -179,11 +179,13 @@ struct RoomPage: View, Unprinted {
         let line: ComposerLine
         let note: ComposerNote?
         let isBusy: Bool
+        let isKeptNowhere: Bool
 
         @MainActor
         init(_ model: RoomModel) {
             (line, note) = (ComposerLine.of(model.header), model.composerNote)
             isBusy = model.writing.composer.state != .ready
+            isKeptNowhere = model.writing.composer.isKeptNowhere
         }
     }
 
@@ -193,7 +195,9 @@ struct RoomPage: View, Unprinted {
         let isSeen: Bool
     }
 
-    private func hear(_ end: LowerEnd) { noteEar.next(end.note, isBusy: end.isBusy) }
+    private func hear(_ end: LowerEnd) {
+        noteEar.next(end.note, isBusy: end.isBusy, isKeptNowhere: end.isKeptNowhere)
+    }
 
     private func tell(_ end: LowerEnd) {
         hear(end)
