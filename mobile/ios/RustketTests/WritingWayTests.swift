@@ -34,19 +34,21 @@ final class WritingWayTests: WritingTestCase {
                 try await turn(to)
                 let what = "upright \(to == .portrait), keyboard \(isOpen)"
                 let atOnce = places()
-                // On a busy machine the keyboard of the phone as it stands now can come after the turn, and for so long
-                // the higher one of the upright phone leaves the list no room.
-                try await waitUntil("\(what): the list has room. After the turn: \(atOnce). Now: \(places())") {
-                    !self.room.controller.isCovered
-                }
+                // On a busy machine the keyboard of the phone as it stands now can come after the turn. Nothing else is
+                // waited for: a list that is wrong and then right would pass.
                 if isOpen {
-                    try await waitUntil("\(what): it is on the keyboard. After the turn: \(atOnce). Now: \(places())") {
-                        self.toldTop.map { abs($0 - self.page.composer.frame.maxY) <= self.most } ?? false
+                    try await waitUntil("\(what): the keyboard tells. After the turn: \(atOnce). Now: \(places())") {
+                        self.toldTop != nil
                     }
                 }
                 try await rest()
+                let now = "\(what). After the turn: \(atOnce). Now: \(places())"
+                XCTAssertFalse(room.controller.isCovered, "the list has no room, \(now)")
+                if isOpen {
+                    XCTAssertEqual(page.composer.frame.maxY, try XCTUnwrap(toldTop), accuracy: most, now)
+                }
                 let hole = recorder.frames.map(\.hole).max() ?? 0
-                let frame = try now()
+                let frame = try self.now()
                 print(
                     String(
                         format: "writing: 1 a turn, upright %d, keyboard %d: empty %.0f pt on the way, %.2f at the end",
@@ -57,6 +59,28 @@ final class WritingWayTests: WritingTestCase {
                 XCTAssertLessThanOrEqual(frame.hole, most)
             }
         }
+        try await checkWayDown("1 the keyboard closes after two turns")
+    }
+
+    func testTheKeyboardClosesAfterATurn() async throws {
+        try await open()
+        try await openKeyboard()
+        keyboardTold = []
+        try await turn(.landscapeRight)
+        try await waitUntil("the keyboard tells. \(places())") { self.toldTop != nil }
+        try await rest()
+        try await checkWayDown("1 the keyboard closes after a turn")
+    }
+
+    /// The keyboard can tell where it goes before its guide does: the composer is not at its end at once, and not there
+    /// and back.
+    private func checkWayDown(_ what: String, line: UInt = #line) async throws {
+        recorder.clear()
+        try await closeKeyboard()
+        try checkEnd(what, line: line)
+        let places = ([recorder.before].compactMap { $0 } + recorder.frames).map(\.composer.upperBound)
+        let back = zip(places, places.dropFirst()).map { $0 - $1 }.max() ?? 0
+        XCTAssertLessThanOrEqual(back, most, "\(what): the composer went up again", line: line)
     }
 
     /// The keyboard's guide as iOS 26.5 leaves it after a turn, see `heedKeyboard`: the composer goes by the keyboard's
@@ -125,14 +149,22 @@ final class WritingWayTests: WritingTestCase {
         try await turn(.portrait)
         try await waitUntil("the keyboard tells") { self.toldTop != nil }
         try await stands(on: XCTUnwrap(toldTop), "wrong once more")
-        // Another keyboard, as high as the bar of one with keys of its own.
-        let size = page.view.bounds.size
-        NotificationCenter.default.post(
-            name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
-            userInfo: [
-                UIResponder.keyboardFrameEndUserInfoKey: CGRect(
-                    x: 0, y: size.height - 100, width: size.width, height: 100)
-            ])
+        let (size, own) = (page.view.bounds.size, try XCTUnwrap(toldTop))
+        func tell(of height: CGFloat, isLocal: Bool) {
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardWillChangeFrameNotification, object: nil,
+                userInfo: [
+                    UIResponder.keyboardFrameEndUserInfoKey: CGRect(
+                        x: 0, y: size.height - height, width: size.width, height: height),
+                    UIResponder.keyboardIsLocalUserInfoKey: isLocal,
+                ])
+        }
+        // That of another app goes.
+        tell(of: 0, isLocal: false)
+        try await rest()
+        try await stands(on: own, "another app's keyboard")
+        // Another one, as high as the bar of one with keys of its own.
+        tell(of: 100, isLocal: true)
         try await stands(on: size.height - 100, "another keyboard")
         // Closed over a guide that still does not know.
         field.resignFirstResponder()

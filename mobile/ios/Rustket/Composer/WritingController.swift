@@ -55,6 +55,10 @@ final class WritingController: UIViewController {
     private lazy var guide = makeGuide(view)
     /// So far from the guide the composer stands: only while that is wrong it is not 0, see `heedKeyboard`.
     private lazy var stand = composer.bottomAnchor.constraint(equalTo: guide.topAnchor)
+    /// After a turn, see `heedKeyboard`. Not from iOS 27 on; a test with a guide of its own can say otherwise.
+    var canGuideBeWrong: Bool = {
+        if #available(iOS 27.0, *) { false } else { true }
+    }()
     /// As it stood at the end of a turn, until it changes.
     private var guideAfterTurn: CGRect?
     /// Where the keyboard itself says that it is or goes to, on the screen.
@@ -304,7 +308,7 @@ final class WritingController: UIViewController {
         coordinator.animate(alongsideTransition: nil) { [weak self] _ in
             guard let self else { return }
             isTurning = false
-            guideAfterTurn = guide.layoutFrame
+            guideAfterTurn = canGuideBeWrong ? guide.layoutFrame : nil
             view.setNeedsLayout()
         }
     }
@@ -316,6 +320,8 @@ final class WritingController: UIViewController {
     }
 
     @objc private func keyboardTells(_ note: Notification) {
+        // That of another app, as where its banner is answered, says nothing of this one's.
+        guard note.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
         toldKeyboard = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
         if guideAfterTurn != nil { view.setNeedsLayout() }
     }

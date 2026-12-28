@@ -531,8 +531,8 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   `TimelineController` or nil, also while the keyboard moves. Field, text, cursor and keyboard know nothing of it.
 - iOS 26.5 leaves the keyboard's guide wrong after a turn with the keyboard open, until that closes: 4 points of the
   composer's edge would lie under the turned keyboard. In the window of a hosted test, which is not the app's own, the
-  composer would be off the screen and the list hidden. There the page goes by the keyboard's own word
-  (`heedKeyboard`).
+  composer would be off the screen and the list hidden. So before iOS 27 the page goes by the keyboard's own word there
+  (`heedKeyboard`), and never by that of another app's.
 - `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the row. What stands in it is one
   `ComposerValue` of words that are resolved already; for a room `RoomComposer.swift` makes it. Where the height is low the
   parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the list, what lies over the
