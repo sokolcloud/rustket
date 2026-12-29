@@ -40,7 +40,7 @@ import org.junit.Test
 class SuggestTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val room = FakeRoom()
-    private val composer = Composer()
+    private val composer = restedComposer()
     private val applied = CopyOnWriteArrayList<String>()
 
     /** `apply_suggestion` as the facade's rule for these tests' plain texts. */

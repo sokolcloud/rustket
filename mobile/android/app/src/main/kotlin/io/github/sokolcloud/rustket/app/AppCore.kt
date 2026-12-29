@@ -2758,7 +2758,7 @@ class AppCore(
      * (by its parent or a reply). The activity saves its draft, quotes and edit as a room's.
      */
     internal fun threadComposer(thread: OpenThread): Composer =
-        synchronized(composers) { threadComposers.getOrPut(composerKey(thread)) { Composer() } }
+        synchronized(composers) { threadComposers.getOrPut(composerKey(thread)) { Composer(clock) } }
 
     private fun threadComposerOrNull(thread: OpenThread): Composer? = synchronized(composers) { threadComposers[composerKey(thread)] }
 
@@ -2815,7 +2815,7 @@ class AppCore(
      * The composer of [room]: what was typed there, while the process lives; dropped when the
      * user signs out here, the server is removed, or another user signs in there.
      */
-    fun composer(room: OpenRoom): Composer = synchronized(composers) { composers.getOrPut(room) { Composer() } }
+    fun composer(room: OpenRoom): Composer = synchronized(composers) { composers.getOrPut(room) { Composer(clock) } }
 
     /** The unsent text of [room], for the activity's saved state; null when there is none (never a text being edited). */
     fun draft(room: OpenRoom): String? =

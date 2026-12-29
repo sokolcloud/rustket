@@ -325,6 +325,11 @@ impl Thread {
     }
 
     #[cfg(test)]
+    pub(super) fn rested(&mut self) {
+        self.composer.rested();
+    }
+
+    #[cfg(test)]
     pub(crate) fn upload_files(&self) -> usize {
         self.composer.upload_files()
     }

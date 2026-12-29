@@ -46,7 +46,7 @@ class MessageActionsTest {
     private val posted = CopyOnWriteArrayList<LocalizedText>()
     private val room = FakeRoom()
     private val now = AtomicLong(1_000)
-    private val composer = Composer()
+    private val composer = restedComposer()
 
     /** The app's scope of these tests: what runs there (a save) is seen to end. */
     private val appJob = SupervisorJob(scope.coroutineContext[Job])
@@ -600,7 +600,7 @@ class MessageActionsTest {
     /** "Edit" on the message being edited asks for the field again and keeps what was typed. */
     @Test
     fun eachEditTakenIsSeenAndARestoredOneIsNone() {
-        val c = Composer()
+        val c = restedComposer()
         c.type("draft")
         val seen = mutableListOf<Long>()
         fun begin(id: String) {
@@ -624,7 +624,7 @@ class MessageActionsTest {
         assertFalse(c.beginEdit("n", "x", "x"))
         assertFalse(c.beginEdit("m", "x", "x"))
         assertEquals(seen.last(), c.state.value.editing!!.begun)
-        val restored = Composer()
+        val restored = restedComposer()
         restored.restoreEdit(SavedEdit("m", "typed", true, "source"))
         assertEquals(0L, restored.state.value.editing!!.begun)
     }
@@ -965,26 +965,29 @@ class MessageActionsTest {
     /** "Edit" of the message being edited gives its text of now, but what was typed is of the one before. */
     @Test
     fun editChosenAgainKeepsWhatTheEditBeganWith() {
-        val c = Composer()
+        val c = restedComposer()
         c.beginEdit("m", "first", "first")
         c.type("typed")
         c.beginEdit("m", "second", "second")
         assertEquals("first", c.beginSave()!!.base)
-        val other = Composer()
+        val other = restedComposer()
         other.beginEdit("m", "first", "first")
         other.beginEdit("n", "second", "second")
         assertEquals("second", other.beginSave()!!.base)
     }
 
-    /** With its base a restored edit is compared as before; without one (an older state) it replaces what is there. */
+    /**
+     * With its base a restored edit is compared as before. Without one (an older state) an unchanged text is
+     * the base; a changed one replaces what is there, and the field says so.
+     */
     @Test
     fun aRestoredEditKeepsItsBaseWhereBothFit() {
-        fun saved(source: String, typed: String): SavedEdit = Composer().run {
+        fun saved(source: String, typed: String): SavedEdit = restedComposer().run {
             beginEdit("m", source, "start")
             type(typed)
             savedEdit()!!
         }
-        val c = Composer()
+        val c = restedComposer()
         c.restoreEdit(saved("source", "typed"))
         assertTrue(c.state.value.editing!!.changed)
         c.type("source")
@@ -992,14 +995,15 @@ class MessageActionsTest {
         c.type("typed")
         assertEquals("source", c.beginSave()!!.base)
         // Of the text of the message, whatever the state says.
-        val other = Composer()
+        val other = restedComposer()
         other.restoreEdit(SavedEdit("m", "typed", false, "start", base = "source"))
         assertTrue(other.state.value.editing!!.changed)
         for (changed in listOf(true, false)) {
-            val old = Composer()
+            val old = restedComposer()
             old.restoreEdit(SavedEdit("m", "typed", changed, "start"))
             assertEquals(changed, old.state.value.editing!!.changed)
-            assertNull(old.beginSave()!!.base)
+            assertEquals(if (changed) text("mobile.composer.edit_changed") else null, old.state.value.error)
+            assertEquals(if (changed) null else "typed", old.beginSave()!!.base)
         }
         // The bound is of both together.
         val half = DraftRules.MAX_SAVED / 2
@@ -1009,7 +1013,7 @@ class MessageActionsTest {
         assertNull(over.base)
         assertEquals(DraftRules.MAX_SAVED - half, over.text.length)
         assertTrue(over.changed)
-        val out = Composer().run { beginEdit("m", "source", "start"); beginSave()!! }
+        val out = restedComposer().run { beginEdit("m", "source", "start"); beginSave()!! }
         assertFalse("no text in toString", "source" in out.toString() || "source" in saved("source", "typed").toString())
     }
 

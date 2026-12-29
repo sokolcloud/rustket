@@ -179,7 +179,12 @@ data class ComposerState(
     val editing: Editing? = null,
     /** A send waits for older pages that hold a quoted message ([RoomSession.send]). */
     val lookingUp: Boolean = false,
+    /** How many failures the field has shown ([ButtonDrawn]). */
+    val failures: Long = 0,
 ) {
+    /** What the button beside the field stands for: a press hands over the one it was drawn for. */
+    val button: ButtonDrawn get() = ButtonDrawn(editing?.id, failures)
+
     /**
      * The button sends (something besides white space or a forwarded message, no send under way), or saves an edit
      * (no save under way; an emptied text asks to delete the message, as on the desktop).
@@ -229,8 +234,12 @@ data class SavedEdit(val id: String, val text: String, val changed: Boolean, val
  * Every edit says which [ComposerState.version] of the text it was made on: an edit the field
  * made on the text the core just replaced (a key typed between the tap on send and the next
  * frame) brings only what it added, never the replaced text back.
+ *
+ * Whether a press of the button beside the field counts is decided here alone ([ButtonRules]), for a
+ * tap, the keyboard and a screen reader: [begin] and [beginSave] take what the button was drawn for.
+ * [clock]: monotonic milliseconds.
  */
-class Composer {
+class Composer(private val clock: () -> Long = { System.nanoTime() / 1_000_000 }) {
     private val flow = MutableStateFlow(ComposerState())
 
     /** The texts a field built from an older version may still edit (version to its last text). */
@@ -265,6 +274,9 @@ class Composer {
 
     /** Edits begun ([Editing.begun]). */
     private var begins = 0L
+
+    /** When ([clock]) the field last changed its owner or showed a failure: the button rests from then on. */
+    private var changedAt: Long? = null
 
     val state: StateFlow<ComposerState> = flow.asStateFlow()
 
@@ -388,7 +400,7 @@ class Composer {
         restored = null
         added = null
         told = null
-        replace("", ComposerState(version = flow.value.version))
+        replace("", ComposerState(version = flow.value.version, failures = flow.value.failures))
         stale.clear()
     }
 
@@ -461,11 +473,17 @@ class Composer {
         true
     }
 
-    /** The text to save, or null when no edit is open or a save is under way; the field is read-only until it answers. */
-    fun beginSave(): EditOut? = synchronized(this) {
+    /** Under the lock: a press of the button [drawn] for that counts ([ButtonRules]). */
+    private fun counts(drawn: ButtonDrawn): Boolean = ButtonRules.counts(flow.value.button, drawn, changedAt?.let { clock() - it })
+
+    /**
+     * The text to save, or null when no edit is open, a save is under way or the press does not count ([drawn]);
+     * the field is read-only until it answers.
+     */
+    fun beginSave(drawn: ButtonDrawn = state.value.button): EditOut? = synchronized(this) {
         val s = flow.value
         val e = s.editing ?: return null
-        if (e.saving) return null
+        if (e.saving || !counts(drawn)) return null
         val n = ++saves
         flow.value = s.copy(editing = e.copy(saving = true, save = n), error = null)
         EditOut(e.id, s.text, n, editBase)
@@ -488,7 +506,14 @@ class Composer {
         if (changedElsewhere) editBase = null
         val s = flow.value
         val e = s.editing ?: return@synchronized
-        flow.value = s.copy(editing = e.copy(saving = false), error = reason)
+        flow.value = failed(s.copy(editing = e.copy(saving = false), error = reason))
+    }
+
+    /** Under the lock: [s], whose field shows a failure from now on when it has one. */
+    private fun failed(s: ComposerState): ComposerState {
+        if (s.error == null) return s
+        changedAt = clock()
+        return s.copy(failures = s.failures + 1)
     }
 
     /** The user cancelled the edit (or left the room): its text goes, the draft comes back. */
@@ -515,16 +540,19 @@ class Composer {
 
     /**
      * An edit after a restore (the process was killed while it was open), unless the user began
-     * something meanwhile; the draft and quotes restored before it go aside. Without a base its
-     * source is not known: unchanged, it is taken for the source.
+     * something meanwhile; the draft and quotes restored before it go aside. Without a base an
+     * unchanged text is the source itself; the source of a changed one is not known: its save
+     * replaces whatever is there, and the field says so as after a save refused for that.
      */
     fun restoreEdit(saved: SavedEdit) = synchronized(this) {
         val s = flow.value
         if (s.editing != null || s.sending) return@synchronized
-        editSource = saved.base ?: if (saved.changed) null else saved.text
-        editBase = saved.base
+        val source = saved.base ?: if (saved.changed) null else saved.text
+        editSource = source
+        editBase = source
         val editing = Editing(saved.id, saved.excerpt, changed = saved.changed, asideText = s.text, asideQuotes = s.quotes, asideError = s.error)
-        replace(saved.text, s.copy(error = null, quotes = emptyList(), editing = editing))
+        val unknown = if (source == null) ErrorText.refusal(Refusal.CHANGED_MEANWHILE, null) else null
+        replace(saved.text, s.copy(error = unknown, quotes = emptyList(), editing = editing))
     }
 
     /** Under the lock: the edit ends, the draft and its quotes come back. */
@@ -546,11 +574,11 @@ class Composer {
     /**
      * Starts a send in a room that allows it ([send]): the trimmed text and the quotes to
      * send, or null when there is nothing to send, a send is under way or the room does not take
-     * messages. The field and the quotes empty at once.
+     * messages, or when the press does not count ([drawn]). The field and the quotes empty at once.
      */
-    fun begin(send: SendAvailability): Outgoing? = synchronized(this) {
+    fun begin(send: SendAvailability, drawn: ButtonDrawn = state.value.button): Outgoing? = synchronized(this) {
         val s = flow.value
-        if (send != SendAvailability.Allowed || s.editing != null || !s.canSend) return null
+        if (send != SendAvailability.Allowed || s.editing != null || !s.canSend || !counts(drawn)) return null
         inFlight = s.text
         inFlightQuotes = s.quotes
         replace("", s.copy(sending = true, error = null, quotes = emptyList()))
@@ -587,7 +615,7 @@ class Composer {
         }
         val quotes = (inFlightQuotes + now.quotes).distinctBy { it.id }
         inFlightQuotes = emptyList()
-        val s = now.copy(sending = false, error = reason, quotes = quotes)
+        val s = failed(now.copy(sending = false, error = reason, quotes = quotes))
         if (taken == null) {
             flow.value = s
         } else {
@@ -601,6 +629,7 @@ class Composer {
     private fun replace(text: String, from: ComposerState) {
         stale[from.version] = flow.value.text
         while (stale.size > STALE_KEPT) stale.remove(stale.keys.first())
+        if (from.editing?.id != flow.value.editing?.id) changedAt = clock()
         flow.value = changed(from.copy(text = text, version = from.version + 1, selectionStart = -1, selectionEnd = -1))
     }
 

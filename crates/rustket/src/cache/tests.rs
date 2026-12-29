@@ -2043,7 +2043,15 @@ impl Live {
         self.run(task);
     }
 
+    /// A press of Return comes when the field has stood still for a while.
     fn compose(&mut self, m: crate::room::composer::Message) {
+        if let Some(r) = self.e.sm().rooms.get_mut("a") {
+            r.composer.rested();
+        }
+        self.compose_at_once(m);
+    }
+
+    fn compose_at_once(&mut self, m: crate::room::composer::Message) {
         let (sid, epoch) = (self.e.sid.clone(), self.e.s().generation);
         let m = crate::room::Message::Composer(m);
         self.update(Message::Room(sid, epoch, "a".into(), m));

@@ -672,6 +672,7 @@ async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
                 put(&mut l, rid, mid, &server[mid]);
             }
             let compose = |l: &mut Live, m: Cm| {
+                l.e.sm().rooms.get_mut(here).unwrap().composer.rested();
                 let (sid, epoch) = (l.e.sid.clone(), l.e.s().generation);
                 let m = crate::room::Message::Composer(m);
                 let _ = l.e.app.update(Message::Room(sid, epoch, here.into(), m));
@@ -965,6 +966,7 @@ async fn a_reopened_edit_is_saved_after_its_message_was_read() {
         let updates = l.count("update");
         l.chat.lock().unwrap().looks.push_back(Look::Late);
         l.open("a");
+        l.e.sm().rooms.get_mut("a").unwrap().composer.hold_clock();
         l.e.app.toasts.clear();
         l.compose(Cm::Send);
         l.write(" lost");
@@ -977,6 +979,10 @@ async fn a_reopened_edit_is_saved_after_its_message_was_read() {
                 .await;
             assert_eq!((l.text(), l.count("update")), (text.clone(), updates));
             assert!(!l.e.s().rooms["a"].composer.edit_is_saving());
+            // Pressed before that could be read.
+            l.compose_at_once(Cm::Send);
+            assert_eq!((l.text(), l.count("update")), (text.clone(), updates));
+            assert!(l.kept("a").is_empty());
             l.compose(Cm::Send);
         }
         l.until("saved", |l| l.text().is_empty() && l.kept("a").is_empty())

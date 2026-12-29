@@ -40,6 +40,13 @@ import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadAvailability
 import io.github.sokolcloud.rustket.ffi.VideoCallCard
 import io.github.sokolcloud.rustket.ffi.VideoCallOffer
+import java.util.concurrent.atomic.AtomicLong
+
+/** A composer whose clock leaps ahead at every look: each press of its button counts ([ButtonRules]). */
+fun restedComposer(): Composer {
+    val now = AtomicLong()
+    return Composer { now.addAndGet(ButtonRules.REST_MS) }
+}
 
 fun span(
     text: String,

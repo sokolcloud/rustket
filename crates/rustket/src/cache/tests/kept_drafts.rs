@@ -68,6 +68,9 @@ impl Env {
     }
 
     fn compose(&mut self, rid: &str, thread: bool, m: Cm) {
+        let r = self.sm().rooms.get_mut(rid).unwrap();
+        r.composer.rested();
+        r.panel.composers_rested();
         let m = if thread {
             let generation = self.s().rooms[rid].panel.generation();
             crate::room::Message::Panel(panel::Message::Body(

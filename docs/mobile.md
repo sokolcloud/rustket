@@ -1632,9 +1632,10 @@ the notice.
     that, also with an old `base`: so does the second save of an edit whose
     lost answer had arrived. A text this account's own edit gave the message
     since `edit_source` is no change by somebody else: an edit that goes on
-    after a save (`Ok`, or an answer that was lost) keeps its first `base`.
-    That is not kept over the end of the process: such an edit may be answered
-    `ChangedMeanwhile` once though nobody else touched the message. With a
+    after a save may keep its first `base`; better is the text that was saved,
+    trimmed. What the account wrote is not kept over the end of the process:
+    with its first `base` such an edit may then be answered `ChangedMeanwhile`
+    once though nobody else touched the message. With a
     `base` the call is `NotConnected`, nothing sent, while this device's copy
     may be an old one: before the first load, while the room or thread shows
     saved rows (`saved_rows`) and while what a lost connection missed is on its
@@ -8880,6 +8881,7 @@ rule changes, change the table and both rules.
 | `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
 | `message-actions.json` | The menu of a message, its quick reactions and the picker, in Kotlin (`MenuRules`, `QuickRules`, `PickerEmoji`) | `MessageActionsTableTest`; written for the iPhone's menu as well |
 | `threads.json` | Threads and their list, in Kotlin (`ThreadRules`, `AlsoSendBox`, `ThreadListRules`) | `ThreadsTableTest`; written for the iPhone's threads as well |
+| `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) | `SaveButtonTest`; written for the iPhone's composer as well |
 | `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) | `PeopleTableTest`; written for the iPhone's card as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 
@@ -9254,6 +9256,30 @@ entry of it, `filters` in its order.
 - `closed`, by the `RoomClosedReason`: the `key` of what a closed thread or list
   says; `room`: its room has ended too, whose page says it, so that it is said
   once.
+
+`save-button.json`. "Send" and "Save" are one button at one place: an answer
+that ends an edit brings the draft back under a finger that meant the save.
+
+- `taps`, whether a press of the button counts, by a finger, a key or a screen
+  reader (`ButtonRules.counts`): `now`, whose text the field has (`editing`: the
+  id of the message being edited; null: the draft) and how many `failures` it
+  has shown; `drawn`, the same as the pressed button was drawn for; `ms`, the
+  milliseconds since the field last changed its owner (an edit begun, over
+  because it was saved or cancelled or its message deleted, another message's
+  edit) or showed a failure, null when it never did. An edit that goes on after
+  its save, because the person typed on, has the same owner: the button does not
+  rest. `counts`: false, and nothing goes out, nothing changes
+  and nothing is said. How the button looks meanwhile is each app's own: Android
+  draws it as ever.
+- `bases`, what the next save of an edit replaces (`base` of `Room.edit`): `base`,
+  that of the save before, null for whatever is there; `text`, what it saved;
+  `outcome`: `"saved"`, `"changedMeanwhile"`, `"refused"` (any other refusal),
+  `"notConnected"`, `"lost"` (it may have been saved), or `"restored"`: no save,
+  an edit whose text was changed came back after the end of the process, `base`
+  and `text` as they were kept; `typedOn`: the person changed the text while the save was under way,
+  which a field that is read-only then does not let happen. `open`: the edit goes
+  on; `after`: the next `base` (null too when it is over); `says`: the field says
+  that the message was changed elsewhere and that saving again replaces that.
 
 `people.json`. The `key`s, `says`, `why` and the like are keys of texts. `actions`
 is the thing itself, every `MemberAction`.

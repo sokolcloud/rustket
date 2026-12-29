@@ -18,6 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
   official apps' pushes are passed on as before.
 
+### Fixed
+
+- Android app: a second tap on "Save" of an edited message no longer sends the draft
+  that was waiting behind the edit, and a text that somebody else changed meanwhile is
+  replaced only by a tap after the app has said so.
+- Android app: an edit that comes back after the app was closed, and whose first text
+  could not be kept, says that saving it replaces a newer text.
+- Desktop app: pressing Return twice while saving an edit no longer sends the draft that
+  was waiting behind it.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

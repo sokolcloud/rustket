@@ -12,6 +12,7 @@ mod edits;
 mod history;
 pub(crate) mod poll;
 mod popup;
+mod rest;
 mod send;
 pub mod text;
 mod view;
@@ -245,6 +246,8 @@ pub struct Composer {
     /// The kept edit that was opened again, until the server's copy of its
     /// message is there.
     reopened: Option<edits::Reopened>,
+    /// Whether a press of Return or of the button counts.
+    rest: rest::Rest,
     /// The requests that save an edit whose line is shown until the answer.
     slow_saves: BTreeSet<u64>,
     quotes: Vec<Quote>,
@@ -304,6 +307,7 @@ impl Composer {
             editor_id,
             editing: None,
             reopened: None,
+            rest: rest::Rest::default(),
             slow_saves: BTreeSet::new(),
             quotes: Vec::new(),
             typing: TypingThrottle::new(),
@@ -730,6 +734,7 @@ impl Composer {
             }
             Message::Undo => self.undo_redo(false, ctx),
             Message::Redo => self.undo_redo(true, ctx),
+            Message::Send if !self.rest.counts(self.history.now()) => Action::none(),
             Message::Send => self.send(ctx),
             Message::Format(f) => {
                 let (text, sel, _) = self.snapshot();
@@ -1421,6 +1426,7 @@ impl Composer {
 
     /// Typing notification, draft debounce and autocomplete after a text change.
     fn after_edit(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
+        self.rest.typed(|| self.content.text());
         let mut tasks = Vec::new();
         if self.editing.is_none() {
             let act = if self.content.text().trim().is_empty() {

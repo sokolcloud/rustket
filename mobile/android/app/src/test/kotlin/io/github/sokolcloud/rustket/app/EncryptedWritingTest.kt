@@ -186,7 +186,7 @@ class EncryptedWritingTest {
 
     @Test
     fun eachNewRefusalOfAnEditKeepsTheEditAndItsText() = runBlocking<Unit> {
-        val composer = Composer()
+        val composer = restedComposer()
         val a = MessageActions(scope, appScope, { room }, composer, { posted += it }, {}, { SendAvailability.Allowed }, clock = AtomicLong(1_000)::get)
         a.beginEdit("m")
         composer.state.await("editing") { it.editing != null }
@@ -257,6 +257,6 @@ class EncryptedWritingTest {
         assertTrue(code.contains("if (mark != null && !mark.encrypted) SendingLine(tr(mark.text))"))
         assertTrue(code.contains("leadingIcon = mark?.takeIf { it.encrypted }?.let { m -> { SendingLock(tr(m.text)) } },"))
         assertTrue(code.contains("if (AttachRules.shown(header.upload, send, editing = editing != null)) {"))
-        assertTrue(code.contains("IconButton(onClick = { pressed = true; session.send(composer, send) }, enabled = state.canSend) {"))
+        assertTrue(code.contains("IconButton(onClick = { if (submit()) pressed = true }, enabled = state.canSend) {"))
     }
 }

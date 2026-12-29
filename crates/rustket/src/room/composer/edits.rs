@@ -183,6 +183,7 @@ impl Composer {
         let why = r.as_ref().err().map(|e| e.user_text());
         settle(number, r, ws);
         self.settle_edit(ws);
+        self.begin_rest();
         match why {
             // It stands here again to be sent.
             Some(why) => Action::effect(not_saved(&why, None)),
@@ -346,6 +347,7 @@ impl Composer {
         self.reopened = None;
         let end = text.len();
         self.reset_text(&text, end..end);
+        self.begin_rest();
         effect
     }
 
@@ -488,6 +490,9 @@ impl Composer {
         if save && open && action.effects.is_empty() {
             return self.send(ctx);
         }
+        if open && !action.effects.is_empty() {
+            self.begin_rest();
+        }
         action
     }
 
@@ -547,6 +552,7 @@ impl Composer {
         if let Some(e) = self.editing.take() {
             let end = e.stash.len();
             self.reset_text(&e.stash, end..end);
+            self.begin_rest();
         }
     }
 
@@ -566,13 +572,31 @@ impl Composer {
                 _ => text.len()..text.len(),
             };
             self.apply_edit(text::Edited { text, selection });
+            self.begin_rest();
         }
         self.on_close(ws);
+    }
+
+    /// The field has another owner, or a failure was said ([`super::rest`]).
+    fn begin_rest(&mut self) {
+        self.rest.begin(self.history.now(), self.content.text());
     }
 
     #[cfg(test)]
     pub(crate) fn edit_is_saving(&self) -> bool {
         self.is_saving()
+    }
+
+    /// Tests: enough time went by for a press to count ([`super::rest`]).
+    #[cfg(test)]
+    pub(crate) fn rested(&mut self) {
+        self.rest.end();
+    }
+
+    /// Tests: the composer's clock stands still.
+    #[cfg(test)]
+    pub(crate) fn hold_clock(&mut self) {
+        self.history.freeze();
     }
 }
 

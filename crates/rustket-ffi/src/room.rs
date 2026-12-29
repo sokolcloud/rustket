@@ -837,8 +837,9 @@ impl Room {
     /// `Refused { ChangedMeanwhile }`, with nothing sent; compared as it is,
     /// not trimmed. An unchanged text answers `Ok` first, whatever `base` says.
     /// A text this account's own edit gave the message since `edit_source` (in
-    /// this process) is no other one: an edit that goes on after a save keeps
-    /// its first `base`. `NotConnected`, nothing sent, while the copy of this
+    /// this process) is no other one: an edit that goes on after a save may keep
+    /// its first `base`; better is the text that was saved, trimmed (after the
+    /// end of the process no text counts as its own). `NotConnected`, nothing sent, while the copy of this
     /// device may be an old one (saved rows, a catch-up): keep `base` then.
     /// Without `base` the text replaces whatever is there. It is compared with
     /// the copy of this device: a change that has not arrived here is not seen,

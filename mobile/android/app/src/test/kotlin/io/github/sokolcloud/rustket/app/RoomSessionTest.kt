@@ -1392,7 +1392,7 @@ class RoomSessionTest {
 
     @Test
     fun aRefusalsReasonStaysUntilTheTextReallyChanges() {
-        val c = Composer()
+        val c = restedComposer()
         c.type("too long")
         val typed = c.state.value.version
         assertEquals("too long", c.begin(SendAvailability.Allowed)?.text)

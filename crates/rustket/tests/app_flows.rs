@@ -3682,6 +3682,58 @@ fn escape_waits_for_an_edit_or_a_quote() {
     assert!(marks_all(&esc(&mut app)));
 }
 
+/// Return pressed twice on an edit: the draft that stands in the field again is
+/// not sent by the second press, and is by a later one.
+#[test]
+fn return_twice_on_an_edit_does_not_send_the_draft() {
+    use iced::widget::text_editor::{Action, Edit};
+    use rustket::room::composer::Message as Cm;
+    use rustket::room::timeline::{Act, ItemMsg, Message as Tm};
+    use std::time::{Duration, Instant};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, sid) = loaded_app(dir.path());
+    deliver(&mut app, &sid, rc_msg("own", "r1", T0 + 5, "A"));
+    let compose = |app: &mut App, m: Cm| {
+        let m = room_msg(app, &sid, "r1", rustket::room::Message::Composer(m));
+        let _ = app.update(m);
+    };
+    let write = |app: &mut App, text: &str| {
+        for ch in text.chars() {
+            compose(app, Cm::Editor(Action::Edit(Edit::Insert(ch))));
+        }
+    };
+    let now = |app: &App| {
+        let s = &app.servers[&sid];
+        let c = &s.rooms["r1"].composer;
+        let sent = s.workspace.pending_messages("r1").len();
+        (c.is_editing(), c.text(), sent)
+    };
+    write(&mut app, "half a draft");
+    let edit = room_msg(
+        &app,
+        &sid,
+        "r1",
+        rustket::room::Message::Timeline(Tm::Item(ItemMsg::Act("own".into(), Act::Edit))),
+    );
+    let _ = app.update(edit);
+    write(&mut app, " better");
+    assert!(now(&app).0);
+    let pressed = Instant::now();
+    compose(&mut app, Cm::Send);
+    assert_eq!(now(&app), (false, "half a draft".to_owned(), 0));
+    compose(&mut app, Cm::Send);
+    let after = now(&app);
+    // A machine that took longer between the two pressed late.
+    if pressed.elapsed() < Duration::from_millis(800) {
+        assert_eq!(after, (false, "half a draft".to_owned(), 0));
+    }
+    std::thread::sleep(Duration::from_millis(1300));
+    compose(&mut app, Cm::Send);
+    assert_eq!(now(&app), (false, String::new(), 1));
+}
+
 /// Rocket.Chat's default (`ui.mark_read_on_open` off), App level: the open
 /// room's unread messages reach back past the loaded history (`ls` before
 /// it), so nothing marks it read automatically and the unread bar shows;

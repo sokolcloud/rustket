@@ -1243,8 +1243,9 @@ private fun ComposerArea(
     }
     // The row the keyboard chose: none again once the rows are others.
     val chosen = remember(suggestions?.items) { ChosenSuggestion() }
-    // What the button would do, in the field and on it.
-    val submit = { if (editing == null) session.send(composer, send) else session.actions.save() }
+    // What the button would do, in the field and on it; the composer decides whether a press of the button drawn here counts.
+    val drawn = state.button
+    val submit = { if (editing == null) session.send(composer, send, drawn) else session.actions.save(drawn) }
     // The button takes its own focus away (nothing left to send, another button): on to the field.
     var onButton by remember { mutableStateOf(false) }
     val hadButton = onButton
@@ -1327,7 +1328,7 @@ private fun ComposerArea(
                     .onFocusChanged { focused = it.isFocused }
                     // Before Tab's own meaning: with a row chosen it picks it.
                     .suggestKeys(suggestions, chosen, pick)
-                    .ctrlEnter(submit)
+                    .ctrlEnter { submit() }
                     .tabLeaves()
                     .readerStop(composerFocus.stop)
                     .fieldHint(value.text, if (editing != null) str(R.string.room_composer_editing) else hint),
@@ -1335,11 +1336,11 @@ private fun ComposerArea(
             Spacer(Modifier.width(4.dp))
             Box(Modifier.onFocusChanged { onButton = it.hasFocus }) {
                 if (editing == null) {
-                    IconButton(onClick = { pressed = true; session.send(composer, send) }, enabled = state.canSend) {
+                    IconButton(onClick = { if (submit()) pressed = true }, enabled = state.canSend) {
                         Icon(AppIcons.Send, contentDescription = str(R.string.room_composer_send))
                     }
                 } else {
-                    SaveButton(editing.saving, state.canSend, onSave = { pressed = true; submit() })
+                    SaveButton(editing.saving, state.canSend, onSave = { if (submit()) pressed = true })
                 }
             }
         }

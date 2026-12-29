@@ -592,9 +592,13 @@ class AccessibilityGuardTest {
     fun theKeyboardSendsAndPicks() {
         val composer = function(ui("RoomScreen.kt"), "private fun ComposerArea(")
         // A chosen suggestion first, then sending, then Tab's own meaning.
-        val order = listOf(".suggestKeys(suggestions, chosen, pick)", ".ctrlEnter(submit)", ".tabLeaves()").map { composer.indexOf(it) }
+        val order = listOf(".suggestKeys(suggestions, chosen, pick)", ".ctrlEnter { submit() }", ".tabLeaves()").map { composer.indexOf(it) }
         assertTrue("$order", order.first() >= 0 && order == order.sorted())
-        assertTrue(composer.contains("val submit = { if (editing == null) session.send(composer, send) else session.actions.save() }"))
+        // Every press goes one way, with what the button was drawn for ([ButtonRules]).
+        assertTrue(composer.contains("val drawn = state.button\n    val submit = { if (editing == null) session.send(composer, send, drawn) else session.actions.save(drawn) }"))
+        assertEquals(2, Regex("""if \(submit\(\)\) pressed = true""").findAll(composer).count())
+        assertEquals(1, Regex("""session\.send\(""").findAll(composer).count())
+        assertEquals(1, Regex("""actions\.save\(""").findAll(composer).count())
         assertTrue(composer.contains("val chosen = remember(suggestions?.items) { ChosenSuggestion() }"))
         // So does what the bars' buttons do.
         assertTrue(composer.contains(".focusGoesOn(editing?.id to state.quotes.map { it.id }) { composerFocus.goOn() }"))

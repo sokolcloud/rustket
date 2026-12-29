@@ -1088,10 +1088,11 @@ class RoomSession(
      * Sends what [composer] holds (its text and quotes), if the room allows it ([send]). A quote
      * of a message above the loaded pages (kept across leaving the room or a restart) first
      * loads older pages until it is a row ([loadQuoted]): the facade quotes only those.
+     * [drawn]: what the pressed button was drawn for; false when nothing was begun.
      */
-    fun send(composer: Composer, send: SendAvailability) {
-        val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
-        val out = composer.begin(send) ?: return
+    fun send(composer: Composer, send: SendAvailability, drawn: ButtonDrawn = composer.state.value.button): Boolean {
+        val h = synchronized(lock) { handle.takeUnless { closed } } ?: return false
+        val out = composer.begin(send, drawn) ?: return false
         val alsoToRoom = thread != null && alsoSend.checked.value
         // The core ends only the very draft it is sent: not the start of this text, as it was at
         // the last pause. And a send that waits for a quote's page keeps the whole of it there.
@@ -1109,6 +1110,7 @@ class RoomSession(
                 runCommand(h, composer, out.text)
             }
         }
+        return true
     }
 
     /**

@@ -205,7 +205,9 @@ directory, i.e. `sdk.dir` or `ANDROID_HOME` and `ndkVersion`, unless it is alrea
   `MessageGone`, a chip's tap, the quick row and the picker, who reacted, the editing state and each
   outcome of a save, the draft and reply kept aside, the leave question, delete, the link and the
   clipboard's confirmation, "Report" and "Report user" in the facade's order and the target each
-  names), `SelectTextTest` (the page of a message's text: what it shows, its copy's mark, where it stands,
+  names), `SaveButtonTest` (which press of the button beside the
+  field counts and what the next save of an edit replaces, against `mobile/rules/save-button.json`; a second
+  tap on "Save", a text changed elsewhere, a refused send), `SelectTextTest` (the page of a message's text: what it shows, its copy's mark, where it stands,
   what closes it, nothing saved, logged or reported), `PickRoomTest` (forwarding: what the page lists, where
   it stands, the room picked and the way back, a refusal and its Retry, a forwarded message sent without
   words, nothing saved, printed or logged; a room marked unread is left for the list after the call went
@@ -2492,7 +2494,9 @@ helpers are in `ui/Common.kt`:
   jump that starts in the list, also where it ends at the oldest one (a screen reader is only sent to where
   it ends); "Jump to latest" goes on to the newest message, and a screen reader reads it (`called`).
 - Ctrl+Enter sends from the composer and from the "Send files" sheet, and saves an edit
-  (`ctrlEnter`); Enter alone is a new line. After a send or a save by the button's key the field
+  (`ctrlEnter`); Enter alone is a new line. A press of the composer's button or its key does nothing for
+  0.8 s after an edit began or ended or a failure was shown, nor ever for what stood there before
+  (`ButtonRules`): a second tap on "Save" does not send the draft. After a send or a save by the button's key the field
   has the focus (`ComposerFocus`). A screen reader goes to the field too, also from "Cancel the edit" and
   "Remove the quote"; the soft keyboard stays closed.
 - With suggestions on screen Down and Up choose a row (`SuggestRules.move`), Enter or Tab picks it;
@@ -2754,7 +2758,8 @@ helpers are in `ui/Common.kt`:
   text with its sentence, and an emptied text asks whether to delete the message instead. A save names
   the text the edit began with: changed elsewhere since, it says so, and the next save replaces that
   text. The edit is kept across a rotation, the background and a process death (whole, or not at all
-  when it is longer than the saved state carries; the text it began with where both fit); back drops
+  when it is longer than the saved state carries; the text it began with where both fit: without it a
+  changed edit says "changed elsewhere" at once when it is back, since its save replaces whatever is there); back drops
   it, asking first when the text was changed (not while it
   saves, and the bar's cancel waits for the save too); a changed edit left another way (a link, a
   notification) waits in the room until it is opened again.

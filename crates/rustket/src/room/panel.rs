@@ -330,6 +330,11 @@ impl Panel {
     }
 
     #[cfg(test)]
+    pub(crate) fn composers_rested(&mut self) {
+        self.threads_mut().for_each(thread::Thread::rested);
+    }
+
+    #[cfg(test)]
     pub(super) fn thread_marked(&self) -> Option<i64> {
         match &self.body {
             Some(Body::Thread(t)) => t.marked(),

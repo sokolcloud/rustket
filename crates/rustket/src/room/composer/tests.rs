@@ -712,6 +712,120 @@ fn edit_intent_and_up_edit_the_last_own_message() {
     assert_eq!(a.effects.len(), 1);
 }
 
+/// Return pressed twice, or held down, while an edit is open: the second press
+/// does not send the draft that stands in the field again.
+#[test]
+fn the_second_return_of_an_edit_leaves_the_draft() {
+    let ms = std::time::Duration::from_millis;
+    let mut env = Env::new("t-edit-twice");
+    env.ws.apply_message(msg("M1", "me", "first"));
+    let mut c = undoable(Composer::new("R1"));
+    let enter = |c: &mut Composer, env: &mut Env| c.update(Message::Send, &mut env.ctx());
+    let edit = |c: &mut Composer, env: &mut Env| {
+        let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+        assert!(c.is_editing());
+    };
+    type_text(&mut c, &mut env, "half a dra");
+    edit(&mut c, &mut env);
+    // Typed: this Return is meant for it.
+    type_text(&mut c, &mut env, "!");
+    let a = enter(&mut c, &mut env);
+    assert!(names(&outputs(a.task)).contains(&"Updated".to_owned()));
+    // The first repeat of a held key may come a second later.
+    c.history.advance(ms(1000));
+    for _ in 0..50 {
+        let _ = enter(&mut c, &mut env);
+        c.history.advance(ms(40));
+    }
+    assert_eq!((c.is_editing(), c.text().as_str()), (false, "half a dra"));
+    assert!(env.ws.pending_messages("R1").is_empty());
+    // What the person typed since goes at once.
+    saved(&mut c, &mut env);
+    type_text(&mut c, &mut env, "ft");
+    let _ = enter(&mut c, &mut env);
+    assert_eq!(env.ws.pending_messages("R1")[0].message.msg, "half a draft");
+
+    // An unchanged edit, and a cancelled one: after a while it goes as it is.
+    for end in [Message::Send, Message::CancelEdit] {
+        type_text(&mut c, &mut env, "next");
+        edit(&mut c, &mut env);
+        c.history.advance(ms(1200));
+        let _ = c.update(end, &mut env.ctx());
+        let before = env.ws.pending_messages("R1").len();
+        c.history.advance(ms(400));
+        // A key that changes nothing is no other text.
+        let _ = c.update(
+            Message::Editor(EditorAction::Edit(Edit::Delete)),
+            &mut env.ctx(),
+        );
+        let _ = enter(&mut c, &mut env);
+        assert_eq!(c.text(), "next");
+        assert_eq!(env.ws.pending_messages("R1").len(), before);
+        c.history.advance(ms(800));
+        let _ = enter(&mut c, &mut env);
+        assert_eq!(c.text(), "");
+        assert_eq!(env.ws.pending_messages("R1").len(), before + 1);
+    }
+}
+
+/// Each other way the field gets a text or says a failure: a Return right after
+/// it does nothing, one after a while does.
+#[test]
+fn a_return_right_after_the_field_changed_does_nothing() {
+    let ms = std::time::Duration::from_millis;
+    let mut env = Env::new("t-rest-ways");
+    env.ws.apply_message(msg("M1", "me", "first"));
+    let mut c = undoable(Composer::new("R1"));
+    let enter = |c: &mut Composer, env: &mut Env| {
+        let _ = c.update(Message::Send, &mut env.ctx());
+    };
+
+    // Up.
+    let _ = c.update(Message::EditLast, &mut env.ctx());
+    enter(&mut c, &mut env);
+    assert!(c.is_editing());
+    c.history.advance(ms(800));
+    enter(&mut c, &mut env);
+    assert!(!c.is_editing());
+
+    // An edit left open, in its room again.
+    let _ = c.update(Message::EditLast, &mut env.ctx());
+    type_text(&mut c, &mut env, "!");
+    c.keep_edit(&mut env.ws);
+    let mut c = undoable(Composer::new("R1"));
+    let _ = c.on_open(&mut env.ctx());
+    assert_eq!((c.is_editing(), c.text().as_str()), (true, "first!"));
+    enter(&mut c, &mut env);
+    assert!(c.is_editing() && save_in(&env, None).is_none());
+    c.history.advance(ms(800));
+    enter(&mut c, &mut env);
+    assert!(save_in(&env, None).is_some());
+
+    // The edit being saved, opened again, was not saved.
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    assert!(c.is_saving());
+    c.history.advance(ms(5000));
+    let _ = not_saved(&mut c, &mut env, None);
+    assert!(c.is_editing() && !c.is_saving());
+    enter(&mut c, &mut env);
+    assert!(c.is_editing() && save_in(&env, None).is_none());
+    c.history.advance(ms(800));
+    enter(&mut c, &mut env);
+    assert!(save_in(&env, None).is_some());
+    saved(&mut c, &mut env);
+    assert!(!c.is_editing());
+
+    // A line that was not carried out.
+    c.history.advance(ms(5000));
+    c.give_back("once more", &mut env.ws);
+    enter(&mut c, &mut env);
+    assert_eq!(c.text(), "once more");
+    assert!(env.ws.pending_messages("R1").is_empty());
+    c.history.advance(ms(800));
+    enter(&mut c, &mut env);
+    assert_eq!(env.ws.pending_messages("R1").len(), 1);
+}
+
 /// An own file message whose first attachment has a description `d`.
 fn captioned(id: &str, text: &str, d: &str) -> RcMessage {
     let mut m = msg(id, "me", text);
@@ -736,6 +850,7 @@ fn editing_a_file_with_a_description_starts_from_it() {
     let _ = c.update(Message::EditLast, &mut env.ctx());
     assert_eq!(c.editing_mid(), Some("M1"));
     assert_eq!(c.text(), "the description");
+    c.rested();
     // Unchanged: the edit ends with no request.
     let a = c.update(Message::Send, &mut env.ctx());
     assert!(!c.is_editing());
@@ -1817,6 +1932,7 @@ fn edits_expand_groups_once_and_say_nobody_is_notified() {
     let mut c = Composer::new("R1");
     let _ = c.update(Message::EditLast, &mut env.ctx());
     assert!(c.is_editing());
+    c.rested();
     let a = c.update(Message::Send, &mut env.ctx());
     assert!(a.effects.is_empty() && !c.is_editing());
     assert!(names(&outputs(a.task)).iter().all(|n| n != "Updated"));
@@ -1827,6 +1943,7 @@ fn edits_expand_groups_once_and_say_nobody_is_notified() {
     let mut c = Composer::new("R1");
     let _ = c.update(Message::EditLast, &mut env.ctx());
     assert!(c.is_editing());
+    c.rested();
     let a = c.update(Message::Send, &mut env.ctx());
     assert!(a.effects.is_empty() && !c.is_editing());
     assert!(names(&outputs(a.task)).iter().all(|n| n != "Updated"));
@@ -2641,6 +2758,7 @@ fn big_limit_env(name: &str) -> Env {
 
 fn set_text(c: &mut Composer, text: &str) {
     c.reset_text(text, text.len()..text.len());
+    c.rested();
 }
 
 /// Past 1 MiB of UTF-8 a send is refused with its own toast and nothing is

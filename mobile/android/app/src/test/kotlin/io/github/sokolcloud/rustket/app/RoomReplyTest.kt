@@ -157,7 +157,7 @@ class RoomReplyTest {
 
     @Test
     fun aRefusedSendKeepsItsQuotesBeforeThoseChosenSince() = runBlocking<Unit> {
-        val c = Composer()
+        val c = restedComposer()
         val s = opened(c)
         room.publish(timeline(message("q1", 1)))
         c.addQuote(quote("q1"))
@@ -276,7 +276,7 @@ class RoomReplyTest {
 
     @Test
     fun aQuoteThatCouldNotBeLoadedSaysSoAndOneThatIsGoneSaysThat() = runBlocking<Unit> {
-        val c = Composer()
+        val c = restedComposer()
         val s = opened(c)
         // An older page failed: nothing more is loaded, and the sentence says how to go on.
         room.publish(timeline(message("new", 2), more = true, error = ErrorInfo(ErrorKind.Network, null)))
