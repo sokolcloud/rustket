@@ -20,8 +20,15 @@ final class PushAskTests: XCTestCase {
     private func launch(active: Bool = true, pending: Bool = false) async throws {
         core = core ?? FakeCore([account], pending: pending)
         app = AppModel(core: core, window: window, push: push, pushName: "app.sandbox", log: { _ in })
+        // The first look is over before the start: one that came later would ask for a token once more.
+        let gate = Gate()
+        core.life.hold(.start, at: gate)
         app.launch()
-        if active { app.scene(.active) }
+        if active {
+            app.scene(.active)
+            try await waitUntil("the first look") { app.push.permission != nil }
+        }
+        gate.open()
         try await waitUntil("started") { app.lifecycle.state == .started }
         try await waitUntil("read") { app.push.isOn != nil && app.push.permission != nil }
     }
@@ -100,12 +107,17 @@ final class PushAskTests: XCTestCase {
 
     func testNotOverTheTerms() async throws {
         core = FakeCore([account], pending: true)
+        // Answered at once, the start could find the permission given and ask for a token of its own.
+        let gate = Gate()
+        push.holdQuestion(at: gate)
         try await launch()
         XCTAssertEqual(app.screen, .terms)
         try await notAsked()
         XCTAssertEqual(push.registered + push.unregistered, 0, "the tokens have started")
         app.terms.accept()
         try await asked()
+        XCTAssertEqual(push.registered, 0)
+        gate.open()
         try await waitUntil("asked for") { push.registered == 1 }
     }
 
@@ -162,6 +174,26 @@ final class PushAskTests: XCTestCase {
         try await waitUntil("read") { app.push.permission == .never }
         try await notAsked()
         app.scene(.active)
+        try await asked()
+    }
+
+    /// What holds it back came in the same moment as what made it due.
+    func testNotWhenItsMomentIsOverAlready() async throws {
+        core = FakeCore([account])
+        core.setNotifications(false)
+        try await launch()
+        app.push.set(on: true)
+        app.scene(.inactive)
+        try await notAsked()
+        app.scene(.active)
+        try await asked()
+        // The other way round: the switch is off again before it stands.
+        app.push.set(on: false)
+        push.permitted = .never
+        app.push.check()
+        try await waitUntil("read") { app.push.permission == .never }
+        app.push.set(on: true)
+        app.push.set(on: false)
         try await asked()
     }
 

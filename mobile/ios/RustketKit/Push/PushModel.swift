@@ -36,6 +36,8 @@ public final class PushModel {
     @ObservationIgnored private var isAsking = false
     /// What the phases said when the tokens heard of them last.
     @ObservationIgnored private var signedIn: Bool?
+    /// How many accounts were signed in at the last change.
+    @ObservationIgnored private var signedInCount = 0
 
     /// Without a platform or a `name` (`PushEnvironment`) this build cannot receive notifications. `mayAsk`: the rooms
     /// are in front and nothing of ours lies over them. The closures are kept after `close()`, so they must not hold the
@@ -77,7 +79,7 @@ public final class PushModel {
                     calls.setAppSettings(
                         AppSettings(theme: now.theme, language: now.language, clock: now.clock, notifications: next))
                 }
-                // Once it is saved: a process that ends in between finds the same switch.
+                // Once the core has it, which writes it to the disk by itself and only logs a write that fails.
                 tokens?.send(.switched)
             }
             isSaving = false
@@ -122,30 +124,57 @@ public final class PushModel {
         }
     }
 
+    /// The scene is active again and was not away. Something of the system lay over the app: up to iOS 26 that can be
+    /// Notification Center, where the person can take the permission away.
+    func checkPermission() {
+        // Our question is followed by a look of its own.
+        guard !isAsking else { return }
+        Task {
+            let before = permission
+            await look()
+            guard permission != before else { return }
+            tokens?.send(.check)
+            askIfDue()
+        }
+    }
+
     /// After every change of the accounts or of a state of theirs.
     func accountsChanged() {
-        let next = PushRules.wanted(isOn: true, isAllowed: true, phases: phases())
-        if next != signedIn {
+        let phases = phases()
+        let next = PushRules.wanted(isOn: true, isAllowed: true, phases: phases)
+        let count = phases.count(where: PushRules.isIn)
+        // One more is a reason to ask the system again when it gave no address.
+        if next != signedIn || hasFailed && count > signedInCount {
             signedIn = next
             tokens?.send(.accounts)
         }
+        signedInCount = count
         askIfDue()
     }
 
     /// Puts the system's question when it is due and nothing holds it back. Called again when that may have changed.
     func askIfDue() {
-        guard calls != nil, let platform, !isAsking, let isOn, let permission,
-            PushRules.asks(isOn: isOn, permission: permission, hasAsked: hasAsked, termsAccepted: termsAccepted()),
-            mayAsk()
-        else { return }
-        (hasAsked, isAsking) = (true, true)
+        guard let platform, !isAsking, isDue else { return }
+        isAsking = true
         Task {
+            // Once more: what came in the same moment may hold it back, and calls again when it is over.
+            guard isDue else {
+                isAsking = false
+                return
+            }
+            hasAsked = true
             _ = await platform.ask()
             // Whatever the answer was, and by ourselves: under the question the scene is only inactive, no move.
             await look()
             isAsking = false
             tokens?.send(.check)
         }
+    }
+
+    private var isDue: Bool {
+        guard calls != nil, let isOn, let permission else { return false }
+        return PushRules.asks(
+            isOn: isOn, permission: permission, hasAsked: hasAsked, termsAccepted: termsAccepted()) && mayAsk()
     }
 
     func close() {

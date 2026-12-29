@@ -11,7 +11,10 @@ value() { plutil -extract "$1" raw -o - "$2" 2>/dev/null || true; }
 word="$(value RustketPushEnvironment "${TARGET_BUILD_DIR:?}/${INFOPLIST_PATH:?}")"
 right=
 if [ -n "${CODE_SIGN_ENTITLEMENTS:-}" ]; then
-    file="${SRCROOT:?}/$CODE_SIGN_ENTITLEMENTS"
+    case "$CODE_SIGN_ENTITLEMENTS" in
+        /*) file="$CODE_SIGN_ENTITLEMENTS" ;;
+        *) file="${SRCROOT:?}/$CODE_SIGN_ENTITLEMENTS" ;;
+    esac
     [ -f "$file" ] || { echo "error: no entitlements at $CODE_SIGN_ENTITLEMENTS"; exit 1; }
     if plutil -extract aps-environment raw -o /dev/null "$file" 2>/dev/null; then
         right="$(value aps-environment "$file")"

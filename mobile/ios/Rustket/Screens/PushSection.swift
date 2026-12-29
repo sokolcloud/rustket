@@ -96,19 +96,22 @@ struct PushSection: View {
 private struct SwitchBelowWords: ToggleStyle {
     let isBelow: Bool
 
+    /// One view that is only laid out otherwise: the words stay the same element when the text size changes.
     func makeBody(configuration: Configuration) -> some View {
-        if isBelow {
-            VStack(alignment: .leading, spacing: 0) {
-                configuration.label
-                Toggle(isOn: configuration.$isOn) { configuration.label }
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .padding(.bottom, 12)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
-        } else {
-            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        let layout =
+            isBelow
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            configuration.label
+                .frame(maxWidth: .infinity, alignment: .leading)
+            toggle(configuration)
+                .labelsHidden()
+                .padding(.bottom, isBelow ? 12 : 0)
         }
+        .accessibilityRepresentation { toggle(configuration) }
+    }
+
+    private func toggle(_ configuration: Configuration) -> some View {
+        Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
     }
 }

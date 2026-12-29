@@ -656,34 +656,41 @@ nothing reads a notification that arrives, and a tap only opens the app.
   over the terms, a sign-in in the browser, a question or a warning of ours or the page "Select text…", nor while the app
   is not active; it comes when that is over. An app that ended under it asks again at its next start, since the system
   then still says that nobody was asked. Turning the switch on asks too, as long as that is so.
-- The switch is one for all workspaces (`AppSettings.notifications` of the core). It holds at once and is saved before the
-  registration follows it.
+- The switch is one for all workspaces (`AppSettings.notifications` of the core). It holds at once, and the core has it
+  before the registration follows it. The core writes it to the disk by itself and only logs a write that fails: on a full
+  disk the next start finds the old switch.
 - `PushRules.wanted` says whether the phone's token is wanted: the switch is on, the system allows it and somebody is
   signed in. It is not decided while an account is still restored or waits for the keychain: then nothing is asked and
   nothing cleared.
 - Wanted: the system is asked for a token at the start, at each return to the front, when the switch is turned on, after
   the answer to the question and when the first account signs in. The question makes the scene only inactive, which is no
-  return: `PushModel` looks again by itself. A token that comes is given to the core only if it is wanted still.
+  return: `PushModel` looks again by itself. So does Notification Center up to iOS 26, where the person can forbid the
+  notifications: a scene that is active again reads the permission, and a change of it is handled like a return. A token
+  that comes is given to the core only if it is wanted still.
 - Not wanted: the core forgets the token, which takes it from the servers, and the app unregisters with the system, which
   needs no server. Both once, also at the first look of a process: an earlier one may have registered.
-- When the system gives no token the section says so, and the next return asks again. There is no timer.
+- When the system gives no token the section says so, and the next return or another account's sign-in asks again. There is
+  no timer.
 - The token is in no model, no file and no line of the log (`PushToken` prints its type alone).
 - The rules are Android's (`mobile/rules/push.json`, `PushRuleTableTests`).
 - Apple has two services, one for builds with a development profile and one for TestFlight and the store, and a token does
   not say whose it is. So the name under which the phone is registered does: the bundle identifier, for a development
   build with `.sandbox` behind it (`PushEnvironment`). It is made of `RustketPushEnvironment` in the Info.plist, which
-  is the build setting `APS_ENVIRONMENT`: `development` in Debug, `production` in Release.
+  is the build setting `APS_ENVIRONMENT`: `development` in Debug, `production` in Release. A Release build that Xcode puts
+  on a phone over the cable gets no notifications: its development profile makes Apple's token one of the other service.
 - **For a phone `APS_ENVIRONMENT` is empty**, in both, until the App ID has Push Notifications and the app has the
   entitlement. Such a build asks nothing and registers nothing, "My account" says that it cannot receive notifications,
   and the log has one line, "notifications: not in this build".
 - `RUSTKET_UI_PUSH_TOKEN` and `RUSTKET_UI_PUSH_FAIL` (The walks) stand for Apple's answer. A walk without them has no
   notifications at all, and "My account" says what it says on a phone.
 - `check-push.sh`, the app's last build step, compares the entitlement and that word in a build for a phone: both
-  absent, or both the same. Otherwise the build fails, since the phone would only stay silent.
-- Known: the core takes the token from a server only in a session that is ready. So a server keeps it when the switch is
-  turned off while it is not reached, and also when the notifications are forbidden in the system's settings: that is
-  seen at the return, before the session goes on. The server then goes on sending until Rustket's gateway hears from
-  Apple that the token is gone. The phone shows nothing: the app has unregistered.
+  absent, or both the same. Otherwise the build fails, since the phone would only stay silent. It reads the entitlements'
+  file; what the signature holds in the end only a look at the signed app can tell, which belongs to the release.
+- The core takes the token from a server only in a session that is ready, also when the notifications are forbidden in
+  the system's settings: that is seen at the return, before the session goes on. Without a session it keeps the token
+  in memory and removes it in the next one, and never writes it down. Known: when the app ends before that, or the
+  notifications are forbidden while it does not run, the server keeps it and goes on sending until Rustket's gateway
+  hears from Apple that the token is gone. The phone shows nothing: the app has unregistered.
 
 ### Writing in a room
 

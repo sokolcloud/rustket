@@ -9,10 +9,18 @@ final class PushModelTests: XCTestCase {
     private let core = FakeCore([FakeAccount("a", state: Records.state(phase: .signedIn))])
     private let push = FakePush()
 
-    private func launched(push: FakePush?, name: String? = "app.sandbox") -> AppModel {
+    /// Its first move to the front is over before the core has started: a look that came later would ask for a token
+    /// once more. `start`: the caller lets the core start.
+    private func launched(
+        push: FakePush?, name: String? = "app.sandbox", start: Gate? = nil
+    ) async throws -> AppModel {
+        let gate = start ?? Gate()
+        core.life.hold(.start, at: gate)
         let app = AppModel(core: core, push: push, pushName: name, log: { _ in })
         app.launch()
         app.scene(.active)
+        if app.push.isInBuild { try await waitUntil("the first look") { app.push.permission != nil } }
+        if start == nil { gate.open() }
         return app
     }
 
@@ -28,15 +36,15 @@ final class PushModelTests: XCTestCase {
 
     func testTheSwitchIsReadAfterTheStartAndLasts() async throws {
         let gate = Gate()
-        core.life.hold(.start, at: gate)
         core.setNotifications(false)
-        let app = launched(push: push)
+        let app = try await launched(push: push, start: gate)
         app.push.set(on: true)
         try await quietWindow(0.05)
         XCTAssertNil(app.push.isOn)
         XCTAssertEqual(push.registered + push.unregistered, 0)
         gate.open()
-        try await waitUntil("read") { app.push.isOn != nil }
+        // The start is over too: it found the switch off.
+        try await waitUntil("read") { app.push.isOn != nil && push.unregistered == 1 }
         XCTAssertEqual(app.push.isOn, false)
         XCTAssertEqual(core.savedNotifications, [], "a tap before it was read")
         app.push.set(on: true)
@@ -48,14 +56,14 @@ final class PushModelTests: XCTestCase {
         try await quietWindow(0.05)
         XCTAssertEqual(core.savedNotifications, [true])
         // Another process.
-        let next = launched(push: push)
+        let next = try await launched(push: push)
         try await waitUntil("read") { next.push.isOn == true }
         try await closeInTime(next)
     }
 
     func testOfABurstTheLastIsWritten() async throws {
         core.set(.russian)
-        let app = launched(push: push)
+        let app = try await launched(push: push)
         try await waitUntil("asked for") { push.registered == 1 }
         let busy = Busy()
         core.onSettings { busy.enter() }
@@ -74,7 +82,7 @@ final class PushModelTests: XCTestCase {
 
     func testABuildThatCannotReceiveSaysSoAndDoesNothing() async throws {
         for (platform, name) in [(nil, "app"), (push, nil)] as [(FakePush?, String?)] {
-            let app = launched(push: platform, name: name)
+            let app = try await launched(push: platform, name: name)
             try await waitUntil("read") { app.push.isOn == true }
             XCTAssertFalse(app.push.isInBuild)
             app.push.set(on: false)
@@ -92,19 +100,13 @@ final class PushModelTests: XCTestCase {
     /// The person goes to the system's settings and comes back.
     func testThePermissionIsReadAgainOnReturn() async throws {
         push.permitted = .denied
-        let app = launched(push: push)
+        let app = try await launched(push: push)
         try await waitUntil("cleared") { push.unregistered == 1 && app.push.permission == .denied }
         XCTAssertEqual(app.push.blocked, L10n.mobile_push_blocked)
         push.permitted = .granted
-        // Under a sheet of the system the scene is only inactive.
-        app.scene(.inactive)
-        app.scene(.active)
-        try await quietWindow(0.05)
-        XCTAssertEqual(app.push.permission, .denied)
         app.scene(.background)
         app.scene(.active)
-        try await waitUntil("asked for") { push.registered == 1 }
-        XCTAssertNil(app.push.blocked)
+        try await waitUntil("asked for") { push.registered == 1 && app.push.blocked == nil }
         push.fail()
         try await waitUntil("told") { app.push.hasFailed }
         XCTAssertEqual(app.push.lines(of: app.accounts[0]), [L10n.mobile_push_no_address])
@@ -113,9 +115,59 @@ final class PushModelTests: XCTestCase {
         XCTAssertEqual(Mirror(reflecting: app.push).children.count, 0)
     }
 
+    /// Up to iOS 26 the scene is only inactive under Notification Center, where the notifications can be forbidden.
+    func testAPermissionTakenAwayWithoutAMoveIsSeen() async throws {
+        push.answer = .token(FakePush.bytes())
+        let app = try await launched(push: push)
+        try await waitUntil("given") { core.pushTokens.count == 1 }
+        let registered = push.registered
+        let looks = push.looks
+        app.scene(.inactive)
+        app.scene(.active)
+        try await waitUntil("a look") { push.looks > looks }
+        try await quietWindow(0.05)
+        XCTAssertEqual([push.registered, push.unregistered], [registered, 0], "nothing has changed")
+        push.permitted = .denied
+        app.scene(.inactive)
+        app.scene(.active)
+        try await waitUntil("cleared") { push.unregistered == 1 && core.pushClears == 1 }
+        XCTAssertEqual(app.push.blocked, L10n.mobile_push_blocked)
+        push.permitted = .granted
+        app.scene(.inactive)
+        app.scene(.active)
+        try await waitUntil("given again") { core.pushTokens.count == 2 && app.push.blocked == nil }
+        try await closeInTime(app)
+    }
+
+    /// Without an address one more account is a reason to ask for one, an account that only changes is not.
+    func testAfterAFailureAnotherSignInAsksAgain() async throws {
+        let core = FakeCore([
+            FakeAccount("a", state: Records.state(phase: .signedIn)), FakeAccount("b", state: Records.state()),
+        ])
+        let app = AppModel(core: core, push: push, pushName: "app.sandbox", log: { _ in })
+        app.launch()
+        app.scene(.active)
+        try await waitUntil("asked for") { push.registered > 0 && app.lifecycle.state == .started }
+        push.fail()
+        try await waitUntil("told") { app.push.hasFailed }
+        try await quietWindow(0.05)
+        let before = push.registered
+        let (first, second) = (try XCTUnwrap(core.fake("a")), try XCTUnwrap(core.fake("b")))
+        first.move(to: .suspended)
+        try first.publish()
+        try await waitUntil("the state") { app.account("a")?.state.phase == .suspended }
+        try await quietWindow(0.05)
+        XCTAssertEqual(push.registered, before)
+        second.move(to: .signedIn)
+        try second.publish()
+        try await waitUntil("asked for again") { push.registered == before + 1 }
+        XCTAssertTrue(app.push.hasFailed, "no address has come yet")
+        try await closeInTime(app)
+    }
+
     /// An older look that ends after a newer one says nothing.
     func testAnOldAnswerOfTheSystemDoesNotCount() async throws {
-        let app = launched(push: push)
+        let app = try await launched(push: push)
         try await waitUntil("given") { push.registered == 1 && app.push.permission == .granted }
         let gate = Gate()
         push.holdLooks(at: gate)
@@ -133,15 +185,15 @@ final class PushModelTests: XCTestCase {
         try await closeInTime(app)
     }
 
-    func testTheSwitchIsSavedBeforeThePhoneIsUnregistered() async throws {
-        let app = launched(push: push)
+    func testTheCoreHasTheSwitchBeforeThePhoneIsUnregistered() async throws {
+        let app = try await launched(push: push)
         try await waitUntil("asked for") { push.registered == 1 }
         let busy = Busy()
         core.onSettings { busy.enter() }
         app.push.set(on: false)
         try await waitUntil("the write") { busy.entered == 1 }
         try await quietWindow(0.05)
-        XCTAssertEqual(push.unregistered, 0, "unregistered before it was saved")
+        XCTAssertEqual(push.unregistered, 0, "unregistered before the core had it")
         busy.open()
         try await waitUntil("cleared") { push.unregistered == 1 && core.pushClears == 1 }
         try await closeInTime(app)
@@ -149,7 +201,7 @@ final class PushModelTests: XCTestCase {
 
     func testTheRemovalOfTheLastWorkspaceUnregistersThePhone() async throws {
         push.answer = .token(FakePush.bytes())
-        let app = launched(push: push)
+        let app = try await launched(push: push)
         try await waitUntil("given") { core.pushTokens.count == 1 }
         app.leave.ask(.remove, serverId: "a")
         try await waitUntil("the question") { app.leave.ask?.step == .confirm }
@@ -179,7 +231,7 @@ final class PushModelTests: XCTestCase {
     /// Only a change of what the phases say is an event.
     func testAStateThatChangesNothingAsksForNothing() async throws {
         let account = try XCTUnwrap(core.fake("a"))
-        let app = launched(push: push)
+        let app = try await launched(push: push)
         try await waitUntil("asked for") { push.registered == 1 }
         // Until a token is there each event would ask for one again.
         for phase in [AccountPhase.suspended, .signedIn] {

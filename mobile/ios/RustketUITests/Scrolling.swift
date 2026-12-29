@@ -6,9 +6,9 @@ extension Walk {
     func isShown(_ element: XCUIElement) -> Bool {
         guard element.exists else { return false }
         let frame = element.frame
-        // The bar does not scroll.
+        // The bar does not scroll. A page does, and what lies under the bar then counts as hittable there.
         if let bar, bar.contains(CGPoint(x: frame.midX, y: frame.midY)) {
-            return element.elementType != .button || element.isHittable
+            return isInBar(element) && (element.elementType != .button || element.isHittable)
         }
         // Nor does the strip over the rooms.
         if let strip = stripOverRooms, strip.contains(CGPoint(x: frame.midX, y: frame.midY)) {
@@ -21,11 +21,23 @@ extension Walk {
         return element.elementType != .button || !element.isEnabled || element.isHittable
     }
 
+    /// By kind and place: an element does not tell in what it stands.
+    private func isInBar(_ element: XCUIElement) -> Bool {
+        let (type, frame) = (element.elementType, element.frame)
+        func holds(_ part: any XCUIElementSnapshot) -> Bool {
+            part.children.contains { $0.elementType == type && $0.frame == frame || holds($0) }
+        }
+        return (try? (hasSheet ? sheetBar : app.navigationBars.firstMatch).snapshot()).map(holds) == true
+    }
+
     /// Scrolls in steps until the element is shown; false at the end of the scroll, which two steps
     /// in a row do not move, and after 60 steps.
     @discardableResult
     func reach(_ element: XCUIElement) -> Bool {
         var (last, still) = (CGRect.null, 0)
+        // A list goes on by itself when the finger leaves it. So once it has gone past the element, it goes slowly, and
+        // half as far each time.
+        var (most, before) = (CGFloat.infinity, CGFloat.zero)
         for _ in 0..<60 {
             guard element.exists else { return false }
             if isShown(element) { return true }
@@ -38,8 +50,10 @@ extension Walk {
             let below = frame.midY > free.midY
             let rest = below ? frame.maxY - free.maxY : free.minY - frame.minY
             // Shorter ones are taps; the margin clears the bars of the system.
-            let distance = min(max(rest + 40, 60), step)
-            drag(by: below ? -distance : distance, in: free)
+            if before != 0, below != (before < 0) { most = abs(before) / 2 }
+            let distance = max(min(max(rest + 40, 60), step, most), 24)
+            before = below ? -distance : distance
+            drag(by: before, in: free, velocity: most.isFinite ? .slow : .default)
         }
         return isShown(element)
     }

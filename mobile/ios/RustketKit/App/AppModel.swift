@@ -222,7 +222,10 @@ public final class AppModel {
         if phase == .active { for account in accounts { account.readTexts() } }
         // After the move, which the core gets first.
         defer { browser.scene(active: phase == .active) }
-        guard let move else { return nil }
+        guard let move else {
+            if phase == .active { push.checkPermission() }
+            return nil
+        }
         for account in accounts {
             account.scene(inFront: move == .foreground)
         }
