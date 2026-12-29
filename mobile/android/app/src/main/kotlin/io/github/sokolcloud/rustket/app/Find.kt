@@ -146,6 +146,9 @@ object FindRules {
         else -> null
     }
 
+    /** Whether [lines] hold a "Retry" that takes a tap. */
+    fun retry(lines: List<SearchItem>): Boolean = lines.any { it is SearchItem.Partial && it.canRetry }
+
     /** Whether [text] (trimmed) is one the facade takes. */
     fun askable(text: String): Boolean = text.isNotEmpty() && text.codePointCount(0, text.length) <= MAX_TEXT
 }

@@ -36,6 +36,7 @@ import io.github.sokolcloud.rustket.app.LastMedia
 import io.github.sokolcloud.rustket.app.LastRoom
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.Immutable
@@ -91,6 +92,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -219,6 +221,9 @@ val LocalLastMedia = compositionLocalOf { LastMedia() }
 
 /** Where a screen reader goes on the screen beside the list when its own place went ([BackButton]); null: nowhere. */
 val LocalBackStop = compositionLocalOf<ReaderStop?> { null }
+
+/** The text field in the bar over the list on screen (a search, the page that picks a room); null: none is there. */
+val LocalBarField = compositionLocalOf<FieldPlace?> { null }
 
 /** Back in a screen's bar. */
 @Composable
@@ -602,11 +607,12 @@ class ReaderStop(private val view: View, private val reader: () -> Boolean) {
     /**
      * [take] in this moment from [there], which is about to go: the reader never stands on another control in
      * between, where a second double tap would press that one. A reader that stands elsewhere is left there.
+     * False only when it still stands [there]: this is not on screen (a title that a long list scrolled away).
      */
-    fun takeAtOnce(there: ReaderStop) {
-        if (!reader() || !there.stands()) return
+    fun takeAtOnce(there: ReaderStop): Boolean {
+        if (!reader() || !there.stands()) return true
         asked = ++readerAsks
-        focus()
+        return focus()
     }
 
     /**
@@ -907,6 +913,56 @@ internal fun FocusGoesAtOnce(
             if (had && fieldKeys()) toField()
         }
         was[0] = there
+    }
+}
+
+/** A text field that stays where a button of its screen goes ([goesAtOnce]): the [focus] and the [stop] that send the keyboard and a screen reader to it. */
+class FieldPlace(val stop: ReaderStop) {
+    val focus = FocusRequester()
+    private val view = BringIntoViewRequester()
+
+    /** On the field. */
+    val here: Modifier = Modifier.bringIntoViewRequester(view).focusRequester(focus).readerStop(stop)
+
+    /** A screen reader goes to the field, which a long list may have scrolled away: it is scrolled back first. */
+    suspend fun take() {
+        view.bringIntoView()
+        stop.take()
+    }
+}
+
+@Composable
+fun rememberFieldPlace(): FieldPlace {
+    val stop = rememberReaderStop()
+    return remember(stop) { FieldPlace(stop) }
+}
+
+/**
+ * On a button that goes, or is turned off, as it is pressed ([there]: it is shown and on): [FocusGoesAtOnce] to a text
+ * field ([toField]), a screen reader by [reader], which gets the button's [stop]. Made outside the lazy list the button
+ * stands in, which takes it away later; in a column it has gone by then ([goingButton]).
+ */
+@Composable
+internal fun Modifier.goesAtOnce(there: Boolean, reader: (ReaderStop) -> Unit, stop: ReaderStop = rememberReaderStop(), toField: () -> Unit): Modifier {
+    val focused = remember { HasFocus() }
+    FocusGoesAtOnce(there, focused, reader = { reader(stop) }, toField = toField)
+    return onFocusChanged { focused.now = it.hasFocus }.readerStop(stop)
+}
+
+/** What a button that goes needs ([goingButton]). */
+internal class GoingButton(val modifier: Modifier, val onClick: () -> Unit)
+
+/**
+ * [goesAtOnce] for a button in a form's column, to this field: a screen reader is sent there as the button is pressed,
+ * before [press] takes it away, also where the field is scrolled back first.
+ */
+@Composable
+internal fun FieldPlace.goingButton(there: Boolean, press: () -> Unit): GoingButton {
+    val from = rememberReaderStop()
+    val modifier = Modifier.goesAtOnce(there, reader = {}, stop = from) { focus.requestFocus() }
+    val scope = rememberCoroutineScope()
+    return GoingButton(modifier) {
+        if (stop.takeAtOnce(from)) press() else scope.launch { try { take() } finally { press() } }
     }
 }
 

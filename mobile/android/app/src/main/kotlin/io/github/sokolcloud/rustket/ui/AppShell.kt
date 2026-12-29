@@ -65,8 +65,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextRange
@@ -226,6 +224,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         // Beside the list, a screen that takes another's place takes the reader's place with it: it
         // goes on in the same pane, not at the top of the list.
         val backStop = rememberReaderStop()
+        val barField = rememberFieldPlace()
         var opened by remember { mutableStateOf<Screen?>(null) }
         LaunchedEffect(screen) {
             val first = opened == null
@@ -240,7 +239,7 @@ private fun Shell(core: AppCore, diagnostics: @Composable () -> Unit) {
         // place as it was when it was made, and what its screens save goes by that: one made before the first
         // account was there (a server just added) saved the typed user name where the turned activity did not look.
         key("frame") { CompositionLocalProvider(LocalWindowLayout provides window) {
-            CompositionLocalProvider(LocalLastRoom provides lastRoom, LocalLastMedia provides lastMedia, LocalBackStop provides backStop, LocalComposerEdge provides composerEdge) { Box(Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalLastRoom provides lastRoom, LocalLastMedia provides lastMedia, LocalBackStop provides backStop, LocalBarField provides barField, LocalComposerEdge provides composerEdge) { Box(Modifier.fillMaxSize()) {
                 Row(Modifier.fillMaxSize()) {
                     // The list pane's place is always here, empty in one pane, so that the
                     // screen's pane keeps its place (and its state) when the panes change.
@@ -672,11 +671,12 @@ private fun SearchBar(core: AppCore, entry: AccountEntry, search: SearchState, b
     BackHandler(enabled = backCloses, onBack = close)
     // The field's own state, so that typing never waits for a flow; the core gets each change.
     var value by remember(entry) { mutableStateOf(TextFieldValue(search.query, TextRange(search.query.length))) }
-    val focus = remember { FocusRequester() }
+    // Also for the list under the bar, whose "Retry" goes ([SearchRooms]).
+    val field = LocalBarField.current ?: rememberFieldPlace()
     val keyboard = LocalSoftwareKeyboardController.current
     // The keyboard comes up when the search opens, not again after a rotation or a room visit.
     LaunchedEffect(entry) {
-        if (core.takeSearchFocus(entry.serverId)) focus.requestFocus()
+        if (core.takeSearchFocus(entry.serverId)) field.focus.requestFocus()
     }
     TopAppBar(
         navigationIcon = { IconAction(AppIcons.Back, str(R.string.login_back), close) },
@@ -698,7 +698,7 @@ private fun SearchBar(core: AppCore, entry: AccountEntry, search: SearchState, b
                     focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent,
                 ),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus).fieldHint(value.text, str(R.string.sidebar_search)),
+                modifier = Modifier.fillMaxWidth().then(field.here).fieldHint(value.text, str(R.string.sidebar_search)),
             )
         },
         actions = {
@@ -707,7 +707,7 @@ private fun SearchBar(core: AppCore, entry: AccountEntry, search: SearchState, b
                     value = TextFieldValue("")
                     core.typeSearch(entry.serverId, "")
                     // Typing goes on in the field (also when it did not have the focus).
-                    focus.requestFocus()
+                    field.focus.requestFocus()
                 }
             }
         },

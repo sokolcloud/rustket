@@ -531,7 +531,10 @@ shown; a partial answer (`complete` false, a failure, or `Cancelled`: the facade
 call with another search's) shows the rows there are and "Could not ask the server" with Retry,
 which takes a tap only after the facade's `retry_after_ms`: nothing is asked again by itself,
 except once when the list comes back to the front with the search's text (a room opened from it
-was left: `ScreenRules.listInFront`, `FindSearch.again`; its rows stay until the answer). A
+was left: `ScreenRules.listInFront`, `FindSearch.again`; its rows stay until the answer). As this
+Retry goes, the keyboard's focus and a screen reader go to the field (`goesAtOnce`, `FieldPlace`,
+`LocalBarField`), not to Back, where a second press would close the search; in the forms below too, for
+the people and for the name (`goingButton`). A
 text over 256 characters is not asked. The text is never logged.
 
 A found row, a directory row (a tap; a long press on a person opens their card), a tapped
@@ -917,8 +920,8 @@ Each runs once per tap, and one at a time per room whichever screen started it
 (`RoomActionGate`: busy while it runs; a second tap does nothing), and nothing is shown as done
 before the facade answers: a favourite's switch follows the record read again, a hide or a leave
 closes the room's screens and shows the list (or the room under it on the stack; one's own leave
-is not said as "no longer available", in either order of the room's end and the answer, and a
-later removal is). An action runs in the app's scope: it ends and does what follows (the screens
+is not said as "no longer available", in either order of the room's end and the answer, also from
+the room list's sheet beside the open room, and a later removal is). An action runs in the app's scope: it ends and does what follows (the screens
 closed, its sentence) also when the user left the screen meanwhile, but not once its account was
 signed out. A refusal is said in a notice (the last owner, not allowed); a network, time-out,
 server or rate-limit failure says the action may have happened and to look at the list. A long
@@ -1654,8 +1657,9 @@ Rustket stands in other apps' "Share" for a text and for files of any type (`ACT
   keyboard's focus and a screen reader (`PickRules.after`): from a button that goes, the focus jumps to Back, where
   a second Enter would end the share. Once the rooms are there it goes to the field, already in the
   composition that takes the button away (`FocusGoesAtOnce`), and a screen reader to the title, as early
-  (`ReaderStop.takeAtOnce`): on Back a second double tap would end the share too. "Retry" of a search the server did
-  not answer goes the same way while it is asked again. A
+  (`ReaderStop.takeAtOnce`): on Back a second double tap would end the share too. Under a long list the title has
+  scrolled away: the reader goes to the field. "Retry" of a search the server did
+  not answer goes the same way while it is asked again (`goesAtOnce`). A
   screen reader is told the first failure and once how each tap on "Retry now" ended (`RoomPicker.says`), not the
   tries in between; `ConnectionSay` says nothing of these taps.
   Back on it ends the share and leads to the other app (`AppCore.leaves`), or to what

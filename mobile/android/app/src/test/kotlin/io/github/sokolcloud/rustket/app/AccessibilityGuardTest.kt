@@ -833,7 +833,8 @@ class AccessibilityGuardTest {
         assertTrue(stop.contains("if (!take() && reader()) say()"))
         // The rooms came and took "Retry now" away: not to Back, where a tap would end the share.
         assertTrue(ui("PickRoom.kt").contains("if (went && back != null) top.takeFrom(back)"))
-        assertTrue(ui("PickRoom.kt").contains("reader = { top.takeAtOnce(retryStop) }"))
+        // Under a long list the title is not there: to the field, which always is.
+        assertTrue(ui("PickRoom.kt").contains("val stays: (ReaderStop) -> Unit = { gone -> if (!top.takeAtOnce(gone)) bar?.stop?.takeAtOnce(gone) }"))
         // One that stands here already is not moved: the title would be read twice.
         assertTrue(stop.substringAfter("suspend fun takeFrom(").substringBefore("\n    }").contains("if (!reader() || stands()) return"))
         assertTrue(function(common, "fun Modifier.readerAnswer(").contains("LaunchedEffect(key) { if (key != null) stop.takeOr { say(text) } }"))
@@ -1114,6 +1115,39 @@ class AccessibilityGuardTest {
         assertTrue(function(ui("StatusSheet.kt"), "private fun ClearChips(").contains("if (input.inputMode == InputMode.Keyboard) custom.requestFocus()"))
         // The bar's buttons do not change their place under the focus.
         assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains("SheetRules.buttonsScroll(window.heightDp, window.keyboard || keys)"))
+    }
+
+    /** On Back, where Android and TalkBack go by themselves, a second press would close the page with what was typed. */
+    @Test
+    fun theFieldTakesOverAsRetryGoes() {
+        val common = ui("Common.kt")
+        assertTrue(common.contains("val here: Modifier = Modifier.bringIntoViewRequester(view).focusRequester(focus).readerStop(stop)"))
+        val goes = function(common, "internal fun Modifier.goesAtOnce(")
+        assertTrue(goes.contains("FocusGoesAtOnce(there, focused, reader = { reader(stop) }, toField = toField)"))
+        assertTrue(goes.contains("return onFocusChanged { focused.now = it.hasFocus }.readerStop(stop)"))
+        // In a column the button has gone by then: the reader is sent as it is pressed, before that.
+        val pressed = function(common, "internal fun FieldPlace.goingButton(")
+        assertTrue(pressed.contains("Modifier.goesAtOnce(there, reader = {}, stop = from) { focus.requestFocus() }"))
+        assertTrue(pressed.contains("if (stop.takeAtOnce(from)) press() else scope.launch { try { take() } finally { press() } }"))
+        // Each "Retry" of a search has it, made outside the list that takes the button away.
+        val buttons = sources.values.flatMap { calls(it, Regex("""\bFindPartial\(""")) }
+        assertEquals(3, buttons.size)
+        for (b in buttons) assertTrue(b, b.contains(Regex("""line\.canRetry, (retryButton\)|partialButton\)|retry\.modifier, retry\.onClick\))""")))
+        val list = function(ui("RoomListScreen.kt"), "private fun SearchRooms(")
+        assertTrue(list.substringBefore("LazyColumn(").contains("val retryButton = Modifier.goesAtOnce(FindRules.retry(lines), reader = { field?.stop?.takeAtOnce(it) }) { field?.focus?.requestFocus() }"))
+        val people = function(ui("NewRoom.kt"), "internal fun ColumnScope.PeoplePickerPart(")
+        assertTrue(people.contains("val retry = field.goingButton(lines.any { it is PickerItem.Partial && it.canRetry }, picker::retry)"))
+        assertTrue(people.contains("Modifier.fillMaxWidth().then(field.here)"))
+        val form = function(ui("NewRoom.kt"), "fun NewRoomScreen(")
+        assertTrue(form.contains("val retry = nameField.goingButton(failed?.canRetry == true, form::retryCheck)"))
+        assertTrue(form.contains("TextButton(onClick = retry.onClick, enabled = failed.canRetry, modifier = retry.modifier)"))
+        assertTrue(form.contains("Modifier.fillMaxWidth().then(nameField.here)"))
+        // One bar's field at a time: the search's of the list, or the page's that picks a room.
+        val shell = ui("AppShell.kt")
+        assertTrue(shell.contains("LocalBarField provides barField"))
+        assertTrue(function(shell, "private fun SearchBar(").contains("Modifier.fillMaxWidth().then(field.here)"))
+        assertTrue(function(ui("PickRoom.kt"), "private fun PickField(").contains("Modifier.fillMaxWidth().then(field.here)"))
+        assertFalse(LayoutRules.besideList(Screen.Pick(OpenPick.share("s", listOf("s"), Shared("x", emptyList())))))
     }
 
     @Test

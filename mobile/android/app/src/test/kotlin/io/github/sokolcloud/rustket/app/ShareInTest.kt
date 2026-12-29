@@ -597,9 +597,8 @@ class ShareInTest {
         val page = source("ui/PickRoom.kt")
         val field = page.substringAfter("private fun PickField(").substringBefore("\n}\n")
         assertTrue(field.contains("LaunchedEffect(Unit) { if (fieldKeys()) focus.requestFocus() }"))
-        assertTrue(page.contains("val partial = lines.any { it is SearchItem.Partial && it.canRetry }"))
-        assertTrue(page.contains("FocusGoesAtOnce(partial, onPartial, reader = { top.takeAtOnce(partialStop) }) { m?.goToField() }"))
-        assertTrue(page.contains("Modifier.onFocusChanged { onPartial.now = it.hasFocus }.readerStop(partialStop),"))
+        assertTrue(page.contains("val partialButton = Modifier.goesAtOnce(FindRules.retry(lines), reader = stays) { m?.goToField() }"))
+        assertTrue(page.contains("is SearchItem.Partial -> FindPartial(line.canRetry, partialButton) { m?.search?.retry() }"))
         assertTrue(source("ui/Find.kt").contains("TextButton(onClick = onRetry, enabled = canRetry, modifier = modifier)"))
     }
 
@@ -813,12 +812,13 @@ class ShareInTest {
             m.close()
         }
         val page = source("ui/PickRoom.kt")
-        assertTrue(page.contains("if (missing.retry && entry != null) RetryButton(core, entry, Modifier.onFocusChanged { onRetry.now = it.hasFocus }.readerStop(stop), onTap = m::asked)"))
+        assertTrue(page.contains("if (missing.retry && entry != null) RetryButton(core, entry, modifier, onTap = m::asked)"))
         assertTrue(page.contains("LaunchedEffect(m, missing) { if (m.says(missing)) say(why) }"))
         assertFalse(page.contains("liveRegion"))
         // The button goes only as the rooms come.
         assertTrue(page.contains(".focusGoesOn(retry, field = top) { m?.goToField() }"))
-        assertTrue(page.contains("FocusGoesAtOnce(retry, onRetry, reader = { top.takeAtOnce(retryStop) }) { m?.goToField() }"))
+        assertTrue(page.contains("val retryButton = Modifier.goesAtOnce(retry, reader = stays) { m?.goToField() }"))
+        assertTrue(page.contains("RoomsMissing(core, m, serverId, line.rooms, retryButton)"))
         assertTrue(page.contains("val take: () -> Unit = { focus.requestFocus() }\n        m?.field = take"))
     }
 

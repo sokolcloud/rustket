@@ -271,6 +271,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   row when something is deleted while they load.
 - Android app: leaving or deleting a room from the room list while it is open beside the
   list no longer says first that the room is no longer available.
+- Android app: pressing "Retry" twice, by keyboard or screen reader, in the room list's
+  search or on the page for a new conversation no longer closes it with what was typed.
 
 ## [0.6.0] - 2026-12-25
 

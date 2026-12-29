@@ -147,6 +147,7 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
         )
         // The fields' own state, so that typing never waits for a flow; the form keeps them.
         var name by remember(form) { mutableStateOf(state.name) }
+        val nameField = rememberFieldPlace()
         val nameLine = FormRules.nameLine(state.nameState)?.let { tr(it) }
         val refused = nameLine?.takeIf { FormRules.nameBad(state.nameState) }
         val checking = state.nameState is NameState.Checking
@@ -173,11 +174,13 @@ fun NewRoomScreen(core: AppCore, serverId: String, screen: NewScreen.Room, paddi
             },
             trailingIcon = if (checking) ({ CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }) else null,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-            modifier = Modifier.fillMaxWidth().wholeInView().fieldError(refused, answer = false),
+            modifier = Modifier.fillMaxWidth().then(nameField.here).wholeInView().fieldError(refused, answer = false),
         )
         val failed = state.nameState as? NameState.Failed
+        // Goes as the members' below ([PeoplePickerPart]).
+        val retry = nameField.goingButton(failed?.canRetry == true, form::retryCheck)
         if (failed != null) {
-            TextButton(onClick = form::retryCheck, enabled = failed.canRetry) { Text(str(R.string.login_retry)) }
+            TextButton(onClick = retry.onClick, enabled = failed.canRetry, modifier = retry.modifier) { Text(str(R.string.login_retry)) }
         }
         var topic by remember(form) { mutableStateOf(state.topic) }
         OutlinedTextField(
@@ -301,6 +304,7 @@ internal fun ColumnScope.PeoplePickerPart(
         )
     }
     var typed by remember(picker) { mutableStateOf(picker.typed.value) }
+    val field = rememberFieldPlace()
     OutlinedTextField(
         value = typed,
         onValueChange = {
@@ -314,9 +318,11 @@ internal fun ColumnScope.PeoplePickerPart(
         enabled = fieldEnabled(!enabled),
         readOnly = fieldReadOnly(!enabled),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().then(field.here),
     )
     val lines = remember(find, typed, chosen) { PickerLines.of(find, typed, chosen, picker.me()) }
+    // "Retry" goes while the server is asked again: the focus and a screen reader to the field, not to Back, which closes the form.
+    val retry = field.goingButton(lines.any { it is PickerItem.Partial && it.canRetry }, picker::retry)
     Column(modifier = Modifier.fillMaxWidth()) {
         for (line in lines) {
             when (line) {
@@ -324,7 +330,7 @@ internal fun ColumnScope.PeoplePickerPart(
                     picker.toggle(line.row.person)
                 }
                 PickerItem.Asking -> FindAsking()
-                is PickerItem.Partial -> FindPartial(line.canRetry, onRetry = picker::retry)
+                is PickerItem.Partial -> FindPartial(line.canRetry, retry.modifier, retry.onClick)
                 PickerItem.Nothing -> FindNothing()
             }
         }

@@ -69,6 +69,7 @@ import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.BadgePalette
 import io.github.sokolcloud.rustket.app.BadgeTone
+import io.github.sokolcloud.rustket.app.FindRules
 import io.github.sokolcloud.rustket.app.FoldMark
 import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.ListContent
@@ -246,6 +247,9 @@ private fun SearchRooms(
         SearchLines.of(content, find, filter, partner = shown::directWith) { shown.row(it) != null }
     }
     OutcomeSayBy(outcome, filter.trim(), null, SearchLines.outcome(lines))
+    // "Retry" goes while the server is asked again: the focus and a screen reader to the field, not to Back, which closes the search.
+    val field = LocalBarField.current
+    val retryButton = Modifier.goesAtOnce(FindRules.retry(lines), reader = { field?.stop?.takeAtOnce(it) }) { field?.focus?.requestFocus() }
     val back = backRow(entry.serverId, listState) { key ->
         ((lines.firstOrNull { it.key == key } as? SearchItem.Own)?.item as? RoomItem.Room)?.row?.rid
     }
@@ -265,7 +269,7 @@ private fun SearchRooms(
                     is SearchItem.Title -> FoundTitle(tr(line.text))
                     is SearchItem.Found -> FoundRow(core, entry.serverId, line.line)
                     SearchItem.Asking -> FindAsking()
-                    is SearchItem.Partial -> FindPartial(line.canRetry) { entry.find.retry() }
+                    is SearchItem.Partial -> FindPartial(line.canRetry, retryButton) { entry.find.retry() }
                     SearchItem.Nothing -> FindNothing()
                     is SearchItem.Missing -> Unit
                     is SearchItem.Messages -> SearchMessagesRow(core, entry.serverId, line.text)
