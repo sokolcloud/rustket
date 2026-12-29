@@ -751,7 +751,10 @@ the room of its notification. In the background the system shows what comes with
   workspace, signed out, and what was typed in it.
 - No line of the log holds anything of a notification (`PushTapFlowTests`).
 - `RUSTKET_UI_PUSH_TOKEN` and `RUSTKET_UI_PUSH_FAIL` (The walks) stand for Apple's answer. A walk without them has no
-  notifications at all, and "My account" says what it says on a phone.
+  notifications at all, and "My account" says what it says on a phone. Passes 23 to 25 have them. No walk shows what
+  goes through Apple, a locked phone, a thread's notification, a tap on one of a room that comes late or never, a
+  permission that is changed in the settings, or two workspaces that share the number; the Kit's tests have the last
+  four.
 - `check-push.sh`, the app's last build step, compares the entitlement and that word in a build for a phone: both
   absent, or both the same. Otherwise the build fails, since the phone would only stay silent. It reads the entitlements'
   file; what the signature holds in the end only a look at the signed app can tell, which belongs to the release.
@@ -1016,7 +1019,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..22> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..25> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1069,6 +1072,31 @@ last is `stuck-<test>`.
 | `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, whose text comes back; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |
 | `22-quote-light-en` | light, English: the menu of a message and quotes: one with the keyboard open in the middle of the messages, no line moves; several, removed by one tap and by two quick ones, one whose message is deleted; a quote over a new start whose message has to be loaded, with "Cancel"; a long press on a link, a quote's card, a spoiler and "Discard", which opens the menu and does nothing else; "Copy text", the page of "Select text…" and a word chosen there; the menu goes with its room; a talk of two with a quote in it |
+| `23-push-light-en` | light, English: notifications, from the system's question to the sign-out (below) |
+| `24-push-dark-ru` | dark, Russian: every state of "Notifications" in "My account" (below) |
+| `25-push-largest-th` | light, Thai, the largest text: the same |
+
+The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
+(`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
+hands the mock's notification to the simulator (`simctl push`), deletes the app and installs it again, since the system
+asks for the permission only once, or gives the simulator's launchd the walk's switches for an app that a tap starts,
+which has none from the test. The loop ends with the script. Before and after such a pass the app is deleted and the
+switches are taken back, also when a signal ends it, so that no other pass meets them. Nothing goes to Apple, and the
+token is invented.
+
+- Pass 23: the question over the rooms and "Allow"; the server knows the phone; a banner on the home screen and the
+  number on the icon; the tap opens the room, and what else there was of it goes from Notification Center; the tap that
+  starts an ended app opens it once. In front: nothing is shown for a room, on screen or not, but the administrator's
+  test is. The line in place of an encrypted message, of two and of a group, and of a message named by its id alone,
+  which opens its room or, as a server sends it, the list. After the sign-out nothing of ours is left.
+- Passes 24 and 25: the section on, off, and on again; a server that sends none, one that sends to the official apps
+  alone and one that fails; forbidden, with the way to the settings; no address from Apple; two workspaces. The system's
+  line for an encrypted message is in English alone (pass 23): it follows the phone's language, not the app's,
+  and a pass does not change the phone's.
+- "Nothing was shown" is said only after `simctl push` has ended with 0 and the app has told of the arrival
+  (`RUSTKET_UI_PUSH_LOG`), "nothing is left" and "no number" only where there was something before, seen the same way.
+- What the system shows is looked for in a snapshot of its home screen (`Pushed.swift`), and no failure and no line has
+  the words of a notification.
 
 The tree is checked, and of the pixels only the numbers of rooms and folded sections and the letter of one's
 own avatar, which has 4.5:1 on its ground as drawn: "I agree" can be reached by scrolling, a field and its
@@ -1193,6 +1221,7 @@ instead. Eight more have a likely cause, not a proven one:
   | 20 | 12 |
   | 21 | 74 |
   | 22 | 28 |
+  | 23 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that

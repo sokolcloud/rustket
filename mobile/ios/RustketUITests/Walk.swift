@@ -40,6 +40,8 @@ final class Walk {
     var frames: FrameLog?
     /// Every picture of rooms waits for these.
     var avatars: ServerAvatars?
+    /// The app has notifications, answered by the Mac; nil: it has none at all.
+    var pushes: Pushes?
     /// Where the app writes the place of every finger that comes down in it, and how the finger goes.
     private let touches: URL
 
@@ -154,6 +156,7 @@ final class Walk {
         if inMemory { app.launchEnvironment["RUSTKET_UI_MEMORY"] = "1" }
         app.launchEnvironment["RUSTKET_UI_BACKGROUND"] = "1"
         app.launchEnvironment["RUSTKET_UI_TOUCHES"] = touches.path
+        if let pushes { app.launchEnvironment.merge(pushes.environment) { $1 } }
         app.launch()
     }
 

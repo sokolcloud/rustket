@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# twenty-two passes, each with its own look, text size and language, that leave pictures, accessibility
+# twenty-five passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests [writing|others]|pass <1..22>|all]
+# usage: mobile/ios/walks.sh [build|tests [writing|others]|pass <1..25>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones; `writing`: the hosted ones about writing in a room, `others`: all but
 #             these (one Mac of ios.yml has too little time for both)
@@ -11,9 +11,9 @@
 #             8 to 10 its rooms, 11 finding one of them, 12 to 16 a room and its messages (15 and 16: with taps
 #             on quotes and what lies in them),
 #             17 what marks a room as read, 18 to 20 writing in a room, 21 what was typed and is not sent,
-#             22 quotes and the menu of a message;
-#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21 and 22: light, English; 2, 5, 9, 13 and 19: dark, Russian; 3, 6, 10, 14, 16
-#             and 20: light, Thai, the largest text
+#             22 quotes and the menu of a message, 23 to 25 notifications;
+#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21, 22 and 23: light, English; 2, 5, 9, 13, 19 and 24: dark, Russian;
+#             3, 6, 10, 14, 16, 20 and 25: light, Thai, the largest text
 #   all       (default) build, tests and every pass, also after one of them failed
 #
 # env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
@@ -22,7 +22,8 @@
 # RUSTKET_CARGO_FLAGS).
 #
 # The simulator is booted when it is shut down and stays running; its appearance and text size are
-# put back. Logs and result bundles: build/walks-*.
+# put back. Logs and result bundles: build/walks-*. Before and after each of the passes 23 to 25 the app is deleted from
+# the simulator, with its permission for notifications.
 #
 # Written for the bash 3.2 that macOS ships: no mapfile, and empty arrays are expanded with
 # ${a[@]+"${a[@]}"} because of set -u.
@@ -55,8 +56,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    [1-9] | 1[0-9] | 2[0-2]) ;;
-    *) die "pass needs a number from 1 to 22" ;;
+    [1-9] | 1[0-9] | 2[0-5]) ;;
+    *) die "pass needs a number from 1 to 25" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -80,6 +81,10 @@ simulator=
 running=
 appearance=
 text_size=
+bundle=io.github.sokolcloud.rustket
+# The folder in which a walk of the notifications asks for what only the Mac can do, while such a pass runs.
+pushes=
+pushes_pid=
 
 # Puts the simulator's look back. The values are forgotten only then: when a signal comes in
 # between, `finish` does it again.
@@ -123,6 +128,7 @@ finish() {
     trap '' HUP INT TERM
     stop_programs INT
     put_back || true
+    end_pushes || true
     # From here a second signal ends the script at once.
     trap - HUP INT TERM
     # Without bash's lines about the programs that a signal ended.
@@ -240,10 +246,11 @@ pick_simulator() {
 boot_simulator() {
     pick_simulator
     echo "==> Simulator $simulator"
-    local file="$build/walks-running-$simulator"
+    local file="$build/walks-running-$simulator" cut=
     if [ "${1:-}" != afresh ] && [ -z "$running" ] && [ -e "$file" ]; then
         echo "==> The last run on it was cut off: it is booted afresh"
         set -- afresh
+        cut=1
     fi
     [ "${1:-}" != afresh ] || run simctl shutdown "$simulator" || true
     running="$file"
@@ -253,6 +260,8 @@ boot_simulator() {
         tail -n 20 "$build/walks-boot.log" >&2
         die "the simulator does not boot, see $build/walks-boot.log"
     }
+    # It may have the permission of a walk of the notifications. What such a run gave to launchd went with the boot.
+    [ -z "$cut" ] || delete_app || echo "walks.sh: could not delete the app of that run" >&2
     # A new simulator would show the introduction of "slide to type" over the first keyboard.
     run simctl spawn "$simulator" defaults write com.apple.keyboard.preferences \
         DidShowContinuousPathIntroduction -bool true ||
@@ -366,6 +375,100 @@ unit_tests() {
         done
     fi
     tell_failure "tests${1:+-$1}" "${chosen[@]}"
+}
+
+# Does what the walks of the notifications ask for, each once, until it is stopped: files in the folder $1, answered by
+# <name>.done with the exit code. It ends too when the script was killed. A notification's words are never told.
+#   <name>.apns   a notification for the app
+#   <name>.again  the app deleted and installed again: the system asks for its permission anew
+#   <name>.env    lines NAME=value, the environment of an app that the system starts from now on, in place of the last
+serve_pushes() {
+    local file name code
+    while kill -0 "$$" 2>/dev/null && [ -d "$1" ]; do
+        for file in "$1"/*.apns "$1"/*.again "$1"/*.env; do
+            [ -e "$file" ] || continue
+            name="${file%.*}"
+            code=0
+            case "$file" in
+            *.apns) xcrun simctl push "$simulator" "$bundle" "$file" >/dev/null 2>&1 || code=$? ;;
+            *.again) install_again >/dev/null 2>&1 || code=$? ;;
+            *.env) give_environment "$file" "$1/names" >/dev/null 2>&1 || code=$? ;;
+            esac
+            [ "$code" -eq 0 ] || echo "walks.sh: ${file##*.} of a walk failed ($code)" >&2
+            rm -f "$file"
+            echo "$code" >"$name.part"
+            mv "$name.part" "$name.done"
+        done
+        sleep 0.1
+    done
+}
+
+install_again() {
+    xcrun simctl uninstall "$simulator" "$bundle" &&
+        xcrun simctl install "$simulator" "$build/derived/Build/Products/Debug-iphonesimulator/Rustket.app"
+}
+
+# From the file $1; the names are kept in $2. An app that a tap on a notification starts gets the environment of the
+# simulator's launchd, and none from the test.
+give_environment() {
+    local name value
+    take_environment "$2" || return 1
+    while IFS='=' read -r name value; do
+        case "$name" in
+        RUSTKET_UI_*) ;;
+        *) return 1 ;;
+        esac
+        echo "$name" >>"$2"
+        xcrun simctl spawn "$simulator" launchctl setenv "$name" "$value" </dev/null || return 1
+    done <"$1"
+}
+
+# Takes back what `give_environment` has given, by the names in the file $1.
+take_environment() {
+    local name
+    [ -e "$1" ] || return 0
+    while read -r name; do
+        xcrun simctl spawn "$simulator" launchctl unsetenv "$name" </dev/null || return 1
+    done <"$1"
+    rm -f "$1"
+}
+
+# Without the app there is no permission, no notification and no number on an icon.
+delete_app() {
+    xcrun simctl uninstall "$simulator" "$bundle" >/dev/null 2>&1 &&
+        ! xcrun simctl get_app_container "$simulator" "$bundle" >/dev/null 2>&1
+}
+
+begin_pushes() {
+    pushes="$work/pushes"
+    rm -rf "$pushes"
+    mkdir "$pushes" && delete_app || return 1
+    set -m
+    serve_pushes "$pushes" </dev/null &
+    pushes_pid=$!
+    set +m
+}
+
+# No other pass meets the permission or the environment. The folder is forgotten only then: when a signal comes in
+# between, `finish` does it again.
+end_pushes() {
+    [ -n "$pushes" ] || return 0
+    local failed=
+    if [ -n "$pushes_pid" ]; then
+        # Without bash's line about it.
+        {
+            kill -TERM -- "-$pushes_pid" || true
+            wait "$pushes_pid" || true
+        } 2>/dev/null
+        pushes_pid=
+    fi
+    take_environment "$pushes/names" >/dev/null 2>&1 || failed=1
+    delete_app || failed=1
+    if [ -n "$failed" ]; then
+        echo "walks.sh: could not take the app and its environment from the simulator" >&2
+        return 1
+    fi
+    pushes=
 }
 
 # The simulator's present value of a setting, into `answer`.
@@ -504,6 +607,12 @@ pass() {
         ;;
     21) name=21-drafts-light-en look=light size=large walk=DraftWalk language=en ;;
     22) name=22-quote-light-en look=light size=large walk=QuoteWalk language=en ;;
+    23) name=23-push-light-en look=light size=large walk=PushWalk language=en ;;
+    24) name=24-push-dark-ru look=dark size=large walk=PushGalleryWalk language=ru ;;
+    25)
+        name=25-push-largest-th look=light size=accessibility-extra-extra-extra-large
+        walk=PushGalleryWalk language=th
+        ;;
     esac
     folder="$shots/$name"
     if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
@@ -512,6 +621,7 @@ pass() {
     fi
     # What the last pass could not put back is not the simulator's own look.
     put_back || return 1
+    end_pushes || return 1
     rm -rf "$folder" "$build/walks-$name-first.log" "$build/walks-$name-again".*
     mkdir -p "$folder" || return 1
 
@@ -532,9 +642,18 @@ pass() {
     text_size="$answer"
 
     local code=0
+    case "$1" in
+    2[3-5])
+        begin_pushes || {
+            echo "walks.sh: $name: the app cannot be deleted from the simulator" >&2
+            put_back || true
+            return 1
+        }
+        ;;
+    esac
     if take_look "$look" "$size"; then
         extra=("TEST_RUNNER_RUSTKET_SHOTS=$shots" "TEST_RUNNER_RUSTKET_PASS=$name"
-            "TEST_RUNNER_RUSTKET_LANGUAGE=$language")
+            "TEST_RUNNER_RUSTKET_LANGUAGE=$language" ${pushes:+"TEST_RUNNER_RUSTKET_PUSHES=$pushes"})
         for one in $walk; do only+=("-only-testing:RustketUITests/$one"); done
         tell_failure "$name" "${only[@]}" || code=1
         if [ "$code" -ne 0 ] && runner_did_not_start "$name"; then
@@ -563,6 +682,7 @@ pass() {
         echo "walks.sh: $name: the simulator does not take the appearance or the text size" >&2
         code=1
     fi
+    end_pushes || code=1
     put_back || code=1
     return "$code"
 }
@@ -588,7 +708,7 @@ all)
     prepare
     failures=
     unit_tests "" || failures="tests"
-    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22; do
+    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"
