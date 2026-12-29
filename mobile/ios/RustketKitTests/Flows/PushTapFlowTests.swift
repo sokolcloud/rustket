@@ -154,13 +154,14 @@ final class PushTapFlowTests: WritingFlowTestCase {
     func testARoomThatNeverComesIsGivenUpAfterFifteenSeconds() async throws {
         try await start()
         let payload = try PushPayload.changed(try await message(), [".rid": "demo-nowhere", ".name": "nowhere"])
-        _ = try await read("demo-blocks")
+        let blocks = try await read("demo-blocks")
         let begin = ContinuousClock.now
         tap(payload)
         try await waitUntil("the sentence", timeout: 60) { app.messages.current != nil }
         XCTAssertGreaterThanOrEqual(ContinuousClock.now - begin, .seconds(15))
         try await said(L10n.mobile_link_room_not_found)
-        XCTAssertTrue(isAt())
+        XCTAssertTrue(isAt("demo-blocks"))
+        XCTAssertTrue(app.room("demo-blocks") === blocks)
         XCTAssertNil(app.roomRequest)
         try await nobodyWasAsked(for: "nowhere")
         XCTAssertEqual(phone.core.count("open"), 1)

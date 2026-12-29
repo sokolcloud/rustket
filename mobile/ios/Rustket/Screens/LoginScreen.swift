@@ -10,8 +10,6 @@ struct LoginScreen: View {
     let account: AccountModel
 
     @Environment(\.texts) private var texts
-    /// Here, not in the form: it is still there after a cancelled code.
-    @State private var user = ""
     /// Where VoiceOver is sent.
     @AccessibilityFocusState private var stop: LoginStop?
     /// The reason goes with the title only until VoiceOver is sent there once more.
@@ -98,7 +96,7 @@ struct LoginScreen: View {
                 if let options = login.options {
                     if options.form {
                         PasswordForm(
-                            ldap: options.ldap, model: model, leave: app.leave, locked: locked, user: $user,
+                            ldap: options.ldap, model: model, leave: app.leave, locked: locked,
                             stop: $stop, scroll: scroll)
                     }
                     BrowserButtons(
@@ -184,7 +182,6 @@ private struct PasswordForm: View {
     let model: LoginModel
     let leave: LeaveGuard
     let locked: Bool
-    @Binding var user: String
     let stop: AccessibilityFocusState<LoginStop?>.Binding
     let scroll: ScrollViewProxy
 
@@ -194,8 +191,10 @@ private struct PasswordForm: View {
     @State private var sending = false
     @FocusState private var typing: LoginField?
 
+    /// In the model: it is still there after a cancelled code, and for whoever was taken to another screen.
+    private var user: Binding<String> { Binding(get: { model.user }, set: { model.setUser($0) }) }
     private var busy: Bool { locked || sending }
-    private var complete: Bool { !user.allSatisfy(\.isWhitespace) && !password.isEmpty }
+    private var complete: Bool { !model.user.allSatisfy(\.isWhitespace) && !password.isEmpty }
 
     var body: some View {
         let label = ldap ? L10n.login_ldap_user : L10n.login_user
@@ -203,7 +202,7 @@ private struct PasswordForm: View {
             FieldRow(name: label) {
                 typing = .user
             } field: {
-                TextField(text: $user, prompt: Text(verbatim: String())) { Text(verbatim: texts.resolve(label)) }
+                TextField(text: user, prompt: Text(verbatim: String())) { Text(verbatim: texts.resolve(label)) }
                     .keyboardType(.emailAddress)
                     .textContentType(.username)
                     .textInputAutocapitalization(.never)
@@ -259,7 +258,7 @@ private struct PasswordForm: View {
         guard complete, !busy, leave.ask == nil else { return }
         typing = nil
         sending = true
-        let (name, secret) = (user, password)
+        let (name, secret) = (model.user, password)
         password = ""
         Task {
             await model.signIn(user: name, password: secret)

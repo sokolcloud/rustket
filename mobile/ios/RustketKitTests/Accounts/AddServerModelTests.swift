@@ -123,6 +123,7 @@ final class AddServerModelTests: XCTestCase {
                 try await FakeLife.returns("idle") { await self.tracker.idle() }
                 XCTAssertEqual(model.phase, Self.empty, name)
                 // Nor does it end or replace a newer probe's.
+                model.opens()
                 model.setAddress("second")
                 model.probe()
                 try await waitUntil("the second") { model.phase == Self.found }
@@ -395,6 +396,59 @@ final class AddServerModelTests: XCTestCase {
         try await waitUntil("added") { !added.isEmpty }
         XCTAssertNil(model.linkNotice)
         model.close()
+    }
+
+    /// What may stay in the field's memory while its screen is away.
+    func testWhichAddressesAreKept() async {
+        let plain = [
+            "", "  \n", "c", "chat.example.com", " https://chat.example.com:8443/team/\n", "HTTP://chat.example.com",
+            "https:", "https:/", "https://", "http://a", "localhost:3000", "localhost:", "my_host-1.local",
+            "чат.пример.рф", "แชท.ไทย", "मित्र.भारत", "chat.example.com/a-b_c.d~e/ф1", "chat.example.com:3000/",
+            "[", "[::1",
+            "http://[::1]", "http://[fe80::1]:3000/team", "[::ffff:10.0.0.1]:",
+            // Nobody can tell these from an address.
+            "leo:12345", "https://chat.example.com/invite/abcdef", "https://leo:12/hunter2",
+        ]
+        let secret = [
+            "https://leo:hunter2@chat.example.com", "leo@chat.example.com", "https://leo:hunter2", "leo:hunter2",
+            "https://chat.example.com/?token=hunter2", "https://chat.example.com/#hunter2",
+            "https:/leo:hunter2", "https:///leo:hunter2", "//leo:hunter2", "/leo:hunter2", "https:\\\\leo:hunter2",
+            "leo:1234567890", "leo:123456", "leo:١٢٣٤", "leo:一二三", "leo:½", "leo:12a", "leo:１２",
+            "https://leo%3Ahunter2%40chat.example.com", "chat.example.com leo hunter2", "chat.example.com hunter2",
+            "chat.example.com\nhunter2", "[leo:hunter2", "https://[x]leo:hunter2", "[::1]hunter2", "[::1]:hunter2",
+            "[::1/hunter2", "https://chat.example.com;token=abc", "https://chat.example.com/;token=abc",
+            "https://chat.example.com/&token=abc", "https://chat.example.com/leo:hunter2",
+            "https:/chat.example.com/leo:hunter2", "https://:hunter2", "https://https://leo:hunter2",
+            "chat.example.com/a%20b", "chat.example.com:80:90", "https://chat.example.com/a=b",
+            "[::1x:123", "/hunter2", "https:///hunter2", ":12345",
+        ]
+        for (number, address) in plain.enumerated() {
+            XCTAssertTrue(AddServerModel.isPlain(address), "plain \(number)")
+        }
+        for (number, address) in secret.enumerated() {
+            XCTAssertFalse(AddServerModel.isPlain(address), "secret \(number)")
+        }
+    }
+
+    /// A field may still write as it goes.
+    func testWhatAFieldWritesAfterItsScreenIsNotTaken() async {
+        let plain = "https://chat.example.com"
+        for (what, leaving, kept) in [("Cancel", { $0.clear() }, ""), ("a link", { $0.leaves() }, plain)]
+            as [(String, @MainActor (AddServerModel) -> Void, String)]
+        {
+            let model = model(plain)
+            leaving(model)
+            model.setAddress("late")
+            model.opens()
+            XCTAssertEqual(model.address, kept, what)
+            model.setAddress("typed")
+            XCTAssertEqual(model.address, "typed", what)
+            leaving(model)
+            XCTAssertTrue(model.prefill(plain))
+            model.setAddress("typed over a link's")
+            XCTAssertEqual(model.address, "typed over a link's", what)
+            model.close()
+        }
     }
 
     func testALinksAddressDuringAnAddIsNotTaken() async throws {

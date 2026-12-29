@@ -11,6 +11,9 @@ import RustketCore
 @MainActor
 @Observable
 public final class LoginModel {
+    /// The user name in the form, for whoever comes back to it. Only in memory, never in a log; gone once the account
+    /// is signed in, signed out or removed.
+    public private(set) var user = ""
     /// Of the last call; gone with `cancel()` and once the account is signed in.
     public private(set) var error: LocalizedText?
     /// Grows with each failure told in `error`: the same sentence twice is two events.
@@ -87,6 +90,15 @@ public final class LoginModel {
         self.log = log
         show(state)
     }
+
+    /// The field may still write while the form goes: then it is not taken.
+    public func setUser(_ value: String) {
+        guard calls != nil, login != nil else { return }
+        user = value
+    }
+
+    /// The person signs out.
+    func forgetUser() { user = "" }
 
     /// The name is trimmed, the password sent as typed.
     public func signIn(user: String, password: String) async {
@@ -310,7 +322,9 @@ public final class LoginModel {
             if method == nil { codeIsSpent = false } else { startRound() }
         }
         switch state.phase {
-        case .signedIn, .suspended: endAttempt()
+        case .signedIn, .suspended:
+            endAttempt()
+            forgetUser()
         case .signedOut, .restoring, .waitingForSecrets, .failed: break
         }
     }
@@ -318,6 +332,7 @@ public final class LoginModel {
     /// What is under way runs to its end; its answer changes nothing any more.
     func close() {
         calls = nil
+        forgetUser()
         visit = nil
         choice = nil
         windows.close(for: self)

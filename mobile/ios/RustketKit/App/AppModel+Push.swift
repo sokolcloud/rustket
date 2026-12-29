@@ -78,10 +78,12 @@ extension AppModel {
 
     /// A thread's notification opens its room.
     private func lead(to target: PushTarget) {
-        let request = target.room.map { RoomRequest(server: target.account, room: $0) }
+        var request = target.room.map { RoomRequest(server: target.account, room: $0) }
         if let request, stays(for: request) { return }
         dropRequest()
-        select(target.account)
+        let isKept = keepsPage(for: request)
+        request?.isUnderPage = isKept
+        if !isKept { turn(to: target.account) }
         guard selectedAccount?.id == target.account else { return }
         // Only the whole list tells whether the room is there.
         selectedAccount?.rooms.closeSearch()

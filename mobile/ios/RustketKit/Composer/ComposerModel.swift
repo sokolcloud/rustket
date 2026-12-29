@@ -125,6 +125,8 @@ public final class ComposerModel {
     /// The newest field.
     @ObservationIgnored weak var link: FieldLink?
     @ObservationIgnored var keeper: (any ComposerKeeper)?
+    /// The person has typed, tapped "Send", or chosen or removed a quote. Nothing that the app writes here itself.
+    @ObservationIgnored var acted: @MainActor () -> Void = {}
     /// The message that was taken, until the call has returned.
     @ObservationIgnored private(set) var inFlight: Written?
     /// Another one after each send and after `drop()`: the answer to an older one counts no more.
@@ -211,7 +213,9 @@ public final class ComposerModel {
     /// the word that is being composed; nil: there is none.
     public func typed(_ text: String, base: UInt64, withWord: String? = nil) {
         guard !isDropped else { return }
+        let before = content.whole
         let isOther = content.typed(text, base: base, withWord: withWord)
+        if content.whole != before { acted() }
         if isOther { forgetError() }
         if isOther || content.isComposing { stopLoading() }
         keeper?.changed()
@@ -222,6 +226,7 @@ public final class ComposerModel {
     /// whole, is written into it again. `seen`: the ids of the quotes whose bars stand on the page, in their order.
     public func send(_ text: String, base: UInt64, seen: [String]) {
         guard !isDropped else { return }
+        acted()
         defer { link?.tell() }
         let (old, room) = (content.text, out?.snapshot())
         let mayGo =
@@ -262,6 +267,7 @@ public final class ComposerModel {
     /// Nil: nobody writes here any more.
     func choose(_ quote: Quote) -> Choice? {
         guard !isDropped else { return nil }
+        acted()
         let next = Chosen(id: quote.id, number: (chosen?.number ?? 0) + 1)
         if quotes.contains(where: { $0.id == quote.id }) {
             chosen = next
@@ -278,6 +284,7 @@ public final class ComposerModel {
 
     public func removeQuote(_ id: String) {
         guard !isDropped, let index = quotes.firstIndex(where: { $0.id == id }) else { return }
+        acted()
         quotes.remove(at: index)
         quotesChanged()
     }

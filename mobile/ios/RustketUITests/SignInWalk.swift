@@ -153,7 +153,7 @@ final class SignInWalk: WalkCase {
         XCTAssertFalse(walk.line(first).exists, "the removed workspace is in the menu")
     }
 
-    /// What was typed for one workspace is in no field of another, nor there on the way back.
+    /// What was typed for one workspace is in no field of another. On the way back only the name is there.
     @MainActor
     func testHalfTyped() async throws {
         let walk = try Walk(self)
@@ -174,7 +174,7 @@ final class SignInWalk: WalkCase {
         try await walk.shoot("typed-02-other-form")
         try await walk.choose(first)
         try await walk.expectSignIn(first.address)
-        try await walk.expectEmptyForm(after: "the way back")
+        try await walk.expectEmptyForm(after: "the way back", user: true)
 
         // Both at the code.
         try await walk.signIn()

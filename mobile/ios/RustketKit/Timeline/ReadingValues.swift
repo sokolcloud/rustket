@@ -51,4 +51,6 @@ struct RoomSurroundings {
     var named: @MainActor (String) -> String = { $0 }
     /// Posts a message.
     var tell: @MainActor (LocalizedText) -> Void = { _ in }
+    /// The person writes in the room, or does something with one of its messages. To scroll is not that.
+    var goesOn: @MainActor () -> Void = {}
 }

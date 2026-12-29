@@ -15,6 +15,8 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
     /// Of a notification: whoever has the phone's address for them can write one, so the server is never asked for its
     /// room, and it is waited for in the list alone.
     let isFromList: Bool
+    /// A page that was open stays while the room is looked for (`AppModel.keepsPage`).
+    var isUnderPage = false
 
     init(server: String, rid: String?, path: String?, message: String? = nil) {
         self.server = server

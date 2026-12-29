@@ -102,6 +102,19 @@ Rules:
   factor, else the panel of a sign-in that is in the browser, else the form. A
   password or a code is only in the field's own state, is emptied in the step that sends it, and is in
   no model.
+- What takes the screen from somebody who fills in a form (a link, another workspace that is signed in) leaves there
+  what is no secret, in memory only, until the person comes back:
+  - the user name (`LoginModel.user`), also when the person changes the workspace. It goes when the account is signed
+    in, signed out or removed;
+  - the address in "Add a workspace" (`AddServerModel.leaves`), with the sentence above it when a link brought it. A
+    server that was found is asked for again. The address goes when its workspace is added or the person closes the
+    page. Only what has the shape of a server's address stays, half typed too: scheme, host, port and path, with no
+    other sign in it (`isPlain`); everything else goes with the page. "leo:12345" stays, for it cannot be told from a
+    server with its port ("leo:1234567890" goes), and a token in the path stays too, for the path can be a folder of the
+    server. An address that a link brings takes its place;
+  - a code that is asked for and a sign-in in the browser are the core's and go on; the field of the code is empty.
+- Known: a password that is typed into the field of the name by mistake stays there until the sign-in, the sign-out, the
+  removal of the workspace or the end of the process.
 - Form and code are locked while a call runs. "Cancel" always works: what a call from before brings
   after it is not told, and a sign-in that succeeds all the same is revoked by the core.
 - `LoginText.codeLines` makes the lines above the code's field. A code of an earlier mail that is dead,
@@ -260,13 +273,22 @@ where a stack begins empty and gets its page before its root was ever drawn, a w
 - **"Room list display"** (`Screens/DisplaySheet.swift`) sets groups, unread first, order and names for all
   workspaces; the core keeps them. A change holds at once, seen behind the sheet, which opens at half height,
   with the largest texts whole. A link that leads somewhere or brings a message closes it.
-- **A link to a room** selects its workspace, closes the search and waits for that list: found by the id, else
-  among the rooms of the path's kind by its word, as an id or as the room's own name (`RoomLinks.decide`, the table
-  `link`). Never by the name that is shown: anybody can give a room that of another. When the account has
-  been online and up to date for a second without the room, the server is asked for it.
-  The newest link that leads somewhere wins; whoever opens a room, a search or another workspace meanwhile
-  drops it. While the question whether to leave stands, the link waits: after "Cancel" it leads to its room,
-  after a "yes" only when that is in another workspace.
+- **A link to a room** selects its workspace, closes the search and waits for that list. What is open over the rooms of
+  the same workspace stays meanwhile and goes on as before, a room is read too (`AppModel.keepsPage`): it leaves only
+  for the room that was found, and stays under the sentence when there is none. Over an open search, under a sheet, a
+  menu, the page of a text, a question, a warning or a sign-out it leaves at once, as it does for another workspace,
+  whose list shows. The room is found by the id, else among the rooms of the path's kind by its word, as an id or as the
+  room's own name (`RoomLinks.decide`, the table `link`). Never by the name that is shown: anybody can give a room that
+  of another. When the account has been online and up to date for a second without the room, the server is asked for it.
+  The newest link that leads somewhere wins; whoever opens a room, a search or another workspace, follows a link or a
+  quote, or goes back meanwhile drops it. A page that goes by itself, as of a room that is deleted, does not.
+  While a page stays the thin line runs under its bar, and VoiceOver hears of it: one way, from the link to its room.
+  Whoever goes on in the room there drops the link without a word: who types, sends, tries again, discards, agrees to
+  readable text, quotes, opens the menu of a row or "Select text…" (`AppModel.goesOn`). A finger that scrolls does not.
+  After 15 seconds on end without a connection the link is given up there, with "Not connected to the server."; over the
+  list of the rooms it waits without an end and without a line.
+  While the question whether to leave stands, the link waits: after "Cancel" it leads to its room, after a "yes" only
+  when that is in another workspace.
 - Dates follow the phone's region, calendar and 12 or 24 hours in the app's language (`RoomFormats`): in
   Thailand the year is a Buddhist one. Which day is "Yesterday" is counted in the Gregorian calendar. The
   time is read again every minute and at each return.
@@ -464,10 +486,10 @@ there are and what stays in place, the views only draw.
   for an encrypted room all the same stand below a short form of why.
 - **A room that is only looked at**, by a link: over it is no bar of unread messages, and nothing is told as read. What
   only members can read is a sentence in place of the messages (`RoomModel.unreadable`).
-- **While a link or a quote is followed** a thin line runs under the bar of the page on top (`WayLine`), over what
-  stands there and without taps; with Reduce Motion it stands still. VoiceOver hears it after a second, once for each
-  way, also when it leads to a room and then to its message. The view with the stack must not read the way: a page
-  that goes in the same frame would stay on screen (`ViewSourcesTests` holds it).
+- **While a link or a quote is followed**, or a room is waited for under the page, a thin line runs under the bar of the
+  page on top (`WayLine`), over what stands there and without taps; with Reduce Motion it stands still. VoiceOver hears
+  it after a second, once for each way, also when it leads to a room and then to its message. The view with the stack
+  must not read the way: a page that goes in the same frame would stay on screen (`ViewSourcesTests` holds it).
 - Known: scrolling ends the way to a message of the room on screen, not the one to another room that the server is
   still asked for.
 - `RoomTimeline` is the one representable: list and composer are one page of UIKit, `WritingController`, made once for a
@@ -631,7 +653,7 @@ What the walks find on the pages by its identifier:
 | `day.<yyyy-MM-dd>`, `divider`, `row.<message id>` | its other lines |
 | `row.<message id>.retry`, `row.<message id>.discard` | the buttons of a message that did not go out, within its row; a UI test still finds them under the ring: the end of the row's label tells |
 | `bar.unread` | the bar over unread messages, its words `bar.jump`, or `bar.words` where nothing can be jumped to, and its ticks `bar.read` |
-| `way` | the thin line while a link or a quote is followed |
+| `way` | the thin line while a link or a quote is followed, or a room is waited for under the page |
 | `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |
 | `button.newest` | the way to the newest message; its label: how many are new |
 | `room.typing` | who is typing; not there while nobody is |
@@ -694,8 +716,9 @@ the room of its notification. In the background the system shows what comes with
 - Its room is looked for **in the list alone**. The server is never asked for it, unlike for a link's: whoever holds the
   phone's token can write a notification. A new conversation comes only with what the server tells after the return, so
   the room counts as not found only after 15 seconds. They begin when the core goes on and no question of ours stands,
-  and anew after the background. Then the list stays, with a sentence; where nobody is signed in its sign-in stays,
-  without one. Whatever the person does meanwhile ends the wait, as for a link.
+  and anew after the background. Until then and after it what is open stays, as for a link, then with a sentence; where
+  nobody is signed in its sign-in stays, without one. What the person does ends the wait as it ends a link's,
+  and the line shows as there.
 - A room that is on top already stays. A thread's notification opens its room; the message is not gone to. One that
   names no room, or one that cannot be (an id of more than 255 bytes or with a control character), opens the list of its
   workspace.

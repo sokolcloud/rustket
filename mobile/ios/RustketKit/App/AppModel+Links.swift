@@ -2,13 +2,15 @@ import RustketCore
 
 /// The ways to a room and to a message in it: by a link or a quote in a message, and by a link from outside.
 extension AppModel {
-    /// A room is opened or a message looked for, for the page that is on top.
+    /// A room is opened, waited for or a message looked for, for the page that is on top. Over the rooms a wait does not
+    /// show.
     public var isOnTheWay: Bool {
+        if roomRequest?.isUnderPage == true, !places.isEmpty { return true }
         guard case .room(let rid)? = places.last else { return way.isOpening }
         return way.isOpening || openRooms.model(rid)?.reading.isSeeking == true
     }
 
-    /// Another one for each link and quote that is followed, whatever it takes to get there.
+    /// Another one for each link, quote and notification that is followed, whatever it takes to get there.
     public var wayNumber: Int { way.number }
 
     /// A tap on a link in a message of the room on top. True: it is no message of this server, the page opens it
@@ -56,7 +58,7 @@ extension AppModel {
         from start: Start? = nil
     ) async {
         guard way.isOn(number) else { return }
-        if case .id(let rid) = asked, isAtHand(rid, of: account) {
+        if case .id(let rid) = asked, isAtHand(rid, of: account, isOver: isOver) {
             way.end()
             return arrive(rid, message: message, of: account, isOver: isOver, from: start)
         }
@@ -65,6 +67,12 @@ extension AppModel {
             let opened = try await account.open(asked)
             guard way.isOn(number) else { return opened.close() }
             way.end()
+            if !isOver, let room = onTop(opened.calls.rid(), of: account) {
+                // Only the server knew that the link means it.
+                opened.close()
+                if let message { room.reading.show(message) }
+                return
+            }
             arrive(opened.calls.rid(), opened, message: message, of: account, isOver: isOver, from: start)
         } catch {
             guard way.isOn(number) else { return }
@@ -73,9 +81,17 @@ extension AppModel {
         }
     }
 
-    /// It is open, or in the list.
-    private func isAtHand(_ rid: String, of account: AccountModel) -> Bool {
-        if places.contains(.room(rid: rid)) { return true }
+    /// The model of this room when it is on top and open.
+    private func onTop(_ rid: String, of account: AccountModel) -> RoomModel? {
+        guard navigator.path?.server == account.id, places.last == .room(rid: rid), let model = openRooms.model(rid),
+            model.phase == .open
+        else { return nil }
+        return model
+    }
+
+    /// It is in the list, or open where one comes back to it: one that comes in place of the pages closes them first.
+    private func isAtHand(_ rid: String, of account: AccountModel, isOver: Bool) -> Bool {
+        if isOver, places.contains(.room(rid: rid)) { return true }
         if case .shown = account.rooms.place(rid) { return true }
         return false
     }
@@ -86,6 +102,8 @@ extension AppModel {
         from start: Start? = nil
     ) {
         let place = HomePlace.room(rid: rid)
+        // One from outside is entered anew, also when it was among those that are open.
+        if !isOver, navigator.path != nil { navigator.path = nil }
         let below = isOver ? places.prefix { $0 != place } : []
         openRooms.bring(opened) {
             navigator.path = HomePath(server: account.id, places: below + [place])
@@ -141,6 +159,20 @@ extension AppModel {
         return true
     }
 
+    /// What is open over the rooms stays while the room of `request` is looked for, and leaves only for it. False:
+    /// nothing is open there, something lies over it, or it is not the workspace on screen.
+    func keepsPage(for request: RoomRequest?) -> Bool {
+        guard let request, case .home(request.server) = screen, let top = places.last,
+            let account = account(request.server), !account.signingOut, account.rooms.searchText == nil,
+            leave.ask == nil, warning == nil
+        else { return false }
+        if case .room(let rid) = top, let reading = openRooms.model(rid)?.reading {
+            guard !reading.isUnderSomething, !isSelectingText else { return false }
+            reading.stopSeek()
+        }
+        return true
+    }
+
     /// Opens the room a link names once the list has it; the server is asked for one that the list lacks. A link
     /// that came under the question whether to leave waits for its end, one from before the core goes on for that, and
     /// one under a sign-out for what becomes of it.
@@ -157,18 +189,20 @@ extension AppModel {
         // The list stays loaded while the account is away, and does not know yet what came meanwhile.
         let isComplete = list.loaded && isCalm
         switch RoomLinks.decide(request, list: list, loaded: isComplete, signedIn: isIn) {
-        case .wait: return
+        case .wait: waitUnderPage(isOnline: state.connection == .online)
         case .open(let row):
-            roomRequest = nil
             way.passes(on: account.id, for: request)
+            roomRequest = nil
             arrive(row.rid, message: request.message, of: account, isOver: false)
         case .notFound:
-            roomRequest = nil
             guard let asked = request.asked else {
+                roomRequest = nil
                 messages.post(L10n.mobile_link_room_not_found)
                 return
             }
+            // It keeps the number of the wait.
             let number = way.begin(on: account.id, for: request)
+            roomRequest = nil
             Task { await go(to: asked, message: request.message, of: account, number, isOver: false) }
         }
     }
@@ -177,14 +211,22 @@ extension AppModel {
     /// some time has passed the list's lack of it says nothing; then it is given up.
     private func look(for request: RoomRequest, in list: RoomListSnapshot, of account: AccountModel, isIn: Bool) {
         if case .open(let row) = RoomLinks.decide(request, list: list, loaded: list.loaded, signedIn: isIn) {
-            roomRequest = nil
             way.passes(on: account.id, for: request)
+            roomRequest = nil
             return arrive(row.rid, message: nil, of: account, isOver: false)
         }
         guard isPatienceOver else { return beginPatience() }
         roomRequest = nil
         // Else the account's sign-in is on screen.
         if isIn { messages.post(L10n.mobile_link_room_not_found) }
+    }
+
+    /// Without a connection the wait has an end while a page stays: the person goes on there.
+    private func waitUnderPage(isOnline: Bool) {
+        guard !places.isEmpty, !isOnline else { return endPatience() }
+        guard isPatienceOver else { return beginPatience() }
+        roomRequest = nil
+        messages.post(L10n.mobile_invite_not_connected)
     }
 
     private func beginPatience() {
@@ -219,6 +261,14 @@ extension AppModel {
         calm?.cancel()
         calm = nil
         isCalm = false
+    }
+
+    /// The person goes on in this room (`RoomSurroundings.goesOn`): what is looked for from outside while its page stays
+    /// does not take it away any more.
+    func goesOn(in rid: String, of id: String) {
+        guard navigator.path?.server == id, places.last == .room(rid: rid) else { return }
+        let request = roomRequest ?? (way.server == nil ? nil : way.request)
+        if request?.isUnderPage == true { dropRequest() }
     }
 
     /// The person went elsewhere: the link does not take over the screen when the list or the room comes.

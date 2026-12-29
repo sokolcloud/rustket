@@ -144,6 +144,7 @@ public final class AccountModel: Identifiable {
         let isConfirmed = First<Bool>()
         underWay = (isConfirmed, mayStillCome)
         signingOut = true
+        login.forgetUser()
         end(.signedOut)
         signOuts += 1
         let number = signOuts
@@ -258,9 +259,11 @@ public final class AccountModel: Identifiable {
     }
 
     /// Opens a room of this workspace, or goes on with the `opened` one. Whoever asks closes the model;
-    /// `isInFront`: the room's page is on top of everything; `onGone`: the room is not there any more.
+    /// `isInFront`: the room's page is on top of everything; `goesOn`: `RoomSurroundings`; `onGone`: the room is not
+    /// there any more.
     func room(
         _ rid: String, opened: OpenedRoom? = nil, isInFront: @escaping @MainActor () -> Bool,
+        goesOn: @escaping @MainActor () -> Void = {},
         onGone: @escaping @MainActor () -> Void
     ) -> RoomModel? {
         guard let calls else {
@@ -270,7 +273,7 @@ public final class AccountModel: Identifiable {
         let around = RoomSurroundings(
             clock: clock, isInFront: isInFront, isOnTop: { [isOnTop] in isOnTop(rid) },
             row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } },
-            named: named, tell: tell)
+            named: named, tell: tell, goesOn: goesOn)
         if let opened {
             return RoomModel(
                 opened, account: calls, tracker: tracker, around: around, desk: composers.desk(rid), onGone: onGone,

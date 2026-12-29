@@ -181,16 +181,52 @@ final class LinkFlowTests: TimelineFlowTestCase {
         _ = await follow(Self.closed, in: blocks)
         try await said(L10n.mobile_link_room_not_found)
         XCTAssertTrue(places("demo-blocks"))
-        phone.app.handleLink("rocketchat://room?host=\(mock.url)&rid=demo-closed")
-        try await said(L10n.mobile_link_room_not_found)
-        phone.app.handleLink("rocketchat://room?host=\(mock.url)&path=direct/nobody")
-        try await said(L10n.mobile_link_room_not_found)
+        // From outside: the room stays, and is the same.
+        for link in ["rid=demo-closed", "path=direct/nobody"] {
+            phone.app.handleLink("rocketchat://room?host=\(mock.url)&" + link)
+            try await said(L10n.mobile_link_room_not_found)
+            XCTAssertTrue(places("demo-blocks"))
+            XCTAssertTrue(phone.app.room("demo-blocks") === blocks)
+        }
+        XCTAssertEqual(phone.core.count("detach"), 0)
     }
 
     func testALinkFromOutsideGoesOnToItsMessage() async throws {
         try await start()
         phone.app.handleLink("rocketchat://room?host=\(mock.url)&path=channel%2Fguests%3Fmsg%3Ddemo-outside-h010")
         try await waitUntil("the room", timeout: 30) { places("demo-outside") }
+        _ = try await arrived(at: "demo-outside-h010", in: "demo-outside")
+        XCTAssertNil(phone.app.messages.current)
+    }
+
+    private static let guests = "&path=channel%2Fguests"
+
+    /// It lies under another page, and the core opens it by no id.
+    func testALinkFromOutsideToAPreviewUnderAnotherPage() async throws {
+        try await start()
+        _ = await follow(Self.outside, in: try await read("demo-blocks"))
+        let (outside, _) = try await arrived(at: "demo-outside-h010", in: "demo-outside")
+        _ = await follow(Self.far, in: outside)
+        XCTAssertTrue(places("demo-blocks", "demo-outside", "demo-long"))
+        phone.app.handleLink("rocketchat://room?host=\(mock.url)&rid=demo-outside" + Self.guests)
+        try await waitUntil("the room", timeout: 30) { places("demo-outside") }
+        let room = try XCTUnwrap(phone.app.room("demo-outside"))
+        room.draw(in: Records.setting())
+        try await waitUntil("its lines", timeout: 30) { room.content == .lines && !room.savedRows }
+        XCTAssertTrue(places("demo-outside"))
+        XCTAssertNil(phone.app.messages.current)
+    }
+
+    /// The link names it by its path alone, which only the server knows.
+    func testALinkFromOutsideToThePreviewOnTop() async throws {
+        try await start()
+        let link = "rocketchat://room?host=\(mock.url)" + Self.guests
+        phone.app.handleLink(link)
+        try await waitUntil("the room", timeout: 30) { places("demo-outside") }
+        let room = try XCTUnwrap(phone.app.room("demo-outside"))
+        phone.app.handleLink(link + "%3Fmsg%3Ddemo-outside-h010")
+        try await waitUntil("the second handle is let go of", timeout: 30) { phone.core.count("detach") == 1 }
+        XCTAssertTrue(phone.app.room("demo-outside") === room, "opened anew")
         _ = try await arrived(at: "demo-outside-h010", in: "demo-outside")
         XCTAssertNil(phone.app.messages.current)
     }

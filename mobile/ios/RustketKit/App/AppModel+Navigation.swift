@@ -2,20 +2,30 @@ import RustketCore
 
 /// Which workspace is on screen, and what is open over its rooms.
 extension AppModel {
-    /// Shows an account that exists and leaves "add server".
+    /// The person's choice: shows an account that exists and is done with "add server".
     public func select(_ id: String) {
-        guard !closed, !terms.state.pending, accounts.contains(where: { $0.id == id }) else { return }
-        if navigator.addServer { addServer.clear() }
+        let wasAdding = navigator.addServer
+        guard turn(to: id) else { return }
+        if wasAdding { addServer.clear() }
+    }
+
+    /// Shows an account that exists, also when something else than the person leads there: an address that is half
+    /// typed in "add server" waits for them. False: it cannot be shown.
+    @discardableResult
+    func turn(to id: String) -> Bool {
+        guard !closed, !terms.state.pending, accounts.contains(where: { $0.id == id }) else { return false }
+        if navigator.addServer { addServer.leaves() }
         waiting = nil
         dropRequest { $0 != id }
         for account in accounts where account.id != id { account.rooms.closeSearch() }
         navigator = Navigator(selected: id)
         leave.screenChanged()
+        return true
     }
 
     public func openAddServer() {
         guard !closed, !terms.state.pending, !navigator.addServer else { return }
-        addServer.clear()
+        addServer.opens()
         waiting = nil
         dropRequest()
         navigator = Navigator(selected: navigator.selected, addServer: true)
@@ -34,6 +44,7 @@ extension AppModel {
         guard !closed, let id = navigator.path?.server else { return nil }
         return account(id)?.room(
             rid, opened: openRooms.takeEarly(rid), isInFront: { [weak self] in self?.roomInFront == rid },
+            goesOn: { [weak self] in self?.goesOn(in: rid, of: id) },
             onGone: { [weak self] in self?.leaveGoneRoom(rid, of: id) })
     }
 
@@ -81,6 +92,7 @@ extension AppModel {
         guard !closed, let path = navigator.path, path.server == server, path.places != places,
             path.places.starts(with: places)
         else { return }
+        dropRequest()
         navigator.path = places.isEmpty ? nil : HomePath(server: server, places: places)
     }
 

@@ -14,10 +14,10 @@ public enum AddServerPhase: Equatable, Sendable {
 @MainActor
 @Observable
 public final class AddServerModel {
-    /// Only in memory, never in a log: it may carry a password.
+    /// Only in memory, never in a log: it may carry a password. Half typed it waits for whoever was taken away.
     public private(set) var address = ""
     public private(set) var phase = AddServerPhase.edit(error: nil, adding: false)
-    /// The address came from a link; above the field until the screen is left.
+    /// The address came from a link; above the field for as long as that address waits there.
     public private(set) var linkNotice: LocalizedText?
 
     @ObservationIgnored private let tracker: CallTracker
@@ -28,6 +28,10 @@ public final class AddServerModel {
     @ObservationIgnored private var candidate: (any CandidateCalls)?
     /// Of the probe whose answer counts: a probe cannot be stopped.
     @ObservationIgnored private var probeNumber = 0
+    /// The person has closed the screen while the server was being added.
+    @ObservationIgnored private var isGivenUp = false
+    /// The screen was left and has not come again. Without a workspace it shows by itself, so it is not left at first.
+    @ObservationIgnored private var isLeft = false
 
     init(
         calls: any AddServerCalls, tracker: CallTracker, added: @escaping @MainActor (any AccountCalls) -> Void,
@@ -39,9 +43,10 @@ public final class AddServerModel {
         self.log = log
     }
 
-    /// The field stays on screen while the address is probed: what is typed then is not taken.
+    /// The field stays on screen while the address is probed: what is typed then is not taken. Nor is what it still
+    /// writes while its screen goes.
     public func setAddress(_ value: String) {
-        guard calls != nil, case .edit = phase else { return }
+        guard calls != nil, !isLeft, case .edit = phase else { return }
         address = value
         phase = .edit(error: nil, adding: false)
     }
@@ -70,14 +75,65 @@ public final class AddServerModel {
         return true
     }
 
-    /// The screen is left, or opened anew. An add under way goes on: one that is refused after the
-    /// screen was left keeps its address and its error until the next opening.
+    /// The person has closed the screen. An add under way goes on: one that is refused after that keeps its address
+    /// and its error until the next opening.
     public func clear() {
-        guard calls != nil, !addUnderWay else { return }
+        guard calls != nil else { return }
+        isLeft = true
+        isGivenUp = addUnderWay
+        guard !addUnderWay else { return }
         reset()
         address = ""
         linkNotice = nil
     }
+
+    /// Something else has taken the screen: the address waits for the person. One that can hold a secret does not.
+    func leaves() {
+        guard calls != nil else { return }
+        isLeft = true
+        guard !addUnderWay else { return }
+        guard Self.isPlain(address) else { return clear() }
+        reset()
+    }
+
+    /// The screen comes. An add under way shows again.
+    func opens() {
+        guard calls != nil else { return }
+        defer { isLeft = false }
+        if isGivenUp, !addUnderWay { return clear() }
+        isGivenUp = false
+        leaves()
+    }
+
+    /// Whether it has the shape of a server's address, also while it is half typed: scheme, host, port and path, and no
+    /// sign that none of them has. "leo:12345" cannot be told from a host with its port, nor a token in the path from a
+    /// folder of the server.
+    static func isPlain(_ address: String) -> Bool {
+        let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scheme = ["http://", "https://"].first { address.lowercased().hasPrefix($0) }
+        var rest = address.dropFirst(scheme?.count ?? 0)
+        guard !rest.isEmpty else { return true }
+        if rest.first == "[" {
+            let inner = rest.dropFirst().prefix { $0.isASCII && $0.isHexDigit || $0 == ":" || $0 == "." }
+            rest = rest.dropFirst(1 + inner.count)
+            guard !rest.isEmpty else { return true }
+            guard rest.removeFirst() == "]" else { return false }
+        } else {
+            let host = rest.prefix { isWord($0) || $0 == "." || $0 == "-" || $0 == "_" }
+            guard !host.isEmpty else { return false }
+            rest = rest.dropFirst(host.count)
+        }
+        if rest.first == ":" {
+            let port = rest.dropFirst().prefix(5).prefix(while: isDigit)
+            rest = rest.dropFirst(1 + port.count)
+        }
+        return rest.isEmpty || rest.first == "/" && rest.allSatisfy { isWord($0) || "/.-_~".contains($0) }
+    }
+
+    private static func isDigit(_ sign: Character) -> Bool { sign.isASCII && sign.isNumber }
+
+    /// A letter of any script, or a digit.
+    private static func isWord(_ sign: Character) -> Bool { sign.isLetter || isDigit(sign) }
 
     /// A link's address in the field; it is never probed by itself. False: an add is under way, and
     /// nothing changed.
@@ -86,6 +142,7 @@ public final class AddServerModel {
         reset()
         self.address = address
         linkNotice = L10n.mobile_add_server_link_notice(server: address)
+        (isGivenUp, isLeft) = (false, false)
         return true
     }
 

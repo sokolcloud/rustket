@@ -24,7 +24,7 @@ public final class ReadingModel {
     /// The room is before the person's eyes with what the server has, as far as the room can tell.
     private(set) var showsAll = false
 
-    @ObservationIgnored private let around: RoomSurroundings
+    @ObservationIgnored let around: RoomSurroundings
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var page: @MainActor (@escaping @MainActor (UnreadJump.Page) -> Void) -> Void = {

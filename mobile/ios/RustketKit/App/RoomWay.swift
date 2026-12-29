@@ -8,16 +8,25 @@ final class RoomWay {
     private(set) var isOpening = false
     /// Of the way that runs; nil: none does.
     private(set) var server: String?
-    /// Of the last way that began.
+    /// Of the last way that began, or of the wait before it.
     @ObservationIgnored private(set) var number = 0
+    /// The number is that of a wait, which the way that comes of it keeps.
+    @ObservationIgnored private var isAwaited = false
 
     /// The link from outside that the last way followed, also once it is over: its message is still to be found.
     @ObservationIgnored private(set) var request: RoomRequest?
 
+    /// The room of a link from outside or of a notification begins to be waited for, or is not any more.
+    func waits(_ on: Bool) {
+        isAwaited = on
+        if on { number += 1 }
+    }
+
     /// The number of the way that begins, in place of any other.
     func begin(on server: String, for request: RoomRequest? = nil) -> Int {
         end()
-        number += 1
+        if !isAwaited { number += 1 }
+        isAwaited = false
         self.server = server
         self.request = request
         return number

@@ -25,7 +25,12 @@ public final class AppModel {
             defer { openRooms.refresh() }
             guard oldValue.path != navigator.path else { return }
             let top = navigator.path?.places.last
-            if oldValue.path?.places.last != top || oldValue.path?.server != navigator.path?.server { way.end() }
+            // A link from outside does not hang on the page: only the person ends its way (`dropRequest`).
+            if way.request == nil,
+                oldValue.path?.places.last != top || oldValue.path?.server != navigator.path?.server
+            {
+                way.end()
+            }
             if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
             openRooms.follow(navigator.path, make: opened, leave: letGo)
             openRooms.covered(by: top)
@@ -38,12 +43,13 @@ public final class AppModel {
         didSet {
             endCalm()
             endPatience()
+            way.waits(roomRequest != nil)
         }
     }
     /// Counts how long the request's account has been up to date.
     @ObservationIgnored var calm: Task<Void, Never>?
     @ObservationIgnored var isCalm = false
-    /// Counts how long the room of a notification is waited for.
+    /// Counts how long the room of a notification is waited for, or that of a link under a page without a connection.
     @ObservationIgnored var patience: Task<Void, Never>?
     @ObservationIgnored var isPatienceOver = false
     /// The links from outside and the tapped notifications, and the newest one that the core has answered.
@@ -415,9 +421,10 @@ public final class AppModel {
         refreshAccounts()
         account(id)?.removalFailed()
         if wasSelected, account(id) == nil { navigator.selected = accounts.first?.id }
-        // Without a workspace "add server" shows by itself: what a former visit left there goes.
+        // Without a workspace "add server" shows by itself: what a former visit left there goes, but
+        // for an address that waits for the person.
         // Not when it showed already, after another removal: the person may be typing there.
-        if accounts.isEmpty, !wasEmpty, !navigator.addServer { addServer.clear() }
+        if accounts.isEmpty, !wasEmpty, !navigator.addServer { addServer.opens() }
         if let failure {
             messages.post(failure)
         } else if mayStillCome {
@@ -506,9 +513,9 @@ public final class AppModel {
     }
 
     private func show(_ id: String) {
-        guard id != selectedAccount?.id || navigator.addServer else { return select(id) }
+        let isShown = id == selectedAccount?.id && !navigator.addServer
         let isLed = [roomRequest?.server, way.server].contains { $0 != nil && $0 != id }
-        if !places.isEmpty || isLed { tellReady(id) } else { select(id) }
+        if !isShown, !places.isEmpty || isLed { tellReady(id) } else { turn(to: id) }
     }
 
     private func tellReady(_ id: String) {
@@ -637,12 +644,14 @@ public final class AppModel {
             return warn(next)
         }
         if let room = route.room, stays(for: room) { return }
-        if let id = route.select { select(id) }
+        let isKept = keepsPage(for: route.room)
+        if let id = route.select, !isKept { turn(to: id) }
         if let address = route.addServer { offer(address) }
-        if let room = route.room, selectedAccount?.id == room.server {
+        if var room = route.room, selectedAccount?.id == room.server {
             // Only the whole list tells whether the room is there.
             account(room.server)?.rooms.closeSearch()
             way.end()
+            room.isUnderPage = isKept
             roomRequest = room
         }
         if let id = route.cancelLogin { account(id)?.login.cancel() }

@@ -40,22 +40,29 @@ public final class RoomWriting {
         self.around = around
         self.tracker = tracker
         self.log = log
+        // The composer outlives this.
+        composer.acted = { [weak self] in self?.around.goesOn() }
     }
 
     /// Of a row that is drawn with its buttons: its "Retry" or "Send now" was tapped, and what became of that is not
     /// drawn yet. A ring stands in their place.
     public func isRetrying(_ id: String) -> Bool { line.hasRing(id) }
 
-    public func retry(_ id: String) { exit?.retry(id) }
+    public func retry(_ id: String) {
+        around.goesOn()
+        exit?.retry(id)
+    }
 
     /// Asks nothing. One that is on its way may still arrive.
     public func discard(_ id: String) {
+        around.goesOn()
         if exit?.discard(id) == true { say(L10n.mobile_room_discarded) }
     }
 
     /// The yes to the question of `ComposerLine.question(why)`. It sends nothing: what was typed stays, and goes out by
     /// the next tap.
     public func agree(_ why: UnencryptedReason) {
+        around.goesOn()
         guard let exit, !isAgreeing else { return }
         isAgreeing = true
         Task {

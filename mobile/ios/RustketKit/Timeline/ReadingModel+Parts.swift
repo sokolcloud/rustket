@@ -25,6 +25,7 @@ extension ReadingModel {
         guard isOpen else { return reporter.resume(.menu) }
         reporter.pause(.menu)
         touched()
+        around.goesOn()
     }
 }
 

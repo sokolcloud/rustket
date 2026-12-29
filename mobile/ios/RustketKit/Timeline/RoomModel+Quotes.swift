@@ -72,7 +72,10 @@ extension RoomModel {
     }
 
     /// "Select text…": the page of the message, in place of another one.
-    public func selectText(_ id: String, atMs: Int64? = nil) { selecting = copy(id, atMs: atMs) }
+    public func selectText(_ id: String, atMs: Int64? = nil) {
+        around.goesOn()
+        selecting = copy(id, atMs: atMs)
+    }
 
     /// The person has closed the page.
     public func endSelecting() { selecting = nil }

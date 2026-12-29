@@ -259,11 +259,13 @@ final class PushTapTests: XCTestCase {
     func testARoomThatNeverComesIsGivenUpAfterFifteenSeconds() async throws {
         try await start()
         app.open(.room(rid: "general"))
+        let room = try XCTUnwrap(app.room("general"))
         try await open("a new")
-        isAt("a")
+        isAt("a", "general")
         try await givenUp()
         try toldNotFound()
-        isAt("a")
+        isAt("a", "general")
+        XCTAssertTrue(app.room("general") === room)
         // The next one waits anew.
         try await open("a new")
         try await givenUp()
@@ -272,9 +274,11 @@ final class PushTapTests: XCTestCase {
 
     func testARoomThatComesLateOpens() async throws {
         try await start()
+        app.open(.room(rid: "general"))
         try await open("a new")
         try await waitUntil("the wait") { isWaiting }
         clock.advance(by: .seconds(14))
+        isAt("a", "general")
         try await publish(a, list(20, "general", "new"))
         isAt("a", "new")
         try await waitUntil("no wait") { !isWaiting }
@@ -366,6 +370,24 @@ final class PushTapTests: XCTestCase {
         try await open("a new")
         try await publish(a, .signedOut(reason: nil))
         XCTAssertNil(app.roomRequest)
+    }
+
+    /// As under a link; its wait ends by itself after the same time with a connection and without one.
+    func testUnderARoomTheLineShowsAndTypingEndsIt() async throws {
+        try await start()
+        app.open(.room(rid: "general"))
+        let room = try XCTUnwrap(app.room("general"))
+        try await waitUntil("open") { room.phase == .open }
+        try await open("a new")
+        XCTAssertTrue(app.isOnTheWay)
+        room.writing.composer.typed("half a wor", base: room.writing.composer.version)
+        XCTAssertNil(app.roomRequest)
+        XCTAssertFalse(app.isOnTheWay)
+        isAt("a", "general")
+        try await open("a new")
+        try await givenUp()
+        try toldNotFound()
+        isAt("a", "general")
     }
 
     /// The core still looks at the first one when it has answered the second.
