@@ -58,19 +58,25 @@ pub(super) enum News {
     Deleted(Value),
     Subscription,
     Room,
+    /// A room that was made, and the user's subscription to it.
+    Made,
+    /// The arguments of a `roles-change`.
+    Role(Value),
 }
 
 /// A request that the server took.
 pub(super) struct Taken {
     /// The answer beside `success`.
-    answer: Value,
-    rid: String,
+    pub(super) answer: Value,
+    pub(super) rid: String,
     /// Nothing: the server had nothing to change.
-    news: Vec<News>,
+    pub(super) news: Vec<News>,
 }
 
 pub(super) type Outcome = Result<Taken, Box<Reply>>;
 type Change = fn(&mut State, &Value) -> Outcome;
+/// The requests of one kind that came in, each with its arrival.
+pub(super) type Noted = Vec<(Instant, Value)>;
 
 const CHANGES: [(&str, Change); 10] = [
     ("chat.react", State::react),
@@ -160,7 +166,11 @@ impl World {
         for (name, change) in CHANGES {
             let world = self.clone();
             mock.route_fn("POST", &format!("/api/v1/{name}"), move |r| {
-                world.change(r, change)
+                world.change(
+                    r,
+                    |state| &mut state.changes,
+                    |state| change(state, &r.json()),
+                )
             });
         }
     }
@@ -208,13 +218,19 @@ impl World {
         state.changes.push((r.at, entry));
     }
 
-    fn change(&self, r: &Request, change: Change) -> Reply {
+    /// Does what `r` asks for; its entry in `noted` says so.
+    pub(super) fn change(
+        &self,
+        r: &Request,
+        noted: fn(&mut State) -> &mut Noted,
+        change: impl FnOnce(&mut State) -> Outcome,
+    ) -> Reply {
         let mut state = self.lock();
         let Taken {
             mut answer,
             rid,
             news,
-        } = match change(&mut state, &r.json()) {
+        } = match change(&mut state) {
             Ok(taken) => taken,
             Err(reply) => return *reply,
         };
@@ -223,9 +239,15 @@ impl World {
         if news.is_empty() {
             return reply;
         }
-        let entry = state.changes.iter_mut().find(|(at, _)| *at == r.at);
+        let entry = noted(&mut state).iter_mut().find(|(at, _)| *at == r.at);
         if let Some((_, entry)) = entry {
             entry["done"] = json!(true);
+            if entry["rid"].is_null() {
+                entry["rid"] = json!(rid);
+            }
+            if entry["made"].is_boolean() {
+                entry["made"] = json!(news.iter().any(|news| matches!(news, News::Made)));
+            }
         }
         self.echoed(&state, reply, move |state| state.tell_news(&rid, &news))
     }
@@ -560,15 +582,18 @@ impl State {
     /// Whether the user has a permission in the room, by a role of their own
     /// or of their subscription.
     pub(super) fn may(&self, permission: &str, row: usize) -> bool {
+        let sub = self.rows[row].sub.as_ref();
+        self.may_as(permission, &self.record) || sub.is_some_and(|s| self.may_as(permission, s))
+    }
+
+    /// Whether one of the `roles` of `who` has the permission.
+    pub(super) fn may_as(&self, permission: &str, who: &Value) -> bool {
         let of = self.permissions.iter().find(|p| p["_id"] == permission);
         let Some(allowed) = of.and_then(|p| p["roles"].as_array()) else {
             return false;
         };
-        let has = |who: &Value| {
-            let roles = who["roles"].as_array();
-            roles.is_some_and(|all| all.iter().any(|role| allowed.contains(role)))
-        };
-        has(&self.record) || self.rows[row].sub.as_ref().is_some_and(has)
+        let roles = who["roles"].as_array();
+        roles.is_some_and(|all| all.iter().any(|role| allowed.contains(role)))
     }
 
     /// The limit in minutes, 0 for none or for somebody it does not bind, and
@@ -668,7 +693,7 @@ impl State {
             if self.mock.setting("UI_Use_Real_Name") == Some(json!(true)) {
                 let real = |name: &Value| {
                     let person = name.as_str().and_then(|name| self.person(name));
-                    person.map_or(name.clone(), |i| json!(self.people[i].user.name))
+                    person.map_or(name.clone(), |i| json!(self.people[i].user.shown()))
                 };
                 all[key]["names"] = names.iter().map(real).collect();
             }
@@ -803,6 +828,7 @@ impl State {
             room,
             sub,
             messages,
+            ..
         } = &self.rows[row];
         for one in news {
             match one {
@@ -824,6 +850,17 @@ impl State {
                 }
                 News::Room if sub.is_some() => self.tell_room("updated", room),
                 News::Room => {}
+                News::Made => {
+                    self.tell_room("inserted", room);
+                    if let Some(sub) = sub {
+                        self.tell_sub("inserted", sub);
+                    }
+                }
+                News::Role(change) => {
+                    let args = json!([change]);
+                    self.mock
+                        .stream("stream-notify-logged", "roles-change", args);
+                }
             }
         }
     }

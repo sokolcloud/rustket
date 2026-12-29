@@ -24,6 +24,8 @@ pub const PRIYA: User = user("demo-priya", "priya", "Priya Raman");
 pub const TOMAS: User = user("demo-tomas", "tomas", "Tomás Novak");
 pub const INES: User = user("demo-ines", "ines", "Inês Duarte");
 pub const SAM: User = user("demo-sam", "sam", "Sam Okafor");
+/// Has no name but the user name; only in the scene `people`.
+pub const NILS: User = user("demo-nils", "nils", "");
 
 pub const fn user(id: &'static str, username: &'static str, name: &'static str) -> User {
     User {
@@ -35,8 +37,52 @@ pub const fn user(id: &'static str, username: &'static str, name: &'static str) 
 
 impl User {
     pub fn json(&self) -> Value {
-        json!({"_id": self.id, "username": self.username, "name": self.name})
+        let mut user = json!({"_id": self.id, "username": self.username});
+        if !self.name.is_empty() {
+            user["name"] = json!(self.name);
+        }
+        user
     }
+
+    /// The name, or the user name where there is none.
+    pub fn shown(&self) -> &str {
+        if self.name.is_empty() {
+            &self.username
+        } else {
+            &self.name
+        }
+    }
+
+    pub fn about(&self) -> About {
+        let (status, bio, offset) = match &*self.username {
+            "leo" => (
+                "Back at two",
+                "Builds the shelves and the benches.",
+                Some(1.0),
+            ),
+            "priya" => (
+                "In the workshop until five",
+                "Plans the rooms.\nAsk me for a key.",
+                Some(5.5),
+            ),
+            "tomas" => ("", "Keeps the store room.", Some(1.0)),
+            "ines" => ("On the train", "", Some(0.0)),
+            _ => ("", "", None),
+        };
+        About {
+            status,
+            bio,
+            offset,
+        }
+    }
+}
+
+/// What a person says of themselves; empty: nothing.
+pub struct About {
+    pub status: &'static str,
+    pub bio: &'static str,
+    /// Hours ahead of UTC.
+    pub offset: Option<f64>,
 }
 
 /// `person-01` to `person-60` of `many-rooms`.
@@ -204,6 +250,14 @@ pub fn merge(into: &mut Value, from: &Value) {
     }
 }
 
+/// Somebody else in a room.
+#[derive(Clone)]
+pub struct Member {
+    pub user: User,
+    /// Those of the subscription: null for one who never had any.
+    pub roles: Value,
+}
+
 /// A room, the user's subscription to it and its messages, oldest first.
 #[derive(Clone)]
 pub struct Row {
@@ -211,6 +265,9 @@ pub struct Row {
     /// `None`: the user is not in the room.
     pub sub: Option<Value>,
     pub messages: Vec<Value>,
+    /// Everybody but the user. Empty until [`Row::fill`] for a room that does
+    /// not say who they are.
+    pub others: Vec<Member>,
 }
 
 impl Row {
@@ -248,7 +305,7 @@ impl Row {
         let room = json!({"_id": rid, "t": "d", "msgs": 0, "usersCount": ids.len(), "uids": ids,
                           "usernames": usernames, "ts": CREATED, "_updatedAt": CREATED,
                           "ro": false, "default": false, "sysMes": true});
-        let names = json!({"name": join(|u| &u.username, ", "), "fname": join(|u| &u.name, ", ")});
+        let names = json!({"name": join(|u| &u.username, ", "), "fname": join(User::shown, ", ")});
         Self::of(room, &names)
     }
 
@@ -263,7 +320,60 @@ impl Row {
             room,
             sub: Some(sub),
             messages: vec![],
+            others: vec![],
         }
+    }
+
+    /// These people beside the user, with their roles.
+    pub fn with(mut self, others: &[(User, &[&str])]) -> Self {
+        let member = |(user, roles): &(User, &[&str])| Member {
+            user: user.clone(),
+            roles: if roles.is_empty() {
+                Value::Null
+            } else {
+                json!(roles)
+            },
+        };
+        self.others = others.iter().map(member).collect();
+        let count = self.others.len() + usize::from(self.sub.is_some());
+        self.room["usersCount"] = json!(count);
+        self
+    }
+
+    /// Says who is in a room that does not say it: in a direct message its
+    /// members, elsewhere who made it, as its owner, who wrote in it, and as
+    /// many of `people` as its number of members has room for. `people`: the
+    /// user first.
+    pub fn fill(&mut self, people: &[User]) {
+        if !self.others.is_empty() {
+            return;
+        }
+        let Some((me, people)) = people.split_first() else {
+            return;
+        };
+        let direct = self.room["uids"].as_array();
+        let maker = &self.room["u"]["_id"];
+        let count = self.room["usersCount"].as_u64().unwrap_or(0) as usize;
+        let count = count.saturating_sub(usize::from(self.sub.is_some()));
+        let wrote = |user: &User| self.messages.iter().any(|m| m["u"]["_id"] == *user.id);
+        let (sure, more): (Vec<_>, Vec<_>) = people.iter().partition(|user| match direct {
+            Some(uids) => uids.contains(&json!(user.id)),
+            None => *maker == *user.id || wrote(user),
+        });
+        let left = match direct {
+            Some(_) => 0,
+            None => count.saturating_sub(sure.len()),
+        };
+        let all = sure.into_iter().chain(more.into_iter().take(left));
+        let all = all.filter(|user| user.id != me.id).map(|user| Member {
+            user: user.clone(),
+            roles: if direct.is_none() && *maker == *user.id {
+                json!(["owner"])
+            } else {
+                Value::Null
+            },
+        });
+        self.others = all.collect();
     }
 
     /// Fields that go over those of the room.

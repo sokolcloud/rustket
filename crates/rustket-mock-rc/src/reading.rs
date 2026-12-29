@@ -267,6 +267,7 @@ fn invited() -> Row {
         |n| 1 + n % 3,
     );
     Row::new("p", "invited", 4)
+        .room(&json!({"u": INES.json()}))
         .sub(&json!({"alert": true, "unread": 1, "userMentions": 1}))
         .holds(messages, None)
         .named("offsite")

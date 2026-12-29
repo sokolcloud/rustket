@@ -7053,7 +7053,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
   of theirs. The same goes for the messages of `demo-blocks` in `reading`,
-  `changes` and `threads` (`example.com`, `example.org`).
+  `changes`, `threads` and `people` (`example.com`, `example.org`).
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7061,9 +7061,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   of message and block (`demo-blocks`, ids `demo-blocks-<word>`), an empty, a
   read-only and an encrypted one, and two the user is not in: a channel to
   preview and a private room that refuses. `many-messages` has a room of 3,000
-  messages, `changes` is `reading` with six rooms more and `threads` is
-  `changes` with another room of threads (both below). The four
-  have a clock that shows 21 December 2026 12:00 UTC when the
+  messages, `changes` is `reading` with six rooms more, `threads` is
+  `changes` with another room of threads and `people` is `threads` with four
+  rooms more (all below). The five have a clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
   `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
@@ -7101,9 +7101,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow`
-  with `&how=ok|hold|cut|not-found|error|limit` (for `send` and the changes also
-  `lost` and `refused`) sets how these requests are
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report`
+  with `&how=ok|hold|cut|not-found|error|limit` (for the writes, `people` and
+  `roles` also `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
   answer with `ok`; let it go within 60 seconds, then the app gives up and the call fails. One that is cut or not
   found changes nothing on the server (no code is counted, no mail goes out).
@@ -7116,8 +7116,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `chat.getThreadMessages`, `threads` `chat.getThreadsList` and `send`
   `chat.sendMessage`. `limit` refuses the
   next request only, for 2 seconds; `not-found` is refused for `history`, since
-  the client then asks an older method, for `send` and for the
-  changes. A held `read` marks the room at once, only its answer waits.
+  the client then asks an older method, and for the writes. A held `read` marks
+  the room at once, only its answer waits.
   `reads` lists the `subscriptions.read` and `chat.readThread` that reached the
   server, with the newest message of the room then and the machine's time; the
   reading of a thread has its `tmid` too and its newest reply. What is held is
@@ -7156,7 +7156,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   and the subscription as Rocket.Chat 8.9.1 does and refuse in its order, words
   and codes; what they did is in `rooms.history`, `chat.syncMessages` and
   `chat.getMessage`. The permissions are those that `permissions.listAll`
-  tells the app. Only the scenes `changes` and `threads` have the server's
+  tells the app. Only the scenes `changes`, `threads` and `people` have the server's
   defaults for messages: elsewhere nobody may pin or delete. The rooms of `changes` (the
   table at the head of `scenes.rs`) differ in what the user may do: owner, no
   role, too late to edit and delete, read-only with and without reactions, a
@@ -7208,6 +7208,37 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   - `answer?on=thread` and `on=threads` hold back or fail the replies and the
     list; `on=follow` is one of the changes, and `changes` lists it as
     `followMessage` or `unfollowMessage`. The reading of a thread is `on=read`.
+- **People and reports against the mock** (`world/people.rs`, `crew.rs`). In
+  every scene with rows the requests of a person's card (`users.info`,
+  `channels.roles`, `groups.roles`), the lists of members, the member actions
+  (roles, mute, removing, also from a team), `chat.ignoreUser`, `im.create`,
+  `im.blockUser`, `rooms.hide` and both reports answer, refuse and tell the
+  sockets as Rocket.Chat 8.9.1 does. What the people say of themselves (status
+  text, bio, time zone) is the same in every scene. The mock tells of a room
+  once where the server does so twice.
+  - The scene `people` stands on `threads` and has the server's defaults for
+    member actions and direct messages; elsewhere nobody may but ignore, block
+    where a direct message is there, and report. Its rooms `demo-people`
+    (Maya an owner among members of every kind), `demo-moderated` (she is a
+    moderator), `demo-alone` (the last owner) and `demo-crew` (a team's) have a
+    message `<rid>-<username>` by each member (the tables at the head of
+    `scenes.rs`). Nils, who has no name but the user name, is only there. A
+    direct message exists with Priya and Leo alone.
+  - `answer?on=people` holds back or fails the card, `on=roles` the roles alone:
+    the card then comes without the actions that need them. `on=member` is for
+    all that is done to a member, `role`, `mute`, `remove`, `ignore` and
+    `block` for one kind, which goes before it.
+  - A block has up to four steps, `ignoreUser`, `create`, `blockUser` and `hide`,
+    each with its own name in `answer`: with `on=block` alone the first half
+    stays done. The direct message made for the block is hidden only once the
+    person is blocked.
+  - `members` lists these requests with the room, the person and `done`;
+    `reports` the reports with what they are about and the length of the words,
+    never the words. `answer?on=report` gives a report each of its ends; with
+    `lost` it is with the server all the same.
+  - `version?value=8.5.0` changes only what `/api/info` says: before 8.6 the core
+    blocks by the methods `blockUser` and `unblockUser`. Set it before the app
+    signs in.
 - **The mock's rooms and people** (`rows.rs`, `world.rs`, `avatars.rs`). Every
   scene but `fixtures` and `wrong-password` has one state of rooms,
   subscriptions and people. `rooms` has one room of every kind and mark (the
@@ -7230,7 +7261,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   suspended reaches it only by its catch-up. Unread numbers follow the server's
   defaults: a direct message counts, in a channel only a mention does
   (`&mention=me|all`). Changes are stamped with the real clock (in `reading`,
-  `changes`, `threads` and `many-messages` with the scene's), the scenes' rows with days in December
+  `changes`, `threads`, `people` and `many-messages` with the scene's), the scenes' rows with days in December
   2026; `&at=…` sets only the time a message shows (refused in a scene with a
   clock). The text of `message` and `edit` is taken as it is, a paragraph for
   each line, without markup or mentions, where a real server parses it: only

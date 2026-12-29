@@ -348,7 +348,7 @@ impl State {
         } else {
             json!([])
         };
-        let args = json!([from.name, what, {}]);
+        let args = json!([from.shown(), what, {}]);
         self.mock.stream("stream-notify-room", &event, args);
     }
 }

@@ -4,11 +4,13 @@
 //! (`publications/room`, `publications/subscription`, `users.presence`,
 //! `hooks/messages/notifyUsersOnMessage.ts`, `lib/readMessages.ts`,
 //! `messaging/unread/unreadMessages.ts`, `lib/rooms`). The requests and controls of single messages: `messages`;
-//! what the user sends: `sending`; what the user changes: `changes`; threads:
+//! what the user sends: `sending`; what the user changes: `changes`; people,
+//! what is done to them and reports: `people`; threads:
 //! `threads`; what a phone is told of: `pushing`.
 
 mod changes;
 mod messages;
+mod people;
 mod pushing;
 mod sending;
 mod threads;
@@ -98,6 +100,10 @@ struct State {
     sent: Vec<(Instant, Value)>,
     /// The answer of [`World::changes`], each with its request's arrival.
     changes: Vec<(Instant, Value)>,
+    /// The answer of [`World::members`], the same.
+    members: Vec<(Instant, Value)>,
+    /// The answer of [`World::reports`], the same.
+    reports: Vec<(Instant, Value)>,
     /// Those of `permissions.listAll`.
     permissions: Vec<Value>,
     echo: Echo,
@@ -138,18 +144,26 @@ impl World {
                 user,
             }
         });
+        let people: Vec<Person> = people.collect();
+        let all: Vec<User> = people.iter().map(|p| p.user.clone()).collect();
+        let mut rows = start.rows;
+        for row in &mut rows {
+            row.fill(&all);
+        }
         let permissions = fixture("permissions_list_all.json");
         let permissions: Value = serde_json::from_str(&permissions).unwrap_or_default();
         let world = Self(Arc::new(Mutex::new(State {
             mock: mock.clone(),
             record: start.record,
-            people: people.collect(),
-            rows: start.rows,
+            people,
+            rows,
             gone: vec![],
             deleted: vec![],
             reads: vec![],
             sent: vec![],
             changes: vec![],
+            members: vec![],
+            reports: vec![],
             permissions: permissions["update"]
                 .as_array()
                 .cloned()
@@ -188,6 +202,7 @@ impl World {
         let sender = world.clone();
         mock.route_fn("POST", "/api/v1/chat.sendMessage", move |r| sender.send(r));
         world.route_changes(mock);
+        world.route_people(mock);
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world
@@ -321,6 +336,7 @@ impl World {
         p.status = status;
         p.changed = Some(now);
         let u = p.user.clone();
+        let text = Some(u.about().status).filter(|text| !text.is_empty());
         if mine {
             let change = json!({"type": "updated", "id": u.id, "diff": {"status": status.name()},
                                 "unset": {"statusText": 1, "statusSource": 1, "statusExpiresAt": 1}});
@@ -330,8 +346,8 @@ impl World {
             u.id,
             u.username,
             status as u8,
-            null,
-            u.name,
+            text,
+            Some(&u.name).filter(|name| !name.is_empty()),
             ["user"],
             null,
             null
@@ -436,6 +452,10 @@ impl State {
                 user["status"] = json!(p.status.name());
                 if let Some(etag) = &p.etag {
                     user["avatarETag"] = json!(etag);
+                }
+                let text = p.user.about().status;
+                if !text.is_empty() {
+                    user["statusText"] = json!(text);
                 }
                 user
             })
@@ -692,6 +712,7 @@ impl State {
             self.tell_sub("inserted", sub);
         }
         self.tell_room("inserted", &row.room);
+        row.fill(&self.users());
         let rid = row.rid().to_owned();
         self.rows.push(row);
         let text = format!("Welcome to {name}");

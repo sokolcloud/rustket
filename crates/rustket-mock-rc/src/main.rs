@@ -10,6 +10,7 @@ mod answers;
 mod avatars;
 mod changeable;
 mod control;
+mod crew;
 mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
 mod mock_rc;
@@ -78,25 +79,41 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              follow     chat.followMessage and chat.unfollowMessage
                         What is set for one of these seven goes before what is set for
                         change, until it is ok again
-        how  ok         as the scene does; also lets go what is held. For send and the
-                        changes, cut and lost end what is held under the same name too:
-                        its connection breaks off, and what it did stays
+             people     what the card of a person reads: users.info, channels.roles and
+                        groups.roles; the lists of a room's members too
+             roles      of these channels.roles and groups.roles alone; goes before people
+             member     each of the following, which go before it as those of change do:
+             role       giving and taking a role (channels.addOwner … groups.removeLeader)
+             mute       rooms.muteUser and rooms.unmuteUser
+             remove     channels.kick, groups.kick and teams.removeMember
+             ignore     chat.ignoreUser
+             block      im.blockUser, and the methods blockUser and unblockUser of a server
+                        before 8.6 (see version). Alone it is the second half of a block:
+                        the direct message is made and the person not blocked
+             create     im.create, which makes the direct message with a person; not in
+                        member
+             hide       rooms.hide: the app hides the empty direct message that it made for
+                        a block, once the person is blocked; not in member
+             report     chat.reportMessage and moderation.reportUser
+        how  ok         as the scene does; also lets go what is held. For the writes (send,
+                        the changes, member and its five, create, hide and report), cut and
+                        lost end what is held under the same name too: its connection
+                        breaks off, and what it did stays
              hold       the answer waits for ok (the request is listed at once, and has
                         its effect at once: a held read marks the room and tells the
                         sockets, a held send is in the room, a held change is done, and
                         echo says when the sockets hear); the app gives up after 60
                         seconds, so let it go before
              cut        the connection breaks off without an answer
-             not-found  a 404 that is not the API's; refused for send, the changes and history,
+             not-found  a 404 that is not the API's; refused for the writes and history,
                         where the client then asks an older method
              error      a 500
              limit      the next request only: a 429 that asks for 2 seconds (by the
                         machine's clock); then ok
-             lost       for send and the changes only: the server does what it is
+             lost       for the writes, people and roles only: the server does what it is
                         asked, and the connection breaks off without an answer
-             refused    for send and the changes only: a 400 with error-not-allowed
-                   A send or a change that comes in under cut, error, limit or refused
-                   does nothing.
+             refused    for the same only: a 400 with error-not-allowed
+                   A write that comes in under cut, error, limit or refused does nothing.
     GET  /__mock/reads?id=1            the subscriptions.read and chat.readThread that the
                                        server handled, in order: {\"reads\":[{\"rid\",
                                        \"readThreads\",\"newest\",\"atMs\"}]}. newest: the id of
@@ -124,7 +141,28 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        \"on\", but not its emoji; an update instead of the text
                                        its \"length\" in UTF-16 units and its \"digest\": FNV-1a,
                                        64 bits, of its UTF-8 bytes in 16 hex digits
-    POST /__mock/echo?id=1&how=<how>   when the sockets hear of what the user sent or changed:
+    GET  /__mock/members?id=1          every request of answer's member, create and hide that
+                                       came in whole, in order: {\"members\":[{\"what\",
+                                       \"rid\",\"user\",\"done\",\"atMs\"}]}. what: the last part of
+                                       the endpoint's name (addOwner, removeOwner,
+                                       addModerator, removeModerator, addLeader, removeLeader,
+                                       muteUser, unmuteUser, kick, removeMember, ignoreUser,
+                                       blockUser, unblockUser, create, hide). user: the id of
+                                       the person, null for an unknown name and for hide.
+                                       done: false for one cut, failed, limited or refused,
+                                       and for one that found nothing to change. ignoreUser,
+                                       blockUser and unblockUser have \"on\"; create has
+                                       \"made\": true for a new room, and its rid only once it
+                                       is done
+    GET  /__mock/reports?id=1          every report that came in whole, in order:
+                                       {\"reports\":[{\"what\",\"length\",\"done\",\"atMs\"}]}, of
+                                       a message (what: message) with \"rid\" and \"id\", of a
+                                       person (what: user) with \"user\". length: the
+                                       characters of its words, which are not kept (Unicode
+                                       code points, as the app counts them). done: the server
+                                       took it
+    POST /__mock/echo?id=1&how=<how>   when the sockets hear of what the user sent or changed, also
+                                       of what is done to a person:
         how  after      once its answer is written, let go or lost, as from the start
              before     at once; the answer comes 300 ms later, or when it is let go
              never      not at all; it is in rooms.history, chat.syncMessages and
@@ -160,9 +198,9 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                    another token (not after official) or after a new sign-in; what was
                    Registered or OfficialGateway stays so in a new session.
 
-The next controls, rooms to preference, change what the server holds and tell the live
-sockets. They, reads, sent, changes and echo work in the scenes with rows of their own: all
-but \"fixtures\" and \"wrong-password\". Percent-encode the values.
+The next controls, rooms to version, change what the server holds and tell the live
+sockets. They, reads, sent, changes, members, reports and echo work in the scenes with
+rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
                                        a message, the room's last one from now on:
@@ -174,8 +212,9 @@ but \"fixtures\" and \"wrong-password\". Percent-encode the values.
                                        line: no markup, no other mention, unlike the
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
-                                       (refused in \"reading\", \"changes\", \"threads\" and
-                                       \"many-messages\", which have a clock of their own)
+                                       (refused in \"reading\", \"changes\", \"threads\",
+                                       \"people\" and \"many-messages\", which have a clock of
+                                       their own)
     POST /__mock/rooms?id=1&do=reply&rid=<rid>&tmid=<message id>&from=<username>&text=<text>
                                        a reply in the thread of this message, or of the one
                                        it is a reply to: {\"id\":\"<message id>\"}. &mention=
@@ -245,6 +284,11 @@ but \"fixtures\" and \"wrong-password\". Percent-encode the values.
                                        \"also send to the room\" of a thread: default, on for
                                        the first reply only. From the start it is not chosen,
                                        which is default too
+    POST /__mock/version?id=1&value=<version>
+                                       the version that /api/info names from now on, as 8.5.0;
+                                       the app hears of it at its next session. Before 8.6 it
+                                       blocks by the methods blockUser and unblockUser. The
+                                       server itself stays as it is
 
 Scenes: src/scenes.rs says what each one holds; a start with an unknown name lists them.
 Those whose name starts with \"services\" have login services, and the server has web pages
@@ -252,7 +296,7 @@ to sign in on: the web app at /home?loginClient=desktop and a page for each serv
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
-messages of \"reading\", \"changes\" and \"threads\" (example.com and example.org).
+messages of \"reading\", \"changes\", \"threads\" and \"people\" (example.com and example.org).
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

@@ -89,7 +89,7 @@ impl World {
         let id_of = |name: &str| state.mock.setting(name);
         let real_names = id_of("UI_Use_Real_Name") == Some(json!(true));
         let shown = if real_names {
-            &from.name
+            from.shown()
         } else {
             &from.username
         };

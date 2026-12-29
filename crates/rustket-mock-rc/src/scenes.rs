@@ -13,6 +13,7 @@
 //! | `reading` | `sign-in` with rooms that have a history, below |
 //! | `changes` | `reading` with six rooms more, below, the permissions of the server's roles over messages, a time limit for editing and deleting, and the emoji `:tea_time:` |
 //! | `threads` | `changes` with another `demo-threads`, below: `changes` has the permissions, settings and rooms in which a message of a thread is edited and deleted, `reading` alone has not |
+//! | `people` | `threads` with four rooms more, below, the permissions of the server's roles over members and direct messages, and Nils, who is in no other scene |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
 //! | `two-factor-app` | then a code of the app: `123456` or the backup code `ABCD-1234` |
 //! | `two-factor-mail` | then a mailed code; the first login mails it |
@@ -66,7 +67,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes`, `threads` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads`, `people` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -161,6 +162,37 @@
 //! `removed`, `one`, `long`, then `t30` down to `t01`: 25 are a page of the
 //! app's. 14 are followed, 2 unread.
 //!
+//! The rooms of `people` that `threads` does not have (`crew.rs`), all read.
+//! Each has a message `<rid>-<username>` by everybody in it, of the 21st, two
+//! minutes apart, in the order in which they stand here; Maya's come first.
+//! What she may do follows from the server's defaults: an owner gives and takes
+//! roles, mutes and removes; a moderator mutes and removes; everybody may
+//! ignore, block, report and write to a person. Of herself a card offers the
+//! roles alone:
+//!
+//! | Id, name | Maya | The others |
+//! |---|---|---|
+//! | `demo-people`, "front-desk" | owner; channel | Priya, an owner too; Inês, moderator; Leo, leader; Sam, no role; Tomás, no role, muted; Nils, no role |
+//! | `demo-moderated`, "office-keys" | moderator; private group | Priya, the only owner: she cannot be removed; Leo and Sam, no role |
+//! | `demo-alone`, "holiday-plans" | the only owner: she cannot give that up; private group | Inês, moderator; Tomás, no role |
+//! | `demo-crew`, "Crew" | owner; the main room of a public team: who is removed is so with `teams.removeMember` | Leo, moderator; Sam, no role |
+//!
+//! Maya has a direct message with Priya and with Leo. With Sam, Inês, Tomás and
+//! Nils she has none: a message to them, or blocking them, makes it, with the
+//! id `demo-dm-<username>`. Nobody is blocked; Tomás is ignored in
+//! `demo-blocks`, as in `reading`.
+//!
+//! What the people say of themselves, in every scene with rows of its own:
+//!
+//! | Who | Status text | Bio | Time zone |
+//! |---|---|---|---|
+//! | Leo | "Back at two" | "Builds the shelves and the benches." | 1 hour ahead of UTC |
+//! | Priya | "In the workshop until five" | two lines: "Plans the rooms.", "Ask me for a key." | 5 hours and a half ahead |
+//! | Tomás | none | "Keeps the store room." | 1 hour ahead |
+//! | Inês | "On the train" | none | UTC |
+//! | Sam, `person-01` … | none | none | not said |
+//! | Nils (`demo-nils`, `nils`), only in `people` | none | none | not said; he has no name but the user name |
+//!
 //! What a server with rows of its own answers, that is every scene but
 //! `fixtures` and `wrong-password` (`world.rs`). `/__mock/rooms`,
 //! `/__mock/presence` and `/__mock/avatar` change it and tell the live sockets:
@@ -177,7 +209,7 @@
 //! | `chat.sendMessage` | keeps the message under the client's id as the room's last one, with its mention when it begins with `@maya`; the room is read for the user up to it. Its time is that of the scene's clock; without one the 21st 10:00:00, a second later with each message, so it can stand above older rows of a room. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/sent`. A line `[ ](<address of the server>/…?msg=<id>)` at the start becomes the quote of a message Maya can read. Other markup stays text. A reply is counted at its parent, which Maya then follows; it reads nothing |
 //! | what it refuses, in the server's order | `tshow` without `tmid`; a `tmid` with `Threads_enabled` off: `error-not-allowed`; longer than `Message_MaxAllowedSize` in UTF-16 units (5,000 when it is not set): `error-message-size-exceeded`; an unknown room: `error-invalid-room`; `room_is_archived`; a private room Maya is not in: `error-not-allowed`; `room_is_blocked`; "You can't send messages because the room is readonly."; `You_have_been_muted`; a plain text in an encrypted room while `E2E_Enable` is on (`new-keys`): `error-not-allowed`. All but the first three also put a private notice of `rocket.cat` into the room, which nothing stores |
 //! | an `_id` that is there already | nothing is stored or told: 400 "Cannot read properties of undefined (reading 'starred')", without a code |
-//! | `chat.react`, `chat.update`, `chat.delete`, `chat.pinMessage`, `chat.unPinMessage`, `chat.starMessage`, `chat.unStarMessage`, `subscriptions.unread`, `chat.followMessage`, `chat.unfollowMessage` | change the message, the room and the subscription by the server's rules (`world/changes.rs`, `world/threads.rs`) and refuse in its words. Who may do what comes from `permissions.listAll`: outside `changes` that has no permission to pin or to delete, so both are refused there. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/changes` |
+//! | `chat.react`, `chat.update`, `chat.delete`, `chat.pinMessage`, `chat.unPinMessage`, `chat.starMessage`, `chat.unStarMessage`, `subscriptions.unread`, `chat.followMessage`, `chat.unfollowMessage` | change the message, the room and the subscription by the server's rules (`world/changes.rs`, `world/threads.rs`) and refuse in its words. Who may do what comes from `permissions.listAll`: outside `changes` and the scenes on top of it that has no permission to pin or to delete, so both are refused there. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/changes` |
 //! | a pin | puts the line `message_pinned` into the room, which is counted but is no last message. As from the server the sockets hear of the line and the room, not of the pinned message |
 //! | a deleted message | goes; with `Message_ShowDeletedStatus` on, and for one with replies, it stays as a row "message removed" |
 //! | `/avatar/<username>`, `/avatar/uid/<id>`, `/avatar/room/<rid>` | the server's SVG with one letter, a discussion's that of its parent. Leo has a PNG, Sam a 404 (but not in `empty`). Unlike the real server's they need no credentials |
@@ -191,6 +223,12 @@
 //! | `chat.syncMessages` | what is newer than `lastUpdate`, of any type, and the messages that were deleted since |
 //! | `chat.getMessage`, `rooms.info` (`roomId`, `roomName`) | also of a channel Maya is not in; 400 for what is unknown or private |
 //! | `subscriptions.getOne` | `null` for a room without a subscription |
+//! | Who is in a room | in a direct message its members. Elsewhere, but for the rooms of `people`, Tomás as its owner, who wrote in it, and of Leo, Priya, Tomás, Inês and Sam, in this order, as many as its number of members has room for |
+//! | `users.info` (`userId`, `username`; either finds by both) | the person with status, status text, bio and time zone, `canViewAllInfo` false: no mail address, no server roles. Of Maya herself both. 400 "User not found." |
+//! | `channels.roles`, `groups.roles` | who has a role in the room, by user name. 400 for an unknown, an archived or the other kind of room |
+//! | `rooms.membersOrderedByRole`, `im.members` | the members, by role, status and name, and by user name; `filter`, `status[]`, `offset`, `count` |
+//! | `channels.addOwner` … `groups.removeLeader`, `rooms.muteUser`, `rooms.unmuteUser`, `channels.kick`, `groups.kick`, `teams.removeMember`, `chat.ignoreUser`, `im.create`, `im.blockUser` and the methods `blockUser` and `unblockUser`, `rooms.hide`, `rooms.open` | by the server's rules (`world/people.rs`), with its lines in the room, and refused in its order and words. Who may comes from `permissions.listAll`: outside `people` nobody may but ignore, block and hide. Told to the sockets as `/__mock/echo` says; listed by `/__mock/members`, but for `rooms.open` |
+//! | `chat.reportMessage`, `moderation.reportUser` | taken, and nothing changes; listed by `/__mock/reports`. 400 for blank words (of a person only for none), an unknown message or person, a message in a private room Maya is not in |
 //!
 //! What every server answers about push notifications (`push.rs`,
 //! `/__mock/pushTokens`, `/__mock/pushServer`):
@@ -263,10 +301,11 @@ use serde_json::{Value, json};
 
 use crate::avatars::{self, Look};
 use crate::changeable;
+use crate::crew;
 use crate::login::{self, Factor, OldMail};
 use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
-use crate::rows::{self, INES, LEO, MAYA, PRIYA, Row, SAM, TOMAS, User};
+use crate::rows::{self, INES, LEO, MAYA, NILS, PRIYA, Row, SAM, TOMAS, User};
 use crate::services;
 use crate::threaded;
 use crate::world::{OWN_EMOJI, Start, Status, World};
@@ -274,7 +313,7 @@ use crate::world::{OWN_EMOJI, Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 20] = [
+const SCENES: [(&str, Setup); 21] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -303,28 +342,35 @@ const SCENES: [(&str, Setup); 20] = [
         Some(world)
     }),
     ("reading", |m| {
-        Some(with_history(m, reading::reading(&m.url())))
+        Some(with_history(m, reading::reading(&m.url()), vec![]))
     }),
     ("changes", |m| {
         let mut rows = reading::reading(&m.url());
         rows.extend(changeable::rooms(&m.url()));
-        let world = with_history(m, rows);
+        let world = with_history(m, rows, vec![]);
         may_change(m, &world);
         Some(world)
     }),
-    ("threads", |m| {
-        let mut rows = reading::reading(&m.url());
-        rows.extend(changeable::rooms(&m.url()));
-        let room = threaded::room();
-        rows.retain(|row| row.rid() != room.rid());
-        rows.push(room);
-        let world = with_history(m, rows);
-        may_change(m, &world);
-        m.set_setting("Threads_enabled", json!(true));
+    ("threads", |m| Some(threads(m, vec![], vec![]))),
+    ("people", |m| {
+        let world = threads(m, crew::rooms(), vec![NILS]);
+        // The defaults of 8.9.1, as in `may_change`.
+        let moderators: &[&str] = &["admin", "owner", "moderator"];
+        let owners: &[&str] = &["admin", "owner"];
+        world.allow(&[
+            ("set-owner", owners),
+            ("set-moderator", owners),
+            ("set-leader", owners),
+            ("mute-user", moderators),
+            ("remove-user", moderators),
+            ("edit-team-member", moderators),
+            ("create-d", &["admin", "user", "bot", "app"]),
+            ("view-d-room", &["admin", "user", "bot", "app", "guest"]),
+        ]);
         Some(world)
     }),
     ("many-messages", |m| {
-        Some(with_history(m, reading::many_messages()))
+        Some(with_history(m, reading::many_messages(), vec![]))
     }),
     ("two-factor-app", |m| sign_in(m, Factor::App)),
     ("two-factor-mail", |m| {
@@ -493,11 +539,26 @@ fn statuses() -> Vec<(User, Status)> {
     vec![(PRIYA, Status::Online), (LEO, Status::Away)]
 }
 
-/// The people of `demo` with other rows, on the clock of `reading.rs`.
-fn with_history(mock: &MockRc, rows: Vec<Row>) -> World {
+/// `changes` with the room of `threaded.rs`, `rooms` and `people` more.
+fn threads(mock: &MockRc, rooms: Vec<Row>, people: Vec<User>) -> World {
+    let mut rows = reading::reading(&mock.url());
+    rows.extend(changeable::rooms(&mock.url()));
+    let room = threaded::room();
+    rows.retain(|row| row.rid() != room.rid());
+    rows.push(room);
+    rows.extend(rooms);
+    let world = with_history(mock, rows, people);
+    may_change(mock, &world);
+    mock.set_setting("Threads_enabled", json!(true));
+    world
+}
+
+/// The people of `demo` and `more` with other rows, on the clock of
+/// `reading.rs`.
+fn with_history(mock: &MockRc, rows: Vec<Row>, more: Vec<User>) -> World {
     let clock = DateTime::parse_from_rfc3339(reading::CLOCK).ok();
     let clock = clock.map(|at| at.to_utc());
-    let world = workspace(mock, rows, statuses(), vec![], false, clock);
+    let world = workspace(mock, rows, statuses(), more, false, clock);
     with_form(mock, &world, Factor::None);
     world
 }

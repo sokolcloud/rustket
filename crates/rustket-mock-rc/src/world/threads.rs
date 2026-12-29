@@ -62,7 +62,7 @@ pub(super) fn without_thread(sub: &Value, tmid: &Value) -> Value {
 }
 
 /// `offset` and `count` (`api/lib/getPaginationItems.ts`).
-fn page_of(r: &Request) -> Result<(usize, usize), Box<Reply>> {
+pub(super) fn page_of(r: &Request) -> Result<(usize, usize), Box<Reply>> {
     let number = |name: &str| {
         let wrong = || {
             let text = format!("{name} must be a number");
@@ -421,6 +421,7 @@ impl State {
             room,
             sub,
             messages,
+            ..
         } = &self.rows[row];
         if let Some(sub) = sub.as_ref().filter(|_| changed) {
             self.tell_sub("updated", sub);

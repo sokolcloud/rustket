@@ -310,6 +310,7 @@ impl State {
             room,
             sub,
             messages,
+            ..
         } = &self.rows[row];
         if let Some(sub) = sub.as_ref().filter(|_| !m["tmid"].is_string()) {
             self.tell_sub("updated", sub);
