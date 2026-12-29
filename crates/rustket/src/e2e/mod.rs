@@ -149,8 +149,8 @@ pub struct ServerE2e {
     /// unlock prompt): only the manual Retry tries again, since every
     /// attempt may show the system unlock prompt.
     manual_retry_only: bool,
-    /// A secret store read for [`check_sign_out`] runs (since then).
-    sign_out_checking: Option<std::time::Instant>,
+    /// The secret store read that runs for [`check_sign_out`].
+    sign_out_checking: Option<SignOutRead>,
     /// That read failed, or the keyring it lies in is missed: the next
     /// sign-out keeps a pending passphrase.
     keep_pending: bool,
@@ -172,6 +172,32 @@ impl ServerE2e {
     /// The running manager.
     pub fn manager(&self) -> Option<&E2eManager> {
         self.worker.as_ref().map(|w| &w.mgr)
+    }
+
+    /// The question before a sign-out or a removal is open, and which.
+    pub fn sign_out_question(&self) -> Option<SignOut> {
+        match &self.modal {
+            Some(Modal::SignOutWarning { action, .. } | Modal::SignOutUnread { action }) => {
+                Some(*action)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn close_sign_out_question(&mut self) {
+        if self.sign_out_question().is_some() {
+            self.modal = None;
+        }
+    }
+
+    /// The workspace may not be removed now: the question goes, and the answer
+    /// of a read for it opens none.
+    pub fn drop_removal(&mut self) {
+        if self.sign_out_question() == Some(SignOut::RemoveServer) {
+            self.modal = None;
+        }
+        self.sign_out_checking
+            .take_if(|r| r.action == SignOut::RemoveServer);
     }
 
     /// The next sign-out keeps a passphrase that is not saved yet.
@@ -221,7 +247,31 @@ pub enum Message {
     ConfirmSignOut,
     /// The secret store was asked for a pending passphrase before `SignOut`
     /// (see [`check_sign_out`]).
-    SignOutChecked(SignOut, Result<Option<Passphrase>, Unread>),
+    SignOutChecked(SignOutRead, Result<Option<Passphrase>, Unread>),
+}
+
+impl Message {
+    /// What signs out or removes a workspace, or answers its question: also
+    /// for a workspace that nobody is signed in to.
+    pub fn is_of_sign_out(&self) -> bool {
+        matches!(
+            self,
+            Self::SignOutChecked(..)
+                | Self::ConfirmSignOut
+                | Self::CloseModal
+                | Self::CopyPassphrase
+        )
+    }
+}
+
+/// One read of [`check_sign_out`]: only its own answer counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignOutRead {
+    since: std::time::Instant,
+    /// What is done after it.
+    action: SignOut,
+    /// Whether somebody was signed in.
+    signed_in: bool,
 }
 
 /// A failed start of the manager.
@@ -475,15 +525,21 @@ pub fn check_sign_out(
     let (Some(store), Some(uid)) = (store, uid) else {
         return SignOutCheck::Now;
     };
+    let signed_in = s.is_logged_in();
     // One read at a time (a keyring read may wait for the unlock prompt);
     // a lost answer does not block signing out for good.
     if s.e2e
         .sign_out_checking
-        .is_some_and(|t| t.elapsed() < SIGN_OUT_CHECK_TIMEOUT)
+        .is_some_and(|r| r.signed_in == signed_in && r.since.elapsed() < SIGN_OUT_CHECK_TIMEOUT)
     {
         return SignOutCheck::Pending(Task::none());
     }
-    s.e2e.sign_out_checking = Some(std::time::Instant::now());
+    let read = SignOutRead {
+        since: std::time::Instant::now(),
+        action,
+        signed_in,
+    };
+    s.e2e.sign_out_checking = Some(read);
     let secrets = rustket_core::e2e::E2eSecrets::new(store.clone(), &s.id, &uid);
     let store = store.clone();
     let (sid, generation) = (s.id.clone(), s.generation);
@@ -501,11 +557,7 @@ pub fn check_sign_out(
             }
         },
         move |r| {
-            crate::message::Message::E2e(
-                sid.clone(),
-                generation,
-                Message::SignOutChecked(action, r),
-            )
+            crate::message::Message::E2e(sid.clone(), generation, Message::SignOutChecked(read, r))
         },
     ))
 }
@@ -521,12 +573,15 @@ fn may_have_passphrase(s: &ServerState) -> bool {
 
 fn sign_out_checked(
     s: &mut ServerState,
-    action: SignOut,
+    read: SignOutRead,
     r: Result<Option<Passphrase>, Unread>,
 ) -> (Task<Message>, Vec<Request>) {
-    if s.e2e.sign_out_checking.take().is_none() {
+    // Not after somebody was signed in from the saved token meanwhile either.
+    if s.e2e.sign_out_checking != Some(read) || read.signed_in != s.is_logged_in() {
         return (Task::none(), Vec::new());
     }
+    s.e2e.sign_out_checking = None;
+    let action = read.action;
     use rustket_core::e2e::status::{PendingPassphrase, pending_passphrase};
     match pending_passphrase(None, Some(r)) {
         PendingPassphrase::Waiting(Passphrase(passphrase)) => {
@@ -904,7 +959,7 @@ pub fn update(s: &mut ServerState, msg: Message) -> (Task<Message>, Vec<Request>
             settings_fetched(s, r);
             return none;
         }
-        Message::SignOutChecked(action, r) => return sign_out_checked(s, action, r),
+        Message::SignOutChecked(read, r) => return sign_out_checked(s, read, r),
         Message::ConfirmSignOut => {
             let action = match &s.e2e.modal {
                 Some(Modal::SignOutWarning { action, .. }) => *action,

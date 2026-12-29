@@ -431,7 +431,11 @@ impl App {
         let Some(s) = self.servers.get_mut(&sid) else {
             return Task::none();
         };
-        if !s.is_current(epoch) {
+        let current = match m.is_of_sign_out() {
+            true => s.is_of_sign_in(epoch),
+            false => s.is_current(epoch),
+        };
+        if !current {
             return Task::none();
         }
         let (task, requests) = e2e::update(s, m);

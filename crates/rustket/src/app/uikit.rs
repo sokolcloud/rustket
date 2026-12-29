@@ -296,8 +296,9 @@ impl App {
 
     /// Widget-tree key of the app's overlay: the UIKit modal's instance (a
     /// modal replacing another starts with fresh widget state), else fixed. The
-    /// question of the missed messages has its own: the focus on "Delete all"
-    /// does not go on to the one that answers it.
+    /// question of the missed messages has its own, and so has the one before a
+    /// sign-out, per workspace: the focus on "Delete all" or "Remove" does not go
+    /// on to the button that answers it.
     pub(super) fn overlay_key(&self) -> String {
         if let Some(super::Modal::Missed(m)) = self.modals.last()
             && m.confirm_delete_all
@@ -307,11 +308,16 @@ impl App {
         if self.modals.is_empty()
             && matches!(self.screen, super::Screen::Server)
             && let Some(s) = self.active.as_ref().and_then(|id| self.servers.get(id))
-            && s.login.is_none()
-            && s.e2e.modal.is_none()
-            && let Some(key) = uikit::overlay_key(&s.workspace)
         {
-            return format!("uikit:{key}");
+            if s.e2e.sign_out_question().is_some() {
+                return format!("sign_out:{}", s.id);
+            }
+            if s.login.is_none()
+                && s.e2e.modal.is_none()
+                && let Some(key) = uikit::overlay_key(&s.workspace)
+            {
+                return format!("uikit:{key}");
+            }
         }
         String::from("app")
     }

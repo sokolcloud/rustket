@@ -347,7 +347,7 @@ impl Run {
         *self.door.says.lock().unwrap() = look;
     }
 
-    fn send_e2e(&mut self, sid: &ServerId, m: crate::e2e::Message) {
+    pub(in crate::app) fn send_e2e(&mut self, sid: &ServerId, m: crate::e2e::Message) {
         let epoch = self.app.servers[sid].generation;
         let task = self.app.update(Message::E2e(sid.clone(), epoch, m));
         self.tasks.add(task);
@@ -383,7 +383,7 @@ impl Run {
     }
 
     /// Bounds a window in which something must not happen.
-    async fn a_while(&mut self) {
+    pub(in crate::app) async fn a_while(&mut self) {
         let end = tokio::time::sleep(Duration::from_millis(300));
         self.tasks.during(&mut self.app, end).await;
     }

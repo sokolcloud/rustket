@@ -23,6 +23,8 @@ mod policy_state;
 mod proxy;
 mod quiet;
 pub(crate) mod reminders;
+#[cfg(test)]
+mod remove_tests;
 pub(crate) mod revocations;
 mod rooms;
 mod search;

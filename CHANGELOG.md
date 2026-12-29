@@ -263,6 +263,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app, with a keyboard: a second Enter after taking a file out of "Send files",
   or after a refused change of the password or e-mail address, no longer closes the
   sheet.
+- Desktop app: "Remove workspace" works for a workspace that your organization's policy
+  suspends; before, nothing happened.
+- Desktop app: pressing Enter to confirm the removal of one workspace can no longer
+  remove another whose question has just taken its place.
 
 ## [0.6.0] - 2026-12-25
 

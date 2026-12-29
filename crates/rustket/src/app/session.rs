@@ -759,6 +759,8 @@ impl App {
             k.remove(sid);
         }
         self.drop_token_confirmations(sid);
+        self.modals
+            .retain(|m| !matches!(m, Modal::ConfirmRemove(s) if s == sid));
         self.active = self
             .config
             .active_server

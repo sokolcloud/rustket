@@ -209,6 +209,11 @@ impl App {
             .collect();
         self.modals
             .retain(|m| !matches!(m, Modal::ConfirmRemove(sid) if !removable.contains(sid)));
+        for (sid, s) in &mut self.servers {
+            if !removable.contains(sid) {
+                s.e2e.drop_removal();
+            }
+        }
         if !self.may_add_servers() && matches!(self.screen, Screen::AddServer(_)) {
             self.screen = self.workspace_screen();
         }
@@ -371,6 +376,8 @@ impl App {
                 self.keyring.signed_in(&sid);
                 s.restoring = false;
                 s.credentials = Some(c);
+                // It was asked about a workspace without a session.
+                s.e2e.close_sign_out_question();
                 s.workspace.apply_connection(ConnectionState::Connecting);
                 Task::none()
             }
