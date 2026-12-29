@@ -7052,8 +7052,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   scene); for that `fixtures`, `empty` and `wrong-password` have the modern
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
-  of theirs. The same goes for the messages of `demo-blocks` in `reading`
-  and `changes` (`example.com`, `example.org`).
+  of theirs. The same goes for the messages of `demo-blocks` in `reading`,
+  `changes` and `threads` (`example.com`, `example.org`).
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7061,7 +7061,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   of message and block (`demo-blocks`, ids `demo-blocks-<word>`), an empty, a
   read-only and an encrypted one, and two the user is not in: a channel to
   preview and a private room that refuses. `many-messages` has a room of 3,000
-  messages, and `changes` is `reading` with six rooms more (below). The three
+  messages, `changes` is `reading` with six rooms more and `threads` is
+  `changes` with another room of threads (both below). The four
   have a clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
@@ -7100,7 +7101,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|send|change|react|edit|delete|pin|star|unread`
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow`
   with `&how=ok|hold|cut|not-found|error|limit` (for `send` and the changes also
   `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
@@ -7110,19 +7111,23 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `login` covers the login of a browser's return and the polls as well.
   `rooms` are `rooms.get` and `subscriptions.get`, of the first load and of every
   catch-up; `avatars` everything below `/avatar/`, `history` `rooms.history`,
-  `read` `subscriptions.read`, `sync` `chat.syncMessages`, `info` `rooms.info`,
-  `message` `chat.getMessage` and `send` `chat.sendMessage`. `limit` refuses the
+  `read` `subscriptions.read` and `chat.readThread`, `sync` `chat.syncMessages`,
+  `info` `rooms.info`, `message` `chat.getMessage`, `thread`
+  `chat.getThreadMessages`, `threads` `chat.getThreadsList` and `send`
+  `chat.sendMessage`. `limit` refuses the
   next request only, for 2 seconds; `not-found` is refused for `history`, since
   the client then asks an older method, for `send` and for the
   changes. A held `read` marks the room at once, only its answer waits.
-  `reads` lists the `subscriptions.read` that reached the server, with the
-  newest message of the room then and the machine's time. What is held is
+  `reads` lists the `subscriptions.read` and `chat.readThread` that reached the
+  server, with the newest message of the room then and the machine's time; the
+  reading of a thread has its `tmid` too and its newest reply. What is held is
   answered as it was when it was asked for.
 - **Sending against the mock** (`world/sending.rs`). In every scene with rows
   `chat.sendMessage` keeps the message under the client's id, reads the room for
   the user and refuses in the order and words of the server's `canSendMessage`,
-  each time with the private notice of `rocket.cat` (none for a text that is
-  too long, which is refused first of all). An id that is there already gets
+  each time with the private notice of `rocket.cat` (none for a reply while
+  threads are off and for a text that is too long, which are refused before all
+  else). An id that is there already gets
   the server's 400 with the "starred" text, and nothing changes. A line
   `[ ](<address of a message>)` at the start becomes a quote; other markup stays
   text. A thread reply shown in the room too (`tshow`) does not read the room.
@@ -7138,7 +7143,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
     held, `lost` and `cut` break that one off too: a row that was `Sending`
     for as long as the test wanted then fails with `maybe_sent`.
   - `sent` lists every request that came in whole, with `stored` for the one
-    that put the message into the room.
+    that put the message into the room, and with `tmid` and `tshow` for a reply.
   - `rooms?do=state&rid=…` with one of `ro`, `archived`, `muted`, `blocked`,
     `blocker` and `encrypted` as `=1` or `=0` changes who may write (`blocked`:
     the partner blocked the user, `blocker`: the user the partner), without the
@@ -7151,8 +7156,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   and the subscription as Rocket.Chat 8.9.1 does and refuse in its order, words
   and codes; what they did is in `rooms.history`, `chat.syncMessages` and
   `chat.getMessage`. The permissions are those that `permissions.listAll`
-  tells the app. Only the scene `changes` has the server's defaults for
-  messages: elsewhere nobody may pin or delete. The rooms of `changes` (the
+  tells the app. Only the scenes `changes` and `threads` have the server's
+  defaults for messages: elsewhere nobody may pin or delete. The rooms of `changes` (the
   table at the head of `scenes.rs`) differ in what the user may do: owner, no
   role, too late to edit and delete, read-only with and without reactions, a
   direct message; the ids of their messages are `<rid>-<word>`.
@@ -7163,8 +7168,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
     machine's clock, not by the scene's. A `setting` with a shorter one makes
     the scene's December look too old to an app that runs after it.
   - `echo` holds for the changes as for a send, and `answer?on=change` for all
-    of them, `react`, `edit`, `delete`, `pin`, `star` and `unread` for one kind,
-    which goes before `change`. `hold` and `lost` do the change, `cut`, `error`,
+    of them, `react`, `edit`, `delete`, `pin`, `star`, `unread` and `follow` for
+    one kind, which goes before `change`. `hold` and `lost` do the change, `cut`, `error`,
     `limit` and `refused` do not.
   - `changes` lists the requests with the ids and `done`; of an edit the length
     and a digest of the text, of a reaction only whether it was given or taken
@@ -7175,6 +7180,34 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   - The emoji that the server knows are those of the apps' small picker with
     their other names, `:tea_time:` of its own (`changes` tells the app of it)
     and those a message has already.
+- **Threads against the mock** (`world/threads.rs`, `threaded.rs`). In every
+  scene with rows `chat.getThreadMessages`, `chat.getThreadsList` (`type`,
+  `text`, pages and `total`), `chat.readThread`, `chat.followMessage` and
+  `chat.unfollowMessage` answer and refuse as Rocket.Chat 8.9.1 does. The core
+  asks neither `chat.syncThreadMessages` nor `chat.syncThreadsList`: they are
+  not there. A reply does what the server's `processThreads` does: the count,
+  the time and the followers of its parent; for a user who follows, wrote the
+  parent or is mentioned, `tunread` with `tunreadUser` or `tunreadGroup` and
+  the room's mark, never its number; for anybody else nothing. An own reply
+  makes the user a follower and reads neither the room nor the thread.
+  - The scene `threads` has the room `demo-threads` with a thread of every kind,
+    ids `demo-threads-<word>` (the table at the head of `scenes.rs`), and 38 in
+    all, more than a page of the list. It stands on `changes`, whose
+    permissions, settings and rooms a changed or deleted message of a thread
+    needs, and takes the place of the smaller `demo-threads` of `reading`.
+  - `rooms?do=reply&rid=…&tmid=…&from=…&text=…` is a reply of somebody else, with
+    `&mention=me|all` and with `&shown=1` when the room shows it too. The `tmid`
+    may be a reply's: its parent is taken. `rooms?do=delete` takes a reply and a
+    parent as well: the parent keeps its place as "message removed".
+  - `setting?key=Threads_enabled&value=false` switches threads off, for the whole
+    server as the real one does and not for one room: every request about them
+    and a send with a `tmid` are refused, and the sockets hear of the setting.
+  - `preference?key=alsoSendThreadToChannel&value=default|always|never` is the
+    user's choice made in another client. The sockets hear `userData`, and the
+    app asks `/api/v1/me`, where it stands from then on.
+  - `answer?on=thread` and `on=threads` hold back or fail the replies and the
+    list; `on=follow` is one of the changes, and `changes` lists it as
+    `followMessage` or `unfollowMessage`. The reading of a thread is `on=read`.
 - **The mock's rooms and people** (`rows.rs`, `world.rs`, `avatars.rs`). Every
   scene but `fixtures` and `wrong-password` has one state of rooms,
   subscriptions and people. `rooms` has one room of every kind and mark (the
@@ -7191,13 +7224,13 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   the live sockets (`rooms-changed`, `subscriptions-changed`,
   `__my_messages__`, `deleteMessage`, `user-activity`, `user-status`,
   `updateAvatar`):
-  `rooms?do=message|edit|delete|react|typing|read|unread|state|remove|add|rename`,
+  `rooms?do=message|reply|edit|delete|react|typing|read|unread|state|remove|add|rename`,
   `presence?user=…&status=…`,
   `avatar?user=…&how=letter|png|not-found`. A change made while the app is
   suspended reaches it only by its catch-up. Unread numbers follow the server's
   defaults: a direct message counts, in a channel only a mention does
   (`&mention=me|all`). Changes are stamped with the real clock (in `reading`,
-  `changes` and `many-messages` with the scene's), the scenes' rows with days in December
+  `changes`, `threads` and `many-messages` with the scene's), the scenes' rows with days in December
   2026; `&at=…` sets only the time a message shows (refused in a scene with a
   clock). The text of `message` and `edit` is taken as it is, a paragraph for
   each line, without markup or mentions, where a real server parses it: only
@@ -7205,7 +7238,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `edit`, `delete` and `unread` (the first unread message from then on, as
   "mark unread" in another client) take it as a second `id` after the server's.
   `react` (`&from=…&emoji=…`, `&on=0` takes it back) is a reaction of somebody
-  else. `delete` refuses a message of a thread.
+  else. `reply` is described with the threads above.
   A rename marks the room unread, as on the server.
 - **The mock's push notifications** (`push.rs`, `world/pushing.rs`).
   `pushTokens` lists the tokens the server holds, `pushServer?state=on|off|official|broken`
@@ -7213,6 +7246,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `push?kind=message|thread|encrypted|idOnly|call|test&room=…&from=…&text=…`
   makes something happen in a room and answers with the notification the push
   gateway makes of it for Apple, for `simctl push`; nothing is sent. The
+  `thread` takes `&tmid=…`, a thread that is there (without: that of the room's
+  newest message), and makes the user follow it. The
   message is in the room afterwards, but `call` and `test` post none. `idOnly`
   is what a server sends that keeps texts to itself; with `&by=gateway` it is
   the gateway's for a push too large for Apple, which names the room too. Names,

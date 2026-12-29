@@ -54,7 +54,7 @@ const SAID: [&str; 31] = [
 ];
 
 /// The text of message `n`.
-fn said(n: usize, lines: usize) -> String {
+pub fn said(n: usize, lines: usize) -> String {
     let line = |i: usize| SAID[(n * 11 + i) % SAID.len()];
     (0..lines).map(line).collect::<Vec<_>>().join("\n")
 }
@@ -75,7 +75,7 @@ fn nth(rid: &str, n: usize, from: &User, at: DateTime<Utc>, what: &What) -> Valu
 
 /// So many messages of `lines(n)` lines, `apart` seconds from each other, by
 /// `people` in turn.
-fn talk(
+pub fn talk(
     rid: &str,
     count: usize,
     (first, apart): (&str, usize),

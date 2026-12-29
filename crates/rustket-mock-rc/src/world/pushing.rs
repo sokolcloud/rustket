@@ -3,6 +3,7 @@
 //! person and the room are named as the server names them
 //! (`lib/notifications/message/mobile.js`, `push-config/lib/PushNotification.ts`).
 
+use super::threads::Said;
 use super::*;
 use crate::push::{self, Kind, Subject};
 
@@ -49,6 +50,7 @@ impl World {
         let (text, tmid) = match kind {
             Kind::Message | Kind::IdOnly(_) => (text()?, None),
             Kind::Thread if t == "d" => return Err("a thread's room must be a channel or a group"),
+            Kind::Thread if param("tmid").is_some() => (text()?, param("tmid")),
             Kind::Thread => {
                 let mut all = state.rows[row].messages.iter().rev();
                 // A reply cannot be a parent, nor can a system row.
@@ -64,10 +66,23 @@ impl World {
         let id = match (&tmid, kind) {
             // The row of a call is not kept: the phone rings, and that is all.
             (_, Kind::Call) => format!("call-{}", state.next()),
-            (Some(tmid), _) => state.reply(row, &from, &text, tmid),
+            // The server tells nobody who does not follow the thread.
+            (Some(tmid), _) => {
+                let said = Said {
+                    text: &text,
+                    who: None,
+                    tmid,
+                    shown: false,
+                    follows: true,
+                };
+                state.reply(row, &from, &said)?
+            }
             (None, Kind::Encrypted) => state.post(row, &from, &What::Encrypted, None, None),
             (None, _) => state.message(row, &from, &text, None, None),
         };
+        // The thread of a reply that `tmid` named.
+        let tmid = state.find(&id).and_then(|(_, m)| m["tmid"].as_str());
+        let tmid = tmid.map(str::to_owned);
         // The message is saved, then the push is made.
         let sent = state.now();
         let room = &state.rows[row].room;
@@ -105,39 +120,5 @@ impl World {
                 sent,
             },
         ))
-    }
-}
-
-impl State {
-    /// A reply of somebody else in the thread of `tmid`, which the user
-    /// follows and the room does not show: unread there, no number of the
-    /// room (`notifyUsersOnMessage`, `updateThreadUsersSubscriptions`).
-    fn reply(&mut self, row: usize, from: &User, text: &str, tmid: &str) -> String {
-        let now = iso(self.now());
-        let (n, rid) = (self.next(), self.rows[row].rid().to_owned());
-        let id = format!("{rid}-m{n}");
-        let mut m = message(&id, &rid, from, &now, &What::Text(text));
-        m["tmid"] = json!(tmid);
-        self.count_reply(row, tmid, from, &now);
-        let updated = iso(self.now());
-        let r = &mut self.rows[row];
-        let msgs = r.room["msgs"].as_u64().unwrap_or(0) + 1;
-        merge(&mut r.room, &json!({"msgs": msgs, "_updatedAt": updated}));
-        r.messages.push(m.clone());
-        let sub = r.sub.as_ref();
-        let unread = sub.and_then(|s| s["tunread"].as_array()).cloned();
-        let mut unread = unread.unwrap_or_default();
-        if !unread.contains(&json!(tmid)) {
-            unread.push(json!(tmid));
-        }
-        let (_, sub) = self.update_sub(row, &json!({"tunread": unread, "alert": true}));
-        self.tell_sub("updated", &sub);
-        self.tell_message(row, &m);
-        let parent = self.rows[row].messages.iter().find(|m| m["_id"] == tmid);
-        if let Some(parent) = parent.cloned() {
-            self.tell_message(row, &parent);
-        }
-        self.tell_room("updated", &self.rows[row].room);
-        id
     }
 }

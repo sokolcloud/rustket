@@ -12,6 +12,7 @@
 //! | `many-rooms` | `sign-in` with 300 channels and 60 direct messages, below |
 //! | `reading` | `sign-in` with rooms that have a history, below |
 //! | `changes` | `reading` with six rooms more, below, the permissions of the server's roles over messages, a time limit for editing and deleting, and the emoji `:tea_time:` |
+//! | `threads` | `changes` with another `demo-threads`, below: `changes` has the permissions, settings and rooms in which a message of a thread is edited and deleted, `reading` alone has not |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
 //! | `two-factor-app` | then a code of the app: `123456` or the backup code `ABCD-1234` |
 //! | `two-factor-mail` | then a mailed code; the first login mails it |
@@ -65,7 +66,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -135,6 +136,31 @@
 //! (`setting?key=Message_AllowDeleting_BlockDeleteInMinutes&value=0`) it
 //! refuses that too.
 //!
+//! The room `demo-threads`, "roadmap", of `threads` (`threaded.rs`), in the
+//! place of the one that `reading` and `changes` have under this id: a channel
+//! with 38 threads, read but for two of them; Maya has no role in it. The
+//! parents are `demo-threads-<word>`, the replies `demo-threads-<word>-r1` and
+//! up; times are of the 21st unless said:
+//!
+//! | Word | The parent | Replies | Maya follows |
+//! |---|---|---|---|
+//! | `far` | Inês, 14th 09:00, "Where did the old lanterns go?"; the oldest message of the room, on none of its first pages | `r1` Leo 11:14, `r2` Priya 11:15: the first in the list | no |
+//! | `t01` to `t30` | two hours apart from the 15th 08:00, six a day, with one line of the fixed list | one each, 30 minutes later | `t03`, `t06`, `t09`, … |
+//! | `long` | Leo, 07:00, "Which shelf goes where?" | 120: `r001` 07:10 to `r120` 09:09, a minute apart, by Leo, Maya, Inês and Sam in turn | yes |
+//! | `one` | Priya, 10:20, "Is the paint dry?" | `r1` Sam 10:24, "Almost." | no |
+//! | `alone` | Inês, 10:30, "The ladder is back in the shed." | none; no thread | |
+//! | `removed` | Sam, 10:34, deleted by him: "message removed" | `r1` Leo 10:36, `r2` Inês 10:38 | no |
+//! | `shown` | Leo, 10:40, "When do we open?" | `r1` Priya 10:42; `r2` Tomás 10:44, "On Friday, for everybody.", which the room shows too | no |
+//! | `mention` | Tomás, 10:50, "The store room is locked." | `r1` Inês 10:55, "@maya do you have the key?"; unread, with the mention | yes |
+//! | `own` | Maya, 11:00, "I bring cake at three." | `r1` Leo 11:05; unread | yes |
+//! | `followed` | Priya, 11:08, "The plan hangs in the hall." | `r1` Tomás 11:10 | yes |
+//! | `last` | Sam, 11:20, "See you on Friday."; the room's last message | none | |
+//!
+//! `h001` to `h060` are messages without a thread, one an hour from the 18th
+//! 10:00 on. The list begins with `far`, `followed`, `own`, `mention`, `shown`,
+//! `removed`, `one`, `long`, then `t30` down to `t01`: 25 are a page of the
+//! app's. 14 are followed, 2 unread.
+//!
 //! What a server with rows of its own answers, that is every scene but
 //! `fixtures` and `wrong-password` (`world.rs`). `/__mock/rooms`,
 //! `/__mock/presence` and `/__mock/avatar` change it and tell the live sockets:
@@ -148,16 +174,20 @@
 //! | with an older `from` or none | everybody who is not offline; `full` true |
 //! | People | Maya is online. `demo` and the scenes on top of it: Priya online, Leo away. `rooms`: as above. The others are offline. In `empty` the user is `alice`; the people are there and can write into a room that a control added |
 //! | `/api/v1/me`, the answer of a login | the user's status is the one of now |
-//! | `chat.sendMessage` | keeps the message under the client's id as the room's last one, with its mention when it begins with `@maya`; the room is read for the user up to it. Its time is that of the scene's clock; without one the 21st 10:00:00, a second later with each message, so it can stand above older rows of a room. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/sent`. A line `[ ](<address of the server>/…?msg=<id>)` at the start becomes the quote of a message Maya can read. Other markup stays text. A reply in a thread is counted at its parent |
-//! | what it refuses, in the server's order | longer than `Message_MaxAllowedSize` in UTF-16 units (5,000 when it is not set): `error-message-size-exceeded`; an unknown room: `error-invalid-room`; `room_is_archived`; a private room Maya is not in: `error-not-allowed`; `room_is_blocked`; "You can't send messages because the room is readonly."; `You_have_been_muted`; a plain text in an encrypted room while `E2E_Enable` is on (`new-keys`): `error-not-allowed`. All but the first also put a private notice of `rocket.cat` into the room, which nothing stores |
+//! | `chat.sendMessage` | keeps the message under the client's id as the room's last one, with its mention when it begins with `@maya`; the room is read for the user up to it. Its time is that of the scene's clock; without one the 21st 10:00:00, a second later with each message, so it can stand above older rows of a room. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/sent`. A line `[ ](<address of the server>/…?msg=<id>)` at the start becomes the quote of a message Maya can read. Other markup stays text. A reply is counted at its parent, which Maya then follows; it reads nothing |
+//! | what it refuses, in the server's order | `tshow` without `tmid`; a `tmid` with `Threads_enabled` off: `error-not-allowed`; longer than `Message_MaxAllowedSize` in UTF-16 units (5,000 when it is not set): `error-message-size-exceeded`; an unknown room: `error-invalid-room`; `room_is_archived`; a private room Maya is not in: `error-not-allowed`; `room_is_blocked`; "You can't send messages because the room is readonly."; `You_have_been_muted`; a plain text in an encrypted room while `E2E_Enable` is on (`new-keys`): `error-not-allowed`. All but the first three also put a private notice of `rocket.cat` into the room, which nothing stores |
 //! | an `_id` that is there already | nothing is stored or told: 400 "Cannot read properties of undefined (reading 'starred')", without a code |
-//! | `chat.react`, `chat.update`, `chat.delete`, `chat.pinMessage`, `chat.unPinMessage`, `chat.starMessage`, `chat.unStarMessage`, `subscriptions.unread` | change the message, the room and the subscription by the server's rules (`world/changes.rs`) and refuse in its words. Who may do what comes from `permissions.listAll`: outside `changes` that has no permission to pin or to delete, so both are refused there. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/changes` |
+//! | `chat.react`, `chat.update`, `chat.delete`, `chat.pinMessage`, `chat.unPinMessage`, `chat.starMessage`, `chat.unStarMessage`, `subscriptions.unread`, `chat.followMessage`, `chat.unfollowMessage` | change the message, the room and the subscription by the server's rules (`world/changes.rs`, `world/threads.rs`) and refuse in its words. Who may do what comes from `permissions.listAll`: outside `changes` that has no permission to pin or to delete, so both are refused there. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/changes` |
 //! | a pin | puts the line `message_pinned` into the room, which is counted but is no last message. As from the server the sockets hear of the line and the room, not of the pinned message |
 //! | a deleted message | goes; with `Message_ShowDeletedStatus` on, and for one with replies, it stays as a row "message removed" |
 //! | `/avatar/<username>`, `/avatar/uid/<id>`, `/avatar/room/<rid>` | the server's SVG with one letter, a discussion's that of its parent. Leo has a PNG, Sam a 404 (but not in `empty`). Unlike the real server's they need no credentials |
 //! | The messages of a room | in the scenes without a history its last one, and those of the controls |
 //! | `rooms.history` | the server's pages: `count` (20 without, at most 100), `previous` or `next` in milliseconds, without the message of that time; `cursor`; `firstUnread` and `unreadNotLoaded` after `lastSeen`; no replies that the room does not show with `showThreadMessages=false`; never a type that the room hides. 404 for an unknown room, 403 for a private one Maya is not in. `aroundId` is refused |
 //! | `subscriptions.read` | reads the room; without `readThreads` unread threads stay, and the mark with them. Told to the sockets; listed by `/__mock/reads`. 400 without a subscription |
+//! | `chat.getThreadMessages` | the replies without the parent, the oldest first or by `sort`; `offset`, `count` (50 without, at most 100) and `total`. None for the id of a reply. 400 for an unknown message, "Not Allowed" in a private room Maya is not in, "Threads Disabled" with `Threads_enabled` off. `aroundId` is refused |
+//! | `chat.getThreadsList` | the parents of a room, the newest reply first, with the same pages; `type` `following` or `unread`, `text` in the parent's text, whatever the case. The same refusals |
+//! | `chat.readThread` | the thread is unread no more; with the last one the room's mark goes too. Told to the sockets; listed by `/__mock/reads`. The same refusals |
+//! | a reply | of somebody else: unread for Maya when she follows the thread or is mentioned, and then only; the room is marked with it and gets no number. A reply that the room shows too is its last message |
 //! | `chat.syncMessages` | what is newer than `lastUpdate`, of any type, and the messages that were deleted since |
 //! | `chat.getMessage`, `rooms.info` (`roomId`, `roomName`) | also of a channel Maya is not in; 400 for what is unknown or private |
 //! | `subscriptions.getOne` | `null` for a room without a subscription |
@@ -238,12 +268,13 @@ use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
 use crate::rows::{self, INES, LEO, MAYA, PRIYA, Row, SAM, TOMAS, User};
 use crate::services;
+use crate::threaded;
 use crate::world::{OWN_EMOJI, Start, Status, World};
 
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 19] = [
+const SCENES: [(&str, Setup); 20] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -279,6 +310,17 @@ const SCENES: [(&str, Setup); 19] = [
         rows.extend(changeable::rooms(&m.url()));
         let world = with_history(m, rows);
         may_change(m, &world);
+        Some(world)
+    }),
+    ("threads", |m| {
+        let mut rows = reading::reading(&m.url());
+        rows.extend(changeable::rooms(&m.url()));
+        let room = threaded::room();
+        rows.retain(|row| row.rid() != room.rid());
+        rows.push(room);
+        let world = with_history(m, rows);
+        may_change(m, &world);
+        m.set_setting("Threads_enabled", json!(true));
         Some(world)
     }),
     ("many-messages", |m| {

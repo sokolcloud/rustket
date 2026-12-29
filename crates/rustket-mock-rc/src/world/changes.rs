@@ -11,12 +11,14 @@
 //! An emoji that the server knows is here one of [`USUAL`], the workspace's
 //! own [`OWN_EMOJI`] (or its alias) or one that the message carries already.
 //! Left out: `fileId` and `asUser` of `chat.delete`, and the history of edits
-//! (`Message_KeepHistory`).
+//! (`Message_KeepHistory`). `chat.followMessage` and `chat.unfollowMessage`
+//! are of the same kind; what they do stands in `threads`.
 
 use std::sync::MutexGuard;
 
 use super::messages::{place, readable, refused, thrown};
 use super::sending::{AHEAD, came, whole};
+use super::threads::without_thread;
 use super::*;
 use crate::answers::failure;
 
@@ -59,7 +61,7 @@ pub(super) enum News {
 }
 
 /// A request that the server took.
-struct Taken {
+pub(super) struct Taken {
     /// The answer beside `success`.
     answer: Value,
     rid: String,
@@ -67,10 +69,10 @@ struct Taken {
     news: Vec<News>,
 }
 
-type Outcome = Result<Taken, Box<Reply>>;
+pub(super) type Outcome = Result<Taken, Box<Reply>>;
 type Change = fn(&mut State, &Value) -> Outcome;
 
-const CHANGES: [(&str, Change); 8] = [
+const CHANGES: [(&str, Change); 10] = [
     ("chat.react", State::react),
     ("chat.update", State::update),
     ("chat.delete", State::erase),
@@ -79,10 +81,14 @@ const CHANGES: [(&str, Change); 8] = [
     ("chat.starMessage", |state, sent| state.star(sent, true)),
     ("chat.unStarMessage", |state, sent| state.star(sent, false)),
     ("subscriptions.unread", State::mark_unread),
+    ("chat.followMessage", |state, sent| state.follow(sent, true)),
+    ("chat.unfollowMessage", |state, sent| {
+        state.follow(sent, false)
+    }),
 ];
 
 /// A `Meteor.Error` with the method that threw it.
-fn no(kind: &str, text: &str, method: &str) -> Box<Reply> {
+pub(super) fn no(kind: &str, text: &str, method: &str) -> Box<Reply> {
     thrown(kind, text, json!({"method": method})).into()
 }
 
@@ -95,12 +101,12 @@ fn not_authorized(method: &str) -> Box<Reply> {
     no("not-authorized", "Not Authorized", method)
 }
 
-fn invalid(what: &str) -> Box<Reply> {
+pub(super) fn invalid(what: &str) -> Box<Reply> {
     refused("invalid-params", what).into()
 }
 
 /// The string `name` of a body that the server's schema asks for.
-fn asked<'a>(sent: &'a Value, name: &str) -> Result<&'a str, Box<Reply>> {
+pub(super) fn asked<'a>(sent: &'a Value, name: &str) -> Result<&'a str, Box<Reply>> {
     let missing = || invalid(&format!("must have required property '{name}'"));
     sent[name].as_str().ok_or_else(missing)
 }
@@ -178,6 +184,7 @@ impl World {
         let ids = [
             &sent["msgId"],
             &sent["messageId"],
+            &sent["mid"],
             &sent["firstUnreadMessage"]["_id"],
         ];
         let id = ids.into_iter().find(|id| id.is_string());
@@ -356,7 +363,8 @@ impl State {
         let keeps = m["tcount"].as_u64().is_some_and(|n| n > 0);
         let shown = keeps || self.mock.setting("Message_ShowDeletedStatus") == Some(json!(true));
         let mut news = self.leave_thread(at);
-        news.extend(self.take_out(at, shown));
+        let me = self.people[0].user.json();
+        news.extend(self.take_out(at, shown, &me));
         let ts = self.now().timestamp_millis().to_string();
         let answer = json!({"_id": about["_id"], "ts": ts, "message": about});
         Ok(self.taken(at, answer, news))
@@ -506,16 +514,16 @@ pub(super) fn reacted(m: &Value, key: &str, who: &User) -> bool {
 }
 
 impl State {
-    fn taken(&self, (row, _): Place, answer: Value, news: Vec<News>) -> Taken {
+    pub(super) fn taken(&self, (row, _): Place, answer: Value, news: Vec<News>) -> Taken {
         let rid = self.rows[row].rid().to_owned();
         Taken { answer, rid, news }
     }
 
-    fn at(&self, (row, i): Place) -> &Value {
+    pub(super) fn at(&self, (row, i): Place) -> &Value {
         &self.rows[row].messages[i]
     }
 
-    fn where_is(&self, id: &str) -> Option<Place> {
+    pub(super) fn where_is(&self, id: &str) -> Option<Place> {
         let mut all = self.rows.iter().enumerate();
         all.find_map(|(row, r)| Some((row, r.messages.iter().position(|m| m["_id"] == id)?)))
     }
@@ -545,7 +553,7 @@ impl State {
     }
 
     /// A setting that is on where a server does not set it.
-    fn is_on(&self, id: &str) -> bool {
+    pub(super) fn is_on(&self, id: &str) -> bool {
         self.mock.setting(id) != Some(json!(false))
     }
 
@@ -720,22 +728,16 @@ impl State {
 
     /// `deleteThreadMessage`: the parent of a reply has one less, and its
     /// thread is unread no more.
-    fn leave_thread(&mut self, at: Place) -> Vec<News> {
+    pub(super) fn leave_thread(&mut self, at: Place) -> Vec<News> {
         let tmid = self.at(at)["tmid"].clone();
         if tmid.is_null() {
             return vec![];
         }
         let mut news = vec![];
         let sub = self.rows[at.0].sub.clone().unwrap_or_default();
-        let has = |key: &str| sub[key].as_array().is_some_and(|all| all.contains(&tmid));
-        if has("tunread") {
-            let mut change = json!({});
-            for key in ["tunread", "tunreadUser", "tunreadGroup"] {
-                if let Some(all) = sub[key].as_array() {
-                    change[key] = all.iter().filter(|id| **id != tmid).cloned().collect();
-                }
-            }
-            self.update_sub(at.0, &change);
+        let unread = sub["tunread"].as_array();
+        if unread.is_some_and(|all| all.contains(&tmid)) {
+            self.update_sub(at.0, &without_thread(&sub, &tmid));
             news.push(News::Subscription);
         }
         let now = iso(self.now());
@@ -750,12 +752,11 @@ impl State {
         news
     }
 
-    /// The message goes, or stays as "message removed" (`shown`). The room has
-    /// one less either way.
-    pub(super) fn take_out(&mut self, (row, i): Place, shown: bool) -> Vec<News> {
+    /// The message goes, or stays as "message removed" by `by` (`shown`). The
+    /// room has one less either way.
+    pub(super) fn take_out(&mut self, (row, i): Place, shown: bool, by: &Value) -> Vec<News> {
         let now = self.now();
-        let me = &self.people[0].user;
-        let by = json!({"_id": me.id, "username": me.username});
+        let by = json!({"_id": by["_id"], "username": by["username"]});
         let r = &mut self.rows[row];
         let id = r.messages[i]["_id"].clone();
         let mut news = vec![News::Room];

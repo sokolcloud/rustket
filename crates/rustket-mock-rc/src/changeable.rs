@@ -24,7 +24,7 @@ fn by(users: &[User]) -> Value {
 
 /// A message `<rid>-<word>` of the 21st at `at` (`10:00`), or of a day of its
 /// own.
-fn one(rid: &str, word: &str, from: &User, at: &str, text: &str, more: &Value) -> Value {
+pub fn one(rid: &str, word: &str, from: &User, at: &str, text: &str, more: &Value) -> Value {
     let at = if at.len() == 5 {
         format!("2026-12-21T{at}:00.000Z")
     } else {

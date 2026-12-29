@@ -10,7 +10,7 @@ use super::*;
 use crate::answers::failure;
 
 /// `API_Upper_Count_Limit`.
-const MOST: usize = 100;
+pub(super) const MOST: usize = 100;
 
 /// The time and id of a message; the id breaks a tie.
 pub(super) fn place(m: &Value) -> Option<(DateTime<Utc>, &str)> {
@@ -18,7 +18,7 @@ pub(super) fn place(m: &Value) -> Option<(DateTime<Utc>, &str)> {
 }
 
 /// A parameter; an empty one counts as none, as on the server.
-fn param(r: &Request, name: &str) -> Option<String> {
+pub(super) fn param(r: &Request, name: &str) -> Option<String> {
     r.query_param(name).filter(|v| !v.is_empty())
 }
 
@@ -293,15 +293,22 @@ impl State {
         Ok(())
     }
 
-    /// The server keeps the place of a message with replies and counts the
-    /// replies of a thread anew: neither is done here.
+    /// Its author deletes a message. One with replies keeps its place, and a
+    /// reply goes from its parent's count. The server tells only who deletes
+    /// that the thread is unread no more.
     pub(super) fn delete(&mut self, row: usize, id: &str) -> Result<(), Refused> {
         let i = self.message_of(row, id)?;
         let m = &self.rows[row].messages[i];
-        if m.get("tmid").is_some() || m.get("tcount").is_some() {
-            return Err("the second id must not be a message of a thread");
+        if m["t"] == "rm" {
+            return Err("the message is deleted already");
         }
-        let news = self.take_out((row, i), false);
+        let keeps = m["tcount"].as_u64().is_some_and(|n| n > 0);
+        let by = m["u"].clone();
+        let mut news = self.leave_thread((row, i));
+        if by["_id"] != *self.people[0].user.id {
+            news.retain(|news| !matches!(news, News::Subscription));
+        }
+        news.extend(self.take_out((row, i), keeps, &by));
         self.tell_all(row, &news);
         Ok(())
     }

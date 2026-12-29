@@ -19,6 +19,7 @@ mod reading;
 mod rows;
 mod scenes;
 mod services;
+mod threaded;
 mod world;
 
 const HELP: &str = "\
@@ -59,11 +60,13 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              rooms      rooms.get and subscriptions.get, the first load and the later ones
              avatars    the pictures of people and rooms
              history    rooms.history, the pages of a room
-             read       subscriptions.read
+             read       subscriptions.read and chat.readThread
              sync       chat.syncMessages: an open room after a reconnect, and when its
                         unread state is not explained by the messages the app has
              info       rooms.info
              message    chat.getMessage
+             thread     chat.getThreadMessages, the replies of one thread
+             threads    chat.getThreadsList, the threads of a room
              send       chat.sendMessage
              change     each of the following:
              react      chat.react
@@ -72,7 +75,8 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              pin        chat.pinMessage and chat.unPinMessage
              star       chat.starMessage and chat.unStarMessage
              unread     subscriptions.unread
-                        What is set for one of these six goes before what is set for
+             follow     chat.followMessage and chat.unfollowMessage
+                        What is set for one of these seven goes before what is set for
                         change, until it is ok again
         how  ok         as the scene does; also lets go what is held. For send and the
                         changes, cut and lost end what is held under the same name too:
@@ -93,13 +97,17 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              refused    for send and the changes only: a 400 with error-not-allowed
                    A send or a change that comes in under cut, error, limit or refused
                    does nothing.
-    GET  /__mock/reads?id=1            the subscriptions.read that the server handled, in
-                                       order: {\"reads\":[{\"rid\",\"readThreads\",\"newest\",
-                                       \"atMs\"}]}. newest: the id of the room's newest
-                                       message then; atMs: when it came, by the machine's
-                                       clock. Not those cut, failed or limited
+    GET  /__mock/reads?id=1            the subscriptions.read and chat.readThread that the
+                                       server handled, in order: {\"reads\":[{\"rid\",
+                                       \"readThreads\",\"newest\",\"atMs\"}]}. newest: the id of
+                                       the room's newest message then; atMs: when it came,
+                                       by the machine's clock. The reading of a thread has
+                                       \"tmid\" too, and its newest reply as newest. Not
+                                       those cut, failed or limited
     GET  /__mock/sent?id=1             every chat.sendMessage that came in whole, in order:
                                        {\"sent\":[{\"rid\",\"id\",\"text\",\"stored\",\"atMs\"}]}.
+                                       A reply has \"tmid\" and \"tshow\" too, as it was
+                                       sent; tshow: the room shows it too.
                                        stored: whether this request put the message into
                                        the room: false for one cut, failed, limited or
                                        refused, and for an id that is there already
@@ -107,7 +115,8 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        order: {\"changes\":[{\"what\",\"rid\",\"id\",\"done\",
                                        \"atMs\"}]}. what: the last part of the endpoint's name
                                        (react, update, delete, pinMessage, unPinMessage,
-                                       starMessage, unStarMessage, unread). id: the
+                                       starMessage, unStarMessage, unread, followMessage,
+                                       unfollowMessage). id: the
                                        message, null for an unread with the room alone; rid:
                                        its room, null for an unknown message. done: false for
                                        one cut, failed, limited or refused, and for one that
@@ -129,6 +138,8 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
               Message_AllowPinning, Message_AllowStarring  true or false
               Message_ShowDeletedStatus                    true: a deleted message stays as
                                                            a row that says so
+              Threads_enabled                              false: no thread can be read,
+                                                           listed, followed or answered
               Message_AllowEditing_BlockEditInMinutes,
               Message_AllowDeleting_BlockDeleteInMinutes   how old a message may be; 0: any
                                                            age
@@ -149,9 +160,9 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                    another token (not after official) or after a new sign-in; what was
                    Registered or OfficialGateway stays so in a new session.
 
-The next four change what the server holds and tell the live sockets. They, reads, sent,
-changes and echo work in the scenes with rows of their own: all but \"fixtures\" and
-\"wrong-password\". Percent-encode the values.
+The next controls, rooms to preference, change what the server holds and tell the live
+sockets. They, reads, sent, changes and echo work in the scenes with rows of their own: all
+but \"fixtures\" and \"wrong-password\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
                                        a message, the room's last one from now on:
@@ -163,14 +174,23 @@ changes and echo work in the scenes with rows of their own: all but \"fixtures\"
                                        line: no markup, no other mention, unlike the
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
-                                       (refused in \"reading\", \"changes\" and
+                                       (refused in \"reading\", \"changes\", \"threads\" and
                                        \"many-messages\", which have a clock of their own)
+    POST /__mock/rooms?id=1&do=reply&rid=<rid>&tmid=<message id>&from=<username>&text=<text>
+                                       a reply in the thread of this message, or of the one
+                                       it is a reply to: {\"id\":\"<message id>\"}. &mention=
+                                       as above. &shown=1: the room shows it too. Unread for
+                                       the user only when they follow the thread, wrote the
+                                       message or are mentioned; it never counts at the room.
+                                       Refused while threads are off
     POST /__mock/rooms?id=1&do=edit&rid=<rid>&id=<message id>&text=<text>
                                        its author gives a message another text, taken as
                                        it is too; its mentions go. The first id is the
                                        server's, the second the message's
     POST /__mock/rooms?id=1&do=delete&rid=<rid>&id=<message id>
-                                       a message goes; not one of a thread
+                                       its author deletes a message. One with replies stays
+                                       as a row that says so; a reply is counted at its
+                                       parent no more, and its thread is not unread any more
     POST /__mock/rooms?id=1&do=react&rid=<rid>&id=<message id>&from=<username>&emoji=<name>
                                        somebody else reacts to a message; &on=0: takes it
                                        back. The name without or with colons, of an emoji
@@ -211,7 +231,8 @@ changes and echo work in the scenes with rows of their own: all but \"fixtures\"
         kind  message    a message, as rooms?do=message. Not in a direct message of more
                          than two; so for the others
               thread     a reply that the room does not show, in the thread of its newest
-                         message; in a channel or group
+                         message, or of &tmid=<message id>, as in rooms?do=reply; in a
+                         channel or group. The user follows the thread from then on
               encrypted  a message with a key nobody has, without text=
               idOnly     a message, and the notification names it alone, as a server does
                          that keeps texts to itself. &by=gateway: the room too, as the
@@ -219,6 +240,11 @@ changes and echo work in the scenes with rows of their own: all but \"fixtures\"
               call       a video call rings, in a direct message; the room keeps nothing
                          of it. Without text=
               test       the administrator's test. Without room=, from= and text=
+    POST /__mock/preference?id=1&key=alsoSendThreadToChannel&value=default|always|never
+                                       what the user chose in another client for the box
+                                       \"also send to the room\" of a thread: default, on for
+                                       the first reply only. From the start it is not chosen,
+                                       which is default too
 
 Scenes: src/scenes.rs says what each one holds; a start with an unknown name lists them.
 Those whose name starts with \"services\" have login services, and the server has web pages
@@ -226,7 +252,7 @@ to sign in on: the web app at /home?loginClient=desktop and a page for each serv
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
-messages of \"reading\" and \"changes\" (example.com and example.org).
+messages of \"reading\", \"changes\" and \"threads\" (example.com and example.org).
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

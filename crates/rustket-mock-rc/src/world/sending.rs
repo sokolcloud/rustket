@@ -2,7 +2,7 @@
 //! `meteor-methods/messages/sendMessage.ts`, `authorization/canSendMessage.ts`,
 //! `lib/messages/sendMessage.ts`, `hooks/BeforeSaveJumpToMessage.ts`), when
 //! the sockets hear of it, and the control that opens a room for writing or
-//! closes it.
+//! closes it. What a reply does to its thread: `threads`.
 
 use std::time::Duration;
 
@@ -91,8 +91,12 @@ impl World {
             return;
         }
         let m = &r.json()["message"];
-        let entry = json!({"rid": m["rid"], "id": m["_id"], "text": m["msg"], "stored": false,
-                           "atMs": came(r).timestamp_millis()});
+        let mut entry = json!({"rid": m["rid"], "id": m["_id"], "text": m["msg"], "stored": false,
+                               "atMs": came(r).timestamp_millis()});
+        if m["tmid"].is_string() {
+            entry["tmid"] = m["tmid"].clone();
+            entry["tshow"] = json!(m["tshow"] == true);
+        }
         self.lock().sent.push((r.at, entry));
     }
 
@@ -115,6 +119,9 @@ impl State {
     /// Keeps the message of `r`, or says why not.
     fn take(&mut self, r: &Request) -> Result<Value, Box<Reply>> {
         let sent = r.json()["message"].clone();
+        if let Some(refusal) = self.no_thread(&sent) {
+            return Err(refusal);
+        }
         let text = sent["msg"].as_str().unwrap_or_default();
         let most = self.mock.setting("Message_MaxAllowedSize");
         let most = most.and_then(|v| v.as_u64()).unwrap_or(MOST);
@@ -171,21 +178,17 @@ impl State {
         );
         self.marks(&mut m, text);
 
-        let alone = tmid.is_some() && sent["tshow"] != true;
-        if let Some(tmid) = &tmid {
-            m["tmid"] = json!(tmid);
-            self.count_reply(row, tmid, &me, &ts);
+        if sent["tshow"] != true {
+            m.as_object_mut().map(|m| m.remove("tshow"));
         }
-        if alone {
-            let now = iso(self.now());
-            let r = &mut self.rows[row];
-            let msgs = r.room["msgs"].as_u64().unwrap_or(0) + 1;
-            merge(&mut r.room, &json!({"msgs": msgs, "_updatedAt": now}));
-            r.messages.push(m.clone());
+        if let Some(tmid) = &tmid {
+            // Also one that the room shows leaves the room unread, as on the
+            // server (`updateUsersSubscriptions`).
+            m["tmid"] = json!(tmid);
+            self.keep_reply(row, m.clone());
+            self.replied(row, &m, false);
         } else {
-            // A reply that the room shows too leaves the room unread, as on
-            // the server (`updateUsersSubscriptions`).
-            if tmid.is_none() && self.rows[row].sub.is_some() {
+            if self.rows[row].sub.is_some() {
                 let now = self.now();
                 self.update_sub(row, &as_read(now));
             }
@@ -297,26 +300,6 @@ impl State {
         }
     }
 
-    /// The parent of a new reply has one more.
-    pub(super) fn count_reply(&mut self, row: usize, tmid: &str, me: &User, ts: &str) {
-        let now = iso(self.now());
-        let mut all = self.rows[row].messages.iter_mut();
-        let Some(parent) = all.find(|m| m["_id"] == tmid) else {
-            return;
-        };
-        let mut replies = parent["replies"].as_array().cloned().unwrap_or_default();
-        for id in [&parent["u"]["_id"], &json!(me.id)] {
-            if !replies.contains(id) {
-                replies.push(id.clone());
-            }
-        }
-        let count = parent["tcount"].as_u64().unwrap_or(0) + 1;
-        merge(
-            parent,
-            &json!({"tcount": count, "tlm": ts, "replies": replies, "_updatedAt": now}),
-        );
-    }
-
     /// Tells of a sent message with the records as they are now.
     fn tell_sent(&self, m: &Value) {
         let row = self.rows.iter().position(|row| m["rid"] == row.rid());
@@ -337,8 +320,13 @@ impl State {
                 self.tell_message(row, m);
             }
         }
-        if sub.is_some() {
+        if let Some(sub) = sub {
             self.tell_room("updated", room);
+            // The time of the user's last reply. The server waits for none of
+            // the four, so their order is not certain there.
+            if messages.iter().any(|parent| parent["_id"] == m["tmid"]) {
+                self.tell_sub("updated", sub);
+            }
         }
     }
 

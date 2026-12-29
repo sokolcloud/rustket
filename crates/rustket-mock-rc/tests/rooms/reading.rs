@@ -803,8 +803,6 @@ fn a_change_of_a_message_that_cannot_be_is_refused() {
         "do=delete&rid=demo-quiet",
         "do=delete&rid=demo-quiet&id=nothing",
         "do=delete&rid=nowhere&id=demo-quiet-h003",
-        "do=delete&rid=demo-blocks&id=demo-blocks-thread",
-        "do=delete&rid=demo-blocks&id=demo-blocks-in-thread",
         "do=unread&rid=demo-quiet",
         "do=unread&rid=demo-quiet&id=demo-long-h003",
         "do=unread&rid=nowhere&id=demo-quiet-h003",
@@ -890,7 +888,7 @@ fn the_requests_of_an_open_room_are_answered_on_command() {
     }
 }
 
-struct Quiet;
+pub struct Quiet;
 
 impl RoomObserver for Quiet {
     fn on_timeline(&self, _: TimelineSnapshot) -> Result<(), FfiError> {
@@ -907,7 +905,7 @@ impl RoomObserver for Quiet {
 }
 
 impl App {
-    fn target(&self, target: RoomTarget) -> Result<Arc<Room>, FfiError> {
+    pub fn target(&self, target: RoomTarget) -> Result<Arc<Room>, FfiError> {
         let a = self.account.clone();
         on_app(async move { a.open_target(target, Arc::new(Quiet)).await })
     }

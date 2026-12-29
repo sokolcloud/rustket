@@ -13,7 +13,7 @@ const DELETE_LATE: &str = "Message_AllowDeleting_BlockDeleteInMinutes";
 
 impl Raw {
     /// Asks for a change that the server takes.
-    fn done(&self, what: &str, body: &Value) -> Value {
+    pub fn done(&self, what: &str, body: &Value) -> Value {
         let (status, answer) = self.post(what, body).unwrap();
         assert_eq!((status, &answer["success"]), (200, &json!(true)), "{what}");
         answer
@@ -21,17 +21,17 @@ impl Raw {
 
     /// Asks for a change that the server refuses: `error`, `errorType` and
     /// `details`.
-    fn refused(&self, what: &str, body: &Value) -> [Value; 3] {
+    pub fn refused(&self, what: &str, body: &Value) -> [Value; 3] {
         let (status, answer) = self.post(what, body).unwrap();
         assert_eq!((status, &answer["success"]), (400, &json!(false)), "{what}");
         ["error", "errorType", "details"].map(|key| answer[key].clone())
     }
 
-    fn message(&self, id: &str) -> Value {
+    pub fn message(&self, id: &str) -> Value {
         self.ok(&format!("chat.getMessage?msgId={id}"))["message"].clone()
     }
 
-    fn info(&self, rid: &str) -> Value {
+    pub fn info(&self, rid: &str) -> Value {
         self.ok(&format!("rooms.info?roomId={rid}"))["room"].clone()
     }
 
@@ -46,11 +46,11 @@ impl Raw {
 }
 
 impl Program {
-    fn changes(&self, id: u64) -> Vec<Value> {
+    pub fn changes(&self, id: u64) -> Vec<Value> {
         list(&self.ok("GET", &format!("/__mock/changes?id={id}"))["changes"])
     }
 
-    fn setting(&self, id: u64, key: &str, value: &str) {
+    pub fn setting(&self, id: u64, key: &str, value: &str) {
         let path = format!("/__mock/setting?id={id}&key={key}&value={value}");
         self.ok("POST", &path);
     }
@@ -96,15 +96,15 @@ fn first(id: &str) -> Value {
     json!({"firstUnreadMessage": {"_id": id}})
 }
 
-fn of_message(rid: &str, t: &str) -> String {
+pub fn of_message(rid: &str, t: &str) -> String {
     format!("room-messages __my_messages__ {rid} {t}")
 }
 
-fn of_room(rid: &str) -> String {
+pub fn of_room(rid: &str) -> String {
     format!("notify-user rooms-changed updated {rid}")
 }
 
-fn of_sub(rid: &str) -> String {
+pub fn of_sub(rid: &str) -> String {
     format!("notify-user subscriptions-changed updated {rid}-sub")
 }
 
@@ -114,7 +114,7 @@ fn users(m: &Value, emoji: &str) -> Value {
 
 impl Socket<'_> {
     /// Hears of the messages that are deleted in the room too.
-    fn deletions(&mut self, rid: &str) {
+    pub fn deletions(&mut self, rid: &str) {
         let event = format!("{rid}/deleteMessage");
         let frame = json!({"msg": "sub", "id": event, "name": "stream-notify-room",
                            "params": [event, false]});

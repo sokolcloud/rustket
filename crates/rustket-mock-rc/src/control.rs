@@ -103,7 +103,8 @@ pub fn start() -> MockRc {
         let param = |name| r.query_param(name).unwrap_or_default();
         let on = On::named(&param("on")).ok_or(
             "on must be options, login, code, mail, me, rooms, avatars, history, read, sync, \
-             info, message, send, change, react, edit, delete, pin, star or unread",
+             info, message, thread, threads, send, change, react, edit, delete, pin, star, \
+             unread or follow",
         )?;
         let how = How::named(&param("how")).ok_or(
             "how must be ok, hold, cut, not-found, error or limit, for send and the changes \
@@ -137,7 +138,8 @@ pub fn start() -> MockRc {
             | "Message_AllowDeleting"
             | "Message_AllowPinning"
             | "Message_AllowStarring"
-            | "Message_ShowDeletedStatus" => {
+            | "Message_ShowDeletedStatus"
+            | "Threads_enabled" => {
                 let on = value.parse::<bool>();
                 json!(on.map_err(|_| "value must be true or false")?)
             }
@@ -166,12 +168,13 @@ pub fn start() -> MockRc {
             Ok(list(world.ok_or("this scene has no rows of its own")?))
         });
     }
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 6] = [
         ("echo", World::set_echo),
         ("rooms", World::change_room),
         ("presence", World::change_presence),
         ("avatar", World::change_avatar),
         ("push", World::push),
+        ("preference", World::set_preference),
     ];
     for (name, change) in changes {
         on_server(&control, &servers, "POST", name, move |s, r| {

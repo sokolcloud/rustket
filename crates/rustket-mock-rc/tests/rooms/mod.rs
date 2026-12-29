@@ -14,6 +14,7 @@ use super::*;
 mod changes;
 mod reading;
 mod sending;
+mod threads;
 
 /// Room lists come only while somebody observes.
 #[derive(Default)]

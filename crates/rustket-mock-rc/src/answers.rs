@@ -1,6 +1,6 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
-//! of the room list, of an open room, of a send, of the changes of a message
-//! and of the pictures from now on.
+//! of the room list, of an open room, of threads, of a send, of the changes of
+//! a message and of the pictures from now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,6 +27,10 @@ pub enum On {
     Sync,
     Info,
     Message,
+    /// `chat.getThreadMessages`.
+    Thread,
+    /// `chat.getThreadsList`.
+    Threads,
     /// `chat.sendMessage`.
     Send,
     /// All of the following.
@@ -39,6 +43,8 @@ pub enum On {
     Star,
     /// `subscriptions.unread`.
     Unread,
+    /// Both ways too.
+    Follow,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -159,6 +165,7 @@ impl On {
                 | Self::Pin
                 | Self::Star
                 | Self::Unread
+                | Self::Follow
         )
     }
 
@@ -176,6 +183,8 @@ impl On {
             "sync" => Self::Sync,
             "info" => Self::Info,
             "message" => Self::Message,
+            "thread" => Self::Thread,
+            "threads" => Self::Threads,
             "send" => Self::Send,
             "change" => Self::Change,
             "react" => Self::React,
@@ -184,6 +193,7 @@ impl On {
             "pin" => Self::Pin,
             "star" => Self::Star,
             "unread" => Self::Unread,
+            "follow" => Self::Follow,
             _ => return None,
         })
     }
@@ -202,10 +212,12 @@ impl On {
             ("GET", "/api/v1/me") => Self::Me,
             ("GET", "/api/v1/rooms.get" | "/api/v1/subscriptions.get") => Self::Rooms,
             ("GET", "/api/v1/rooms.history") => Self::History,
-            ("POST", "/api/v1/subscriptions.read") => Self::Read,
+            ("POST", "/api/v1/subscriptions.read" | "/api/v1/chat.readThread") => Self::Read,
             ("GET", "/api/v1/chat.syncMessages") => Self::Sync,
             ("GET", "/api/v1/rooms.info") => Self::Info,
             ("GET", "/api/v1/chat.getMessage") => Self::Message,
+            ("GET", "/api/v1/chat.getThreadMessages") => Self::Thread,
+            ("GET", "/api/v1/chat.getThreadsList") => Self::Threads,
             ("POST", "/api/v1/chat.sendMessage") => Self::Send,
             ("POST", "/api/v1/chat.react") => Self::React,
             ("POST", "/api/v1/chat.update") => Self::Edit,
@@ -213,6 +225,7 @@ impl On {
             ("POST", "/api/v1/chat.pinMessage" | "/api/v1/chat.unPinMessage") => Self::Pin,
             ("POST", "/api/v1/chat.starMessage" | "/api/v1/chat.unStarMessage") => Self::Star,
             ("POST", "/api/v1/subscriptions.unread") => Self::Unread,
+            ("POST", "/api/v1/chat.followMessage" | "/api/v1/chat.unfollowMessage") => Self::Follow,
             ("GET", path) if path.starts_with("/avatar/") => Self::Avatars,
             _ => return None,
         })

@@ -47,7 +47,7 @@ impl Program {
         self.room(id, &format!("do=state&rid={rid}&{state}"));
     }
 
-    fn sent(&self, id: u64) -> Vec<Value> {
+    pub fn sent(&self, id: u64) -> Vec<Value> {
         list(&self.ok("GET", &format!("/__mock/sent?id={id}"))["sent"])
     }
 

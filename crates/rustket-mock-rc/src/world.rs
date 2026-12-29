@@ -4,13 +4,14 @@
 //! (`publications/room`, `publications/subscription`, `users.presence`,
 //! `hooks/messages/notifyUsersOnMessage.ts`, `lib/readMessages.ts`,
 //! `messaging/unread/unreadMessages.ts`, `lib/rooms`). The requests and controls of single messages: `messages`;
-//! what the user sends: `sending`; what the user changes: `changes`; what a
-//! phone is told of: `pushing`.
+//! what the user sends: `sending`; what the user changes: `changes`; threads:
+//! `threads`; what a phone is told of: `pushing`.
 
 mod changes;
 mod messages;
 mod pushing;
 mod sending;
+mod threads;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,6 +23,7 @@ use url::form_urlencoded;
 
 pub use self::changes::OWN_EMOJI;
 use self::sending::Echo;
+use self::threads::Said;
 use crate::avatars::{self, Look};
 use crate::mock_rc::{MockRc, Reply, Request, fixture};
 use crate::rows::{Mention, Row, TOMAS, User, What, iso, mention, merge, message, paragraphs};
@@ -171,11 +173,17 @@ impl World {
         route("/api/v1/rooms.history", State::rooms_history);
         route("/api/v1/chat.syncMessages", State::sync_messages);
         route("/api/v1/chat.getMessage", State::get_message);
+        route("/api/v1/chat.getThreadMessages", State::thread_messages);
+        route("/api/v1/chat.getThreadsList", State::threads_list);
         route("/api/v1/rooms.info", State::rooms_info);
         route("/api/v1/subscriptions.getOne", State::subscription);
         let reader = world.clone();
         mock.route_fn("POST", "/api/v1/subscriptions.read", move |r| {
             reader.lock().subscriptions_read(r)
+        });
+        let reader = world.clone();
+        mock.route_fn("POST", "/api/v1/chat.readThread", move |r| {
+            reader.lock().read_thread(r)
         });
         let sender = world.clone();
         mock.route_fn("POST", "/api/v1/chat.sendMessage", move |r| sender.send(r));
@@ -194,7 +202,8 @@ impl World {
         self.lock().me()
     }
 
-    /// `GET /__mock/reads`: the `subscriptions.read` that came in, in order.
+    /// `GET /__mock/reads`: the `subscriptions.read` and
+    /// `chat.readThread` that came in, in order.
     pub fn reads(&self) -> Value {
         json!({"reads": self.lock().reads})
     }
@@ -210,12 +219,12 @@ impl World {
                 return Ok(json!({"rid": rid}));
             }
             Some(
-                "message" | "edit" | "delete" | "typing" | "read" | "unread" | "state" | "remove"
-                | "rename" | "react",
+                "message" | "reply" | "edit" | "delete" | "typing" | "read" | "unread" | "state"
+                | "remove" | "rename" | "react",
             ) => {}
             _ => {
                 return Err(
-                    "do must be message, edit, delete, react, typing, read, unread, state, remove, \
+                    "do must be message, reply, edit, delete, react, typing, read, unread, state, remove, \
                      add or rename",
                 );
             }
@@ -272,6 +281,20 @@ impl World {
                     Some("all") => Some(Mention::All),
                     Some(_) => return Err("mention must be me or all"),
                 };
+                if param("do").as_deref() == Some("reply") {
+                    let said = Said {
+                        text: &text,
+                        who,
+                        tmid: &param("tmid").ok_or("tmid must be a message of the room")?,
+                        shown: match param("shown").as_deref() {
+                            None | Some("0") => false,
+                            Some("1") => true,
+                            Some(_) => return Err("shown must be 1 or 0"),
+                        },
+                        follows: false,
+                    };
+                    return Ok(json!({"id": state.reply(row, &from, &said)?}));
+                }
                 let at = match param("at") {
                     None => None,
                     Some(_) if state.shift.is_some() => {
