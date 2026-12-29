@@ -305,6 +305,12 @@ impl Thread {
         self.composer.settle_edit(ws);
     }
 
+    /// Whether request `number` saves an edit of this thread; an activated view
+    /// only.
+    pub fn has_save(&self, number: u64, ws: &Workspace) -> bool {
+        self.opened && self.composer.has_save(number, ws)
+    }
+
     pub fn focus_composer(&self) -> Task<Msg> {
         self.composer.focus().map(Msg::Composer)
     }

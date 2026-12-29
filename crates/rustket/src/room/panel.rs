@@ -660,6 +660,7 @@ impl Panel {
                 self.activate(ctx)
             }
             Message::Body(g, m) => {
+                let g = self.thread_of_save(&m, ctx.workspace).unwrap_or(g);
                 // A member action from the profile changes the list behind it.
                 if g == self.generation
                     && let BodyMsg::User(user_info::Msg::ActionDone(_, Ok(()))) = &m
@@ -683,6 +684,26 @@ impl Panel {
                 }
             }
         }
+    }
+
+    /// The answer to an edit of a thread goes to the view that shows the thread
+    /// now, which may be a later one than the edit was made in: its generation.
+    fn thread_of_save(&self, m: &BodyMsg, ws: &Workspace) -> Option<u64> {
+        let BodyMsg::Thread(thread::Msg::Composer(crate::room::composer::Message::Updated(
+            number,
+            _,
+        ))) = m
+        else {
+            return None;
+        };
+        let body = self.body.as_ref().map(|b| (self.generation, b));
+        let stashed = self.stash.as_ref().map(|s| (s.generation, &s.body));
+        body.into_iter()
+            .chain(stashed)
+            .find_map(|(g, body)| match body {
+                Body::Thread(t) if t.has_save(*number, ws) => Some(g),
+                _ => None,
+            })
     }
 
     fn activate(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {

@@ -86,7 +86,7 @@ impl Composer {
             }
             let rid = self.rid.clone();
             // Encrypted messages are edited encrypted (never with plaintext).
-            // The edit stays open with the text until the server has answered.
+            // The text is kept until the server has answered.
             let enc =
                 match crate::e2e::outgoing::prepare_edit(ctx.workspace, &rid, &ed.message, &text) {
                     Some(Err(e)) => return Action::effect(error_toast(e)),
@@ -99,6 +99,7 @@ impl Composer {
                     move |rest| crate::e2e::outgoing::update_message(rest, rid, ed.mid, text, enc),
                     move |r| Message::Updated(number, r.map(Box::new)),
                 ),
+                Self::watch_save(number),
                 self.focus(),
             ]);
             // The server notifies nobody of an edit.

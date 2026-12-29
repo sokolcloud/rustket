@@ -147,10 +147,10 @@ impl Workspace {
     }
 
     /// Message `mid` of `rid` was deleted. An edit being saved waits for its
-    /// answer.
+    /// answer, and one the person was told of stays to be copied.
     pub(super) fn forget_kept_edits(&mut self, rid: &str, mid: &str) {
         self.kept_edits
-            .retain(|k| k.rid != rid || k.mid != mid || k.saving.is_some());
+            .retain(|k| k.rid != rid || k.mid != mid || k.saving.is_some() || k.told);
     }
 }
 
@@ -197,6 +197,18 @@ mod tests {
         assert!(ws.take_kept_edit("b", None, "m2").is_none());
         assert_eq!(ws.take_kept_edit("a", None, "m2").unwrap().text, "two");
         assert_eq!(texts(&ws, "b", None), ["elsewhere"]);
+    }
+
+    #[test]
+    fn a_deletion_takes_no_text_the_person_was_told_of() {
+        let mut ws = Workspace::new();
+        ws.keep_edit(edit("a", None, "m1", "silent"));
+        ws.keep_edit(edit("a", Some("t"), "m1", "told"));
+        ws.kept_edit_told("a", Some("t"), "m1");
+        ws.apply_message_deleted("a", "m1");
+        assert!(texts(&ws, "a", None).is_empty());
+        assert_eq!(texts(&ws, "a", Some("t")), ["told"]);
+        assert!(ws.take_kept_edit("a", Some("t"), "m1").is_some());
     }
 
     #[test]

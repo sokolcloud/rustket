@@ -12,8 +12,9 @@ use rustket_ui::theme::{
     SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_CAPTION, TEXT_SMALL, font_semibold, tokens,
 };
 use rustket_ui::widget::{
-    Placement, TooltipPosition, above, danger_button, ellipsis, icon_button_with, modal, multiline,
-    popover, primary_button, prose_line, secondary_button, shown_name, text as label, tooltip,
+    Placement, TooltipPosition, above, danger_button, ellipsis, icon_button_with, keyed_list,
+    modal, multiline, popover, primary_button, prose_line, secondary_button, shown_name,
+    text as label, tooltip,
 };
 use rustket_ui::{Icon, icon, style};
 
@@ -22,6 +23,7 @@ use super::send::{can_join, needs_join_code};
 use super::text::Format;
 use super::{Composer, MAX_EDITOR_HEIGHT, MAX_HELD_HEIGHT, Message, PickTarget};
 use crate::keymap;
+use crate::room::timeline::list::id_key;
 use crate::room::{ViewCtx, emoji_picker, upload};
 
 impl Composer {
@@ -49,8 +51,9 @@ impl Composer {
             // An upload that failed for the same reason too.
             let uploads = self.transfers_view(ctx);
             let kept = self.kept_lines(ctx.workspace);
-            let lines = column![].push(uploads).push(kept).push(held).push(n);
-            let body = container(lines.spacing(SPACE_1))
+            let above = [(Slot::Uploads, uploads), (Slot::Kept, kept)];
+            let below = [(Slot::Held, held), (Slot::Notice, Some(n))];
+            let body = container(slots(above.into_iter().chain(below)))
                 .padding([SPACE_2, SPACE_4])
                 .width(Length::Fill);
             // Files dropped now: their dialog says what becomes of them.
@@ -58,52 +61,47 @@ impl Composer {
         }
         // Bars above the editor, in one slot so the editor keeps its tree
         // position (and focus) when they come and go.
-        let mut bars: Vec<Element<'a, Message>> = Vec::new();
-        if let Some(h) = self.peer_bar(ctx) {
-            bars.push(h);
-        }
-        if let Some(h) = crate::e2e::room::composer_hint(ctx.workspace, &self.rid) {
-            bars.push(h);
-        }
+        let mut bars = vec![
+            (Slot::Peer, self.peer_bar(ctx)),
+            (
+                Slot::Hint,
+                crate::e2e::room::composer_hint(ctx.workspace, &self.rid),
+            ),
+        ];
         let slash = self
             .content
             .line(0)
             .is_some_and(|l| l.text.starts_with('/'));
-        if let Some(h) = crate::e2e::room::slash_hint(ctx.workspace, &self.rid, slash) {
-            bars.push(h);
-        }
-        if let Some(l) = ctx
+        let slash = crate::e2e::room::slash_hint(ctx.workspace, &self.rid, slash);
+        let typing = ctx
             .workspace
             .typing_label(&self.rid, self.tmid.as_deref(), ctx.now)
-        {
-            bars.push(
+            .map(|l| {
                 label(crate::workspace::sidebar::typing_text(&l))
                     .size(TEXT_CAPTION)
                     .style(style::text_secondary)
-                    .into(),
-            );
-        }
-        if let Some(t) = self.transfers_view(ctx) {
-            bars.push(t);
-        }
-        if let Some(k) = self.kept_lines(ctx.workspace) {
-            bars.push(k);
-        }
-        if let Some(h) = self.scheduled_bar(ctx) {
-            bars.push(h);
-        }
+                    .into()
+            });
+        bars.extend([
+            (Slot::Slash, slash),
+            (Slot::Typing, typing),
+            (Slot::Uploads, self.transfers_view(ctx)),
+            (Slot::Kept, self.kept_lines(ctx.workspace)),
+            (Slot::Scheduled, self.scheduled_bar(ctx)),
+        ]);
         if let Some(e) = &self.editing {
             let (glyph, title) = if self.is_saving() {
                 (Icon::LoaderCircle, t!("room_composer.saving_edit"))
             } else {
                 (Icon::Pencil, t!("room_composer.editing"))
             };
-            bars.push(bar(
+            let edit = bar(
                 glyph,
                 title.into_owned(),
                 e.original.lines().next().unwrap_or_default().to_owned(),
                 Message::CancelEdit,
-            ));
+            );
+            bars.push((Slot::Edit, Some(edit)));
         }
         for q in &self.quotes {
             let (glyph, title) = if q.forwarded {
@@ -117,12 +115,13 @@ impl Composer {
                     t!("room_composer.quoting", user = q.author.as_str()),
                 )
             };
-            bars.push(bar(
+            let quote = bar(
                 glyph,
                 title.into_owned(),
                 q.excerpt.clone(),
                 Message::RemoveQuote(q.mid.clone()),
-            ));
+            );
+            bars.push((Slot::Quote(id_key(&q.mid)), Some(quote)));
         }
         let frame = container(column![self.editor_view(ctx), self.toolbar_view(ctx)])
             .width(Length::Fill)
@@ -138,7 +137,8 @@ impl Composer {
             Placement::AboveStart,
             Message::AcClose,
         );
-        let bars = (!bars.is_empty()).then(|| column(bars).spacing(SPACE_1).into());
+        bars.retain(|(_, bar)| bar.is_some());
+        let bars = (!bars.is_empty()).then(|| slots(bars));
         // The emoji picker opens above the whole composer frame.
         let col = above(bars, SPACE_1, self.with_picker(framed, ctx));
         let body = container(col)
@@ -583,15 +583,45 @@ impl Composer {
             .width(Length::Fill)
             .style(style::container_card);
         // Reactions stay possible in archived rooms and with reactWhenReadOnly.
-        let lines = column![]
-            .push(self.transfers_view(ctx))
-            .push(self.kept_lines(ctx.workspace))
-            .push(card);
-        container(self.with_picker(lines.spacing(SPACE_1), ctx))
+        let lines = slots([
+            (Slot::Uploads, self.transfers_view(ctx)),
+            (Slot::Kept, self.kept_lines(ctx.workspace)),
+            (Slot::Notice, Some(card.into())),
+        ]);
+        container(self.with_picker(lines, ctx))
             .padding([SPACE_2, SPACE_4])
             .width(Length::Fill)
             .into()
     }
+}
+
+/// What stands above the editor, or in its place.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Slot {
+    Peer,
+    Hint,
+    Slash,
+    Typing,
+    Uploads,
+    Kept,
+    Scheduled,
+    Edit,
+    /// By the quoted message.
+    Quote(u64),
+    Held,
+    Notice,
+}
+
+/// The slots that are there, one below the other. When one goes, the keyboard
+/// focus in it goes too, and not to the one that takes its place.
+fn slots<'a>(
+    all: impl IntoIterator<Item = (Slot, Option<Element<'a, Message>>)>,
+) -> Element<'a, Message> {
+    let there = all.into_iter().filter_map(|(slot, e)| Some((slot, e?)));
+    let list = keyed_list().spacing(SPACE_1);
+    there
+        .fold(list, |list, (slot, e)| list.push(slot, e))
+        .into()
 }
 
 /// Edit/quote bar above the editor: one line. The title and the detail are

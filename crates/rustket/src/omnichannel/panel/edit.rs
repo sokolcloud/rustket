@@ -131,7 +131,13 @@ impl EditPanel {
             Msg::Topic(_) => {}
             Msg::TagInput(s) => self.tag_input = s,
             Msg::AddTag => self.add_tag(),
-            Msg::RemoveTag(tag) => self.tags.retain(|t| *t != tag),
+            Msg::RemoveTag(tag) => {
+                self.tags.retain(|t| *t != tag);
+                // Not on to the cross of the tag that takes its place.
+                return Action::task(iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                ));
+            }
             Msg::Field(k, v) if !self.locks.livechat_data => {
                 self.fields.insert(k, v);
             }
@@ -411,5 +417,34 @@ mod tests {
         p.topic.push('!');
         let b = serde_json::to_value(p.body(&whole, true).unwrap()).unwrap();
         assert!(b["roomData"].get("topic").is_none(), "{b}");
+    }
+
+    /// The focus leaves the cross of a removed tag, or a second Enter would
+    /// remove the tag that takes its place.
+    #[test]
+    fn a_removed_tag_gives_the_focus_to_no_other() {
+        let mut p = EditPanel {
+            tags: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        let mut ws = rustket_core::Workspace::new();
+        let mut ctx = UpdateCtx {
+            server_id: &rustket_core::ServerId("t-tags".into()),
+            server: &rocketchat::ServerUrl::parse("http://chat.test").unwrap(),
+            rid: "r",
+            workspace: &mut ws,
+            session: None,
+            images: &crate::images::Images::new(None),
+            prefs: &Default::default(),
+        };
+        let a = p.update(Msg::RemoveTag("a".into()), &mut ctx);
+        assert_eq!(p.tags, ["b"]);
+        let button = || -> Element<'_, Msg> {
+            let field = iced::widget::text_input("", "").id("x");
+            field.on_input(|_| Msg::AddTag).into()
+        };
+        let focused = |task| crate::tree_probe::focus_after(button(), Some("x"), task).len();
+        assert_eq!(focused(iced::Task::none()), 1);
+        assert_eq!(focused(a.task), 0);
     }
 }

@@ -2,22 +2,26 @@
 //! taken it (`rustket_core::workspace::KeptEdit`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::i18n::t;
-use iced::widget::{column, container, scrollable};
+use iced::widget::{column, container, row, scrollable};
 use iced::{Element, Length, Task};
 use rocketchat::models::Message as RcMessage;
 use rustket_core::Workspace;
 use rustket_core::actions::{EditBlock, edit_source, plain_edit_block};
 use rustket_core::permissions::{self, ActionBlock};
 use rustket_core::workspace::{KeptEdit, SaveEnd};
-use rustket_ui::theme::SPACE_1;
-use rustket_ui::widget::BannerKind;
+use rustket_ui::icon::{Icon, icon};
+use rustket_ui::style;
+use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_CAPTION};
+use rustket_ui::widget::{BannerKind, ellipsis, keyed_list, prose_line};
 
 use super::send::error_toast;
 use super::{Composer, Editing, Message, find_message, from_saved, text};
 use crate::e2e::outgoing::Mode;
 use crate::error::Res;
+use crate::room::timeline::list::id_key;
 use crate::room::{Action, Effect, UpdateCtx};
 
 /// Numbers of the requests that save an edit, unique in the process.
@@ -33,6 +37,9 @@ pub(super) struct Reopened {
     /// Enter was pressed meanwhile: it is saved after the answer.
     save: bool,
 }
+
+/// A request that saves an edit is shown once it takes longer.
+const SHOWN_AFTER: Duration = Duration::from_secs(1);
 
 /// Height of the lines of kept edits; more of them scroll.
 const MAX_LINES_HEIGHT: f32 = 120.0;
@@ -119,13 +126,12 @@ impl Composer {
     }
 
     /// The open edit goes out as `sent` (typed: `raw`): kept until its answer,
-    /// whatever becomes of this composer. The number of its request.
+    /// whatever becomes of this composer, whose field is free at once. The
+    /// number of its request.
     pub(super) fn saving(&mut self, raw: String, sent: String, ws: &mut Workspace) -> u64 {
         let number = NEXT_SAVE.fetch_add(1, Ordering::Relaxed);
         self.popup = None;
-        self.reopened = None;
-        if let Some(e) = &mut self.editing {
-            e.saving = Some(number);
+        if let Some(e) = &self.editing {
             ws.keep_edit(KeptEdit {
                 rid: self.rid.clone(),
                 tmid: self.tmid.clone(),
@@ -140,7 +146,28 @@ impl Composer {
                 told: false,
             });
         }
+        self.cancel_edit();
         number
+    }
+
+    /// Request `number` is shown after a while ([`Self::save_is_slow`]).
+    pub(super) fn watch_save(number: u64) -> Task<Message> {
+        Task::perform(async { tokio::time::sleep(SHOWN_AFTER).await }, move |()| {
+            Message::SaveSlow(number)
+        })
+    }
+
+    /// Whether request `number` saves an edit of this room or thread, begun in
+    /// this view or an earlier one.
+    pub(crate) fn has_save(&self, number: u64, ws: &Workspace) -> bool {
+        let mut kept = ws.kept_edits_of(&self.rid, self.tmid.as_deref());
+        kept.any(|k| k.saving == Some(number))
+    }
+
+    pub(super) fn save_is_slow(&mut self, number: u64, ws: &Workspace) {
+        if self.has_save(number, ws) {
+            self.slow_saves.insert(number);
+        }
     }
 
     pub(super) fn edit_answered(
@@ -149,8 +176,9 @@ impl Composer {
         r: Res<Box<RcMessage>>,
         ws: &mut Workspace,
     ) -> Action<Message> {
+        self.slow_saves.remove(&number);
         if self.editing.as_ref().and_then(|e| e.saving) != Some(number) {
-            return Action::effects(settle(number, r, ws).into_iter().collect());
+            return Action::effects(self.closed_answered(number, r, ws).into_iter().collect());
         }
         let why = r.as_ref().err().map(|e| e.user_text());
         settle(number, r, ws);
@@ -160,6 +188,44 @@ impl Composer {
             Some(why) => Action::effect(not_saved(&why, None)),
             None => Action::none(),
         }
+    }
+
+    /// The same for an edit that closed at Enter. One that was not saved is
+    /// open again in a field that nobody uses, and stands in a line above it
+    /// otherwise: what was typed since is not touched.
+    fn closed_answered(
+        &mut self,
+        number: u64,
+        r: Res<Box<RcMessage>>,
+        ws: &mut Workspace,
+    ) -> Option<Effect> {
+        let (rid, tmid) = (self.rid.clone(), self.tmid.clone());
+        let kept = |ws: &Workspace, is: &dyn Fn(&KeptEdit) -> bool| {
+            let mut all = ws.kept_edits_of(&rid, tmid.as_deref());
+            all.find(|k| is(k)).cloned()
+        };
+        let asked = kept(ws, &|k| k.saving == Some(number));
+        let (Some(KeptEdit { mid, .. }), Err(why)) = (asked, &r) else {
+            return settle(number, r, ws);
+        };
+        let why = why.user_text();
+        settle(number, r, ws);
+        let free = self.is_unused() && field_is_drawn(ws, &rid);
+        if let Some(k) = kept(ws, &|k| k.mid == mid).filter(|_| free) {
+            let m = k.message.clone();
+            self.open_edit(&m, Some(k), ws);
+            return Some(not_saved(&why, None));
+        }
+        ws.kept_edit_told(&rid, tmid.as_deref(), &mid);
+        Some(not_saved(&why, Some("room_composer.edit_kept_here")))
+    }
+
+    /// Nothing stands in the field, and nothing was begun around it.
+    fn is_unused(&self) -> bool {
+        self.editing.is_none()
+            && self.content.is_empty()
+            && self.quotes.is_empty()
+            && self.picker.is_none()
     }
 
     /// Ends the wait of the open edit once its request was answered, here or in
@@ -284,7 +350,8 @@ impl Composer {
     }
 
     /// Opens the newest kept edit of the room (or thread) again that may
-    /// still be made, and asks the server for its message as it is now.
+    /// still be made, and asks the server for its message as it is now. One
+    /// being saved leaves the field free: its line shows it.
     pub(super) fn reopen_kept(&mut self, ctx: &mut UpdateCtx<'_>) -> Action<Message> {
         if self.editing.is_some() {
             return Action::none();
@@ -294,13 +361,9 @@ impl Composer {
             .kept_edits_of(&self.rid, self.tmid.as_deref())
             .cloned()
             .collect();
+        self.slow_saves.extend(all.iter().filter_map(|k| k.saving));
         let mut effects = Vec::new();
-        for k in all {
-            if k.saving.is_some() {
-                let m = k.message.clone();
-                effects.extend(self.open_edit(&m, Some(k), ctx.workspace));
-                return Action::effects(effects);
-            }
+        for k in all.into_iter().filter(|k| k.saving.is_none()) {
             let tmid = self.tmid.as_deref();
             let held = find_message(ctx.workspace, &self.rid, tmid, &k.mid)
                 .filter(|_| !from_saved(ctx.workspace, &self.rid, tmid));
@@ -353,8 +416,7 @@ impl Composer {
                     && plain_edit_block(ws, &self.rid) == Some(EditBlock::PlaintextRefused),
             ),
         };
-        // No field is drawn where nothing may be posted.
-        let fits = permissions::can_post(ws, &self.rid)
+        let fits = field_is_drawn(ws, &self.rid)
             && match crate::e2e::outgoing::mode(ws, &self.rid) {
                 Mode::Encrypt(_) => true,
                 Mode::Plain => !k.message.is_encrypted() && !m.is_encrypted(),
@@ -375,17 +437,26 @@ impl Composer {
         Some(Action::effect(not_saved(&why, here)))
     }
 
-    /// The kept edits that could not be opened again here, to be copied.
+    /// The kept edits that could not be opened again here, to be copied, and
+    /// those whose saving takes its time.
     pub(super) fn kept_lines<'a>(&self, ws: &Workspace) -> Option<Element<'a, Message>> {
-        let refused = ws.kept_edits_of(&self.rid, self.tmid.as_deref());
-        let lines: Vec<_> = refused
-            .filter(|k| k.told && k.saving.is_none())
-            .map(|k| kept_line(k, &rust_i18n::locale()))
-            .collect();
-        let shown = !lines.is_empty();
+        let open = self.editing.as_ref().and_then(|e| e.saving);
+        let locale = rust_i18n::locale();
+        let mut lines = keyed_list().spacing(SPACE_1);
+        let mut shown = false;
+        for k in ws.kept_edits_of(&self.rid, self.tmid.as_deref()) {
+            let line = match k.saving {
+                None if k.told => kept_line(k, &locale),
+                Some(n) if self.slow_saves.contains(&n) && open != Some(n) => {
+                    saving_line(k, &locale)
+                }
+                _ => continue,
+            };
+            lines = lines.push(id_key(&k.mid), line);
+            shown = true;
+        }
         shown.then(|| {
-            let lines = column(lines).spacing(SPACE_1).width(Length::Fill);
-            container(scrollable(lines).height(Length::Shrink))
+            container(scrollable(lines.width(Length::Fill)).height(Length::Shrink))
                 .max_height(MAX_LINES_HEIGHT)
                 .into()
         })
@@ -505,16 +576,43 @@ impl Composer {
     }
 }
 
+/// Whether a composer of `rid` has a message field: none is drawn where nothing
+/// may be posted.
+fn field_is_drawn(ws: &Workspace, rid: &str) -> bool {
+    permissions::can_post(ws, rid)
+        && matches!(
+            crate::e2e::outgoing::mode(ws, rid),
+            Mode::Encrypt(_) | Mode::Plain
+        )
+}
+
+/// The beginning of the text of `k`.
+fn first_line<'a>(k: &KeptEdit) -> Element<'a, Message> {
+    let first = k.text.trim().lines().next().unwrap_or_default();
+    let first: String = first.chars().take(200).collect();
+    prose_line(first).size(TEXT_CAPTION).into()
+}
+
+/// The line of kept edit `k` while it is saved.
+pub(super) fn saving_line<'a>(k: &KeptEdit, locale: &str) -> Element<'a, Message> {
+    let title = t!("room_composer.saving_edit", locale = locale).into_owned();
+    let title = ellipsis(title).size(TEXT_CAPTION).width(Length::Fill);
+    row![
+        icon(Icon::LoaderCircle)
+            .size(14.0)
+            .style(style::text_secondary),
+        column![title, first_line(k)].width(Length::Fill),
+    ]
+    .spacing(SPACE_2)
+    .into()
+}
+
 /// The line of kept edit `k`: the beginning of its text, and what can be done
 /// with it.
 pub(super) fn kept_line<'a>(k: &KeptEdit, locale: &str) -> Element<'a, Message> {
-    let first = k.text.trim().lines().next().unwrap_or_default();
-    let first: String = first.chars().take(200).collect();
     crate::room::upload::left_line(
         t!("room_composer.edit_unsaved", locale = locale).into_owned(),
-        rustket_ui::widget::prose_line(first)
-            .size(rustket_ui::theme::TEXT_CAPTION)
-            .into(),
+        first_line(k),
         vec![
             (
                 t!("room_timeline.act_copy_text", locale = locale).into_owned(),

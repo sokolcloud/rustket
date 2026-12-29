@@ -1060,6 +1060,10 @@ fn restore_outbox(s: &mut ServerState, outbox: Vec<OutboxEntry>) {
         }
     }
     s.cache.outbox_restored = true;
+    // The first load was in before: it could not drop what was not there yet.
+    if rustket_core::cache::account::live(&s.workspace) {
+        s.workspace.drop_unsent_of_unknown_rooms();
+    }
 }
 
 /// Puts a scheduled message whose time came (or that the user sends now)

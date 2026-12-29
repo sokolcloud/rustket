@@ -19,6 +19,7 @@ mod view;
 #[cfg(test)]
 pub(crate) use view::overflow_shot as bar_overflow_shot;
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -120,6 +121,8 @@ pub enum Message {
     DiscardKept(String),
     /// The answer to request `.0`, which saves an edit.
     Updated(u64, Res<Box<rocketchat::models::Message>>),
+    /// Request `.0` takes longer than an ordinary one.
+    SaveSlow(u64),
     /// "Write unencrypted" under the question of a room that was encrypted,
     /// for the reason it was shown with.
     WriteReadable(rustket_core::e2e::memory::Why),
@@ -194,7 +197,8 @@ struct Editing {
     stash: String,
     /// The message as shown when the edit started (encrypted edits need it).
     message: Box<rocketchat::models::Message>,
-    /// The request that saves it: the text stands still until its answer.
+    /// The request that saves it, for an edit opened again before its answer:
+    /// the text stands still until then.
     saving: Option<u64>,
     /// See [`rustket_core::workspace::KeptEdit::maybe_saved`].
     maybe_saved: bool,
@@ -241,6 +245,8 @@ pub struct Composer {
     /// The kept edit that was opened again, until the server's copy of its
     /// message is there.
     reopened: Option<edits::Reopened>,
+    /// The requests that save an edit whose line is shown until the answer.
+    slow_saves: BTreeSet<u64>,
     quotes: Vec<Quote>,
     typing: TypingThrottle,
     draft_stamp: u64,
@@ -298,6 +304,7 @@ impl Composer {
             editor_id,
             editing: None,
             reopened: None,
+            slow_saves: BTreeSet::new(),
             quotes: Vec::new(),
             typing: TypingThrottle::new(),
             draft_stamp: 0,
@@ -956,6 +963,10 @@ impl Composer {
                 Action::none()
             }
             Message::Updated(number, r) => self.edit_answered(number, r, ctx.workspace),
+            Message::SaveSlow(number) => {
+                self.save_is_slow(number, ctx.workspace);
+                Action::none()
+            }
             Message::Held(action) => {
                 if !action.is_edit() {
                     self.perform(action);

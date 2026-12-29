@@ -279,6 +279,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marks its room as read: what others wrote meanwhile stays unread.
 - Android app: when a room is deleted, or you are removed from it, while a message of
   yours there still waits or was not sent, the app says so and names the room.
+- Desktop app: pressing Enter twice on the cross of a quote, of a poll's option or of a
+  conversation's tag removes only that one.
 
 ## [0.6.0] - 2026-12-25
 

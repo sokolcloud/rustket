@@ -138,11 +138,24 @@ fn names(ms: &[Message]) -> Vec<String> {
         .collect()
 }
 
-/// The server takes the edit being saved in `c`.
+/// The request that saves an edit of `R1` (thread `tmid`) now, and its message.
+fn save_in(env: &Env, tmid: Option<&str>) -> Option<(u64, Box<RcMessage>)> {
+    let mut kept = env.ws.kept_edits_of("R1", tmid);
+    kept.find_map(|k| Some((k.saving?, k.message.clone())))
+}
+
+/// The server takes the edit being saved in the room.
 fn saved(c: &mut Composer, env: &mut Env) {
-    let e = c.editing.clone().expect("an edit");
-    let number = e.saving.expect("being saved");
-    let _ = c.update(Message::Updated(number, Ok(e.message)), &mut env.ctx());
+    let (number, m) = save_in(env, None).expect("being saved");
+    let _ = c.update(Message::Updated(number, Ok(m)), &mut env.ctx());
+    assert!(save_in(env, None).is_none());
+}
+
+/// ... and here it does not.
+fn not_saved(c: &mut Composer, env: &mut Env, tmid: Option<&str>) -> Action<Message> {
+    let (number, _) = save_in(env, tmid).expect("being saved");
+    let no = Err(Failure::from(rocketchat::Error::Timeout("test")));
+    c.update(Message::Updated(number, no), &mut env.ctx())
 }
 
 fn type_text(c: &mut Composer, env: &mut Env, s: &str) {
@@ -677,16 +690,17 @@ fn edit_intent_and_up_edit_the_last_own_message() {
     assert!(!c.is_editing());
     assert_eq!(c.text(), "");
 
-    // The draft is stashed while editing and restored after saving.
+    // The draft is stashed while editing and stands there again at Enter.
     type_text(&mut c, &mut env, "draft");
     let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
     assert_eq!(c.text(), "first");
     type_text(&mut c, &mut env, "!");
     let _ = c.update(Message::Send, &mut env.ctx());
-    assert_eq!((c.is_editing(), c.text().as_str()), (true, "first!"));
+    assert_eq!((c.is_editing(), c.text().as_str()), (false, "draft"));
+    type_text(&mut c, &mut env, " goes on");
     saved(&mut c, &mut env);
     assert!(!c.is_editing());
-    assert_eq!(c.text(), "draft");
+    assert_eq!(c.text(), "draft goes on");
     assert!(
         env.ws.pending_messages("R1").is_empty(),
         "edits use chat.update"
@@ -731,7 +745,7 @@ fn editing_a_file_with_a_description_starts_from_it() {
     assert_eq!(c.text(), "the description");
     type_text(&mut c, &mut env, " new");
     let a = c.update(Message::Send, &mut env.ctx());
-    assert_eq!(names(&outputs(a.task)), ["Updated"]);
+    assert_eq!(names(&outputs(a.task)), ["Updated", "SaveSlow"]);
     saved(&mut c, &mut env);
     assert!(!c.is_editing());
     assert!(env.ws.pending_messages("R1").is_empty());
@@ -1552,7 +1566,7 @@ fn broad_mentions_send_directly_when_not_needed() {
     let _ = c.update(Message::EditLast, &mut env.ctx());
     type_text(&mut c, &mut env, " @all");
     let _ = c.update(Message::Send, &mut env.ctx());
-    assert!(c.confirm_broad.is_none() && c.edit_is_saving());
+    assert!(c.confirm_broad.is_none() && save_in(&env, None).is_some());
 }
 
 #[test]
@@ -1790,7 +1804,7 @@ fn edits_expand_groups_once_and_say_nobody_is_notified() {
     let _ = c.update(Message::EditLast, &mut env.ctx());
     type_text(&mut c, &mut env, " @backend");
     let a = c.update(Message::Send, &mut env.ctx());
-    assert!(c.edit_is_saving());
+    assert!(save_in(&env, None).is_some());
     assert!(matches!(
         a.effects.as_slice(),
         [Effect::Toast(BannerKind::Info, _, _)]
@@ -2513,7 +2527,7 @@ fn editing_a_message_has_its_own_history() {
     type_text(&mut c, &mut env, "?");
     let _ = c.update(Message::Send, &mut env.ctx());
     undo(&mut c, &mut env);
-    assert_eq!(c.text(), "first?", "it stands still while it is saved");
+    assert_eq!(c.text(), "stash", "the edit does not come back");
     saved(&mut c, &mut env);
     assert!(!c.is_editing());
     assert_eq!(c.text(), "stash");
@@ -3402,7 +3416,7 @@ fn an_edit_of_a_swapped_message_is_refused() {
     set_text(&mut c, "planted, longer");
     let a = c.update(Message::Send, &mut env.ctx());
     assert!(a.effects.is_empty(), "{:?}", a.effects);
-    assert!(c.edit_is_saving());
+    assert!(save_in(&env, None).is_some());
 }
 
 /// The message field after `event` in a window as wide as `width`: the cursor
@@ -3549,6 +3563,153 @@ fn keep_refused(env: &mut Env, text: &str) {
     });
 }
 
+/// `M1` edited in `c` and Enter pressed.
+fn save_m1(c: &mut Composer, env: &mut Env) {
+    let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
+    type_text(c, env, " more");
+    let _ = c.update(Message::Send, &mut env.ctx());
+}
+
+/// The edits of `R1` (thread `tmid`) that a line offers.
+fn offered(env: &Env, tmid: Option<&str>) -> Vec<String> {
+    let kept = env.ws.kept_edits_of("R1", tmid);
+    let kept = kept.filter(|k| k.told && k.saving.is_none());
+    kept.map(|k| k.text.clone()).collect()
+}
+
+/// An edit that was not saved opens again only in a field nobody uses. Else it
+/// is a line, and what was begun since is as it was, the focus too.
+#[test]
+fn an_edit_that_failed_takes_nobody_the_field() {
+    type Begin = dyn Fn(&mut Composer, &mut Env);
+    let begun: [(&str, &Begin, bool); 8] = [
+        ("nothing", &|_, _| {}, true),
+        ("typed", &|c, env| type_text(c, env, "next"), false),
+        ("a blank", &|c, env| type_text(c, env, " "), false),
+        (
+            "another edit",
+            &|c, env| {
+                let _ = c.intent(ComposeIntent::Edit("M2".into()), &mut env.ctx());
+            },
+            false,
+        ),
+        (
+            "a quote",
+            &|c, env| {
+                let _ = c.intent(ComposeIntent::Quote("M2".into()), &mut env.ctx());
+            },
+            false,
+        ),
+        (
+            "a reaction",
+            &|c, env| {
+                let _ = c.intent(ComposeIntent::React("M2".into()), &mut env.ctx());
+            },
+            false,
+        ),
+        (
+            "the room encrypts, and nothing can yet",
+            &|_, env| {
+                e2e_setting(env, "E2E_Enable", true);
+                encrypt_r1(env, true);
+            },
+            false,
+        ),
+        (
+            "the room is archived",
+            &|_, env| {
+                let mut r = room("R1", "general", RoomType::Channel);
+                r.archived = Some(true);
+                env.ws.apply_room(rustket_core::Change::Updated, r);
+            },
+            false,
+        ),
+    ];
+    for (what, begin, opens) in begun {
+        for tmid in [None, Some("T1")] {
+            let mut env = Env::new("t-edit-failed");
+            for id in ["M1", "M2"] {
+                env.ws.apply_message(msg(id, "me", "first"));
+            }
+            let mut c = match tmid {
+                Some(t) => Composer::for_thread("R1", t),
+                None => Composer::new("R1"),
+            };
+            save_m1(&mut c, &mut env);
+            assert_eq!((c.is_editing(), c.text().as_str()), (false, ""));
+            begin(&mut c, &mut env);
+            let state = |c: &Composer| {
+                let (mid, quoted) = (c.editing_mid(), c.quoted().join(" "));
+                (c.text(), mid.map(str::to_owned), quoted, c.is_picker_open())
+            };
+            let before = state(&c);
+            let a = not_saved(&mut c, &mut env, tmid);
+            assert_eq!(a.effects.len(), 1, "{what}: told");
+            assert!(
+                iced_runtime::task::into_stream(a.task).is_none(),
+                "{what}: the focus stays"
+            );
+            if opens {
+                assert_eq!(c.editing_mid(), Some("M1"));
+                assert_eq!(c.text(), "first more");
+                assert!(!c.edit_is_saving() && offered(&env, tmid).is_empty());
+            } else {
+                assert_eq!(state(&c), before, "{what}");
+                assert_eq!(offered(&env, tmid), ["first more"], "{what}");
+            }
+        }
+    }
+}
+
+/// The answer to an edit of a thread that comes to another composer opens
+/// nothing there; the text waits for its thread.
+#[test]
+fn an_answer_opens_no_edit_of_another_thread() {
+    let mut env = Env::new("t-edit-elsewhere");
+    env.ws.apply_message(msg("M1", "me", "first"));
+    let mut thread = Composer::for_thread("R1", "T1");
+    save_m1(&mut thread, &mut env);
+    let mut c = Composer::new("R1");
+    let a = not_saved(&mut c, &mut env, Some("T1"));
+    assert_eq!(a.effects.len(), 1);
+    assert!(!c.is_editing() && c.text().is_empty());
+    assert!(offered(&env, None).is_empty() && offered(&env, Some("T1")).is_empty());
+    let _ = thread.on_open(&mut env.ctx());
+    assert_eq!(thread.text(), "first more");
+}
+
+/// The line of an edit being saved comes only when it takes long, has no
+/// buttons, and goes with the answer. An answered one gets none.
+#[test]
+fn a_slow_save_has_a_line() {
+    let mut env = Env::new("t-edit-slow");
+    env.ws.apply_message(msg("M1", "me", "first"));
+    let mut c = Composer::new("R1");
+    let line = |c: &Composer, env: &Env| {
+        let shown = crate::tree_probe::texts(c.view(&view_ctx(env)));
+        let has = |what: &str| shown.iter().any(|t| t == what);
+        assert!(!has(&t!("room_timeline.discard")));
+        assert_eq!(has(&t!("room_composer.saving_edit")), has("first more"));
+        has("first more")
+    };
+    save_m1(&mut c, &mut env);
+    let (number, _) = save_in(&env, None).unwrap();
+    assert!(!line(&c, &env), "not at once");
+    let _ = c.update(Message::SaveSlow(number), &mut env.ctx());
+    assert!(line(&c, &env));
+    saved(&mut c, &mut env);
+    assert!(!line(&c, &env));
+    let _ = c.update(Message::SaveSlow(number), &mut env.ctx());
+    assert!(!line(&c, &env) && c.slow_saves.is_empty());
+
+    // Another view of the room has the line at once, and a free field.
+    save_m1(&mut c, &mut env);
+    let mut c = Composer::new("R1");
+    let _ = c.on_open(&mut env.ctx());
+    assert!(!c.is_editing() && c.text().is_empty());
+    assert!(line(&c, &env));
+}
+
 /// What did not go out stands above the message field and above the notice in
 /// its place, with what can be done with it.
 #[test]
@@ -3602,13 +3763,15 @@ fn the_line_of_a_kept_edit_fits() {
     let k = ws.ws.kept_edits_of("R1", None).next().unwrap();
     for locale in ["en", "ru", "es", "th", "zh"] {
         for width in [60.0, 120.0, 200.0, 400.0] {
-            let o = crate::tree_probe::overflow(super::edits::kept_line(k, locale), width, 900.0);
-            assert!(
-                o.overdrawn.is_empty(),
-                "{locale} {width}: {:?}",
-                o.overdrawn
-            );
-            assert_eq!(o.ink_beyond, 0, "{locale} {width}");
+            for line in [super::edits::kept_line, super::edits::saving_line] {
+                let o = crate::tree_probe::overflow(line(k, locale), width, 900.0);
+                assert!(
+                    o.overdrawn.is_empty(),
+                    "{locale} {width}: {:?}",
+                    o.overdrawn
+                );
+                assert_eq!(o.ink_beyond, 0, "{locale} {width}");
+            }
         }
     }
 }
@@ -3626,7 +3789,11 @@ fn shots_of_what_is_kept() {
     let _ = c.intent(ComposeIntent::Edit("M1".into()), &mut env.ctx());
     type_text(&mut c, &mut env, ", in the large room");
     let _ = c.update(Message::Send, &mut env.ctx());
-    assert!(c.edit_is_saving());
+    let (number, _) = save_in(&env, None).unwrap();
+    let _ = c.update(Message::SaveSlow(number), &mut env.ctx());
+    type_text(&mut c, &mut env, "I am on my way");
+    let mut refused = Env::new("t-shots-kept-edit");
+    keep_refused(&mut refused, "The meeting is at ten, in the large room");
     let mut plain = Composer::new("R1");
     type_text(&mut plain, &mut env, "typed since");
     for locale in ["en", "ru", "es", "th", "zh"] {
@@ -3647,6 +3814,7 @@ fn shots_of_what_is_kept() {
         keep_refused(&mut closed, "The meeting is at ten, in the large room");
         for (what, c, env) in [
             ("saving", &c, &env),
+            ("kept", &plain, &refused),
             ("failed", &plain, &env),
             ("closed", &plain, &closed),
         ] {

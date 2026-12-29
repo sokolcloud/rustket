@@ -181,7 +181,13 @@ impl CloseChatDialog {
             Msg::Comment(s) => self.comment = s,
             Msg::TagInput(s) => self.tag_input = s,
             Msg::AddTag => self.add_tag(),
-            Msg::RemoveTag(tag) => self.tags.retain(|t| *t != tag),
+            Msg::RemoveTag(tag) => {
+                self.tags.retain(|t| *t != tag);
+                // Not on to the cross of the tag that takes its place.
+                task = iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
+            }
             Msg::EmailTranscript(on) => self.email_transcript = on,
             Msg::Pdf(on) => self.pdf = on,
             Msg::Subject(s) => self.subject = s,
@@ -428,5 +434,73 @@ mod tests {
             b["transcriptEmail"],
             json!({"sendToVisitor": true, "requestData": {"email": "v@x.test", "subject": "S"}})
         );
+    }
+
+    /// Enter twice on the cross of a tag removes that one alone.
+    #[test]
+    fn enter_twice_removes_one_tag() {
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let mut d = dialog_for(true);
+        d.tags = ["a", "b", "c"].map(str::to_owned).to_vec();
+        let mut ws = rustket_core::Workspace::new();
+        let sid = rustket_core::ServerId("t-close-tags".into());
+        let url = rocketchat::ServerUrl::parse("http://chat.test").unwrap();
+        let images = crate::images::Images::new(None);
+        let prefs = Default::default();
+        let mut renderer = crate::tree_probe::renderer();
+        let mut frame =
+            |d: &CloseChatDialog, ws: &rustket_core::Workspace, cache, task, press: bool| {
+                let ctx = ViewCtx {
+                    server_id: &sid,
+                    server: &url,
+                    rid: "r",
+                    workspace: ws,
+                    images: &images,
+                    prefs: &prefs,
+                    connected: true,
+                    panel: None,
+                    uncovered: 0,
+                    now: std::time::Instant::now(),
+                };
+                let size = iced::Size::new(1280.0, 800.0);
+                let mut ui = UserInterface::build(d.view(&ctx), size, cache, &mut renderer);
+                crate::tree_probe::run_operations(&mut ui, &renderer, task);
+                let events: Vec<_> = press.then(crate::tree_probe::enter).into_iter().collect();
+                let mut out = Vec::new();
+                let _ = ui.update(
+                    &events,
+                    iced::mouse::Cursor::Unavailable,
+                    &mut renderer,
+                    &mut iced::advanced::clipboard::Null,
+                    &mut out,
+                );
+                (ui.into_cache(), out)
+            };
+        for steps in 1..20 {
+            let mut cache = Cache::default();
+            for _ in 0..steps {
+                cache = frame(&d, &ws, cache, iced::widget::operation::focus_next(), false).0;
+            }
+            let (cache, pressed) = frame(&d, &ws, cache, Task::none(), true);
+            let Some(m @ Msg::RemoveTag(_)) = pressed.into_iter().next() else {
+                continue;
+            };
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "r",
+                workspace: &mut ws,
+                session: None,
+                images: &images,
+                prefs: &prefs,
+            };
+            let (task, _) = d.update(m, &mut ctx);
+            let (cache, _) = frame(&d, &ws, cache, task, false);
+            let (_, pressed) = frame(&d, &ws, cache, Task::none(), true);
+            assert_eq!(d.tags.len(), 2);
+            assert!(pressed.is_empty(), "{pressed:?}");
+            return;
+        }
+        panic!("no cross by keyboard");
     }
 }

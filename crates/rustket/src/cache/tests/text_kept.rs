@@ -87,6 +87,10 @@ impl Live {
 
     /// Starts the edit of message `mid` in the open room `rid`.
     fn edit(&mut self, rid: &str, mid: &str) {
+        self.intent(rid, crate::room::ComposeIntent::Edit(mid.into()));
+    }
+
+    fn intent(&mut self, rid: &str, intent: crate::room::ComposeIntent) {
         let app = &mut self.e.app;
         let s = app.servers.get_mut(&self.e.sid).unwrap();
         let rv = s.rooms.get_mut(rid).unwrap();
@@ -99,8 +103,7 @@ impl Live {
             images: &app.images,
             prefs: &app.config.ui,
         };
-        let edit = crate::room::ComposeIntent::Edit(mid.into());
-        let _ = rv.composer.intent(edit, &mut ctx);
+        let _ = rv.composer.intent(intent, &mut ctx);
     }
 
     fn kept(&self, rid: &str) -> Vec<String> {
@@ -266,8 +269,9 @@ async fn nothing_that_cannot_wait_goes_over_saved_rooms() {
     assert_eq!((l.count("update"), l.count("command")), (0, 1));
 }
 
-/// While an edit is saved it stands still, a second Enter asks nothing, and
-/// the next edit of the message begins with the new text.
+/// The field is free while an edit is saved: Enter there sends what stands in
+/// it, never the edit again. The next edit of the message begins with the new
+/// text.
 #[tokio::test(flavor = "multi_thread")]
 async fn two_edits_of_one_message_in_turn() {
     let mut l = Live::new(&[]).await;
@@ -276,18 +280,22 @@ async fn two_edits_of_one_message_in_turn() {
     l.edit("a", "m1");
     l.write(" second");
     l.compose(Cm::Send);
-    l.write(" lost");
+    assert_eq!(l.text(), "");
     l.compose(Cm::Send);
-    assert_eq!(l.text(), "first second");
+    l.write("the next one");
+    l.compose(Cm::Send);
+    assert_eq!(l.text(), "");
     l.until_called("update").await;
+    l.until("sent", |l| l.count("send") == 1).await;
     l.release();
-    l.until("saved", |l| l.text().is_empty()).await;
+    l.until("saved", |l| l.kept("a").is_empty()).await;
     l.edit("a", "m1");
     assert_eq!(l.text(), "first second");
     l.write(" third");
     l.compose(Cm::Send);
-    l.until("saved", |l| l.text().is_empty()).await;
-    assert_eq!(l.stored(), ["first second third"]);
+    l.until("saved", |l| l.kept("a").is_empty()).await;
+    assert_eq!(l.stored()[0], "first second third");
+    assert_eq!(l.count("send"), 1);
     assert_eq!(l.count("update"), 2);
     assert!(l.kept("a").is_empty());
 }
@@ -312,9 +320,8 @@ async fn an_edit_refused_after_the_room_was_left_is_kept() {
         l.open("b");
         if back_first {
             l.open("a");
-            assert_eq!(l.text(), "first more");
-            let rv = &l.e.s().rooms["a"];
-            assert!(rv.composer.edit_is_saving(), "no second request");
+            assert_eq!(l.text(), "", "the field is free");
+            assert_eq!(l.kept("a"), ["first more"]);
         }
         l.release();
         let kept = t!("room_composer.edit_kept").into_owned();
@@ -617,7 +624,8 @@ async fn a_failed_command_stands_in_front_of_later_text() {
 
 /// Any order of typing, saving, answers, Esc and other rooms: an edit's text is
 /// in its composer or among the kept edits of its room until it is saved or
-/// cancelled, and in no other room.
+/// cancelled, and in no other room. What is typed after Enter on an edit is the
+/// next message: no answer changes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
     use std::collections::BTreeMap;
@@ -632,8 +640,8 @@ async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
         l.e.ws().apply_message(m.clone());
         Box::new(m)
     };
-    let mut seen = [0_usize; 6];
-    for seed in 0..100_u64 {
+    let mut seen = [0_usize; 8];
+    for seed in 0..400_u64 {
         let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
         let mut next = move |n: u64| {
             rng ^= rng << 13;
@@ -646,6 +654,11 @@ async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
         let mut owed: BTreeMap<&str, String> = BTreeMap::new();
         let mut server: BTreeMap<&str, String> = BTreeMap::new();
         let mut asked: Vec<(u64, &str, String)> = Vec::new();
+        // The message begun in each room.
+        let mut begun: BTreeMap<&str, String> = BTreeMap::new();
+        for rid in ["a", "b"] {
+            l.e.sm().workspace.set_draft(rid, None, "");
+        }
         l.e.sm().workspace.take_kept_edits();
         l.e.sm().rooms.clear();
         l.e.sm().active_room = None;
@@ -670,7 +683,21 @@ async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
             };
             let (editing, saving, _) = open(&l, here);
             let editing = editing.and_then(|e| MIDS.iter().find(|m| m.1 == e));
-            match (next(8), editing) {
+            match (next(9), editing) {
+                (2 | 8, None) => {
+                    let more = format!("next.{step} ");
+                    let more = Edit::Paste(Arc::new(more.clone()));
+                    compose(&mut l, Cm::Editor(Action::Edit(more)));
+                    let text = open(&l, here).2;
+                    assert!(text.contains(&format!("next.{step} ")));
+                    begun.insert(here, text);
+                    seen[6] += usize::from(asked.iter().any(|a| server[a.1] != a.2));
+                }
+                (3, None) if begun.contains_key(here) => {
+                    compose(&mut l, Cm::Editor(Action::SelectAll));
+                    compose(&mut l, Cm::Editor(Action::Edit(Edit::Delete)));
+                    begun.remove(here);
+                }
                 (0 | 1, None) | (0, Some(_)) => {
                     let of_room: Vec<_> = MIDS.iter().filter(|m| m.0 == here).collect();
                     let mid = of_room[next(of_room.len() as u64) as usize].1;
@@ -694,6 +721,7 @@ async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
                     let kept = l.e.s().workspace.kept_edits_of(here, None);
                     let n = kept.filter(|k| k.mid == *mid).find_map(|k| k.saving);
                     asked.push((n.expect("a request"), mid, owed[mid].clone()));
+                    assert!(open(&l, here).0.is_none(), "{seed} {step}: closed");
                     seen[1] += 1;
                 }
                 (5, Some((_, mid))) => {
@@ -706,6 +734,7 @@ async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
                 (6, _) => {
                     here = if here == "a" { "b" } else { "a" };
                     l.open(here);
+                    assert!(!open(&l, here).1, "{seed} {step}: frozen");
                     seen[3] += 1;
                 }
                 (7, _) if !asked.is_empty() => {
@@ -723,11 +752,24 @@ async fn no_edit_is_lost_or_shown_elsewhere_on_any_way() {
                     };
                     let (sid, epoch) = (l.e.sid.clone(), l.e.s().generation);
                     let m = crate::room::Message::Composer(Cm::Updated(n, r));
+                    let before = open(&l, here);
                     let _ = l.e.app.update(Message::Room(sid, epoch, rid.into(), m));
+                    let after = open(&l, here);
+                    let free = before.0.is_none() && before.2.is_empty();
+                    if after.0 != before.0 {
+                        assert!(free || before.1, "{seed} {step}: taken away");
+                        seen[7] += usize::from(free);
+                    } else {
+                        assert_eq!(after.2, before.2, "{seed} {step}");
+                    }
                 }
                 _ => {}
             }
             let (editing, _, text) = open(&l, here);
+            if editing.is_none() {
+                let begun = begun.get(here).map_or("", String::as_str);
+                assert_eq!(text, begun, "{seed} {step}");
+            }
             for (rid, mid) in MIDS {
                 let kept = l.e.s().workspace.kept_edits_of(rid, None);
                 let kept = kept
@@ -937,7 +979,8 @@ async fn a_reopened_edit_is_saved_after_its_message_was_read() {
             assert!(!l.e.s().rooms["a"].composer.edit_is_saving());
             l.compose(Cm::Send);
         }
-        l.until("saved", |l| l.text().is_empty()).await;
+        l.until("saved", |l| l.text().is_empty() && l.kept("a").is_empty())
+            .await;
         assert_eq!(l.stored(), [text]);
         assert_eq!(l.count("update"), updates + 1);
     }
@@ -1013,7 +1056,8 @@ async fn an_edit_whose_answer_was_lost_can_be_taken_back() {
                 .await;
             l.compose(Cm::Send);
         }
-        l.until("closed", |l| l.text().is_empty()).await;
+        l.until("closed", |l| l.text().is_empty() && l.kept("a").is_empty())
+            .await;
         assert_eq!(l.stored(), ["first"]);
         assert_eq!(l.count("update"), if lost { 2 } else { 1 });
     }
@@ -1173,7 +1217,8 @@ async fn a_reopened_edit_whose_message_is_not_known_is_saved_by_a_second_enter()
         assert_eq!(l.text(), "first mine");
         assert!(!l.e.s().rooms["a"].composer.edit_is_saving());
         l.compose(Cm::Send);
-        l.until("saved", |l| l.text().is_empty()).await;
+        l.until("saved", |l| l.text().is_empty() && l.kept("a").is_empty())
+            .await;
         assert_eq!(
             (l.stored(), l.count("update")),
             (vec!["first mine".into()], 1)
@@ -1209,4 +1254,524 @@ async fn a_changed_file_is_told_through_the_dialog_too() {
     l.until("sent", |l| l.count("confirm") == 1 && l.files_at_rest())
         .await;
     assert!(l.said("another one"));
+}
+
+/// The window: what has the focus in it stays from frame to frame.
+struct Window {
+    cache: iced_runtime::user_interface::Cache,
+    renderer: iced::Renderer,
+}
+
+impl Window {
+    fn new() -> Self {
+        Self {
+            cache: Default::default(),
+            renderer: crate::tree_probe::renderer(),
+        }
+    }
+
+    fn frame(&mut self, l: &Live, task: Task<Message>, events: &[iced::Event]) -> Vec<Message> {
+        let mut messages = Vec::new();
+        let mut ui = iced_runtime::user_interface::UserInterface::build(
+            l.e.app.view(),
+            iced::Size::new(1280.0, 800.0),
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        crate::tree_probe::run_operations(&mut ui, &self.renderer, task);
+        let _ = ui.update(
+            events,
+            iced::mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        self.cache = ui.into_cache();
+        messages
+    }
+
+    /// Enter is pressed; the app takes what comes of it, and what it does to
+    /// the focus is done in its next frame. What was pressed.
+    fn enter(&mut self, l: &mut Live) -> Vec<String> {
+        let pressed = self.frame(l, Task::none(), &[crate::tree_probe::enter()]);
+        let names = pressed.iter().map(|m| format!("{m:?}")).collect();
+        for m in pressed {
+            let task = l.e.app.update(m);
+            self.frame(l, task, &[]);
+        }
+        names
+    }
+
+    /// Focuses the first widget where Enter gives a message with `name`.
+    fn focus(&mut self, l: &Live, name: &str) {
+        for steps in 1..200 {
+            let mut probe = Self::new();
+            for _ in 0..steps {
+                probe.frame(l, iced::widget::operation::focus_next(), &[]);
+            }
+            let pressed = probe.frame(l, Task::none(), &[crate::tree_probe::enter()]);
+            if pressed.iter().any(|m| format!("{m:?}").contains(name)) {
+                *self = Self::new();
+                for _ in 0..steps {
+                    self.frame(l, iced::widget::operation::focus_next(), &[]);
+                }
+                return;
+            }
+        }
+        panic!("no {name} by keyboard");
+    }
+}
+
+fn two_failed(l: &Live) -> Vec<String> {
+    for (name, text) in [("a.txt", "text a"), ("b.txt", "text b")] {
+        upload::register_failed(l.e.sid.as_str(), "a", name, "why", text);
+    }
+    failed_names(l)
+}
+
+fn failed_names(l: &Live) -> Vec<String> {
+    let all = upload::failed(l.e.sid.as_str(), "a", None);
+    all.into_iter().map(|f| f.name).collect()
+}
+
+/// Enter twice on "Discard" of a failed upload drops that one alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_twice_discards_one_failed_upload() {
+    let mut l = Live::new(&[]).await;
+    assert_eq!(two_failed(&l), ["a.txt", "b.txt"]);
+    let mut window = Window::new();
+    window.focus(&l, "Discard(");
+    let first = window.enter(&mut l);
+    assert_eq!(failed_names(&l), ["b.txt"], "{first:?}");
+    let second = window.enter(&mut l);
+    assert_eq!(failed_names(&l), ["b.txt"], "{first:?}, then {second:?}");
+}
+
+/// Enter twice on "Retry" sends that file alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_twice_retries_one_failed_upload() {
+    let mut l = Live::new(&[]).await;
+    let hold = [Answer::Late, Answer::Late];
+    l.chat.lock().unwrap().files.extend(hold);
+    assert_eq!(two_failed(&l), ["a.txt", "b.txt"]);
+    let mut window = Window::new();
+    window.focus(&l, "Retry(");
+    let first = window.enter(&mut l);
+    assert_eq!(failed_names(&l), ["b.txt"], "{first:?}");
+    let second = window.enter(&mut l);
+    assert_eq!(failed_names(&l), ["b.txt"], "{first:?}, then {second:?}");
+}
+
+/// Enter twice on the cross of a quote takes that one away alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_twice_takes_away_one_quote() {
+    let mut l = Live::new(&[]).await;
+    for mid in ["m1", "m2", "m3"] {
+        l.own(mid, "said");
+        l.intent("a", crate::room::ComposeIntent::Quote(mid.into()));
+    }
+    let quoted = |l: &Live| l.e.s().rooms["a"].composer.quoted().len();
+    assert_eq!(quoted(&l), 3);
+    let mut window = Window::new();
+    window.focus(&l, "RemoveQuote(");
+    let first = window.enter(&mut l);
+    let second = window.enter(&mut l);
+    assert_eq!(quoted(&l), 2, "{first:?}, then {second:?}");
+}
+
+/// ... and on the cross of an option of a poll.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_twice_takes_away_one_option() {
+    use crate::room::composer::poll::Msg;
+    let mut l = Live::new(&[]).await;
+    l.compose(Cm::OpenPoll);
+    l.compose(Cm::Poll(Msg::AddOption));
+    l.compose(Cm::Poll(Msg::AddOption));
+    for (i, text) in ["one", "two", "three", "four"].into_iter().enumerate() {
+        l.compose(Cm::Poll(Msg::Option(i, text.into())));
+    }
+    let mut window = Window::new();
+    window.focus(&l, "RemoveOption(");
+    let first = window.enter(&mut l);
+    let second = window.enter(&mut l);
+    let removes = |pressed: &[String]| pressed.iter().any(|m| m.contains("RemoveOption("));
+    assert!(removes(&first) && !removes(&second), "{second:?}");
+}
+
+/// Enter twice on "Discard" of a kept edit drops that text alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_twice_discards_one_kept_edit() {
+    let mut l = Live::new(&[]).await;
+    for (id, text) in [("m1", "text one"), ("m2", "text two")] {
+        let m = serde_json::json!({"_id": id, "rid": "a", "msg": "first",
+            "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID}});
+        l.e.ws().keep_edit(rustket_core::workspace::KeptEdit {
+            rid: "a".into(),
+            tmid: None,
+            mid: id.into(),
+            text: text.into(),
+            sent: None,
+            original: "first".into(),
+            message: Box::new(serde_json::from_value(m).unwrap()),
+            saving: None,
+            maybe_saved: false,
+            asked: false,
+            told: true,
+        });
+    }
+    let mut window = Window::new();
+    window.focus(&l, "DiscardKept(");
+    let first = window.enter(&mut l);
+    let left = l.kept("a");
+    assert_eq!(left.len(), 1, "{first:?}");
+    let second = window.enter(&mut l);
+    assert_eq!(l.kept("a"), left, "{first:?}, then {second:?}");
+}
+
+/// The line of the last failed upload goes, and those of kept edits take its
+/// place: Enter twice drops the file alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_twice_on_a_file_leaves_the_kept_edit() {
+    let mut l = Live::new(&[]).await;
+    upload::register_failed(l.e.sid.as_str(), "a", "a.txt", "why", "");
+    let m = serde_json::json!({"_id": "m1", "rid": "a", "msg": "first",
+        "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID}});
+    l.e.ws().keep_edit(rustket_core::workspace::KeptEdit {
+        rid: "a".into(),
+        tmid: None,
+        mid: "m1".into(),
+        text: "text one".into(),
+        sent: None,
+        original: "first".into(),
+        message: Box::new(serde_json::from_value(m).unwrap()),
+        saving: None,
+        maybe_saved: false,
+        asked: false,
+        told: true,
+    });
+    let mut window = Window::new();
+    window.focus(&l, "Discard(");
+    let first = window.enter(&mut l);
+    assert_eq!(failed_names(&l), [""; 0], "{first:?}");
+    let second = window.enter(&mut l);
+    assert_eq!(l.kept("a"), ["text one"], "{first:?}, then {second:?}");
+}
+
+/// An upload that was started before fails after the one whose "Discard" has the
+/// focus: Enter drops the one it stood on, or none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_failure_does_not_take_over_the_focus() {
+    let mut l = Live::new(&[]).await;
+    l.chat.lock().unwrap().files.push_back(Answer::LateRefuse);
+    l.add_pasted("text of the first");
+    l.until("on its way", |l| l.count("file") == 1).await;
+    upload::register_failed(l.e.sid.as_str(), "a", "b.txt", "why", "text b");
+    let mut window = Window::new();
+    window.focus(&l, "Discard(");
+    l.release();
+    l.until("both failed", |l| failed_names(l).len() == 2).await;
+    window.frame(&l, Task::none(), &[]);
+    assert_eq!(failed_names(&l), ["notes.txt", "b.txt"]);
+    let pressed = window.enter(&mut l);
+    assert!(
+        failed_names(&l).contains(&"notes.txt".to_owned()),
+        "dropped the one above: {pressed:?}"
+    );
+}
+
+/// A waiting message of a room that is gone is told also when the first load
+/// is in before the saved messages were read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_message_for_a_room_that_is_gone_is_told() {
+    for load_first in [false, true] {
+        let mut e = Env::new();
+        let (mut db, _) = CacheDb::open(&e.dir, UID).unwrap();
+        db.write(Batch {
+            full: Some(Box::new(cached_rooms(&["a", "b"]))),
+            outbox: Some(vec![OutboxEntry {
+                message: msg("q1", "a", 5),
+                queued: true,
+                maybe_sent: false,
+                error: None,
+                send_at: None,
+                scheduled: false,
+                reactions: Vec::new(),
+            }]),
+            ..Default::default()
+        })
+        .unwrap();
+        drop(db);
+        if load_first {
+            load_initial(e.ws(), &["b"]);
+            e.open().await;
+        } else {
+            e.open().await;
+            load_initial(e.ws(), &["b"]);
+        }
+        for _ in 0..3 {
+            let _ = e.app.update(Message::Noop);
+        }
+        e.flush();
+        let told = format!("{:?}", e.app.toasts);
+        let held = e.s().workspace.outbox_items().count();
+        let on_disk = e.db().load_outbox().map(|o| o.len());
+        assert!(
+            told.contains(&*t!("scheduled.unsent_dropped_title")),
+            "load first {load_first}: not told; in memory {held}, on disk {on_disk:?}"
+        );
+    }
+}
+
+/// What is typed right after Enter on an edit is the next message.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_while_an_edit_is_saved_stays() {
+    let mut l = Live::new(&[]).await;
+    l.chat.lock().unwrap().edits.push_back(Answer::Late);
+    l.own("m1", "first");
+    l.edit("a", "m1");
+    l.write(" second");
+    l.compose(Cm::Send);
+    l.write("next message");
+    l.until_called("update").await;
+    let meanwhile = l.text();
+    l.release();
+    l.until("saved", |l| {
+        l.kept("a").is_empty() && !l.e.s().rooms["a"].composer.edit_is_saving()
+    })
+    .await;
+    assert_eq!(l.stored(), ["first second"]);
+    assert!(
+        l.at_hand("next message"),
+        "{meanwhile:?}, then {:?}",
+        l.text()
+    );
+}
+
+/// An edit that is refused while the next message is typed is a line above it:
+/// the message is sent by the next Enter, and "Edit" has the text again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_edit_leaves_what_is_typed() {
+    for answer in [Answer::LateRefuse, Answer::Reset] {
+        let mut l = Live::new(&[]).await;
+        l.chat.lock().unwrap().edits.push_back(answer);
+        l.own("m1", "first");
+        l.write("begun before");
+        l.edit("a", "m1");
+        l.write(" second");
+        l.compose(Cm::Send);
+        l.write(", and on");
+        assert_eq!(l.text(), "begun before, and on");
+        l.until_called("update").await;
+        l.release();
+        l.until("told", |l| l.told("room_composer.edit_failed"))
+            .await;
+        assert!(l.told("room_composer.edit_kept_here"));
+        assert_eq!(l.text(), "begun before, and on");
+        let texts = crate::tree_probe::texts(l.e.app.view());
+        assert!(texts.iter().any(|t| *t == t!("room_composer.edit_unsaved")));
+        assert!(texts.iter().any(|t| t == "first second"));
+        l.compose(Cm::Send);
+        l.until("sent", |l| l.count("send") == 1).await;
+        assert_eq!((l.text().as_str(), l.count("update")), ("", 1));
+        l.edit("a", "m1");
+        assert_eq!(l.text(), "first second");
+        assert!(l.kept("a").is_empty(), "one text, in one place");
+    }
+}
+
+/// Up with an empty field right after Enter: the message has the text that is
+/// being saved, not the old one, and no second request goes out for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn up_after_an_edit_shows_what_is_being_saved() {
+    let mut l = Live::new(&[]).await;
+    l.chat.lock().unwrap().edits.push_back(Answer::LateRefuse);
+    l.own("m1", "first");
+    l.edit("a", "m1");
+    l.write(" second");
+    l.compose(Cm::Send);
+    l.compose(Cm::EditLast);
+    assert_eq!(l.text(), "first second");
+    assert!(l.e.s().rooms["a"].composer.edit_is_saving());
+    l.compose(Cm::Send);
+    l.until_called("update").await;
+    l.release();
+    l.until("told", |l| l.told("room_composer.edit_failed"))
+        .await;
+    assert_eq!((l.text().as_str(), l.count("update")), ("first second", 1));
+    assert!(!l.e.s().rooms["a"].composer.edit_is_saving());
+}
+
+/// The line of an edit whose request takes long comes by itself, and goes with
+/// the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_edit_is_shown_until_its_answer() {
+    let saving = |l: &Live| {
+        let texts = crate::tree_probe::texts(l.e.app.view());
+        texts.iter().any(|t| *t == t!("room_composer.saving_edit"))
+    };
+    let mut l = Live::new(&[]).await;
+    l.chat.lock().unwrap().edits.push_back(Answer::Late);
+    l.own("m1", "first");
+    l.edit("a", "m1");
+    l.write(" second");
+    l.compose(Cm::Send);
+    assert!(!saving(&l), "not at once");
+    l.until("shown", saving).await;
+    l.release();
+    l.until("saved", |l| l.kept("a").is_empty()).await;
+    assert!(!saving(&l));
+}
+
+/// The message begun after Enter on an edit goes on after a look into
+/// another room while the edit is still being saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_message_goes_on_after_another_room() {
+    for answer in [Answer::Late, Answer::LateRefuse] {
+        let mut l = Live::new(&[]).await;
+        l.chat.lock().unwrap().edits.push_back(answer);
+        l.own("m1", "first");
+        l.edit("a", "m1");
+        l.write(" second");
+        l.compose(Cm::Send);
+        l.write("next");
+        l.until_called("update").await;
+        l.open("b");
+        l.open("a");
+        let back = l.text();
+        l.write(" message");
+        let typed = l.text();
+        l.release();
+        l.until("answered", |l| {
+            !l.e.s().rooms["a"].composer.edit_is_saving()
+                && l.e
+                    .s()
+                    .workspace
+                    .kept_edits_of("a", None)
+                    .all(|k| k.saving.is_none())
+        })
+        .await;
+        let draft = l.e.s().workspace.draft("a", None).map(str::to_owned);
+        assert!(
+            l.at_hand("next message"),
+            "back: {back:?}, typed: {typed:?}, now: {:?}, draft: {draft:?}",
+            l.text()
+        );
+    }
+}
+
+/// The text of an edit that was not saved, once in the field and once in
+/// a line above a begun message, when its message is deleted then: it stays, or
+/// the person is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_edit_and_the_deletion_of_its_message() {
+    for begun in ["", "begun before"] {
+        let mut l = Live::new(&[]).await;
+        l.chat.lock().unwrap().edits.push_back(Answer::Refuse);
+        l.own("m1", "first");
+        if !begun.is_empty() {
+            l.write(begun);
+        }
+        l.edit("a", "m1");
+        l.write(" with many words");
+        l.compose(Cm::Send);
+        l.until("told", |l| l.told("room_composer.edit_failed"))
+            .await;
+        l.e.app.toasts.clear();
+        l.e.ws().apply_message_deleted("a", "m1");
+        l.update(Message::Noop);
+        let texts = crate::tree_probe::texts(l.e.app.view());
+        let line = texts.iter().any(|t| t == "first with many words");
+        let field = l.text() == "first with many words";
+        assert!(
+            field || line || !l.e.app.toasts.is_empty(),
+            "gone without a word; field {:?}, kept {:?}",
+            l.text(),
+            l.kept("a")
+        );
+    }
+}
+
+impl Live {
+    fn in_panel(&mut self, m: crate::room::panel::Message) {
+        let (sid, epoch) = (self.e.sid.clone(), self.e.s().generation);
+        self.update(Message::Room(
+            sid,
+            epoch,
+            "a".into(),
+            crate::room::Message::Panel(m),
+        ));
+    }
+
+    fn open_thread(&mut self) {
+        use crate::room::panel::{Kind, Message as Pm};
+        self.in_panel(Pm::Open(Kind::Thread("t1".into())));
+        let g = self.e.s().rooms["a"].panel.generation();
+        self.in_panel(Pm::Activate(g));
+    }
+
+    fn in_thread(&mut self, m: Cm) {
+        use crate::room::panel::{BodyMsg, Message as Pm, thread::Msg};
+        let g = self.e.s().rooms["a"].panel.generation();
+        self.in_panel(Pm::Body(g, BodyMsg::Thread(Msg::Composer(m))));
+    }
+
+    fn kept_in_thread(&self) -> Vec<(String, bool, bool)> {
+        let kept = self.e.s().workspace.kept_edits_of("a", Some("t1"));
+        kept.map(|k| (k.text.clone(), k.saving.is_some(), k.told))
+            .collect()
+    }
+}
+
+/// An edit in a thread that is closed and opened again while it is saved: the
+/// refusal reaches the open thread. The text is in its field where nothing
+/// stands, and else in a line, also after Esc on the edit shown once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_edit_of_a_thread_opened_again() {
+    for since in ["", "next", "esc"] {
+        let mut l = Live::new(&[]).await;
+        l.chat.lock().unwrap().edits.push_back(Answer::LateRefuse);
+        l.own("t1", "root");
+        let m = serde_json::json!({"_id": "r1", "rid": "a", "tmid": "t1", "msg": "first",
+            "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID}});
+        l.chat.lock().unwrap().stored.push(m.clone());
+        l.open_thread();
+        l.e.ws().apply_message(serde_json::from_value(m).unwrap());
+        l.update(Message::Noop);
+        let paste = |text: &str| Cm::Editor(Action::Edit(Edit::Paste(Arc::new(text.into()))));
+        l.in_thread(Cm::EditLast);
+        l.in_thread(paste(" more words"));
+        l.in_thread(Cm::Send);
+        let whole = "first more words".to_owned();
+        assert_eq!(l.kept_in_thread(), [(whole.clone(), true, false)]);
+        l.until_called("update").await;
+        l.in_panel(crate::room::panel::Message::Close);
+        assert!(l.e.s().rooms["a"].panel.kind().is_none());
+        l.open_thread();
+        match since {
+            "" => {}
+            "esc" => {
+                l.in_thread(Cm::EditLast);
+                l.in_thread(Cm::CancelEdit);
+                l.in_thread(paste("next"));
+            }
+            text => l.in_thread(paste(text)),
+        }
+        l.release();
+        l.until("told", |l| l.told("room_composer.edit_failed"))
+            .await;
+        assert!(!l.told("room_composer.edit_kept"), "{since}");
+        let texts = crate::tree_probe::texts(l.e.app.view());
+        let line = texts.contains(&whole);
+        if since.is_empty() {
+            assert!(l.kept_in_thread().is_empty(), "open in the field");
+        } else {
+            assert_eq!(l.kept_in_thread(), [(whole.clone(), false, true)]);
+            assert!(line, "{since}: {texts:?}");
+        }
+        l.in_panel(crate::room::panel::Message::Close);
+        l.update(Message::Noop);
+        assert_eq!(l.kept_in_thread()[0].0, whole, "{since}");
+        let draft = l.e.s().workspace.draft("a", Some("t1"));
+        assert_eq!(draft.is_some_and(|d| d == "next"), !since.is_empty());
+    }
 }

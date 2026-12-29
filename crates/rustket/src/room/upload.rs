@@ -208,47 +208,54 @@ fn running() -> std::sync::MutexGuard<'static, BTreeMap<u64, Running>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The running uploads of a composer (server, room, thread).
-pub fn transfers(server: &str, rid: &str, tmid: Option<&str>) -> Vec<Transfer> {
-    running()
-        .values()
-        .filter(|r| r.failed.is_none() && r.is_of(server, rid, tmid))
-        .map(|r| r.transfer.clone())
-        .collect()
+/// The failed and the running uploads of a composer (server, room, thread), of
+/// one moment: one that fails meanwhile is not in both.
+fn strip(server: &str, rid: &str, tmid: Option<&str>) -> (Vec<FailedLine>, Vec<Transfer>) {
+    let (mut failed, mut transfers) = (Vec::new(), Vec::new());
+    for r in running().values().filter(|r| r.is_of(server, rid, tmid)) {
+        match r.failed_line() {
+            Some(line) => failed.push(line),
+            None => transfers.push(r.transfer.clone()),
+        }
+    }
+    (failed, transfers)
 }
 
-/// The failed uploads of a composer (server, room, thread).
+#[cfg(test)]
+pub fn transfers(server: &str, rid: &str, tmid: Option<&str>) -> Vec<Transfer> {
+    strip(server, rid, tmid).1
+}
+
+#[cfg(test)]
 pub fn failed(server: &str, rid: &str, tmid: Option<&str>) -> Vec<FailedLine> {
-    running()
-        .values()
-        .filter(|r| r.is_of(server, rid, tmid))
-        .filter_map(|r| {
-            let f = r.failed.as_ref()?;
-            let mut reason = f.why.clone();
-            let mut say = |s: std::borrow::Cow<'_, str>| {
-                if !reason.is_empty() {
-                    reason.push(' ');
-                }
-                reason.push_str(&s);
-            };
-            if f.maybe_there {
-                say(t!("room_composer.upload.maybe_there"));
-            }
-            if f.no_picture {
-                say(t!("room_composer.upload.picture_dropped"));
-            }
-            Some(FailedLine {
-                id: r.transfer.id,
-                name: r.transfer.name.clone(),
-                reason,
-                can_retry: !f.no_picture,
-                has_texts: r.kept.as_ref().is_some_and(|k| k.texts().is_some()),
-            })
-        })
-        .collect()
+    strip(server, rid, tmid).0
 }
 
 impl Running {
+    fn failed_line(&self) -> Option<FailedLine> {
+        let f = self.failed.as_ref()?;
+        let mut reason = f.why.clone();
+        let mut say = |s: std::borrow::Cow<'_, str>| {
+            if !reason.is_empty() {
+                reason.push(' ');
+            }
+            reason.push_str(&s);
+        };
+        if f.maybe_there {
+            say(t!("room_composer.upload.maybe_there"));
+        }
+        if f.no_picture {
+            say(t!("room_composer.upload.picture_dropped"));
+        }
+        Some(FailedLine {
+            id: self.transfer.id,
+            name: self.transfer.name.clone(),
+            reason,
+            can_retry: !f.no_picture,
+            has_texts: self.kept.as_ref().is_some_and(|k| k.texts().is_some()),
+        })
+    }
+
     fn is_of(&self, server: &str, rid: &str, tmid: Option<&str>) -> bool {
         self.server == server && self.rid == rid && self.tmid.as_deref() == tmid
     }
@@ -942,16 +949,16 @@ impl Uploads {
         rid: &str,
         tmid: Option<&str>,
     ) -> Option<Element<'a, Message>> {
-        let transfers = transfers(server, rid, tmid);
-        let failed = failed(server, rid, tmid);
+        let (failed, transfers) = strip(server, rid, tmid);
         if transfers.is_empty() && failed.is_empty() {
             return None;
         }
-        let rows = failed
+        let failed = failed
             .into_iter()
-            .map(|f| failed_row(f, &rust_i18n::locale()))
-            .chain(transfers.into_iter().map(transfer_row));
-        let rows = column(rows).spacing(SPACE_1);
+            .map(|f| (f.id, failed_row(f, &rust_i18n::locale())));
+        let rows = failed.chain(transfers.into_iter().map(|t| (t.id, transfer_row(t))));
+        let list = rustket_ui::widget::keyed_list().spacing(SPACE_1);
+        let rows = rows.fold(list, |list, (id, row)| list.push(id, row));
         // A whole folder may fail: the message field stays in sight.
         Some(
             container(scrollable(rows.width(Length::Fill)).height(Length::Shrink))
@@ -1619,6 +1626,42 @@ mod tests {
             s.set_value(*k, v.clone());
         }
         s
+    }
+
+    /// An upload fails on another thread while the lines are drawn: it has one
+    /// line in each frame.
+    #[test]
+    fn an_upload_that_fails_meanwhile_is_shown_once() {
+        const SID: &str = "srv-fails-meanwhile";
+        for i in 0..100 {
+            register_failed(SID, "R1", &format!("f{i}"), "why", "");
+        }
+        let ids: Vec<u64> = failed(SID, "R1", None).iter().map(|f| f.id).collect();
+        let again = |id: &u64| {
+            if let Some(r) = running().get_mut(id) {
+                r.failed = None;
+            }
+        };
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..200 {
+                    ids.iter().for_each(again);
+                    for id in &ids {
+                        fail(*id, "why".into(), false);
+                    }
+                }
+                done.store(true, Ordering::Relaxed);
+            });
+            while !done.load(Ordering::Relaxed) {
+                let (failed, transfers) = strip(SID, "R1", None);
+                let mut shown: Vec<u64> = failed.iter().map(|f| f.id).collect();
+                shown.extend(transfers.iter().map(|t| t.id));
+                shown.sort_unstable();
+                assert_eq!(shown, ids);
+            }
+        });
+        cancel_server(SID);
     }
 
     /// Review: switching rooms dropped the composer and aborted its running

@@ -9,7 +9,9 @@ use rustket_core::poll::{self, MAX_OPTIONS, MIN_OPTIONS, PollError};
 use rustket_ui::icon::Icon;
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_CAPTION, TEXT_SMALL};
-use rustket_ui::widget::{dialog, icon_button_with, primary_button, secondary_button, text};
+use rustket_ui::widget::{
+    dialog, icon_button_with, keyed_list, primary_button, secondary_button, text,
+};
 
 /// Id of the question field (focused when the dialog opens).
 pub const QUESTION_ID: &str = "poll-question";
@@ -30,6 +32,9 @@ pub enum Msg {
 pub struct PollDraft {
     pub question: String,
     pub options: Vec<String>,
+    /// A key of each option, its own as long as the dialog is open.
+    keys: Vec<u64>,
+    next_key: u64,
     pub add_reactions: bool,
     /// Shown after a submit that did not validate.
     error: Option<PollError>,
@@ -40,6 +45,8 @@ impl Default for PollDraft {
         Self {
             question: String::new(),
             options: vec![String::new(); MIN_OPTIONS],
+            keys: (0..MIN_OPTIONS as u64).collect(),
+            next_key: MIN_OPTIONS as u64,
             add_reactions: true,
             error: None,
         }
@@ -70,11 +77,14 @@ impl PollDraft {
             Msg::AddOption => {
                 if self.options.len() < MAX_OPTIONS {
                     self.options.push(String::new());
+                    self.keys.push(self.next_key);
+                    self.next_key += 1;
                 }
             }
             Msg::RemoveOption(i) => {
                 if self.options.len() > MIN_OPTIONS && i < self.options.len() {
                     self.options.remove(i);
+                    self.keys.remove(i);
                 }
             }
             Msg::AddReactions(on) => self.add_reactions = on,
@@ -105,8 +115,8 @@ impl PollDraft {
         &'a self,
         wrap: impl Fn(Msg) -> M + Copy + 'a,
     ) -> Element<'a, M> {
-        let mut options = column![].spacing(SPACE_1);
-        for (i, o) in self.options.iter().enumerate() {
+        let mut options = keyed_list().spacing(SPACE_1);
+        for (i, (o, key)) in self.options.iter().zip(&self.keys).enumerate() {
             let mut line = row![
                 text(poll::keycap(i).unwrap_or_default().to_owned())
                     .size(16)
@@ -128,7 +138,7 @@ impl PollDraft {
                     26.0,
                 ));
             }
-            options = options.push(line);
+            options = options.push(*key, line);
         }
         let add = (self.options.len() < MAX_OPTIONS).then(|| wrap(Msg::AddOption));
         let mut content = column![
