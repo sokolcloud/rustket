@@ -180,6 +180,12 @@ final class RoomComposerTests: XCTestCase {
             tapSend()
             try await waitUntil("the refusal") { self.stage.model?.writing.composer.failures == number }
             XCTAssertTrue(field.text == "hello", "it is not back in the same turn")
+            // A second tap is for nobody (`FieldTap`), nor its key.
+            tapSend()
+            try await waitUntil("it rests") { !self.page.sendButton.isEnabled && !self.field.maySend }
+            tapSend()
+            XCTAssertEqual(room.texts.count, number)
+            try await waitUntil("it is on by itself") { self.page.sendButton.isEnabled }
             try await waitUntil("why") { self.part("composer.line") != nil }
             let sentence = L10n.room_composer_too_long(count: 5000)
             XCTAssertEqual(part("composer.line")?.label, label(sentence))
@@ -213,6 +219,7 @@ final class RoomComposerTests: XCTestCase {
         // What the text waits for is no reason.
         let gate = Gate()
         room.onSend { _ in await gate.pass() }
+        try await waitUntil("it takes a tap") { self.page.sendButton.isEnabled }
         tapSend()
         write("more")
         try await waitUntil("the wait") { self.page.composer.value.line?.kind == .waiting }

@@ -39,6 +39,8 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
         let text: String
         /// Not used yet. Nil: the message is one of the room.
         var thread: String?
+        /// When the message was sent, in ms since 1970; nil: not known.
+        var atMs: Int64?
         /// When it was changed last, in ms since 1970; of an edit in a room's desk nobody knows it.
         var at: Int64 = 0
     }
@@ -68,14 +70,14 @@ extension KeptTexts.Draft {
 
 extension KeptTexts.Edit {
     func isSame(as other: Self) -> Bool {
-        (message, base, text, thread) == (other.message, other.base, other.text, other.thread)
+        (message, base, text, thread, atMs) == (other.message, other.base, other.text, other.thread, other.atMs)
     }
 
     /// With what was typed since of the same message behind it.
     func back(_ since: Self) -> Self {
         Self(
             message: message, base: base, text: ComposerText.back(text, since.text), thread: thread,
-            at: max(at, since.at))
+            atMs: atMs ?? since.atMs, at: max(at, since.at))
     }
 
     /// Those of the file, `before`, and those since: what was open stays so.
@@ -129,6 +131,7 @@ extension KeptTexts {
             let base: String?
             let text: String
             let at: Int64
+            let atMs: Int64?
             let thread: String?
         }
         private struct Read: Decodable {
@@ -149,7 +152,8 @@ extension KeptTexts {
             let known = read.filter { (1...KeptTexts.longestId).contains($0.id.utf8.count) }
             all = Dictionary(grouping: known, by: \.rid).mapValues { entries in
                 entries.map {
-                    KeptTexts.Edit(message: $0.id, base: $0.base, text: $0.text, thread: $0.thread, at: $0.at)
+                    KeptTexts.Edit(
+                        message: $0.id, base: $0.base, text: $0.text, thread: $0.thread, atMs: $0.atMs, at: $0.at)
                 }
             }
         }
@@ -157,7 +161,9 @@ extension KeptTexts {
         func encode(to encoder: Encoder) throws {
             try all.sorted { $0.key < $1.key }.flatMap { rid, edits in
                 edits.map {
-                    Entry(rid: rid, id: $0.message, base: $0.base, text: $0.text, at: $0.at, thread: $0.thread)
+                    Entry(
+                        rid: rid, id: $0.message, base: $0.base, text: $0.text, at: $0.at, atMs: $0.atMs,
+                        thread: $0.thread)
                 }
             }.encode(to: encoder)
         }

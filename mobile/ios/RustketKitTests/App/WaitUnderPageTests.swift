@@ -176,6 +176,15 @@ final class WaitUnderPageTests: WritingAppTestCase {
         XCTAssertNil(app.roomRequest)
     }
 
+    func testTypingInAnEditEndsIt() async throws {
+        let edit = try await enter().writing.edit
+        edit.restore([KeptTexts.Edit(message: "m1", base: "words", text: "half")])
+        try await link("outside")
+        XCTAssertNotNil(app.roomRequest)
+        edit.typed("half a", base: edit.version, withWord: nil)
+        XCTAssertNil(app.roomRequest)
+    }
+
     /// Nor does what the app does itself.
     func testAFingerOnTheListDoesNotEndIt() async throws {
         let (model, room) = try await open(Records.message("m1", at: 1000, body: RowRecords.plain("words")))

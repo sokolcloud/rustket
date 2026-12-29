@@ -41,6 +41,12 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
 
     private func tapSend() { page.sendButton.sendActions(for: .primaryActionTriggered) }
 
+    /// After an error the button rests (`FieldTap`).
+    private func tapSendOnceItIsOn() async throws {
+        try await waitUntil("the button is on") { self.page.sendButton.isEnabled }
+        tapSend()
+    }
+
     private func settle() async throws { try await Task.sleep(for: .milliseconds(200)) }
 
     private var isKeyboardUp: Bool {
@@ -453,7 +459,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         XCTAssertEqual(area.inSight, [])
         var told: [String] = []
         Say.told = { told.append($0) }
-        tapSend()
+        try await tapSendOnceItIsOn()
         XCTAssertTrue(field.text == "hello")
         try await waitUntil("the bar") { self.area.inSight == ["29"] }
         try await waitUntil("no keyboard") { !self.isKeyboardUp }
@@ -473,7 +479,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         composer.returns(
             Written(text: "hello", quotes: [Quote(id: "29", atMs: 29_000, words: nil)]), isCertain: false)
         try await waitForBars()
-        tapSend()
+        try await tapSendOnceItIsOn()
         try await waitUntil("sent") { self.room.quotes == [["29"]] }
         XCTAssertTrue(isKeyboardUp)
     }
@@ -538,7 +544,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try remove(1)
         try await waitForBars()
         XCTAssertNil(page.composer.value.line)
-        tapSend()
+        try await tapSendOnceItIsOn()
         try await waitUntil("sent") { self.room.quotes.last == ["28"] }
     }
 

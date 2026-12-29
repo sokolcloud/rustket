@@ -967,20 +967,36 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
   stay as they are. The page's `RoomField` follows it. A new owner has a new `FieldLink`, whose first text goes through
   `replace` whatever stands in the field, since the two count their versions apart. A word that is being composed belongs
   whole to the one that it was typed for.
+- **A tap counts only for what the button was drawn for.** `RoomWriting.button` is a `FieldTap`: whose text it is, the
+  composer's or the edit's of that message, and how many failures the page has shown. A view draws "Send" and "Save" from
+  it and hands it back with the tap (`RoomField.sent`, `RoomModel.saveEdit(for:)`). With another one the text stays in the
+  field, nothing goes out and nothing is said, so "changed elsewhere" is overruled only by who has read it. After each
+  change of owner and each failure, the composer's too, the button rests for `FieldTap.rest`: `RoomWriting.restsUntil` is
+  set, and a view shows it switched off. The Kit refuses a tap meanwhile whatever the view does.
 - `RoomModel.edit(_:)` asks `edit_source` once; an edit that comes back, from the desk or the disk, never asks again, for
-  the core then would take the text of now for its beginning.
+  the core then would take the text of now for its beginning. The text of another message is asked for before anything is
+  asked about an open edit, which stays when there is none.
 - **A save** is one call through `MessageChanges`, so neither the page nor the background ends it. The text stays in the
   field, and what is typed since is a new change of the same edit, with its first `base`. "Changed meanwhile" sent nothing:
-  the next save goes without a `base`, as does one of an edit that has none, after the same sentence. An end that nobody
-  knows says so. The answer to a save that was given up says nothing of the next edit; only that it may stand there all the
+  the next save goes without a `base`, as does one of an edit that has none, after the same sentence. That is for one save:
+  an edit that goes on after it has the saved text for its `base`. An end that nobody knows says so. The answer to a save that was given up says nothing of the next edit; only that it may stand there all the
   same is told.
+- **A message above the loaded ones** is not known to the core, so a save asks for the older pages first, as a quote does
+  (`QuotePages`, one of its own: `RoomWriting.editPages`). When they do not bring it the field says so, nothing was sent,
+  and the text stays to be copied.
 - A blank text is never saved: `MessageEdit.question` asks whether the message is to be deleted. The person's own deletion
-  of the message ends its edit, but not what was typed since. One that was deleted by somebody else keeps the text.
+  of the message ends its edit, also one that waits, but only with the text of when the question was asked: whoever puts
+  that question calls `MessageEdit.deletionIsAsked` first, else the text of the yes counts. One that was deleted by somebody else keeps the text.
 - Nothing plain leaves for a room that is encrypted: `ComposerLine.refusesPlainText` is asked directly before the call.
 - An unchanged edit ends with the page. A changed one stays without a question, in the desk and in the file; `question` asks
-  only before the person's own cancel, another edit or a quote, which is done after the yes.
-- Known: of two edits of one room, as when the file is read after another one was begun, the second is open once the first
-  has ended.
+  only before the person's own cancel, another edit or a quote, which is done after the yes, if
+  it can be done still, or once a save that was under way is done.
+- Of two edits of one room, as when the file is read after another one was begun, the second is open once the first has
+  ended, or when the person chooses "Edit" of its message.
+- **An edit from a file that is read late takes no field in which the person has typed.** It waits until the page is opened
+  anew or they choose it; the room has its mark meanwhile, and the question before one leaves counts it.
+- A message that comes back while an edit has the field is told with the room's name, and its note stands there once the
+  edit has ended.
 
 ### What was typed survives
 
@@ -988,8 +1004,8 @@ Also in `RustketKit/Composer/`. A draft, and a message between the tap on "Send"
 process: `TextStore`, one for each account, keeps them in `<data>/composer/<server id>.json`.
 
 - **A changed edit** is kept by the rules of a draft: the pause, the mark, the question before one leaves, whose it is,
-  encrypted rooms, thirty days. In the file it is the optional part `edits`, `[{ rid, id, base?, text, at, thread? }]`,
-  which an app of before leaves out. A damaged one is dropped by itself, as is one whose text or base is more than 1 MiB.
+  encrypted rooms, thirty days. In the file it is the optional part `edits`, `[{ rid, id, base?, text, at, atMs?,
+  thread? }]` (`atMs`: when the message was sent), which an app of before leaves out. A damaged one is dropped by itself, as is one whose text or base is more than 1 MiB.
 - **The file** holds `{ v, user, drafts, unsent, edits? }` (`KeptTexts`): for each room its draft, and the messages with their
   room and their id, which each has before its call (`new_message_id`). Each has its text and the messages that it
   quotes, by id and time: their words are somebody else's and are never written. After a start a bar names the time

@@ -31,23 +31,33 @@ extension RoomModel {
     public func quote(_ id: String, atMs: Int64? = nil) -> ComposerModel.Choice? {
         let row = drawnRow(id)
         let atMs = row?.atMs ?? atMs
-        guard ComposerLine.of(newest?.header) == .field, !saysGone(id, atMs: atMs) else { return nil }
-        let anyway = shownAnyway.contains(id)
-        // As it was drawn, and as it is now. One that is not loaded any more is quoted like one from the file.
-        guard row?.face(startsGroup: true, showsAnyway: anyway).choices.quote ?? true,
-            newest?.rows.first(where: { $0.id == id }).map({ QuoteRules.canQuote($0, .field) }) ?? true
-        else { return nil }
         // The field is an edit's: the choice is made once that has ended.
-        guard writing.edit.yields(to: .quote(id, atMs: atMs)) else { return nil }
-        let words = row?.quoteWords(showsAnyway: anyway)
+        guard mayQuote(id, atMs: atMs), writing.edit.yields(to: .quote(id, atMs: atMs)) else { return nil }
+        let words = row?.quoteWords(showsAnyway: shownAnyway.contains(id))
         let choice = writing.composer.choose(Quote(id: id, atMs: atMs, words: words))
         switch choice {
         case .added, .there: writing.quoted(name(words, atMs: atMs))
-        case .full: around.tell(L10n.mobile_composer_quote_limit(count: Int64(QuoteRules.most)))
+        case .full: saysFull()
         case nil: break
         }
         return choice
     }
+
+    /// False: it cannot be quoted, and the page or a message says why.
+    func mayQuote(_ id: String, atMs: Int64?) -> Bool {
+        let row = drawnRow(id)
+        guard ComposerLine.of(newest?.header) == .field, !saysGone(id, atMs: row?.atMs ?? atMs) else { return false }
+        // As it was drawn, and as it is now. One that is not loaded any more is quoted like one from the file.
+        guard row?.face(startsGroup: true, showsAnyway: shownAnyway.contains(id)).choices.quote ?? true,
+            newest?.rows.first(where: { $0.id == id }).map({ QuoteRules.canQuote($0, .field) }) ?? true
+        else { return false }
+        // Before an open edit is thrown away for it.
+        guard writing.edit.isOpen, writing.composer.isFull(for: id) else { return true }
+        saysFull()
+        return false
+    }
+
+    private func saysFull() { around.tell(L10n.mobile_composer_quote_limit(count: Int64(QuoteRules.most))) }
 
     /// What the bar of a quote is called: whose it is, else when it was sent.
     public func name(of quote: Quote) -> LocalizedText { name(quote.words, atMs: quote.atMs) }

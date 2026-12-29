@@ -49,7 +49,18 @@ final class EditFlowTests: WritingFlowTestCase {
         try await waitUntil("answered, line \(line)", timeout: 60) { account.changes.count == 0 }
     }
 
+    /// The button takes a tap.
+    private func rested(line: UInt = #line) async throws {
+        try await waitUntil("rested, line \(line)") { room.writing.restsUntil == nil }
+    }
+
+    private func saveBlank() async throws {
+        try await rested()
+        room.saveEdit(for: room.writing.button)
+    }
+
     private func save(line: UInt = #line) async throws {
+        try await rested(line: line)
         field.send()
         try await ended(line: line)
     }
@@ -72,6 +83,7 @@ final class EditFlowTests: WritingFlowTestCase {
         try await enterEditing()
         change("The bench is oiled now 🪵")
         try await mock.answer(.edit, .hold)
+        try await rested()
         field.send()
         try await waitUntil("asked", timeout: 30) { edit.isSaving }
         // A second tap, and a word typed after the first one.
@@ -163,7 +175,7 @@ final class EditFlowTests: WritingFlowTestCase {
         try await mock.state(Self.rid, .encrypted, true)
         try await waitUntil("encrypted", timeout: 30) { room.newest?.header.encryption.encrypted == true }
         try await save()
-        room.saveEdit()
+        try await saveBlank()
         try await ended()
         XCTAssertTrue(edit.isOpen && edit.text == "Between us")
         XCTAssertNotNil(edit.error)
@@ -171,7 +183,7 @@ final class EditFlowTests: WritingFlowTestCase {
         leave()
         try await page()
         XCTAssertTrue(edit.isOpen && field.text == "Between us")
-        room.saveEdit()
+        try await saveBlank()
         try await ended()
         let all = try await updates()
         XCTAssertEqual(all, [])
@@ -180,6 +192,7 @@ final class EditFlowTests: WritingFlowTestCase {
     func testASaveGoesOnAfterTheRoomWasLeft() async throws {
         try await enterEditing()
         change("On the way out")
+        try await rested()
         field.send()
         leave()
         try await ended()

@@ -60,6 +60,15 @@ public enum FieldRules {
 
     public static func isBlank(_ text: String) -> Bool { text.unicodeScalars.allSatisfy(blanks.contains) }
 
+    /// Without the white space at its ends.
+    static func trimmed(_ text: String) -> String {
+        let all = text.unicodeScalars
+        guard let first = all.firstIndex(where: { !$0.properties.isWhitespace }),
+            let last = all.lastIndex(where: { !$0.properties.isWhitespace })
+        else { return "" }
+        return String(all[first...last])
+    }
+
     private static let blanks = CharacterSet.whitespacesAndNewlines
 
     /// The text after a write that had to wait until a word was composed. `told`: what the app knew of the field when

@@ -228,7 +228,7 @@ final class RoomKeeper {
     /// Only what the person has seen goes out: the bars on the page are told, not the quotes of the model.
     private func sent(_ text: String, _ base: UInt64) {
         let composer = page.composer
-        link?.sent(text, base: base, seen: composer.seenQuotes)
+        link?.sent(text, base: base, seen: composer.seenQuotes, for: composer.value.tap)
         // The keyboard, or the line, has left the bars no room so far. The text is in the field again, and the next tap
         // finds them seen.
         guard composer.seenQuotes.count < composer.value.quotes.count else { return }

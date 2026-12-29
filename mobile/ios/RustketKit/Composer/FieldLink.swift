@@ -4,12 +4,18 @@
 final class FieldLink {
     private let model: any FieldOwner
     private let write: RoomField.Write
+    private let failed: @MainActor () -> Void
 
     /// `replace` puts the owner's text into the field at once, whatever stood there. `write` does it whenever the app
-    /// has changed the text, in the same turn. A version that the field has already changes nothing there.
-    init(_ model: any FieldOwner, replace: RoomField.Write, write: @escaping RoomField.Write) {
+    /// has changed the text, in the same turn. A version that the field has already changes nothing there. `failed`: the
+    /// owner says why a tap has done nothing.
+    init(
+        _ model: any FieldOwner, replace: RoomField.Write, write: @escaping RoomField.Write,
+        failed: @escaping @MainActor () -> Void = {}
+    ) {
         self.model = model
         self.write = write
+        self.failed = failed
         model.fieldIsNew()
         model.link = self
         replace(model.text, model.version)
@@ -24,8 +30,8 @@ final class FieldLink {
     }
 
     /// The tap on "Send": the field has given its text away and is empty. `seen`: the ids of the quotes whose bars
-    /// stand on the page, in their order.
-    func sent(_ text: String, base: UInt64, seen: [String]) {
+    /// stand on the page, in their order; nil: the tap does not count.
+    func sent(_ text: String, base: UInt64, seen: [String]?) {
         if isNewest { model.send(text, base: base, seen: seen) }
     }
 
@@ -37,6 +43,8 @@ final class FieldLink {
     }
 
     func tell() { write(model.text, model.version) }
+
+    func fails() { failed() }
 }
 
 extension FieldLink: CustomReflectable {

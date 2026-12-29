@@ -85,6 +85,10 @@ struct ComposerValue: Equatable, Unprinted {
     /// Only without a field.
     var question: Question?
     var send = Sending.on
+    /// Whose button it is. A tap brings it back to the model.
+    var tap: FieldTap?
+    /// The button takes no tap now, nor its key.
+    var rests = false
     var newest: Newest?
     var words = Words()
 }

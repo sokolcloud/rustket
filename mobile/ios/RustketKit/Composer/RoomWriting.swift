@@ -12,12 +12,23 @@ public final class RoomWriting {
     public private(set) var said: WritingSaid?
     /// The yes to the question is under way: its button waits.
     public private(set) var isAgreeing = false
+    /// The button beside the field takes no tap until then: whatever a second tap was meant for is not there any more, or
+    /// says why it was not done. Nil: it takes one.
+    public private(set) var restsUntil: ContinuousClock.Instant?
+    @ObservationIgnored private var rest: Task<Void, Never>?
 
     /// The tap on "Send" has taken a message.
     @ObservationIgnored var taken: @MainActor () -> Void = {}
     /// Of the room's model, for the older pages: as for `UnreadJump`.
     @ObservationIgnored var timeline: @MainActor () -> TimelineSnapshot? = { nil }
     @ObservationIgnored var page: @MainActor (@escaping @MainActor (UnreadJump.Page) -> Void) -> Void = { $0(.none) }
+    /// The older pages for a message whose edit is to be saved. A message that waits for its quotes has its own.
+    @ObservationIgnored private(set) lazy var editPages = QuotePages(
+        clock: around.clock, timeline: { [weak self] in self?.timeline() },
+        page: { [weak self] in
+            guard let self else { return $0(.none) }
+            page($0)
+        })
     @ObservationIgnored private let line: OutLine
     @ObservationIgnored private let texts: RoomTexts
     @ObservationIgnored private let around: RoomSurroundings
@@ -89,6 +100,30 @@ public final class RoomWriting {
         around.tell(Sentences.inRoom(error))
     }
 
+    // The button
+
+    /// As it is to be drawn now.
+    public var button: FieldTap {
+        edit.isOpen
+            ? FieldTap(message: edit.message, failures: edit.failures)
+            : FieldTap(message: nil, failures: composer.failures)
+    }
+
+    func buttonRests() {
+        let until = around.clock.now() + FieldTap.rest
+        restsUntil = until
+        rest?.cancel()
+        rest = Task { [weak self, clock = around.clock] in
+            do { try await clock.wait(until) } catch { return }
+            if !Task.isCancelled { self?.restsUntil = nil }
+        }
+    }
+
+    /// Asked at the tap itself. Nothing is said of one that does not count.
+    func takes(_ tap: FieldTap?) -> Bool {
+        tap == button && restsUntil.map { around.clock.now() >= $0 } ?? true
+    }
+
     // From the room's model
 
     func begin(_ calls: any RoomCalls, _ opened: RoomExit? = nil) {
@@ -127,7 +162,10 @@ public final class RoomWriting {
     }
 
     /// `timeline` answers with another one now.
-    func timelineChanged() { exit?.page?.older?.changed() }
+    func timelineChanged() {
+        exit?.page?.older?.changed()
+        editPages.changed()
+    }
 
     /// The page shows this timeline now.
     func drew(_ room: TimelineSnapshot) { line.drew(room) }
@@ -152,6 +190,7 @@ public final class RoomWriting {
 
     /// Gives the way out away with the room.
     func handOver() -> RoomExit? {
+        editPages.stop()
         guard let exit else { return nil }
         // While the handle still takes the draft.
         texts.close()
@@ -173,21 +212,26 @@ public final class RoomWriting {
         tellMissed()
     }
 
-    private func missed(_ end: LeftEnd) { if !isSeen { untold = LeftEnd.worse(untold, end) } }
+    private func missed(_ end: LeftEnd) { if !isFieldSeen { misses(end) } }
+
+    private func misses(_ end: LeftEnd) { untold = LeftEnd.worse(untold, end) }
 
     /// The list says it of those that go out by themselves.
     private func lookForMissed() {
         guard let newest else { return }
-        for row in unseen.next(newest) where row.isFailed { missed(row.maybeSent ? .maybeSent : .notSent) }
+        for row in unseen.next(newest) where row.isFailed && !isSeen { misses(row.maybeSent ? .maybeSent : .notSent) }
     }
 
     private var isSeen: Bool { around.isOnTop() && around.isInFront() }
 
+    /// What comes back stands before the person's eyes, with why: not while the field is an edit's.
+    private var isFieldSeen: Bool { isSeen && !edit.isOpen }
+
     /// As of a room that was left (`LeftRooms`): once nothing of it is on its way, by one message. On top, but in the
     /// background or under a question, it is not known yet whether the person will see it.
     private func tellMissed() {
-        if isSeen { untold = nil }
-        guard let end = untold, !line.isBusy, !around.isOnTop(), let newest else { return }
+        if isFieldSeen { untold = nil }
+        guard let end = untold, !line.isBusy, !around.isOnTop() || edit.isOpen, let newest else { return }
         untold = nil
         around.tell(end.text(around.named(newest.header.name)))
     }

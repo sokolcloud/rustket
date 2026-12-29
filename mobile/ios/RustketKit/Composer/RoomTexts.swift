@@ -62,9 +62,10 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     /// The file has been read, or its owner is back: what it holds stands in front of what was typed since.
     func opened() {
+        let hasText = !composer.whole.text.isEmpty
         if let draft = store.draft(rid) { composer.restore(draft) }
         changed()
-        edit.restore(store.edits(rid))
+        edit.restore(store.edits(rid), hasText: hasText)
         editChanged()
         unsent?.go()
     }

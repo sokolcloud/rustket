@@ -45,13 +45,14 @@ final class MessageEditEndTests: EditTestCase {
         edits.onSource { $0 == "m" ? "old" : "other" }
         try await begin()
         change("new")
-        model.edit("n")
-        XCTAssertEqual(room.count("source n"), 0)
-        model.answer(try XCTUnwrap(edit.question).id, yes: false)
-        XCTAssertEqual(edit.message, "m")
-        model.edit("n")
-        model.answer(try XCTUnwrap(edit.question).id, yes: true)
-        try await waitUntil("the other") { edit.message == "n" }
+        for yes in [false, true] {
+            model.edit("n")
+            try await waitUntil("the question") { edit.question != nil }
+            shows("new", edit: true)
+            model.answer(try XCTUnwrap(edit.question).id, yes: yes)
+        }
+        XCTAssertEqual(edit.message, "n")
+        XCTAssertEqual(room.count("source n"), 2, "once for each choice")
         shows("other", edit: true)
         // Unchanged: at once.
         XCTAssertNotNil(model.quote("q"))
@@ -109,7 +110,8 @@ final class MessageEditEndTests: EditTestCase {
             try await answered()
             shows("older", edit: true)
             XCTAssertTrue(edit.isChanged)
-            XCTAssertTrue(model.canSaveEdit)
+            field.rested()
+            try await waitUntil("it works again") { model.canSaveEdit }
             XCTAssertNil(edit.error)
             XCTAssertEqual(told(), end.says, "end \(index)")
             model.endEdit()
@@ -182,11 +184,13 @@ final class MessageEditEndTests: EditTestCase {
         change("new")
         let states: [(SendAvailability, Bool)] = [
             (.allowed, true), (.encryptionRequired(block: .locked), true),
+            // It is not known whether the room is encrypted.
+            (.encryptionRequired(block: .roomUnknown), false),
             (.askUnencrypted(why: .roomOff, keyLocked: false), false),
         ]
         for (send, encrypted) in states {
             try await publish(send: send, encrypted: encrypted)
-            model.saveEdit()
+            saveEdit()
             try await answered()
             XCTAssertEqual(edits.saves.count, 0)
             XCTAssertNotNil(edit.error)
@@ -194,7 +198,7 @@ final class MessageEditEndTests: EditTestCase {
         }
         try await publish(send: .readOnly)
         edits.fail(FfiError.Refused(refusal: .roomNotWritable))
-        model.saveEdit()
+        saveEdit()
         try await saves(1)
         try await answered()
         XCTAssertTrue(edit.isOpen && edit.text == "new")
@@ -227,12 +231,153 @@ final class MessageEditEndTests: EditTestCase {
         var printed = log.lines.joined()
         let values: [Any] = [
             model!, model.writing, edit, edit.question as Any, edit.kept, field as Any,
-            MessageChange.edit("SECRETTEXT", base: "SECRETBASE"), EditNext.edit("SECRETTEXT", atMs: nil),
+            MessageChange.edit("SECRETTEXT", base: "SECRETBASE"),
+            EditNext.edit("SECRETTEXT", source: "SECRETTEXT", atMs: nil),
         ]
         for value in values.dropLast(3) + values.suffix(2) {
             printed += "\(value)" + String(reflecting: value)
             dump(value, to: &printed)
         }
         XCTAssertFalse(printed.contains("SECRET"))
+    }
+
+    // What the person has chosen meanwhile
+
+    func testAChoiceMadeDuringASaveIsCarriedOutWhenTheSaveIsDone() async throws {
+        for isQuote in [true, false] {
+            try await begin()
+            change("new")
+            let gate = edits.hold()
+            field.send()
+            if isQuote { XCTAssertNil(model.quote("q")) } else { model.edit("n") }
+            try await waitUntil("the question") { edit.question != nil }
+            gate.open()
+            try await answered()
+            XCTAssertNil(edit.question)
+            XCTAssertEqual(edit.message, isQuote ? nil : "n")
+            XCTAssertEqual(composer.quotes.map(\.id), ["q"], "the choice is gone without a word")
+        }
+    }
+
+    func testAChoiceMadeDuringASaveThatFailsIsAskedAboutStill() async throws {
+        try await begin()
+        change("new")
+        let gate = edits.hold(FfiError.Refused(refusal: .notAllowed))
+        field.send()
+        model.quote("q")
+        gate.open()
+        try await answered()
+        shows("new", edit: true)
+        XCTAssertNotNil(edit.error)
+        model.answer(try XCTUnwrap(edit.question).id, yes: true)
+        shows("", edit: false)
+        XCTAssertEqual(composer.quotes.map(\.id), ["q"])
+    }
+
+    func testAChangedEditIsNotThrownAwayForOneThatCannotBegin() async throws {
+        try await begin()
+        change("new")
+        edits.onSource { _ in throw FfiError.Refused(refusal: .messageLocked) }
+        model.edit("n")
+        XCTAssertNil(edit.question)
+        let sentence = try await toldSoon()
+        XCTAssertTrue(sentence.hasPrefix("Edit: "))
+        shows("new", edit: true)
+        XCTAssertNil(edit.question)
+        // One that can is asked about, and gone by the time of the yes.
+        edits.onSource { _ in "other" }
+        model.edit("n")
+        try await waitUntil("the question") { edit.question != nil }
+        try await publish([own, theirs])
+        model.answer(try XCTUnwrap(edit.question).id, yes: true)
+        XCTAssertEqual(told(), Texts.english.resolve(L10n.mobile_refusal_message_gone))
+        shows("new", edit: true)
+        _ = log.taken()
+    }
+
+    func testAChangedEditIsNotThrownAwayForAQuoteThatHasNoRoom() async throws {
+        let quotes = (0..<QuoteRules.most).map { Quote(id: "x\($0)", atMs: nil, words: nil) }
+        composer.restore(Written(text: "", quotes: quotes))
+        try await begin()
+        change("new")
+        XCTAssertNil(model.quote("q"))
+        XCTAssertNil(edit.question)
+        XCTAssertEqual(
+            told(), Texts.english.resolve(L10n.mobile_composer_quote_limit(count: Int64(QuoteRules.most))))
+        shows("new", edit: true)
+    }
+
+    /// Only the question about the deletion goes with the message.
+    func testTheQuestionAboutTheChangesStaysWithoutTheMessage() async throws {
+        try await begin()
+        change("new")
+        model.endEdit()
+        try await publish([next])
+        XCTAssertEqual(edit.question?.kind, .discard)
+    }
+
+    // A message under an edit
+
+    func testAMessageThatComesBackUnderAnEditIsTold() async throws {
+        let gate = hold(room, .MessageTooLong(max: 3))
+        field.type("Hazelnuts")
+        field.send()
+        try await waitUntil("called") { room.count("send") == 1 }
+        try await begin()
+        gate.open()
+        let sentence = try await toldSoon()
+        XCTAssertEqual(
+            sentence, Texts.english.resolve(L10n.mobile_room_left_not_sent(room: "general (Server a)")))
+        XCTAssertNil(model.composerNote)
+        try await quietWindow(0.02)
+        XCTAssertNil(told(), "told twice")
+        model.endEdit()
+        shows("Hazelnuts", edit: false)
+        XCTAssertEqual(model.composerNote?.kind, .error)
+        XCTAssertNil(told())
+        _ = log.taken()
+    }
+
+    func testAMessageFromBeforeThatComesBackUnderAnEditIsTold() async throws {
+        let texts = KeptTexts(
+            user: "alice", messages: [.init(rid: "general", id: "x1", text: "Hazelnuts", at: 1)],
+            edits: ["general": [kept("m", "old", "Pecans")]])
+        try await restart { try put(texts) }
+        try await waitUntil("read") { isMarked() }
+        app.open(.room(rid: "general"))
+        let model = try XCTUnwrap(app.room("general"))
+        try await waitUntil("open") { model.phase == .open && a.opened.count == 1 }
+        let room = try XCTUnwrap(a.opened.last)
+        room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        try room.publish(Records.timeline([own], version: 500))
+        let field = FakeField(model.writing, clock: clock)
+        defer { field.ends() }
+        try await waitUntil("back") { model.writing.composer.text == "Hazelnuts" }
+        XCTAssertTrue(field.shown == "Pecans")
+        _ = try await toldSoon()
+    }
+
+    /// A row that says itself that it failed is seen, whoever has the field.
+    func testARowThatFailsUnderAnEditIsNotToldBesides() async throws {
+        try await begin()
+        try await publish([own, next, theirs, sending("x")])
+        try await publish([own, next, theirs, failed("x")])
+        try await quietWindow(0.02)
+        XCTAssertNil(told())
+    }
+
+    func testARefusedSourceNamesTheRoomThatIsCovered() async throws {
+        let gate = Gate()
+        edits.onSource { _ in
+            await gate.pass()
+            throw FfiError.Refused(refusal: .messageLocked)
+        }
+        model.edit("m")
+        try await waitUntil("asked") { room.count("source m") == 1 }
+        app.navigator.path = HomePath(server: "a", places: app.places + [.room(rid: "random")])
+        gate.open()
+        let said = try await toldSoon()
+        XCTAssertTrue(said.hasPrefix("general (Server a): "))
+        _ = log.taken()
     }
 }

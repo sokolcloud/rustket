@@ -76,4 +76,21 @@ final class KeptEditsFileTests: XCTestCase {
             XCTAssertTrue(texts.edits["r1"] ?? [] == read, "number \(number)")
         }
     }
+
+    /// Of a message whose time nobody knew, as in a file of before, there is none.
+    func testTheTimeOfTheMessageIsKept() throws {
+        var edit = kept("m", "a", "b")
+        edit.atMs = 77
+        let bytes = try XCTUnwrap(try KeptTexts(user: "alice", edits: ["r1": [edit]]).encoded())
+        XCTAssertEqual(try KeptTexts(decoding: bytes).edits["r1"]?.first?.atMs, 77)
+        XCTAssertEqual(edit.back(kept("m", "a", "c")).atMs, 77)
+        XCTAssertEqual(kept("m", "a", "c").back(edit).atMs, 77)
+    }
+
+    func testOfARoomThatIsEncryptedNoEditIsHeld() {
+        var written = WrittenTexts()
+        written.hold(KeptTexts(user: "alice", edits: ["r1": [kept("m", "a", "b")], "r2": [kept("m", "a", "b")]]))
+        written.move(.banned(rid: "r1", numbers: []), after: 0)
+        XCTAssertEqual(Array(written.edits.keys), ["r2"])
+    }
 }

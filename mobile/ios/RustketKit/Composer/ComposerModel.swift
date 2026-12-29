@@ -207,8 +207,9 @@ public final class ComposerModel {
     }
 
     /// The tap on "Send". The field has given its text away and is empty. What may not go out now, or was not seen as a
-    /// whole, is written into it again. `seen`: the ids of the quotes whose bars stand on the page, in their order.
-    public func send(_ text: String, base: UInt64, seen: [String]) {
+    /// whole, is written into it again. `seen`: the ids of the quotes whose bars stand on the page, in their order; nil:
+    /// the tap does not count.
+    public func send(_ text: String, base: UInt64, seen: [String]?) {
         guard !isDropped else { return }
         acted()
         defer { link?.tell() }
@@ -257,13 +258,16 @@ public final class ComposerModel {
             chosen = next
             return .there
         }
-        // With those on their way, which may come back.
-        let ids = Set((inFlight?.quotes ?? []).map(\.id) + quotes.map(\.id) + [quote.id])
-        guard ids.count <= QuoteRules.most else { return .full }
+        guard !isFull(for: quote.id) else { return .full }
         quotes.append(quote)
         chosen = next
         quotesChanged()
         return .added
+    }
+
+    /// With those on their way, which may come back.
+    func isFull(for id: String) -> Bool {
+        Set((inFlight?.quotes ?? []).map(\.id) + quotes.map(\.id) + [id]).count > QuoteRules.most
     }
 
     public func removeQuote(_ id: String) {
@@ -438,6 +442,7 @@ public final class ComposerModel {
         error = sentence
         gone = []
         failures += 1
+        link?.fails()
     }
 
     private func forgetError() {

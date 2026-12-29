@@ -6,12 +6,6 @@ import XCTest
 /// A changed edit outlives the process by the rules of a draft, in a whole app over a real folder.
 @MainActor
 final class KeptEditsTests: EditTestCase {
-    private func kept(_ message: String, _ base: String?, _ text: String, at: Int64 = 5) -> KeptTexts.Edit {
-        KeptTexts.Edit(message: message, base: base, text: text, at: at)
-    }
-
-    private func put(_ texts: KeptTexts) throws { try texts.encoded()!.write(to: files!.file("a.json")) }
-
     private func discard(line: UInt = #line) throws {
         model.endEdit()
         model.answer(try XCTUnwrap(edit.question, line: line).id, yes: true)
@@ -380,5 +374,83 @@ final class KeptEditsTests: EditTestCase {
         try await written()
         has("Pecans", false)
         has("Walnuts")
+    }
+
+    // How it leaves the disk
+
+    func testAnEditThatHasEndedLeavesTheDiskWithoutAPause() async throws {
+        try await enter()
+        try await begin()
+        change("Pecans")
+        try await pause()
+        has("Pecans")
+        try await save()
+        try await waitUntil("gone") { !disk.holds("Pecans") }
+    }
+
+    func testAWordAtTheEndOfAFieldGetsToTheDisk() async throws {
+        try await enter()
+        try await begin()
+        field.compose("Pecans")
+        clock.advance(by: TextStore.pause)
+        try await waitUntil("written") { disk.holds("Pecans") }
+        try await quietWindow(0.05)
+        field.compose("Walnuts")
+        field.ends()
+        clock.advance(by: TextStore.pause)
+        try await waitUntil("written again") { disk.holds("Walnuts") }
+    }
+
+    func testANewEditOfAMissingRoomStaysBesideAnOldOne() async throws {
+        let day: Int64 = 24 * 3600 * 1000
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let two = [kept("m", "a", "Pecans", at: now - 31 * day), kept("n", "a", "Walnuts", at: now - day)]
+        let other = [kept("m", "a", "Almonds", at: now - 31 * day)]
+        let here = [kept("m", "a", "Pistachios")]
+        try await restart { try put(KeptTexts(user: "alice", edits: ["both": two, "gone": other, "general": here])) }
+        try await waitUntil("read") { isMarked() }
+        a.set(list(4, "general", "random"))
+        try a.publish()
+        try await waitUntil("gone") { !disk.holds("Almonds") }
+        has("Walnuts")
+    }
+
+    /// Thirty days are counted from its own last change.
+    func testAnEditKeepsItsTimeWhenAnotherTextIsChanged() async throws {
+        let two = [kept("m", "old", "Pecans", at: 7), kept("n", "other", "Walnuts", at: 8)]
+        try await restart { try put(KeptTexts(user: "alice", edits: ["general": two])) }
+        try await waitUntil("read") { isMarked() }
+        try await enter()
+        field.type("!")
+        try await pause()
+        has("Pecans!")
+        let texts = try KeptTexts(decoding: Data(contentsOf: files!.file("a.json")))
+        XCTAssertEqual(texts.edits["general"]?.last?.at, 8)
+    }
+
+    // The end of the session
+
+    func testAfterTheEndOfTheSessionNoWaitingEditIsShown() async throws {
+        let two = [kept("m", "old", "Pecans"), kept("n", "other", "Walnuts")]
+        try await restart { try put(KeptTexts(user: "alice", edits: ["general": two])) }
+        try await waitUntil("read") { isMarked() }
+        try await enter()
+        let edit = edit
+        a.move(to: .signedOut(reason: .forceLogout))
+        try a.publish()
+        try await waitUntil("signed out") { account.state.me == nil }
+        try await quietWindow(0.05)
+        XCTAssertFalse(edit.isOpen)
+    }
+
+    func testAnEditOfASessionThatHasEndedCounts() async throws {
+        try await enter()
+        try await begin()
+        change("Pecans")
+        try await pause()
+        a.move(to: .signedOut(reason: .forceLogout))
+        try a.publish()
+        try await waitUntil("signed out") { account.state.me == nil }
+        XCTAssertFalse(account.lostTexts().isEmpty)
     }
 }

@@ -44,7 +44,7 @@ final class EditWalkTests: EditTestCase {
 
     private enum Step: CaseIterable {
         case type, compose, choose, back, edit, editSlowly, save, answer, cancel, quote, leave, disk, signOut, gone
-        case encrypted, restart, lateRestart, delete
+        case encrypted, restart, lateRestart, delete, send
 
         var weight: Int {
             switch self {
@@ -52,7 +52,7 @@ final class EditWalkTests: EditTestCase {
             case .compose, .back, .edit, .answer: return 9
             case .save: return 12
             case .choose, .editSlowly, .cancel: return 4
-            case .quote, .leave: return 3
+            case .quote, .leave, .send: return 3
             case .disk, .signOut, .gone, .encrypted, .restart, .lateRestart, .delete: return 1
             }
         }
@@ -62,6 +62,14 @@ final class EditWalkTests: EditTestCase {
     private var draft = ""
     private var now: Edit?
     private var waiting: [Edit] = []
+    /// They wait for a new page, or to be chosen.
+    private var isHoldingBack = false
+    /// For the composer, on this page.
+    private var isTyped = false
+    /// The field is another one's just now, or a failure is said: a second tap does nothing.
+    private var isNews = false
+    /// So many sentences are to be told.
+    private var says = 0
     private var held: [Held] = []
     private var server = ["m": "old", "n": "other"]
     private var isSecret = false
@@ -97,9 +105,18 @@ final class EditWalkTests: EditTestCase {
         for _ in 0..<steps {
             let step = Step.all.randomElement(using: &dice)!
             trail.append("\(step)")
+            (isNews, says) = (false, 0)
             try await take(step, &dice)
-            while app.messages.current != nil { _ = told() }
+            let heard = drain()
+            // What a room tells that goes, or a disk that refuses, is not asked for here.
+            if [.save, .answer, .cancel, .quote, .edit, .editSlowly, .send].contains(step) {
+                try same("what is told", heard, says)
+            }
             try await check()
+            if isNews {
+                try tapAgain()
+                try await check()
+            }
         }
         for one in held { one.gate.open() }
         held = []
@@ -118,7 +135,10 @@ final class EditWalkTests: EditTestCase {
     }
 
     private func page() async throws {
+        (isTyped, isHoldingBack, isNews) = (false, false, false)
+        if now == nil { close() }
         try await enter()
+        isNews = false
         answers.set(server)
         edits.onSource { [answers] in answers.text($0) }
         edits.onSave { [answers] _ in try await answers.pass() }
@@ -150,10 +170,37 @@ final class EditWalkTests: EditTestCase {
 
     // The model
 
-    private func close() { now = waiting.isEmpty ? nil : waiting.removeFirst() }
+    private func close() {
+        now = waiting.isEmpty || isHoldingBack ? nil : waiting.removeFirst()
+        isNews = true
+    }
 
     private func types(_ change: (inout String) -> Void) {
-        if now != nil { change(&now!.text) } else { change(&draft) }
+        guard now == nil else { return change(&now!.text) }
+        let before = draft
+        change(&draft)
+        if draft != before { isTyped = true }
+    }
+
+    private func drain() -> Int {
+        var count = 0
+        while let next = app.messages.current {
+            if next.text != L10n.mobile_composer_unsaved { count += 1 }
+            app.messages.close(next.id)
+        }
+        return count
+    }
+
+    /// The second tap of a double tap.
+    private func tapAgain() throws {
+        let before = (saves: edits.saves.count, changes: account.changes.count, failures: edit.failures)
+        field.tap()
+        try same("a save by a second tap", edits.saves.count, before.saves)
+        try same("a change by a second tap", account.changes.count, before.changes)
+        try same("a failure by a second tap", edit.failures, before.failures)
+        XCTAssertNil(composer.inFlight)
+        // It has chosen the word.
+        if let word = field.word { throw WrongWalk(description: "\(word) is composed still") }
     }
 
     /// The process or the session has ended: each edit that is left is one from before.
@@ -162,7 +209,7 @@ final class EditWalkTests: EditTestCase {
         for index in waiting.indices {
             (waiting[index].known, waiting[index].saving, waiting[index].mayReplace) = (nil, nil, false)
         }
-        now = nil
+        (now, isHoldingBack) = (nil, false)
         close()
     }
 
@@ -225,12 +272,32 @@ final class EditWalkTests: EditTestCase {
         case .restart: try await again(late: false, &dice)
         case .lateRestart: try await again(late: true, &dice)
         case .delete:
-            guard let one = now else { return }
-            model.change(one.id, .delete)
+            guard let id = ((now.map { [$0] } ?? []) + waiting).randomElement(using: &dice)?.id else { return }
+            model.change(id, .delete)
             let count = held.count
             try await waitUntil("deleted") { account.changes.count == count }
-            close()
+            if now?.id == id { close() } else { waiting.removeAll { $0.id == id } }
+        case .send: try await send(&dice)
         }
+    }
+
+    /// A message that does not go out, perhaps under an edit that was begun meanwhile.
+    private func send(_ dice: inout WalkDice) async throws {
+        guard now == nil, !isSecret, !draft.allSatisfy(\.isWhitespace) else { return }
+        let gate = hold(room, .MessageTooLong(max: 3))
+        word()
+        let (count, failures) = (room.count("send"), composer.failures)
+        field.send()
+        try await waitUntil("called") { room.count("send") == count + 1 }
+        let text = draft
+        draft = ""
+        if Bool.random(using: &dice) { try await choose("m", false, &dice) }
+        if Bool.random(using: &dice) { try await take(.type, &dice) }
+        gate.open()
+        try await waitUntil("refused") { composer.failures == failures + 1 && composer.inFlight == nil }
+        draft = ComposerText.back(text, draft)
+        if now == nil { isNews = true } else { says = 1 }
+        try await quietWindow(0.002)
     }
 
     private func word() { if field.word != nil { field.choose() } }
@@ -251,25 +318,21 @@ final class EditWalkTests: EditTestCase {
         }
         if !isSlow { gate.open() }
         model.edit(id)
-        if isSecret { return }
-        while now?.id != id {
-            if let one = now, !one.isChanged { close() }
-            if now?.id == id { return }
-            guard now != nil else { break }
-            guard try yes(&dice) else { return }
-            close()
-        }
-        if now?.id == id { return }
-        if isSlow {
+        if isSecret || now?.id == id { return gate.open() }
+        let index = waiting.firstIndex { $0.id == id }
+        if isSlow, index == nil {
             word()
             words += 1
             field.type("zz\(words) ")
             field.compose("c")
-            draft += "zz\(words) c"
-            gate.open()
+            types { $0 += "zz\(words) c" }
         }
-        try await waitUntil("the text") { edit.isOpen }
-        now = Edit(id: id, text: server[id]!, known: server[id], base: server[id])
+        gate.open()
+        try await waitUntil("the text") { edit.message == id || edit.question != nil }
+        if now?.isChanged == true, try !yes(&dice) { return }
+        let new = Edit(id: id, text: server[id]!, known: server[id], base: server[id])
+        now = index.map { waiting.remove(at: $0) } ?? new
+        isNews = true
     }
 
     private func quote(_ dice: inout WalkDice) throws {
@@ -295,7 +358,7 @@ final class EditWalkTests: EditTestCase {
         answers.set(gate, end.error)
         if one.text.allSatisfy(\.isWhitespace) {
             word()
-            model.saveEdit()
+            saveEdit()
             guard one.saving == nil else { return }
             guard try yes(&dice) else { return }
             try await waitUntil("deleted") { account.changes.count == running }
@@ -305,12 +368,14 @@ final class EditWalkTests: EditTestCase {
         guard one.saving == nil else { return }
         if one.base == nil, !one.mayReplace {
             now?.mayReplace = true
+            isNews = true
             return
         }
         // An edit of the same message that was given up is on its way still.
         if held.contains(where: { $0.id == one.id }) { return }
         if isSecret {
             try await waitUntil("refused") { account.changes.count == running }
+            isNews = true
             return try same("a save of a secret", edits.saves.count, count)
         }
         try await waitUntil("asked") { edits.saves.count == count + 1 }
@@ -329,12 +394,25 @@ final class EditWalkTests: EditTestCase {
         one.gate.open()
         try await waitUntil("answered") { account.changes.count == held.count }
         if one.end.isDone { server[one.id] = one.text }
-        guard now?.saving == one.number else { return }
+        guard now?.saving == one.number else {
+            // Of one that was given up only that it may have been done.
+            if one.end == .unsureDone || one.end == .unsureNot { says = 1 }
+            return
+        }
         now?.saving = nil
+        isNews = true
         switch one.end {
         case .done:
             now?.known = one.text
-            if now?.isChanged == false { close() }
+            if now?.isChanged == false {
+                close()
+            } else {
+                isNews = false
+                if now?.base == nil {
+                    now?.base = one.text.trimmingCharacters(in: .whitespaces)
+                    now?.mayReplace = false
+                }
+            }
         case .changed: (now!.known, now!.base, now!.mayReplace) = (nil, nil, true)
         case .unsureDone, .unsureNot: now?.known = nil
         case .offline, .refused: now?.known = one.known
@@ -385,12 +463,13 @@ final class EditWalkTests: EditTestCase {
         gate.open()
         let isEmpty = before.draft.isEmpty && before.edits.isEmpty && draft.isEmpty && now?.isChanged != true
         try await waitUntil("read") { isEmpty ? !account.hasTexts() : isMarked() }
+        if !before.edits.isEmpty, isTyped { isHoldingBack = true }
         draft = ComposerText.back(before.draft, draft)
         for one in before.edits {
             if let since = now, since.id == one.id {
                 now = one
                 if since.isChanged { now?.text = ComposerText.back(one.text, since.text) }
-            } else if now == nil {
+            } else if now == nil, !isHoldingBack {
                 now = one
             } else {
                 waiting.append(one)

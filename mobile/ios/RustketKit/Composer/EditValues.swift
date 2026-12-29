@@ -32,7 +32,8 @@ public struct EditQuestion: Equatable, Sendable, Identifiable, Unprinted {
 
 /// What a person has chosen while an edit was open, and what needs the field for itself.
 enum EditNext: Sendable, Unprinted {
-    case edit(String, atMs: Int64?)
+    /// `source`: the text of the message, by the core's word; nil: a changed one of it waits here.
+    case edit(String, source: String?, atMs: Int64?)
     case quote(String, atMs: Int64?)
 }
 
@@ -45,6 +46,8 @@ enum EditEnd: Sendable, Unprinted {
     case refused(LocalizedText?)
     /// The message is only not loaded here, or was deleted: it is not saved, and which of the two is not known.
     case notFound
+    /// Nothing was sent: the message stands above the loaded ones, and the older pages have not brought it.
+    case notLoaded
     /// Nobody knows it.
     case unsure
 
@@ -80,6 +83,7 @@ enum EditEnd: Sendable, Unprinted {
         case .changedMeanwhile: return L10n.mobile_composer_edit_changed
         case .refused(let why): return why
         case .notFound: return L10n.room_timeline_action_failed(action: L10n.room_timeline_act_edit)
+        case .notLoaded: return L10n.room_timeline_jump_not_loaded
         case .unsure: return L10n.mobile_composer_edit_maybe_saved
         }
     }

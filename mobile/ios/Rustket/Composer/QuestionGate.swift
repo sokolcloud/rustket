@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 final class QuestionGate {
     /// Android's.
-    static let delay = Duration.milliseconds(800)
+    static let delay = FieldTap.rest
     /// Nobody tells of a menu or a sheet that comes or goes: so often it is looked for one while the question stands.
     private static let pause = Duration.milliseconds(100)
 

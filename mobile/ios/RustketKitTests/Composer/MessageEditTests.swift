@@ -205,7 +205,8 @@ final class MessageEditTests: EditTestCase {
             XCTAssertEqual(edits.saves.count, before + 1, "end \(index)")
             shows("new", edit: true)
             XCTAssertFalse(edit.isSaving)
-            XCTAssertTrue(model.canSaveEdit)
+            field.rested()
+            try await waitUntil("it works again") { model.canSaveEdit }
             XCTAssertEqual(edit.isUnsure, end.isUnsure, "end \(index)")
             XCTAssertEqual(error(), end.says, "end \(index)")
             XCTAssertEqual(edit.failures, failures + 1, "end \(index)")
@@ -271,14 +272,14 @@ final class MessageEditTests: EditTestCase {
     func testABlankTextAsksAboutTheDeletionAndIsNeverSaved() async throws {
         try await begin()
         change(" \n")
-        model.saveEdit()
+        saveEdit()
         var question = try XCTUnwrap(edit.question)
         XCTAssertEqual(question.kind, .delete)
         model.answer(question.id, yes: false)
         XCTAssertNil(edit.question)
         XCTAssertEqual(room.count("delete m"), 0)
         shows(" \n", edit: true)
-        model.saveEdit()
+        saveEdit()
         question = try XCTUnwrap(edit.question)
         model.answer(question.id, yes: true)
         model.answer(question.id, yes: true)
@@ -291,7 +292,7 @@ final class MessageEditTests: EditTestCase {
     func testADeleteOfAMessageThatIsGoneEndsTheQuestion() async throws {
         try await begin()
         change(" ")
-        model.saveEdit()
+        saveEdit()
         XCTAssertEqual(edit.question?.kind, .delete)
         try await publish([next])
         XCTAssertNil(edit.question)
@@ -321,12 +322,18 @@ final class MessageEditTests: EditTestCase {
         model.edit("m", atMs: 10)
         let sentence = try await toldSoon()
         XCTAssertEqual(sentence, "Edit failed")
+        XCTAssertFalse(edit.isOpen)
+        // As it is asked for the message is there, and then the core begins anew.
+        try await publish()
         edits.onSource { _ in "old" }
-        model.edit("m", atMs: 10)
-        try await waitUntil("the edit") { edit.isOpen }
+        try await begin()
         change("new")
-        edits.fail(FfiError.Refused(refusal: .messageGone))
-        try await save()
+        let gate = edits.hold(FfiError.Refused(refusal: .messageGone))
+        field.send()
+        try await saves(1)
+        try await publish([next], from: 20)
+        gate.open()
+        try await answered()
         XCTAssertEqual(error(), "Edit failed")
         shows("new", edit: true)
     }
@@ -343,5 +350,83 @@ final class MessageEditTests: EditTestCase {
         model.endEdit()
         model.answer(try XCTUnwrap(edit.question).id, yes: true)
         XCTAssertNil(edit.excerpt)
+    }
+
+    // What a save leaves
+
+    func testTheErrorOfAnEditGoesWithIt() async throws {
+        try await begin()
+        change("Pecans")
+        edits.fail(FfiError.Refused(refusal: .notAllowed))
+        try await save()
+        XCTAssertNotNil(edit.error)
+        model.edit("n")
+        try await waitUntil("the question") { edit.question != nil }
+        model.answer(try XCTUnwrap(edit.question).id, yes: true)
+        XCTAssertEqual(edit.message, "n")
+        XCTAssertNil(edit.error)
+    }
+
+    func testTheOldErrorGoesWithTheNextSave() async throws {
+        try await begin()
+        change("Pecans")
+        edits.fail(FfiError.Refused(refusal: .notAllowed))
+        try await save()
+        XCTAssertNotNil(edit.error)
+        let gate = edits.hold()
+        field.send()
+        try await saves(2)
+        XCTAssertNil(edit.error)
+        gate.open()
+        try await answered()
+    }
+
+    func testTheOldTextTypedAgainDuringASaveIsAChange() async throws {
+        try await begin()
+        change("Pecans")
+        let gate = edits.hold()
+        field.send()
+        try await saves(1)
+        change("old")
+        model.endEdit()
+        XCTAssertTrue(edit.isOpen, "it goes without a question, and the message has the other text")
+        XCTAssertNotNil(edit.question)
+        gate.open()
+        try await answered()
+    }
+
+    /// Nothing was changed: the old text is no change again. And what was not known of the save before is.
+    func testAfterARefusalTheMessageHasItsOldText() async throws {
+        try await begin()
+        change("new")
+        edits.fail(FfiError.Timeout)
+        try await save()
+        XCTAssertTrue(edit.isUnsure)
+        edits.fail(FfiError.Refused(refusal: .notAllowed))
+        try await save()
+        XCTAssertFalse(edit.isUnsure)
+        model.endEdit()
+        model.answer(try XCTUnwrap(edit.question).id, yes: true)
+        try await begin()
+        change("new")
+        edits.fail(FfiError.Refused(refusal: .notAllowed))
+        try await save()
+        change("old")
+        XCTAssertFalse(edit.isChanged)
+    }
+
+    func testNoEditBeginsInARoomThatWasEncryptedMeanwhile() async throws {
+        let gate = Gate()
+        edits.onSource { _ in
+            await gate.pass()
+            return "old"
+        }
+        model.edit("m")
+        try await waitUntil("asked") { room.count("source m") == 1 }
+        try await publish(encrypted: true)
+        gate.open()
+        try await quietWindow(0.05)
+        XCTAssertFalse(edit.isOpen)
+        XCTAssertNil(told())
     }
 }

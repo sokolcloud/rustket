@@ -164,7 +164,9 @@ final class ComposerView: UIView {
         }
         aim(from: old)
         if new.question != old.question { showAnswer() }
-        if new.words != old.words || new.send != old.send || new.hasField != old.hasField { showRow() }
+        if new.words != old.words || (new.send, new.rests, new.hasField) != (old.send, old.rests, old.hasField) {
+            showRow()
+        }
         if (new.hasField, new.keepsPlace) != (old.hasField, old.keepsPlace) { look() }
     }
 
@@ -235,7 +237,7 @@ final class ComposerView: UIView {
         sendButton.accessibilityLabel = words.send
         sendButton.accessibilityValue = words.sendState
         hideButton.accessibilityLabel = words.hide
-        field.maySend = value.hasField && value.send == .on
+        field.maySend = value.hasField && value.send == .on && !value.rests
         if value.hasField != field.isEditable {
             // Before it can be written in again too: whoever has chosen some of it has asked for no keyboard.
             field.closeKeyboard { [weak self] in

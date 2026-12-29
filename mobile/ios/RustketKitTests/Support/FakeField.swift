@@ -18,6 +18,10 @@ final class FakeField {
     private var held: (text: String, version: UInt64, told: String)?
     /// Each change of the model is written in the same turn, as the screen does it. False: only by `update()`.
     var isPrompt: Bool
+    /// What the page has drawn the button for. Nil: what it is for now.
+    var drawn: FieldTap?
+    private weak var writing: RoomWriting?
+    private var clock: ManualClock?
     /// The quotes whose bars stand over it. Nil: those that there are.
     var bars: [String]?
 
@@ -28,9 +32,10 @@ final class FakeField {
         turn()
     }
 
-    /// As `RoomKeeper` makes it.
-    init(_ writing: RoomWriting) {
+    /// As `RoomKeeper` makes it. `clock`: `send()` lets it go on until the button takes a tap.
+    init(_ writing: RoomWriting, clock: ManualClock? = nil) {
         (model, composer, isPrompt) = (writing.composer, writing.composer, false)
+        (self.writing, self.clock) = (writing, clock)
         link = RoomField(writing) { [weak self] in
             self?.replace($0, version: $1)
         } write: { [weak self] in
@@ -81,7 +86,20 @@ final class FakeField {
         turn()
     }
 
+    /// A tap of a person who waits until the button takes it.
     func send() {
+        rested()
+        tap()
+    }
+
+    func rested() {
+        if let clock, let until = writing?.restsUntil, clock.now < until {
+            clock.advance(by: clock.now.duration(to: until))
+        }
+    }
+
+    /// A tap at once.
+    func tap() {
         let isOther = held != nil
         if let word {
             text += word
@@ -94,7 +112,8 @@ final class FakeField {
         let text = text
         (self.text, told) = ("", "")
         let seen = bars ?? composer.quotes.map(\.id)
-        if let link { link.sent(text, base: version, seen: seen) } else { model.send(text, base: version, seen: seen) }
+        guard let link else { return model.send(text, base: version, seen: seen) }
+        link.sent(text, base: version, seen: seen, for: drawn ?? writing?.button)
     }
 
     private func write(_ text: String, version: UInt64) {

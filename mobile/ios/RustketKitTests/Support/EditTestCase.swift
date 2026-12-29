@@ -30,7 +30,7 @@ class EditTestCase: KeptTextsTestCase {
         (model, room) = try await open(own, next, theirs)
         model.draw(in: Records.setting())
         try await waitUntil("drawn") { model.header != nil }
-        field = FakeField(model.writing)
+        field = FakeField(model.writing, clock: clock)
     }
 
     /// As the pages do it: the field goes after the room.
@@ -71,12 +71,19 @@ class EditTestCase: KeptTextsTestCase {
     func publish(
         _ rows: [MessageRow]? = nil, from: Int64? = nil, send: SendAvailability = .allowed, encrypted: Bool = false
     ) async throws {
-        timelines += 1
+        // Of a room that was opened often the first one is newer: an older one says nothing.
+        timelines = max(timelines, room.snapshot().version) + 1
         let next = Records.timeline(
             rows ?? [own, self.next, theirs], more: from != nil, version: timelines, send: send, encrypted: encrypted,
             from: from)
         try room.publish(next)
         try await waitUntil("taken") { model.newest?.version == timelines }
+    }
+
+    /// "Save" with a blank field.
+    func saveEdit() {
+        field.rested()
+        model.saveEdit(for: model.writing.button)
     }
 
     /// The message that the app shows, in words; nil: none.
@@ -99,4 +106,12 @@ class EditTestCase: KeptTextsTestCase {
         XCTAssertTrue(field.shown == text, "the field", line: line)
         XCTAssertTrue((isEdit ? edit.text : composer.text) == text, "the owner", line: line)
     }
+
+    // The file
+
+    func kept(_ message: String, _ base: String?, _ text: String, atMs: Int64? = nil, at: Int64 = 5) -> KeptTexts.Edit {
+        KeptTexts.Edit(message: message, base: base, text: text, atMs: atMs, at: at)
+    }
+
+    func put(_ texts: KeptTexts) throws { try texts.encoded()!.write(to: files!.file("a.json")) }
 }
