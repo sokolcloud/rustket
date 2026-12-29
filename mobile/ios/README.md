@@ -1103,26 +1103,32 @@ instead. Eight more have a likely cause, not a proven one:
   is gone. The same where the field over an open keyboard has left the list no place, as at the largest text on a
   turned phone: at the smaller sizes it has one. A hosted test stands in for it: at each text size every line looks
   as one made anew at that size, and each cell is as high as its content wants. A named element goes on failing, and
-  so does a pass that has more of them than this. The counts differ from run to run: these are the greatest ones seen
-  and a fifth more, but at least nine, since one picture brings three to nine at once. Every other pass may have none.
+  so does a pass that has more clipped texts of them than this. The counts differ from run to run: these are the
+  greatest ones seen and a fifth more, but at least nine, since one picture brings three to nine at once. Every other
+  pass may have none, of the text size too.
 
-  | Pass | Clipped text | Text size |
-  |---|---|---|
-  | 8 | 108 | 15 |
-  | 9 | 92 | 31 |
-  | 10 | 107 | 17 |
-  | 11 | 104 | 9 |
-  | 12 | 51 | 15 |
-  | 13 | 56 | 20 |
-  | 14 | 9 | 9 |
-  | 15 | 45 | 9 |
-  | 16 | 9 | 9 |
-  | 17 | 17 | 9 |
-  | 18 | 123 | 21 |
-  | 19 | 201 | 58 |
-  | 20 | 12 | 9 |
-  | 21 | 74 | 9 |
-  | 22 | 28 | 9 |
+  | Pass | Clipped text |
+  |---|---|
+  | 8 | 108 |
+  | 9 | 92 |
+  | 10 | 107 |
+  | 11 | 104 |
+  | 12 | 51 |
+  | 13 | 56 |
+  | 14 | 9 |
+  | 15 | 45 |
+  | 16 | 9 |
+  | 17 | 17 |
+  | 18 | 123 |
+  | 19 | 201 |
+  | 20 | 12 |
+  | 21 | 74 |
+  | 22 | 28 |
+
+  Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
+  the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
+  (up to 12, 21 and 6), and no element was named. What holds the rule is `testNoFontHasAFixedSize`, which reads the
+  sources, and the hosted test.
 
 - Clipped text of exactly two lines, in Thai only: "Loading rooms" and the keychain's sentence. They are whole
   in the pictures; the audit seems to break Thai lines elsewhere than the system does.
