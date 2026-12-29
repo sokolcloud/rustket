@@ -8051,7 +8051,10 @@ from a notification is not built.
     whatever the gateway and `Push_enable` say. Nothing is sent while suspended
     or to a cleartext server that is not allowed.
   - A removal that failed (no connection, a time-out, any error status, a 401
-    or 403 too) goes out again in the next session, once per session. It holds
+    or 403 too) goes out again in the next session, once per session. One that
+    got no answer (it may have been sent before the loss of the connection was
+    noticed) goes out again in the same session too, once after each later
+    sync, as a reconnect brings one. A removal that failed holds
     no registration back. After a 401 or 403 of `push.info` or of the current
     token's registration the session sends no removal either.
   - The same token set again before that is not removed; set again while its

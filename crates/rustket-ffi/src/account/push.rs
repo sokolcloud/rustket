@@ -41,8 +41,11 @@
 //!   gateway and `Push_enable` say, with a session whose start was handled
 //!   and while it is connected. "None there" is a success; any failure (a
 //!   401 or 403 too) is due again in the next session, once per session, and
-//!   holds no registration back. After a 401 or 403 of `push.info` or of the
-//!   current token's registration the session removes nothing either;
+//!   holds no registration back. One without an answer is due again in the
+//!   same session too, once for each later sync (a reconnect brings one): it
+//!   may have been sent before a loss was noticed ([`Tried`]). After a 401 or
+//!   403 of `push.info` or of the current token's registration the session
+//!   removes nothing either;
 //! - a token set again before its removal was sent is not removed; one set
 //!   again while the removal is in flight is registered after its answer: a
 //!   kept token never has the current one's value. A removal that failed may
@@ -139,6 +142,8 @@ pub(crate) enum PushDone {
         seq: u64,
         /// The session generation it was sent in.
         generation: u64,
+        /// [`PushAcct::syncs`] when it was sent.
+        syncs: u64,
         result: rocketchat::Result<PushTokenRemoved>,
     },
     Info {
@@ -206,8 +211,17 @@ struct Busy {
 /// A token not wanted any more that the server may still hold.
 pub(super) struct Gone {
     token: Arc<DeviceToken>,
-    /// The session generation in which its removal failed last.
-    tried: Option<u64>,
+    /// When its removal failed last.
+    tried: Option<Tried>,
+}
+
+/// When a removal failed.
+#[derive(Clone, Copy)]
+struct Tried {
+    /// The session generation in which it was sent.
+    generation: u64,
+    /// For one that got no answer: [`PushAcct::syncs`] when it was sent.
+    unheard: Option<u64>,
 }
 
 /// The account's side. No `Debug`: it holds the token.
@@ -226,8 +240,8 @@ pub(super) struct PushAcct {
     /// The server may hold the current token without a mark: an earlier
     /// process may have registered it, or an answer did not say.
     unsure: bool,
-    /// The session generation in which a removal of the current token failed.
-    tried: Option<u64>,
+    /// When a removal of the current token failed.
+    tried: Option<Tried>,
     /// A removal of the current token failed since its last registration: it
     /// may still reach the server after the next one.
     late: bool,
@@ -235,6 +249,9 @@ pub(super) struct PushAcct {
     next: u64,
     /// The session generation whose start was handled.
     session: Option<u64>,
+    /// Counts the completed syncs. A reconnect brings one; so do, seldom,
+    /// events lost on a connection that holds.
+    syncs: u64,
     /// What `push.info` said in this session; `None` until it answered.
     gateway: Option<Gateway>,
     /// The token was removed from a server on Rocket.Chat's own gateway
@@ -273,6 +290,7 @@ impl PushAcct {
             late: false,
             next: 0,
             session: None,
+            syncs: 0,
             gateway: None,
             swept: false,
             retried: false,
@@ -305,8 +323,8 @@ impl PushAcct {
     }
 
     /// The server may hold `token`, which is not wanted any more: its removal
-    /// is due. `tried`: the session in which it failed.
-    fn keep(&mut self, token: Arc<DeviceToken>, tried: Option<u64>) {
+    /// is due. `tried`: when it failed.
+    fn keep(&mut self, token: Arc<DeviceToken>, tried: Option<Tried>) {
         if self.wanted(&token) {
             self.unsure = true;
             self.tried = tried;
@@ -428,8 +446,10 @@ pub(super) fn session_synced(actor: &mut Actor) {
     // Before the token is registered: `push_note` finds the account by it.
     keep_site_url(actor);
     let generation = actor.session.generation;
+    actor.push.syncs += 1;
     if actor.push.session == Some(generation) {
-        // The connection is back: a removal may have waited for it.
+        // The connection is back: a removal may have waited for it, or got no
+        // answer without it.
         if !actor.push.gone.is_empty() {
             drive(actor);
         }
@@ -576,15 +596,18 @@ fn drive(actor: &mut Actor) {
 }
 
 /// Takes the next token to remove now: one whose removal has not failed in
-/// this session, while connected (without a connection it would be the
-/// session's one try) and not after a 401 or 403.
+/// this session, or got no answer before its last sync; while connected
+/// (without a connection it would be the session's one try) and not after a
+/// 401 or 403.
 fn next_gone(actor: &mut Actor) -> Option<Arc<DeviceToken>> {
     if actor.push.refused || *actor.ws.connection() != ConnectionState::Connected {
         return None;
     }
     let generation = actor.session.generation;
+    let syncs = actor.push.syncs;
     let gone = &mut actor.push.gone;
-    let at = gone.iter().position(|g| g.tried != Some(generation))?;
+    let due = |t: Tried| t.generation != generation || t.unheard.is_some_and(|n| n != syncs);
+    let at = gone.iter().position(|g| g.tried.is_none_or(due))?;
     Some(gone.remove(at).token)
 }
 
@@ -628,6 +651,7 @@ fn register(actor: &mut Actor, rest: RestClient, token: Arc<DeviceToken>) {
 fn remove(actor: &mut Actor, rest: RestClient, token: Arc<DeviceToken>) {
     let seq = begin(actor, Job::Remove(token.clone()));
     let (tx, epoch, generation) = (actor.done_tx.clone(), actor.epoch, actor.session.generation);
+    let syncs = actor.push.syncs;
     tokio::spawn(async move {
         let result = rest.push_token_remove(&token.value).await;
         drop(token);
@@ -635,6 +659,7 @@ fn remove(actor: &mut Actor, rest: RestClient, token: Arc<DeviceToken>) {
             epoch,
             seq,
             generation,
+            syncs,
             result,
         }));
     });
@@ -676,6 +701,13 @@ fn refused(e: &rocketchat::Error) -> bool {
         )
 }
 
+/// Whether a request ended without a word of the server or of anything before
+/// it.
+fn unheard(e: &rocketchat::Error) -> bool {
+    use rocketchat::Error as E;
+    matches!(e, E::Http(_) | E::Timeout(_) | E::Io(_) | E::Proxy(_))
+}
+
 pub(super) fn done(actor: &mut Actor, done: PushDone) {
     match done {
         PushDone::Registered {
@@ -693,6 +725,7 @@ pub(super) fn done(actor: &mut Actor, done: PushDone) {
             epoch,
             seq,
             generation,
+            syncs,
             result,
         } => {
             let Some(Job::Remove(token)) = finish(actor, epoch, seq) else {
@@ -708,7 +741,12 @@ pub(super) fn done(actor: &mut Actor, done: PushDone) {
                 Err(e) => {
                     let kind = ErrorInfo::from(&FfiError::of_action(&e)).kind;
                     tracing::debug!(server = %actor.sid, ?kind, "push token removal failed");
-                    actor.push.keep(token, Some(generation));
+                    let unheard = unheard(&e).then_some(syncs);
+                    let tried = Tried {
+                        generation,
+                        unheard,
+                    };
+                    actor.push.keep(token, Some(tried));
                 }
             }
             drive(actor);
@@ -1022,10 +1060,12 @@ mod tests {
         rk: Arc<Rustket>,
         server: Server,
         wanted: Option<&'static str>,
-        /// The last request seen: its number and the session it was sent in.
-        sent: (u64, u64),
-        /// Tokens whose removal failed in the current session.
-        failed: Vec<String>,
+        /// The last request seen: its number, the session it was sent in and
+        /// the syncs before it.
+        sent: (u64, u64, u64),
+        /// Tokens whose removal failed in the current session, and whether it
+        /// got no answer since the last sync.
+        failed: Vec<(String, bool)>,
         log: Vec<String>,
     }
 
@@ -1049,22 +1089,30 @@ mod tests {
             self.look();
         }
 
-        /// Notes the request that was sent last. A token that is not wanted
-        /// is not removed again in the session in which that failed.
+        /// Notes the request that was sent last. At rest nothing is left to
+        /// remove but what was tried. A token that is not wanted
+        /// is not removed again in the session in which that failed, or before
+        /// the next sync when it got no answer.
         fn look(&mut self) {
             let generation = self.actor.session.generation;
             let p = &self.actor.push;
             assert!(p.gone.len() <= MAX_GONE);
             assert!(!p.gone.iter().any(|g| p.wanted(&g.token)));
+            let live = p.session == Some(generation) && !p.refused;
+            if live && p.busy.is_none() {
+                let tried = |g: &super::Gone| self.failed.iter().any(|(f, _)| *f == g.token.value);
+                assert!(p.gone.iter().all(tried), "left: {:?}", self.log);
+            }
             let Some(busy) = p.busy.as_ref().filter(|b| b.seq != self.sent.0) else {
                 return;
             };
-            self.sent = (busy.seq, generation);
+            self.sent = (busy.seq, generation, p.syncs);
             assert_eq!(p.session, Some(generation), "{:?}", self.log);
             match &busy.job {
-                Job::Register(t) => self.failed.retain(|f| *f != t.value),
+                Job::Register(t) => self.failed.retain(|(f, _)| *f != t.value),
                 Job::Remove(t) if !p.wanted(t) => {
-                    assert!(!self.failed.contains(&t.value), "{:?}", self.log);
+                    let failed = self.failed.iter().any(|(f, _)| *f == t.value);
+                    assert!(!failed, "{:?}", self.log);
                 }
                 _ => {}
             }
@@ -1090,12 +1138,24 @@ mod tests {
             self.look();
         }
 
+        /// The connection is lost and back within the session.
+        fn back(&mut self) {
+            if self.actor.push.session != Some(self.actor.session.generation) {
+                return;
+            }
+            self.log.push("back".to_owned());
+            self.failed.retain(|(_, unheard)| !unheard);
+            self.actor.ws.apply_connection(ConnectionState::Connected);
+            session_synced(&mut self.actor);
+            self.look();
+        }
+
         /// The request in flight ends, if there is one.
         fn answer(&mut self, end: End) -> bool {
             let Some(busy) = &self.actor.push.busy else {
                 return false;
             };
-            let generation = self.sent.1;
+            let (_, generation, syncs) = self.sent;
             let (seq, epoch) = (busy.seq, self.actor.epoch);
             let arrives = matches!(end, End::Answered | End::Lost);
             let error = match end {
@@ -1141,13 +1201,20 @@ mod tests {
                     if arrives && there {
                         self.server.record = None;
                     }
+                    let unheard = matches!(error, rocketchat::Error::Timeout(_));
+                    let synced_since = unheard && syncs != self.actor.push.syncs;
                     if !ok && generation == self.actor.session.generation {
-                        self.failed.push(t.value.clone());
+                        // The last try counts.
+                        self.failed.retain(|(f, _)| *f != t.value);
+                        if !synced_since {
+                            self.failed.push((t.value.clone(), unheard));
+                        }
                     }
                     PushDone::Removed {
                         epoch,
                         seq,
                         generation,
+                        syncs,
                         result: match (ok, there) {
                             (true, true) => Ok(PushTokenRemoved::Removed),
                             (true, false) => Ok(PushTokenRemoved::NoneThere),
@@ -1198,7 +1265,8 @@ mod tests {
     /// nothing is left to remove. The first token may be one an earlier
     /// process registered. Seen red with each of: `gone` dropped by `drive`
     /// without a session, a failed removal not kept, a registration that
-    /// failed not kept (`registered`), `unsure` or `tried` never set.
+    /// failed not kept (`registered`), `unsure` or `tried` never set, and
+    /// with the syncs of the failure in place of those of the request.
     #[test]
     fn the_server_ends_with_the_wanted_token_or_none() {
         const TOKENS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
@@ -1229,7 +1297,7 @@ mod tests {
                     official: rng.below(4) == 0,
                 },
                 wanted: None,
-                sent: (0, 0),
+                sent: (0, 0, 0),
                 failed: Vec::new(),
                 log: Vec::new(),
             };
@@ -1242,7 +1310,8 @@ mod tests {
             let tokens = 2 + rng.below(TOKENS.len() - 1);
             let failures = [1, 3, 10][rng.below(3)];
             for _ in 0..rng.below(60) {
-                match rng.below(12) {
+                match rng.below(13) {
+                    12 => w.back(),
                     0 | 1 => w.token(None),
                     2..=4 => {
                         let t = TOKENS[rng.below(tokens)];

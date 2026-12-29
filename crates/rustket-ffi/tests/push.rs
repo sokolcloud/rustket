@@ -659,6 +659,39 @@ fn a_token_cleared_without_a_connection_is_removed_when_it_is_back() {
     assert_eq!(s.deleted(), [json!({"token": "tok-a"})]);
 }
 
+/// A removal that was sent before the loss of the connection was noticed got
+/// no answer: it goes out again when the connection is back, in the same
+/// session, and not before. One that the server answered with an error waits
+/// for the next session. Seen red with `Tried::unheard` always `None`, and
+/// with it given to every failure.
+#[test]
+fn a_removal_without_an_answer_goes_out_again_when_the_connection_is_back() {
+    let error = server_error(json!({"success": false, "error": "boom"}));
+    for (reply, sent) in [(Reply::cut(), 2), (error, 1)] {
+        let Some(s) = setup("push-removal-lost", true, |_| {}) else {
+            return;
+        };
+        let (record, failures) = keep_record(&s.mock);
+        failures.lock().unwrap().push_back(reply);
+        s.set("tok-a");
+        s.wait_status(PushStatus::Registered);
+        s.clear();
+        wait_until("a removal", || s.deleted().len() == 1);
+        quiet();
+        assert_eq!(s.deleted().len(), 1, "over the same connection");
+        s.mock.shut();
+        wait_until("the loss", || !online(&s.account.state()));
+        s.mock.reopen();
+        wait_until("the return", || online(&s.account.state()));
+        if sent == 2 {
+            wait_until("the second removal", || record.lock().unwrap().is_none());
+        }
+        quiet();
+        assert_eq!(s.deleted(), vec![json!({"token": "tok-a"}); sent]);
+        assert_eq!(s.status(), PushStatus::NoToken);
+    }
+}
+
 /// A removal that fails (an error of the server, a refusal, a cut
 /// connection) goes out again in the next session, once per session until it
 /// is answered. It holds no registration of another token back. Seen red with
