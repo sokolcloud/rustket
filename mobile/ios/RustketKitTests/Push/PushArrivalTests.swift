@@ -81,8 +81,7 @@ final class PushArrivalTests: XCTestCase {
             busy.enter()
             return Records.note(nil, kind: .plain)
         }
-        let push = push
-        let arrival = Task { await push.arrive("plain") }
+        let arrival = Task { [push] in await push.arrive("plain") }
         try await waitUntil("being read") { busy.entered == 1 }
         app.push.set(on: false)
         busy.open()
@@ -99,8 +98,7 @@ final class PushArrivalTests: XCTestCase {
             busy.enter()
             return Records.note(nil, kind: .plain)
         }
-        let push = push
-        let arrival = Task { await push.arrive("plain") }
+        let arrival = Task { [push] in await push.arrive("plain") }
         try await waitUntil("being read") { busy.entered == 1 }
         let closing = Task { [app] in await app!.close() }
         try await waitUntil("closing") { app.closed }
