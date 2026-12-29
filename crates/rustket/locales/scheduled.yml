@@ -275,3 +275,27 @@ scheduled.unsent_dropped_body:
   es: "Ya no estás en %{room}: %{count} mensaje(s) sin enviar allí no se enviarán."
   th: "คุณไม่ได้อยู่ใน %{room} แล้ว ข้อความที่ยังไม่ได้ส่ง %{count} รายการจะไม่ถูกส่ง"
   zh: "你已不在 %{room}：那里的 %{count} 条未发送的消息不会发送。"
+scheduled.edits_dropped_title:
+  en: "Edits not saved"
+  ru: "Правки не сохранены"
+  es: "Ediciones sin guardar"
+  th: "ไม่ได้บันทึกการแก้ไข"
+  zh: "编辑未保存"
+scheduled.edits_dropped_body:
+  en: "You are no longer in %{room}: %{count} edit(s) of messages there were not saved."
+  ru: "Вы больше не в %{room}: правок сообщений, которые не сохранены: %{count}."
+  es: "Ya no estás en %{room}: %{count} edición(es) de mensajes allí no se han guardado."
+  th: "คุณไม่ได้อยู่ใน %{room} แล้ว การแก้ไขข้อความ %{count} รายการไม่ได้ถูกบันทึก"
+  zh: "你已不在 %{room}：那里的 %{count} 处消息编辑未保存。"
+scheduled.edits_dropped_also:
+  en: "%{count} edit(s) of messages there were not saved."
+  ru: "Не сохранены и правки сообщений: %{count}."
+  es: "Tampoco se han guardado %{count} edición(es) de mensajes."
+  th: "การแก้ไขข้อความ %{count} รายการก็ไม่ได้ถูกบันทึกเช่นกัน"
+  zh: "另有 %{count} 处消息编辑未保存。"
+scheduled.edits_dropped_copy:
+  en: "Copy edited text"
+  ru: "Копировать текст правки"
+  es: "Copiar texto editado"
+  th: "คัดลอกข้อความที่แก้ไข"
+  zh: "复制编辑的文本"

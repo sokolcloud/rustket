@@ -5,14 +5,20 @@
 use crate::i18n::t;
 use iced::{Element, Task};
 use rustket_core::ServerId;
+use rustket_core::workspace::GoneEdit;
 use rustket_ui::widget::BannerKind;
 
 use super::{App, Modal, Screen};
 use crate::drafts::missed::{Item, Missed, MissedMsg};
 use crate::drafts::{DraftsView, Msg, Out, Refusal};
 use crate::later::when::{Kind, Picked, WhenPicker};
-use crate::message::{Go, Message};
+use crate::message::{EditTexts, Go, Message};
 use crate::workspace::{MainView, ServerState};
+
+/// Rooms that end at once with a notice for each; the corner shows four.
+const MAX_GONE_NOTICES: usize = 3;
+/// The rooms one notice names.
+const MAX_GONE_NAMES: usize = 6;
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -75,6 +81,79 @@ impl App {
             });
         }
         self.toast(BannerKind::Warning, t!("scheduled.lost_title"), body)
+    }
+
+    /// Tells once what went with a room that ended (left, removed, deleted):
+    /// its unsent messages and the edits that were kept or open there, in one
+    /// notice for each room, or one for all when there are too many for the
+    /// corner. Called once the views of such rooms are closed.
+    pub(super) fn tell_gone_with_rooms(&mut self) -> Task<Message> {
+        let mut gone: Vec<(String, usize, Vec<String>)> = Vec::new();
+        for s in self.servers.values_mut() {
+            let first = gone.len();
+            let unsent = s.workspace.take_dropped_unsent();
+            gone.extend(unsent.into_iter().map(|(room, n)| (room, n, Vec::new())));
+            for GoneEdit { room, text } in s.workspace.take_gone_edits() {
+                match gone[first..].iter_mut().find(|g| g.0 == room) {
+                    Some(g) => g.2.push(text),
+                    None => gone.push((room, 0, vec![text])),
+                }
+            }
+        }
+        if gone.len() > MAX_GONE_NOTICES {
+            let mut rooms: Vec<&str> = gone.iter().map(|g| g.0.as_str()).collect();
+            if rooms.len() > MAX_GONE_NAMES {
+                rooms.truncate(MAX_GONE_NAMES);
+                rooms.push("…");
+            }
+            let rooms = rooms.join(", ");
+            let unsent = gone.iter().map(|g| g.1).sum();
+            let edits = gone.into_iter().flat_map(|g| g.2).collect();
+            gone = vec![(rooms, unsent, edits)];
+        }
+        let mut tasks = Vec::new();
+        for (room, unsent, edits) in gone {
+            let count = edits.len();
+            let (title, body) = if unsent == 0 {
+                (
+                    t!("scheduled.edits_dropped_title"),
+                    t!("scheduled.edits_dropped_body", room = room, count = count).into_owned(),
+                )
+            } else {
+                let mut body =
+                    t!("scheduled.unsent_dropped_body", room = room, count = unsent).into_owned();
+                if count > 0 {
+                    body.push(' ');
+                    body.push_str(&t!("scheduled.edits_dropped_also", count = count));
+                }
+                (t!("scheduled.unsent_dropped_title"), body)
+            };
+            tasks.push(if edits.is_empty() {
+                self.toast(BannerKind::Warning, title, body)
+            } else {
+                self.toast_with_copy(BannerKind::Warning, title, body, edits.join("\n\n"))
+            });
+        }
+        Task::batch(tasks)
+    }
+
+    /// The save of `edit` failed (`why`) after its room ended.
+    pub(super) fn tell_failed_edit(&mut self, why: &str, edit: GoneEdit) -> Task<Message> {
+        let gone = t!("room_composer.edit_room_gone", room = edit.room);
+        let title = t!("room_composer.edit_failed");
+        self.toast_with_copy(BannerKind::Error, title, format!("{why} {gone}"), edit.text)
+    }
+
+    fn toast_with_copy(
+        &mut self,
+        kind: BannerKind,
+        title: impl Into<String>,
+        body: String,
+        edited: String,
+    ) -> Task<Message> {
+        let copy = Message::CopyEdits(EditTexts(edited));
+        let label = t!("scheduled.edits_dropped_copy");
+        self.toast_with_action(kind, title, body, label, copy)
     }
 
     /// Opens the Drafts & scheduled view of server `sid`. `toggle`: an open

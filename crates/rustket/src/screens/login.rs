@@ -5,8 +5,10 @@
 use std::time::{Duration, Instant};
 
 use crate::i18n::t;
+use iced::advanced::widget::operation::{Focusable, Outcome, focusable};
+use iced::advanced::widget::{Id, Operation};
 use iced::widget::{button, column, container, row, rule};
-use iced::{Alignment, Background, Border, Color, Element, Length, Task, Theme};
+use iced::{Alignment, Background, Border, Color, Element, Length, Rectangle, Task, Theme};
 use rocketchat::auth::{TwoFactorCode, browser_login_url};
 use rocketchat::models::{LoginServiceConfig, ServerInfo, User};
 use rocketchat::rest::{LdapLogin, LoginRequest, LoginResult};
@@ -31,6 +33,7 @@ use crate::deeplink::{PendingKind, PendingLogin};
 use crate::error::{Failure, Res};
 use rustket_core::config::TokenKind;
 use rustket_core::login::StartError;
+use rustket_core::login::is_unreached;
 pub use rustket_core::login::{LoginMeta, POLL_LIMIT, ServerProbe, fetch_meta};
 use tokio::sync::{oneshot, watch};
 
@@ -134,6 +137,9 @@ pub const CODE_ID: &str = "login-2fa";
 pub enum Message {
     MetaLoaded(Res<(ServerInfo, LoginMeta)>),
     RetryMeta,
+    /// The pause after a lost connection or a rate limit is over
+    /// ([`Login::shown`] asks).
+    MetaPauseOver,
     User(String),
     Password(String),
     /// Enter in the user field: sign in, or move to an empty password field.
@@ -175,6 +181,7 @@ impl std::fmt::Debug for Message {
         let name = match self {
             Self::MetaLoaded(r) => return write!(f, "MetaLoaded(ok={})", r.is_ok()),
             Self::RetryMeta => "RetryMeta",
+            Self::MetaPauseOver => "MetaPauseOver",
             Self::User(u) => return write!(f, "User({u:?})"),
             Self::Password(_) => "Password(<redacted>)",
             Self::SubmitUser => "SubmitUser",
@@ -306,6 +313,17 @@ pub struct Login {
     /// The screen has asked for the options again by itself after a rate
     /// limit; it does so once.
     meta_asked_again: bool,
+    /// The request for the options, or the pause before the next one; ends
+    /// when another takes its place or the screen goes.
+    meta_task: Option<iced::task::Handle>,
+    /// How often in a row the server was not reached since the person asked.
+    meta_unreached: u32,
+    /// The pause ([`Message::MetaPauseOver`]) is over: the next request goes out by
+    /// itself once the screen is shown and no sign-in runs.
+    meta_due: bool,
+    /// The form gets the cursor once it is shown: it was asked for and has not
+    /// come yet.
+    focus_due: bool,
     pub reason: Option<String>,
     pub user: String,
     pub password: String,
@@ -343,40 +361,90 @@ impl Login {
         reason: Option<String>,
     ) -> Result<(Self, Task<Message>), rocketchat::Error> {
         let rest = RestClient::new(server.clone(), &tls)?;
-        let task = if meta.is_none() {
-            meta_task(rest.clone())
-        } else {
-            Task::none()
+        let asks = meta.is_none();
+        let mut login = Self {
+            server_id,
+            server,
+            tls,
+            rest,
+            meta,
+            meta_error: None,
+            meta_asked_again: false,
+            meta_task: None,
+            meta_unreached: 0,
+            meta_due: false,
+            focus_due: asks,
+            reason,
+            user: String::new(),
+            password: String::new(),
+            busy: false,
+            error: None,
+            two_factor: None,
+            pending: None,
+            token_mode: false,
+            pat_user_id: String::new(),
+            pat_token: String::new(),
+            handler_registered: false,
+            rules: SignInRules::default(),
+            http_confirmed: false,
+            http_question: None,
+            revocations: Revocations::default(),
+            last_request: None,
+            link_request: None,
         };
-        Ok((
-            Self {
-                server_id,
-                server,
-                tls,
-                rest,
-                meta,
-                meta_error: None,
-                meta_asked_again: false,
-                reason,
-                user: String::new(),
-                password: String::new(),
-                busy: false,
-                error: None,
-                two_factor: None,
-                pending: None,
-                token_mode: false,
-                pat_user_id: String::new(),
-                pat_token: String::new(),
-                handler_registered: false,
-                rules: SignInRules::default(),
-                http_confirmed: false,
-                http_question: None,
-                revocations: Revocations::default(),
-                last_request: None,
-                link_request: None,
-            },
-            task,
-        ))
+        let task = if asks { login.ask_meta() } else { Task::none() };
+        Ok((login, task))
+    }
+
+    /// Asks the server for its options.
+    fn ask_meta(&mut self) -> Task<Message> {
+        self.meta_due = false;
+        self.run_meta(meta_task(self.rest.clone()))
+    }
+
+    /// `task` in the place of the request or pause before it.
+    fn run_meta(&mut self, task: Task<Message>) -> Task<Message> {
+        let (task, handle) = task.abortable();
+        self.meta_task = Some(handle.abort_on_drop());
+        task
+    }
+
+    /// The screen is what the person sees; `free`: nothing is over it. Asks
+    /// for the options again when the pause after a lost connection is over,
+    /// and puts the cursor into a form that came by itself. Meant to run
+    /// after every update.
+    pub fn shown(&mut self, free: bool) -> Task<Message> {
+        let signs_in = self.busy
+            || self.pending.is_some()
+            || self.two_factor.is_some()
+            || self.http_question.is_some();
+        if signs_in {
+            return Task::none();
+        }
+        if self.meta_due {
+            return self.ask_meta();
+        }
+        let form = self.rules.password && self.meta.as_ref().is_some_and(|m| m.show_form);
+        if !(self.focus_due && free && form) || self.token_mode {
+            return Task::none();
+        }
+        self.focus_due = false;
+        let field = if self.user.is_empty() {
+            USER_ID
+        } else {
+            PASSWORD_ID
+        };
+        iced::advanced::widget::operate(FocusIfNone {
+            field: field.into(),
+            taken: false,
+        })
+    }
+
+    /// The screen came while the person may have been typing elsewhere: the
+    /// form takes no cursor by itself, so that a message does not end up in it.
+    /// "Retry" and a click do.
+    pub fn leave_cursor(&mut self) {
+        self.focus_due = false;
     }
 
     /// Uses `tls` from the next request on (the certificate rule of the
@@ -769,9 +837,22 @@ impl Login {
             Message::MetaLoaded(Ok((_, meta))) => {
                 self.meta = Some(meta);
                 self.meta_error = None;
+                self.meta_task = None;
+                self.meta_due = false;
             }
             Message::MetaLoaded(Err(e)) => {
                 self.meta_error = Some(e.user_text());
+                self.meta_task = None;
+                self.meta_due = false;
+                if is_unreached(e.error()) {
+                    self.meta_unreached = self.meta_unreached.saturating_add(1);
+                    let wait = unreached_wait(self.meta_unreached);
+                    let pause =
+                        Task::perform(async move { tokio::time::sleep(wait).await }, |()| {
+                            Message::MetaPauseOver
+                        });
+                    return (self.run_meta(pause), Out::None);
+                }
                 if let RcError::RateLimited {
                     retry_after: Some(wait),
                     ..
@@ -781,17 +862,19 @@ impl Login {
                     self.meta_asked_again = true;
                     let wait = options_wait(*wait);
                     let task = Task::perform(async move { tokio::time::sleep(wait).await }, |()| {
-                        Message::RetryMeta
+                        Message::MetaPauseOver
                     });
-                    return (task, Out::None);
+                    return (self.run_meta(task), Out::None);
                 }
             }
-            // The wait after a rate limit ended when the options are there or
-            // on their way already.
+            Message::MetaPauseOver => self.meta_due = self.meta_error.is_some(),
+            // The options are there or on their way already.
             Message::RetryMeta if self.meta_error.is_none() => {}
             Message::RetryMeta => {
                 self.meta_error = None;
-                return (meta_task(self.rest.clone()), Out::None);
+                self.meta_unreached = 0;
+                self.focus_due = true;
+                return (self.ask_meta(), Out::None);
             }
             Message::User(s) => self.user = s,
             // The policy turned the form off: nothing takes or submits a
@@ -1413,6 +1496,36 @@ fn http_answers<'a>(cancel: String, go_on: String, armed: bool) -> Element<'a, M
 /// `API_Enable_Rate_Limiter_Limit_Time_Default`).
 fn options_wait(limit: Duration) -> Duration {
     limit.min(Duration::from_secs(60)) + Duration::from_secs(5)
+}
+
+/// How long to wait before asking for the options again by itself after the
+/// server was not reached `failures` times in a row: 5 s, doubling, at most a
+/// minute.
+fn unreached_wait(failures: u32) -> Duration {
+    rustket_core::inbox::load::retry_delay(failures).min(Duration::from_secs(60))
+}
+
+/// Gives the cursor to `field`, unless something has it.
+struct FocusIfNone {
+    field: Id,
+    taken: bool,
+}
+
+impl<T: 'static> Operation<T> for FocusIfNone {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+        operate(self);
+    }
+
+    fn focusable(&mut self, _: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        self.taken |= state.is_focused();
+    }
+
+    fn finish(&self) -> Outcome<T> {
+        if self.taken {
+            return Outcome::None;
+        }
+        Outcome::Chain(Box::new(focusable::focus(self.field.clone())))
+    }
 }
 
 fn meta_task(rest: RestClient) -> Task<Message> {
@@ -2390,26 +2503,160 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_known_rate_limit_is_waited_out_once() {
         use iced::futures::StreamExt as _;
-        for e in [RcError::Timeout("x"), rate_limited(None)] {
-            assert_eq!(login_without_options(e).1.units(), 0);
-        }
+        assert_eq!(login_without_options(rate_limited(None)).1.units(), 0);
         let limited = || rate_limited(Some(Duration::from_millis(1)));
         let (mut l, task) = login_without_options(limited());
         let mut stream = iced_runtime::task::into_stream(task).expect("a wait");
         let asked = tokio::time::Instant::now();
         assert!(matches!(
             stream.next().await,
-            Some(iced_runtime::Action::Output(Message::RetryMeta))
+            Some(iced_runtime::Action::Output(Message::MetaPauseOver))
         ));
         assert!(asked.elapsed() >= Duration::from_secs(5));
-        let (task, _) = l.update(Message::RetryMeta);
-        assert_eq!(task.units(), 1, "asks again");
-        assert!(l.meta_error.is_none());
-        let (task, _) = l.update(Message::RetryMeta);
-        assert_eq!(task.units(), 0, "asked already");
+        let _ = l.update(Message::MetaPauseOver);
+        assert_eq!(l.shown(true).units(), 1, "asks again");
+        assert_eq!(l.shown(true).units(), 0, "asked already");
         let (task, _) = l.update(Message::MetaLoaded(Err(Failure::from(limited()))));
         assert_eq!(task.units(), 0, "a second wait");
         assert!(l.meta_error.is_some());
+    }
+
+    fn unreached() -> Message {
+        Message::MetaLoaded(Err(Failure::from(RcError::Timeout("x"))))
+    }
+
+    fn answered(show_form: bool) -> Message {
+        let meta = LoginMeta {
+            show_form,
+            ..Default::default()
+        };
+        Message::MetaLoaded(Ok((ServerInfo::default(), meta)))
+    }
+
+    /// A server that was not reached is asked again by itself after growing
+    /// pauses, and what the screen shows stands still until it answers; "Retry"
+    /// asks at once and begins the pauses anew.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreached_server_is_asked_again() {
+        use iced::futures::StreamExt as _;
+        rust_i18n::set_locale("en");
+        let (mut l, mut task) = login_without_options(RcError::Timeout("x"));
+        let before = texts(&l);
+        for secs in [5, 10, 20, 40, 60, 60, 5] {
+            assert_eq!(l.shown(true).units(), 0, "the pause lasts");
+            let from = tokio::time::Instant::now();
+            let mut pause = iced_runtime::task::into_stream(task).expect("a pause");
+            let Some(iced_runtime::Action::Output(over)) = pause.next().await else {
+                panic!("nothing after the pause");
+            };
+            let took = from.elapsed();
+            assert!(took >= Duration::from_secs(secs), "{took:?}, not {secs}");
+            assert!(took < Duration::from_secs(secs + 1), "{took:?}, not {secs}");
+            assert_eq!(l.update(over).0.units(), 0);
+            assert_eq!(l.shown(true).units(), 1, "asks");
+            assert_eq!(l.shown(true).units(), 0, "asked already");
+            assert_eq!(texts(&l), before);
+            if secs == 60 && l.meta_unreached == 6 {
+                assert_eq!(l.update(Message::RetryMeta).0.units(), 1);
+                assert!(l.meta_error.is_none());
+            }
+            task = l.update(unreached()).0;
+            assert_eq!(texts(&l), before);
+        }
+        let _ = l.update(answered(true));
+        assert!(l.meta.is_some() && l.meta_error.is_none() && l.meta_task.is_none());
+    }
+
+    /// Any other failure stands until "Retry".
+    #[test]
+    fn a_failure_that_is_no_lost_connection_is_not_asked_again() {
+        use rocketchat::proxy::ProxyFailure;
+        for e in [
+            RcError::Certificate {
+                host: None,
+                reason: "expired".into(),
+            },
+            RcError::Proxy(ProxyFailure::SignIn { refused: true }),
+            RcError::from_response(404, None, b"text"),
+        ] {
+            let (mut l, task) = login_without_options(e);
+            assert_eq!((task.units(), l.shown(true).units()), (0, 0));
+            assert!(l.meta_error.is_some());
+            assert_eq!(l.update(Message::RetryMeta).0.units(), 1);
+        }
+    }
+
+    /// A pause or a request ends with the screen, and when "Retry" takes its
+    /// place.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_ends_with_the_screen() {
+        use iced::futures::StreamExt as _;
+        for retry in [false, true] {
+            let (mut l, task) = login_without_options(RcError::Timeout("x"));
+            let mut pause = iced_runtime::task::into_stream(task).expect("a pause");
+            let _asks = retry.then(|| l.update(Message::RetryMeta));
+            let _l = retry.then_some(l);
+            assert!(pause.next().await.is_none(), "retry: {retry}");
+        }
+    }
+
+    /// While a sign-in runs nothing is asked; after it the page goes on.
+    #[test]
+    fn a_sign_in_holds_the_next_try() {
+        let (mut l, _) = login_without_options(RcError::Timeout("x"));
+        l.http_confirmed = true;
+        let _ = l.update(Message::BrowserLogin);
+        let _ = l.update(Message::MetaPauseOver);
+        assert!(l.pending.is_some());
+        assert_eq!(l.shown(true).units(), 0);
+        let _ = l.update(Message::CancelPending);
+        assert_eq!(l.shown(true).units(), 1);
+    }
+
+    /// The form that comes gets the cursor in its first empty field, once, and
+    /// takes it from nothing that has it.
+    #[test]
+    fn the_form_that_comes_has_the_cursor() {
+        use crate::tree_probe::focus_after;
+        let id = |s| [Some(Id::new(s))];
+        for (user, had, expected) in [
+            ("", None, USER_ID),
+            ("alice", None, PASSWORD_ID),
+            ("", Some(PASSWORD_ID), PASSWORD_ID),
+        ] {
+            let (mut l, _) = login_without_options(RcError::Timeout("x"));
+            l.user = user.into();
+            let _ = l.update(answered(true));
+            assert_eq!(l.shown(false).units(), 0, "something is over it");
+            let task = l.shown(true);
+            assert_eq!(focus_after(l.view(), had, task), id(expected));
+            assert_eq!(l.shown(true).units(), 0, "once");
+        }
+
+        // It came while the person may have been typing: only "Retry" asks for
+        // the cursor.
+        for retry in [false, true] {
+            let (mut l, _) = login_without_options(RcError::Timeout("x"));
+            l.leave_cursor();
+            if retry {
+                let _ = l.update(Message::RetryMeta);
+            }
+            let _ = l.update(answered(true));
+            assert_eq!(l.shown(true).units(), usize::from(retry));
+        }
+
+        // Behind the token entry, which keeps the cursor.
+        let (mut l, _) = login_without_options(RcError::Timeout("x"));
+        let _ = l.update(Message::ShowToken(true));
+        let _ = l.update(answered(true));
+        assert_eq!(l.shown(true).units(), 0);
+        let _ = l.update(Message::ShowToken(false));
+        let task = l.shown(true);
+        assert_eq!(focus_after(l.view(), None, task), id(USER_ID));
+
+        let (mut l, _) = login_without_options(RcError::Timeout("x"));
+        let _ = l.update(answered(false));
+        assert_eq!(l.shown(true).units(), 0, "no form");
     }
 
     /// `AllowTokenLogin = false`: no token entry, its messages refused, an

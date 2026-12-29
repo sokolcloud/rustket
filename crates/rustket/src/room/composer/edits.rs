@@ -11,7 +11,7 @@ use rocketchat::models::Message as RcMessage;
 use rustket_core::Workspace;
 use rustket_core::actions::{EditBlock, edit_source, plain_edit_block};
 use rustket_core::permissions::{self, ActionBlock};
-use rustket_core::workspace::{KeptEdit, SaveEnd};
+use rustket_core::workspace::{Answered, KeptEdit, SaveEnd};
 use rustket_ui::icon::{Icon, icon};
 use rustket_ui::style;
 use rustket_ui::theme::{SPACE_1, SPACE_2, TEXT_CAPTION};
@@ -68,9 +68,12 @@ pub(super) fn settle(number: u64, r: Res<Box<RcMessage>>, ws: &mut Workspace) ->
             } else {
                 SaveEnd::Refused
             };
-            let kept = ws.kept_edit_answered(number, end);
-            let kept = kept.then_some("room_composer.edit_kept");
-            Some(not_saved(&e.user_text(), kept))
+            let why = e.user_text();
+            Some(match ws.kept_edit_answered(number, end) {
+                Answered::RoomGone(edit) => Effect::EditGone { why, edit },
+                Answered::Kept => not_saved(&why, Some("room_composer.edit_kept")),
+                Answered::Unknown | Answered::Saved => not_saved(&why, None),
+            })
         }
     }
 }
@@ -181,10 +184,13 @@ impl Composer {
             return Action::effects(self.closed_answered(number, r, ws).into_iter().collect());
         }
         let why = r.as_ref().err().map(|e| e.user_text());
-        settle(number, r, ws);
+        let told = settle(number, r, ws);
         self.settle_edit(ws);
         self.begin_rest();
         match why {
+            _ if matches!(told, Some(Effect::EditGone { .. })) => {
+                Action::effects(told.into_iter().collect())
+            }
             // It stands here again to be sent.
             Some(why) => Action::effect(not_saved(&why, None)),
             None => Action::none(),
@@ -210,7 +216,10 @@ impl Composer {
             return settle(number, r, ws);
         };
         let why = why.user_text();
-        settle(number, r, ws);
+        let told = settle(number, r, ws);
+        if matches!(told, Some(Effect::EditGone { .. })) {
+            return told;
+        }
         let free = self.is_unused() && field_is_drawn(ws, &rid);
         if let Some(k) = kept(ws, &|k| k.mid == mid).filter(|_| free) {
             let m = k.message.clone();

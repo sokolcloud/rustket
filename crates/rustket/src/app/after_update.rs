@@ -84,7 +84,6 @@ impl App {
         let mut save_synced = false;
         let mut missed = false;
         let mut dropped: Vec<(String, usize)> = Vec::new();
-        let mut unsent: Vec<(String, usize)> = Vec::new();
         let now_ms = chrono::Utc::now().timestamp_millis();
         // The missed message being rescheduled in the dialog.
         let missed_held: Option<(ServerId, String)> = self.modals.iter().find_map(|m| match m {
@@ -127,7 +126,6 @@ impl App {
                 .set_scheduled_storage(s.cache.persists(&self.offline));
             missed |= !crate::cache::tick_scheduled(s, now_ms).is_empty();
             dropped.extend(s.workspace.take_dropped_scheduled());
-            unsent.extend(s.workspace.take_dropped_unsent());
             // E2E: start/feed the manager and decrypt what is shown.
             tasks.push(crate::e2e::after_update(s, self.secrets.as_ref()));
             s.workspace.note_room_keys();
@@ -371,13 +369,7 @@ impl App {
                 crate::i18n::t!("scheduled.dropped_body", room = room, count = count),
             ));
         }
-        for (room, count) in unsent {
-            tasks.push(self.toast(
-                rustket_ui::widget::BannerKind::Warning,
-                crate::i18n::t!("scheduled.unsent_dropped_title"),
-                crate::i18n::t!("scheduled.unsent_dropped_body", room = room, count = count),
-            ));
-        }
+        tasks.push(self.tell_gone_with_rooms());
         tasks.push(self.quiet_tick());
         if save_synced {
             tasks.push(self.save_config());

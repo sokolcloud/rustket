@@ -407,6 +407,7 @@ impl Workspace {
             !gone
         });
         self.note_gone(rid, &name, dropped);
+        self.end_kept_edits(rid, &name);
         if unsent > 0 {
             // The app tells the user (`take_dropped_unsent`).
             self.dropped_unsent.push((name.clone(), unsent));

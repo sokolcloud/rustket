@@ -119,6 +119,12 @@ room_composer.edit_kept_here:
   es: "El mensaje no se ha cambiado. Tu texto se conserva debajo de los mensajes, donde puedes copiarlo."
   th: "ข้อความไม่ได้ถูกแก้ไข ข้อความที่คุณพิมพ์ถูกเก็บไว้ใต้รายการข้อความ ซึ่งคุณคัดลอกได้"
   zh: "消息未更改。你输入的文字保留在消息列表下方，可以复制。"
+room_composer.edit_room_gone:
+  en: "You are no longer in %{room}, so your text is not kept there."
+  ru: "Вы больше не в %{room}, поэтому ваш текст там не сохранён."
+  es: "Ya no estás en %{room}, así que tu texto no se conserva allí."
+  th: "คุณไม่ได้อยู่ใน %{room} แล้ว ข้อความที่คุณพิมพ์จึงไม่ได้ถูกเก็บไว้ที่นั่น"
+  zh: "你已不在 %{room}，因此你输入的文字不会保留在那里。"
 room_composer.edit_unchecked:
   en: "Rustket could not check whether the message has been changed since. Saving again replaces it as it is now."
   ru: "Не удалось проверить, изменилось ли сообщение с тех пор. При повторном сохранении оно будет заменено в нынешнем виде."

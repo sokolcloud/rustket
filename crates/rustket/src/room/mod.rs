@@ -189,6 +189,12 @@ fn no_session() -> rocketchat::Error {
 pub enum Effect {
     /// Transient notification (title, body).
     Toast(BannerKind, String, String),
+    /// An edit was not saved (`why`) and its room is gone: its text is offered
+    /// to be copied.
+    EditGone {
+        why: String,
+        edit: rustket_core::workspace::GoneEdit,
+    },
     /// A "Save as…" download finished at this path (a toast that can show
     /// it in the file manager).
     Downloaded(std::path::PathBuf),

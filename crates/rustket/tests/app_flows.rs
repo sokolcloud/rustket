@@ -5763,3 +5763,135 @@ async fn a_new_session_ends_the_lookups() {
     assert!(!u.scratch().is_loading(&key));
     assert_eq!(u.consent().looking_since("B"), None);
 }
+
+/// A server that comes back after `down` broken connections: it answers with
+/// its information and refuses every other question. How often it was asked for
+/// the information.
+async fn server_back_after(down: usize) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let count = count.clone();
+            tokio::spawn(async move {
+                let (mut read, mut chunk) = (Vec::new(), [0u8; 4096]);
+                while !read.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => read.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let (status, body) = if read.starts_with(b"GET /api/info") {
+                    if count.fetch_add(1, Ordering::SeqCst) < down {
+                        return;
+                    }
+                    ("200 OK", r#"{"success":true,"version":"8.9"}"#)
+                } else {
+                    ("400 Bad Request", r#"{"success":false,"error":"no"}"#)
+                };
+                let head = "content-type: application/json\r\nconnection: close";
+                let len = body.len();
+                let answer =
+                    format!("HTTP/1.1 {status}\r\n{head}\r\ncontent-length: {len}\r\n\r\n{body}");
+                let _ = sock.write_all(answer.as_bytes()).await;
+            });
+        }
+    });
+    (url, asked)
+}
+
+/// The sign-in page of a server that was not reached: once the pause is over
+/// it asks again, only while the page is shown, with its message standing
+/// until the answer; then the form has the cursor.
+#[tokio::test]
+async fn the_sign_in_page_finds_a_server_that_is_back() {
+    use iced_runtime::user_interface::{Cache, UserInterface};
+    use login::Message as L;
+    use std::sync::atomic::Ordering;
+    let (url, asked) = server_back_after(1).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = rustket_cfg();
+    let sid = cfg.add_server(ServerEntry::new(&url, "Local"));
+    cfg.save(dir.path()).unwrap();
+    let (mut app, _t) = App::new(Flags {
+        config_dir: Some(dir.path().to_owned()),
+        cache_dir: Some(dir.path().join("cache")),
+        secrets: SecretsMode::Memory,
+        ..Flags::default()
+    });
+    boot(&mut app, vec![], Arc::new(MemoryStore::new()));
+    fn page<'a>(app: &'a App, sid: &ServerId) -> &'a login::Login {
+        app.servers[sid].login.as_ref().unwrap()
+    }
+    let unreached = || {
+        let e = rocketchat::Error::Timeout("the test");
+        Message::Login(sid.clone(), L::MetaLoaded(Err(Failure::from(e))))
+    };
+    let pause_over = || Message::Login(sid.clone(), L::MetaPauseOver);
+    let loaded = |m: &Message| {
+        let m = match m {
+            Message::Answer(_, _, m) => &**m,
+            m => m,
+        };
+        matches!(m, Message::Login(_, L::MetaLoaded(_)))
+    };
+
+    let _ = app.update(unreached());
+    let text = page(&app, &sid).meta_error.clone().unwrap();
+    // On another page the next try waits for the return.
+    let _ = app.update(Message::Rail(rustket::workspace::rail::Message::Settings));
+    assert!(matches!(app.screen, rustket::app::Screen::Settings(_)));
+    let task = app.update(pause_over());
+    assert!(outputs_until(task, loaded, 300).await.is_none());
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+    let task = app.update(Message::Escape);
+    assert!(matches!(app.screen, rustket::app::Screen::Server));
+    let m = outputs_until(task, loaded, 10_000).await.expect("a try");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(page(&app, &sid).meta_error.as_ref(), Some(&text));
+    let _ = app.update(m);
+    assert!(page(&app, &sid).meta_error.is_some(), "still down");
+
+    let task = app.update(pause_over());
+    assert!(page(&app, &sid).meta_error.is_some());
+    let m = outputs_until(task, loaded, 10_000).await.expect("a try");
+    let task = app.update(m);
+    let l = page(&app, &sid);
+    assert!(l.meta.is_some() && l.meta_error.is_none());
+    let mut renderer = test_renderer();
+    let size = iced::Size::new(1280.0, 800.0);
+    let mut ui = UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
+    run_ops(&mut ui, &renderer, task);
+    let ids: Vec<_> = focused(&mut ui, &renderer)
+        .into_iter()
+        .map(|f| f.0)
+        .collect();
+    assert_eq!(ids, [Some(iced::advanced::widget::Id::new(login::USER_ID))]);
+}
+
+/// The first message of `task` that is `wanted`, within `ms`.
+async fn outputs_until(
+    task: iced::Task<Message>,
+    wanted: impl Fn(&Message) -> bool,
+    ms: u64,
+) -> Option<Message> {
+    use futures::StreamExt as _;
+    let mut stream = iced_runtime::task::into_stream(task)?;
+    let first = async {
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(m) = action
+                && wanted(&m)
+            {
+                return Some(m);
+            }
+        }
+        None
+    };
+    let limit = std::time::Duration::from_millis(ms);
+    tokio::time::timeout(limit, first).await.ok().flatten()
+}

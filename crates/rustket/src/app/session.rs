@@ -174,6 +174,25 @@ impl App {
         ])
     }
 
+    /// The login screen on show asks again for what a lost connection kept
+    /// from it, and takes the cursor when its form came ([`Login::shown`]).
+    /// Runs after every update.
+    pub(super) fn login_shown(&mut self) -> Task<Message> {
+        if !matches!(self.screen, Screen::Server) || !self.accounts_live() || self.desktop.hidden {
+            return Task::none();
+        }
+        let free = self.modals.is_empty() && self.calls.dialog.is_none();
+        let Some(sid) = self.active.clone() else {
+            return Task::none();
+        };
+        let Some(l) = self.servers.get_mut(&sid).and_then(|s| s.login.as_mut()) else {
+            return Task::none();
+        };
+        let task = l.shown(free);
+        let s2 = sid.clone();
+        self.answers(&sid, task.map(move |m| Message::Login(s2.clone(), m)))
+    }
+
     /// The question about plain http of a login screen counts like a
     /// confirmation: from when it is (again) on screen, or something that may
     /// have stood over it went (`left`), a yes is taken after
@@ -643,6 +662,10 @@ impl App {
             _ => Task::none(),
         };
         let login = self.show_login(sid, reason);
+        let form = self.servers.get_mut(sid).and_then(|s| s.login.as_mut());
+        if let Some(l) = form.filter(|_| visible) {
+            l.leave_cursor();
+        }
         let told = self.tell_lost(sid, lost);
         Task::batch([e2e, delete, purge, page, notice, login, told])
     }
@@ -1776,6 +1799,49 @@ pub(in crate::app) mod tests {
         app.servers.remove(&sid);
         let u = &app.unconfirmed[0];
         assert!(same(&app.present_tls(u), &u.tls));
+    }
+
+    /// A due try of the sign-in page waits while the window is hidden, and the
+    /// form of a page that came by a sign-out takes no cursor by itself.
+    #[tokio::test]
+    async fn the_sign_in_page_waits_for_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, sid) = saml_link_two_factor(dir.path());
+        app.screen = Screen::Server;
+        app.active = Some(sid.clone());
+        let on_page = |app: &mut App, m| app.update(Message::Login(sid.clone(), m));
+        let unreached = || {
+            let e = rocketchat::Error::Timeout("the test");
+            login::Message::MetaLoaded(Err(crate::error::Failure::from(e)))
+        };
+        let meta = LoginMeta {
+            show_form: true,
+            ..Default::default()
+        };
+        let answer = login::Message::MetaLoaded(Ok((Default::default(), meta)));
+
+        let _ = app.show_login(&sid, None);
+        let _ = on_page(&mut app, unreached());
+        app.desktop.hidden = true;
+        let _ = on_page(&mut app, login::Message::MetaPauseOver);
+        assert_eq!(app.login_shown().units(), 0);
+        // Still due: the update that shows the window asks.
+        app.desktop.hidden = false;
+        assert_eq!(app.login_shown().units(), 1);
+        assert_eq!(app.login_shown().units(), 0);
+
+        for signed_out in [false, true] {
+            let _ = if signed_out {
+                app.logged_out(&sid, Some("force_logout".into()))
+            } else {
+                app.show_login(&sid, None)
+            };
+            app.desktop.hidden = true;
+            let _ = on_page(&mut app, answer.clone());
+            app.desktop.hidden = false;
+            let cursor = app.login_shown().units();
+            assert_eq!(cursor, usize::from(!signed_out), "{signed_out}");
+        }
     }
 
     #[tokio::test]

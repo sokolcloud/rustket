@@ -216,6 +216,24 @@ fn no_answer(e: &RcError) -> bool {
     }
 }
 
+/// Whether [`fetch_meta`] failed for want of a connection to the server, so
+/// that the same request can work a while later without anybody doing
+/// anything: also when the proxy, or the web server in front of Rocket.Chat
+/// (502, 503, 504), did not reach it. Not a certificate, an answer of another
+/// kind of server, a proxy setting, or a proxy that wants a sign-in: that one
+/// is not presented again by itself, it could lock an account.
+pub fn is_unreached(e: &RcError) -> bool {
+    use rocketchat::proxy::ProxyFailure as P;
+    match e {
+        RcError::Http(_) | RcError::Timeout(_) => no_answer(e),
+        RcError::Proxy(p) => {
+            matches!(p, P::Unreachable | P::NoAnswer | P::Timeout | P::Refused)
+        }
+        RcError::Status { status, .. } => matches!(status, 502..=504),
+        _ => false,
+    }
+}
+
 /// Whether reading a body failed at its compression (`InvalidData`) or its
 /// chunk framing (`InvalidInput`), not at the connection (reqwest calls all
 /// of them decode errors).
@@ -739,6 +757,44 @@ mod tests {
         };
         assert!(start_service(&server, &meta, &oauth("file:///x")).is_err());
         assert!(start_service(&server, &meta, &oauth("https://kc.example")).is_ok());
+    }
+
+    /// What the sign-in page asks again for by itself.
+    #[test]
+    fn only_a_lost_connection_is_unreached() {
+        use rocketchat::proxy::ProxyFailure as P;
+        let raw = |status| RcError::from_response(status, None, b"text");
+        for e in [
+            RcError::Timeout("the test"),
+            RcError::Proxy(P::Unreachable),
+            RcError::Proxy(P::NoAnswer),
+            RcError::Proxy(P::Timeout),
+            RcError::Proxy(P::Refused),
+            raw(502),
+            raw(503),
+            raw(504),
+        ] {
+            assert!(is_unreached(&e), "{e:?}");
+        }
+        for e in [
+            RcError::Proxy(P::SignIn { refused: true }),
+            RcError::Proxy(P::SignIn { refused: false }),
+            RcError::Proxy(P::NoBasic),
+            RcError::Proxy(P::Unusable),
+            RcError::Proxy(P::BadAnswer),
+            RcError::Tls("handshake".into()),
+            RcError::Certificate {
+                host: None,
+                reason: "expired".into(),
+            },
+            RcError::Url("x".into()),
+            RcError::Destination,
+            raw(404),
+            raw(429),
+            raw(500),
+        ] {
+            assert!(!is_unreached(&e), "{e:?}");
+        }
     }
 
     /// The errors that need no connection; `tests/login_meta.rs` has the

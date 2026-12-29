@@ -1162,9 +1162,19 @@ async fn a_kept_edit_goes_into_no_field_that_is_not_drawn() {
         (PostBlock::Blocker, |l| {
             l.change_sub(|s| s.blocker = Some(true))
         }),
+        // The load knows the room, not the subscription.
         (PostBlock::NotSubscribed, |l| {
-            l.e.ws().apply_subscription(Change::Removed, sub("a", 0));
-            l.change_room(|_| {});
+            l.e.ws().apply_initial(InitialData {
+                me: User {
+                    id: UID.into(),
+                    username: Some(UID.into()),
+                    ..Default::default()
+                },
+                subscriptions: vec![sub("b", 0)],
+                rooms: vec![room("a"), room("b")],
+                next_since: RcDate::from_millis(1),
+                ..Default::default()
+            });
         }),
     ];
     for (block, close) in ways {
@@ -1182,7 +1192,14 @@ async fn a_kept_edit_goes_into_no_field_that_is_not_drawn() {
         assert!(!l.told("room_composer.edit_to_field"), "{block:?}");
         assert_eq!(l.text(), "", "{block:?}");
         assert_eq!(l.kept("a"), ["first a long paragraph"], "{block:?}");
+        l.e.app.toasts.clear();
         l.open("b");
+        if block == PostBlock::NotSubscribed {
+            // Such a room goes when it is left.
+            let copies = Some("first a long paragraph".to_owned());
+            assert_eq!(l.notice().2, copies);
+            continue;
+        }
         l.change_room(|_| {});
         l.change_sub(|_| {});
         l.open("a");
@@ -1779,5 +1796,184 @@ async fn a_refused_edit_of_a_thread_opened_again() {
         assert_eq!(l.kept_in_thread()[0].0, whole, "{since}");
         let draft = l.e.s().workspace.draft("a", Some("t1"));
         assert_eq!(draft.is_some_and(|d| d == "next"), !since.is_empty());
+    }
+}
+
+impl Live {
+    /// The person was removed from room `rid`, or it was deleted.
+    fn removed(&mut self, rid: &str) {
+        self.event(rocketchat::SessionEvent::SubscriptionChanged {
+            kind: rocketchat::session::ChangeKind::Removed,
+            sub: Box::new(sub(rid, 0)),
+        });
+    }
+
+    /// Title, body and the text to copy of the one notice in the corner.
+    fn notice(&self) -> (String, String, Option<String>) {
+        let [t] = &self.e.app.toasts[..] else {
+            panic!("{}", self.toasts());
+        };
+        let copies = t.action.as_ref().map(|(label, m)| match m {
+            Message::ToastAction(_, m) => match &**m {
+                Message::CopyEdits(texts) => {
+                    assert_eq!(*label, t!("scheduled.edits_dropped_copy"));
+                    texts.0.clone()
+                }
+                m => panic!("{m:?}"),
+            },
+            m => panic!("{m:?}"),
+        });
+        (t.title.clone(), t.body.clone(), copies)
+    }
+}
+
+/// An edit that goes with its room is told once and can be copied: one kept for
+/// later, one open in the room or in its thread; never its text in what a log
+/// line could show.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_whose_room_is_gone_is_told() {
+    for case in ["kept", "open", "thread"] {
+        let mut l = Live::new(&[]).await;
+        l.own("m1", "first");
+        if case == "thread" {
+            l.open_thread();
+            let m = serde_json::json!({"_id": "r1", "rid": "a", "tmid": "t1", "msg": "first",
+                "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID}});
+            l.e.ws().apply_message(serde_json::from_value(m).unwrap());
+            l.update(Message::Noop);
+            l.in_thread(Cm::EditLast);
+            let more = Edit::Paste(Arc::new(" more".into()));
+            l.in_thread(Cm::Editor(Action::Edit(more)));
+        } else {
+            l.edit("a", "m1");
+            l.write(" more");
+        }
+        if case == "kept" {
+            l.open("b");
+        }
+        l.e.app.toasts.clear();
+        l.removed("a");
+        let body = t!("scheduled.edits_dropped_body", room = "a", count = 1);
+        let title = t!("scheduled.edits_dropped_title");
+        let copies = Some("first more".to_owned());
+        assert_eq!(l.notice(), (title.into(), body.into(), copies), "{case}");
+        assert!(!l.toasts().contains("first more"), "{case}");
+        assert_eq!(l.e.s().workspace.kept_edits(), 0, "{case}");
+        l.e.app.toasts.clear();
+        l.update(Message::Noop);
+        assert!(l.e.app.toasts.is_empty(), "{case}: once");
+    }
+}
+
+/// Messages and an edit of one room go in one notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_and_an_edit_of_a_gone_room_share_a_notice() {
+    let mut l = Live::new(&[Answer::Refuse]).await;
+    l.own("m1", "first");
+    l.send("refused");
+    l.until("refused", |l| l.unsent("refused")).await;
+    l.edit("a", "m1");
+    l.write(" more");
+    l.e.app.toasts.clear();
+    l.removed("a");
+    let unsent = t!("scheduled.unsent_dropped_body", room = "a", count = 1);
+    let edits = t!("scheduled.edits_dropped_also", count = 1);
+    let title = t!("scheduled.unsent_dropped_title").into_owned();
+    let copies = Some("first more".to_owned());
+    assert_eq!(l.notice(), (title, format!("{unsent} {edits}"), copies));
+}
+
+/// A save that fails after the end of its room promises no later; one that
+/// works says nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_refused_after_the_end_of_its_room_is_not_kept() {
+    for answer in [Answer::LateRefuse, Answer::Late] {
+        let refused = matches!(answer, Answer::LateRefuse);
+        let mut l = Live::new(&[]).await;
+        l.chat.lock().unwrap().edits.push_back(answer);
+        l.own("m1", "first");
+        l.edit("a", "m1");
+        l.write(" more");
+        l.compose(Cm::Send);
+        l.until_called("update").await;
+        l.e.app.toasts.clear();
+        l.removed("a");
+        assert!(l.e.app.toasts.is_empty(), "it may arrive");
+        l.release();
+        l.until("answered", |l| l.e.s().workspace.kept_edits() == 0)
+            .await;
+        if !refused {
+            assert!(l.e.app.toasts.is_empty(), "{}", l.toasts());
+            continue;
+        }
+        let (title, body, copies) = l.notice();
+        assert_eq!(title, t!("room_composer.edit_failed"));
+        assert!(body.contains(&*t!("room_composer.edit_room_gone", room = "a")));
+        assert!(!body.contains(&*t!("room_composer.edit_kept")));
+        assert_eq!(copies.as_deref(), Some("first more"));
+        assert!(!l.toasts().contains("first more"));
+    }
+}
+
+/// More rooms than the corner has places for: one notice with every text.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_rooms_gone_at_once_share_a_notice() {
+    let mut l = Live::new(&[]).await;
+    l.own("m1", "first");
+    l.edit("a", "m1");
+    l.write(" more");
+    l.open("b");
+    let kept = l.e.s().workspace.kept_edits_of("a", None).next();
+    let kept = kept.unwrap().clone();
+    let rids: Vec<String> = (0..8).map(|i| format!("r{i}")).collect();
+    for rid in &rids {
+        l.e.ws().apply_subscription(Change::Inserted, sub(rid, 0));
+        let (rid, text) = (rid.clone(), format!("text of {rid}"));
+        l.e.ws().keep_edit(rustket_core::workspace::KeptEdit {
+            rid,
+            text,
+            ..kept.clone()
+        });
+    }
+    l.e.app.toasts.clear();
+    for rid in &rids {
+        l.e.ws().apply_subscription(Change::Removed, sub(rid, 0));
+    }
+    l.update(Message::Noop);
+    let (_, body, copies) = l.notice();
+    let named = "r0, r1, r2, r3, r4, r5, …";
+    let expected = t!("scheduled.edits_dropped_body", room = named, count = 8);
+    assert_eq!(body, expected);
+    let all: Vec<String> = rids.iter().map(|r| format!("text of {r}")).collect();
+    assert_eq!(copies, Some(all.join("\n\n")));
+}
+
+/// While the window is hidden a notice with a typed text neither ends nor
+/// gives way to others; its time begins once the window is shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_with_a_text_waits_for_the_window() {
+    for hidden_first in [true, false] {
+        let mut l = Live::new(&[]).await;
+        l.own("m1", "first");
+        l.edit("a", "m1");
+        l.write(" more");
+        l.e.app.toasts.clear();
+        l.e.app.desktop.hidden = hidden_first;
+        l.removed("a");
+        l.e.app.desktop.hidden = true;
+        let id = l.e.app.toasts[0].id;
+        l.update(Message::CloseToast(id));
+        for i in 0..5 {
+            let _ = l.e.app.toast(BannerKind::Info, format!("{i}"), "");
+        }
+        let ids = |l: &Live| l.e.app.toasts.iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&l), [id, id + 3, id + 4, id + 5]);
+        l.update(Message::CloseToast(id + 5));
+        assert_eq!(ids(&l), [id, id + 3, id + 4], "others end");
+        l.e.app.desktop.hidden = false;
+        assert!(l.e.app.update(Message::Noop).units() > l.e.app.update(Message::Noop).units());
+        assert_eq!(ids(&l)[0], id);
+        l.update(Message::CloseToast(id));
+        assert_eq!(ids(&l), [id + 3, id + 4]);
     }
 }

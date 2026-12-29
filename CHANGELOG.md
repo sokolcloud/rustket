@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of "Not connected".
 - Android app: a text that is cut at a field's limit no longer breaks an emoji, a flag
   or a letter with its accent.
+- Desktop app: when you are removed from a room, or it is deleted, Rustket tells you
+  about an edit there that was not saved and lets you copy its text. The edit was lost
+  without a word before.
+- Desktop app: the sign-in page asks a server that could not be reached again by itself,
+  after 5 seconds at first and then once a minute, and the cursor is in the first empty
+  field when the form appears.
 
 ## [0.7.0] - 2026-12-30
 

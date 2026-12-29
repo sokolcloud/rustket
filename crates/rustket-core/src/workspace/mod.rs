@@ -37,7 +37,7 @@ mod later;
 mod load;
 
 pub use gone::{GoneUnsent, MAX_GONE_UNSENT};
-pub use kept_edits::{KeptEdit, MAX_KEPT_EDITS, SaveEnd};
+pub use kept_edits::{Answered, GoneEdit, KeptEdit, MAX_KEPT_EDITS, SaveEnd};
 pub use later::{LaterRow, LaterTab};
 mod mention_groups;
 mod realtime;
@@ -365,6 +365,11 @@ pub struct Workspace {
     drafts: HashMap<DraftKey, String>,
     /// The oldest first.
     kept_edits: Vec<KeptEdit>,
+    /// Those that went with their room ([`Self::take_gone_edits`]).
+    gone_edits: Vec<GoneEdit>,
+    /// The rooms that went, with the name each had: an edit may be handed over
+    /// or answered after its room went.
+    ended_rooms: HashMap<String, String>,
     /// Local messages not yet confirmed by the server, by `_id`; kept while their
     /// timelines are closed and merged back on open.
     outbox: HashMap<String, TimelineItem>,

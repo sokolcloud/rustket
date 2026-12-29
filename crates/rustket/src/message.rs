@@ -86,6 +86,16 @@ pub enum ModalMessage {
     ConfirmReadAll,
 }
 
+/// What was typed in edits, for the clipboard. Its `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EditTexts(pub String);
+
+impl std::fmt::Debug for EditTexts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("EditTexts(..)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     /// What a call or timer of server `ServerId` brought, asked in session
@@ -327,6 +337,8 @@ pub enum Message {
     Modal(ModalMessage),
     CloseModal,
     CloseToast(u64),
+    /// Copy the text of edits whose room is gone (a toast's button).
+    CopyEdits(EditTexts),
     /// The action button of toast `id`: closes it, then runs the message.
     ToastAction(u64, Box<Message>),
     /// `SwitchableStore::apply_policy` finished: the memory-only preference
@@ -505,6 +517,7 @@ impl Message {
             | Self::CloseModal
             | Self::CloseToast(..)
             | Self::ToastAction(..)
+            | Self::CopyEdits(..)
             | Self::SecretsPolicyApplied(..)
             | Self::PolicyPoll
             | Self::PolicyRead(..)

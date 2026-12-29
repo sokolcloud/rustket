@@ -117,6 +117,7 @@ impl Workspace {
         for (rid, label) in gone {
             self.remove_room_labelled(&rid, label);
         }
+        self.end_edits_of_unknown_rooms();
         if let Some(custom_emoji) = custom_emoji {
             self.emoji.set_all(custom_emoji);
             self.reapply_realtime_emoji(started_at);

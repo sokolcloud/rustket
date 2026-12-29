@@ -290,6 +290,9 @@ pub struct App {
     pub active: Option<ServerId>,
     pub screen: Screen,
     pub toasts: Vec<Toast<Message>>,
+    /// Those that hold a typed text and were not seen yet: their time begins
+    /// when the window is shown.
+    toasts_unseen: Vec<u64>,
     /// What stood over the room after the last update ([`App::covers`]).
     covers_seen: Vec<String>,
     /// How often something of it went ([`room::ViewCtx::uncovered`]).
@@ -391,6 +394,15 @@ pub fn window_title_rc(active: RcSignal) -> String {
     } else {
         t!("app.title").into_owned()
     }
+}
+
+/// Whether `t` offers a typed text that is nowhere else.
+fn holds_text(t: &Toast<Message>) -> bool {
+    matches!(&t.action, Some((_, Message::ToastAction(_, m))) if matches!(**m, Message::CopyEdits(_)))
+}
+
+fn close_toast_after(id: u64, ttl: Duration) -> Task<Message> {
+    Task::perform(tokio::time::sleep(ttl), move |_| Message::CloseToast(id))
 }
 
 impl App {
@@ -512,6 +524,7 @@ impl App {
             active: None,
             screen: Screen::Loading,
             toasts: Vec::new(),
+            toasts_unseen: Vec::new(),
             covers_seen: Vec::new(),
             uncovered: 0,
             next_toast: 0,
@@ -717,11 +730,39 @@ impl App {
         } else {
             TOAST_TTL
         };
+        let waits = self.desktop.hidden && holds_text(&toast);
         self.toasts.push(toast);
         while self.toasts.len() > 4 {
-            self.toasts.remove(0);
+            let seen = |t: &Toast<Message>| !self.toasts_unseen.contains(&t.id);
+            let oldest = self.toasts[..4].iter().position(seen);
+            self.toasts.remove(oldest.unwrap_or(0));
         }
-        Task::perform(tokio::time::sleep(ttl), move |_| Message::CloseToast(id))
+        if waits {
+            self.toasts_unseen.push(id);
+            return Task::none();
+        }
+        close_toast_after(id, ttl)
+    }
+
+    /// The time of toast `id` is over, or the person closed it. One that holds
+    /// a typed text stays while the window is hidden.
+    fn close_toast(&mut self, id: u64) {
+        let held = self.toasts.iter().any(|t| t.id == id && holds_text(t));
+        if !(held && self.desktop.hidden) {
+            self.toasts.retain(|t| t.id != id);
+        } else if !self.toasts_unseen.contains(&id) {
+            self.toasts_unseen.push(id);
+        }
+    }
+
+    /// The window is shown: the time of the toasts that waited for it begins.
+    /// Runs after every update.
+    fn toasts_seen(&mut self) -> Task<Message> {
+        if self.desktop.hidden {
+            return Task::none();
+        }
+        let seen = std::mem::take(&mut self.toasts_unseen).into_iter();
+        Task::batch(seen.map(|id| close_toast_after(id, TOAST_ACTION_TTL)))
     }
 
     fn on_terms(&mut self, m: crate::screens::terms::Message) -> Task<Message> {
@@ -1084,6 +1125,8 @@ impl App {
         let unread = Task::batch([
             unread,
             self.omni_after_update(),
+            self.login_shown(),
+            self.toasts_seen(),
             self.keyring_after_update(),
             self.owed_after_update(),
             self.renew_deletions(),
@@ -1150,9 +1193,10 @@ impl App {
                 Task::none()
             }
             Message::CloseToast(id) => {
-                self.toasts.retain(|t| t.id != id);
+                self.close_toast(id);
                 Task::none()
             }
+            Message::CopyEdits(texts) => iced::clipboard::write(texts.0),
             Message::ToastAction(id, action) => {
                 self.toasts.retain(|t| t.id != id);
                 self.update(*action)
