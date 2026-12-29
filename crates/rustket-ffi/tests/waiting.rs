@@ -960,6 +960,256 @@ fn a_failed_request_to_stay_unread_is_not_repeated() {
     assert_eq!(s.mock.requests_to("POST", MARK_UNREAD).len(), 1);
 }
 
+/// "Too many requests" is not the server's no: asked again when it says so.
+#[test]
+fn a_limited_request_to_stay_unread_waits_as_told() {
+    let ok = Reply::json(200, json!({"success": true}));
+    let (s, _room, gate) = waiting_and_unread("wait-unread-limited", &["one"], ok);
+    let first = std::sync::atomic::AtomicBool::new(true);
+    s.mock.route_fn("POST", MARK_UNREAD, move |_| {
+        if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            Reply::rate_limited(2_000)
+        } else {
+            Reply::json(200, json!({"success": true}))
+        }
+    });
+    tell_read(&s);
+    gate.open();
+    s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    let asked = || s.mock.requests_to("POST", MARK_UNREAD).len();
+    let end = std::time::Instant::now() + Duration::from_secs(15);
+    while asked() < 2 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!((asked(), is_read(&s)), (2, false), "asked, shown as read");
+}
+
+/// Twelve rooms had a waiting message and one of Bob's each, and the messages
+/// went out.
+struct ManyRooms {
+    s: Setup,
+    rids: Vec<String>,
+    /// Those that the server has as unread.
+    unread: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+/// `limit`: what the server says to a `subscriptions.unread` that is too many.
+fn many_rooms(name: &str, limit: impl Fn() -> Option<Reply> + Send + Sync + 'static) -> ManyRooms {
+    let rids: Vec<String> = (0..12).map(|i| format!("r-n{i:02}")).collect();
+    let list = |now: Option<i64>| {
+        let (mut subs, mut all) = (subscriptions(), support::rooms::rooms());
+        for rid in &rids {
+            let mut one = sub(rid, "c", 0, Some(T0 + 10_000));
+            if let Some(now) = now {
+                one["alert"] = json!(true);
+                one["_updatedAt"] = json!(iso(now));
+            }
+            subs.push(one);
+            all.push(support::rooms::room(rid, "c", json!({})));
+        }
+        (subs, all)
+    };
+    let serve = |mock: &MockRc, (subs, all): (Vec<Value>, Vec<Value>)| {
+        for (path, list) in [("/api/v1/subscriptions.get", subs), (ROOMS, all)] {
+            let body = json!({"update": list, "remove": [], "success": true});
+            mock.route("GET", path, Reply::json(200, body));
+        }
+    };
+    let s = setup_looking(name, |mock| serve(mock, list(None)));
+    let write = |rid: &str, id: String, at: i64| {
+        let m = message(rid, &id, at, (BOB, "bob"), "the door is locked");
+        let mut history = s.rooms.history.lock().unwrap();
+        history.entry(rid.to_owned()).or_default().push((at, m));
+    };
+    for rid in &rids {
+        write(rid, format!("old-{rid}"), T0);
+    }
+    // The server's word on each room: read by a message, unread once asked.
+    let unread = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
+    let tell = {
+        let (mock, unread) = (s.mock.clone(), unread.clone());
+        move |rid: &str, on: bool, ls: i64| {
+            let mut all = unread.lock().unwrap();
+            let _ = if on {
+                all.insert(rid.into())
+            } else {
+                all.remove(rid)
+            };
+            drop(all);
+            let mut event = sub(rid, "c", 0, None);
+            let at = rocketchat::RcDate::now().timestamp_millis() + 60_000;
+            event["ts"] = json!({"$date": T0 - 1_000_000});
+            event["ls"] = json!({"$date": ls});
+            event["alert"] = json!(on);
+            event["_updatedAt"] = json!({"$date": at});
+            let user = format!("{UID}/subscriptions-changed");
+            mock.stream("stream-notify-user", &user, json!(["updated", event]));
+        }
+    };
+    let (rooms, read) = (s.rooms.clone(), tell.clone());
+    s.mock.route_fn("POST", SEND, move |r| {
+        let rid = r.json()["message"]["rid"].as_str().unwrap().to_owned();
+        let reply = rooms.send_reply(r);
+        read(&rid, false, rocketchat::RcDate::now().timestamp_millis());
+        reply
+    });
+    s.mock.route_fn("POST", MARK_UNREAD, move |r| {
+        if let Some(limited) = limit() {
+            return limited;
+        }
+        let body = r.json();
+        let id = body["firstUnreadMessage"]["_id"].as_str().unwrap();
+        tell(id.strip_prefix("news-").unwrap(), true, T0 + 10_000);
+        Reply::json(200, json!({"success": true}))
+    });
+
+    let opened: Vec<_> = rids.iter().map(|rid| look_at(&s, rid)).collect();
+    go_offline(&s);
+    for room in &opened {
+        let id = send(room, "on my way").unwrap();
+        shows(room, "it waits", |t| waits(t, &id));
+    }
+    drop(opened);
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    for rid in &rids {
+        write(rid, format!("news-{rid}"), now);
+        unread.lock().unwrap().insert(rid.clone());
+    }
+    serve(&s.mock, list(Some(now)));
+    come_back(&s.account, &s.mock);
+    wait_until("all are sent", || {
+        sent_ids(&s.mock).len() == 12 && rids.iter().all(|rid| mark(&s.account, rid).is_none())
+    });
+    ManyRooms { s, rids, unread }
+}
+
+/// On a server that takes ten `subscriptions.unread` at a time, as Rocket.Chat
+/// does (its minute, `API_Enable_Rate_Limiter_Limit_Time_Default`, is three
+/// seconds here), what nobody saw stays unread in all rooms.
+#[test]
+fn many_rooms_stay_unread_on_a_server_with_its_limits() {
+    const PERIOD: Duration = Duration::from_secs(3);
+    let calls = Mutex::new((0, std::time::Instant::now()));
+    let ManyRooms { s, rids, unread } = many_rooms("wait-unread-many", move || {
+        let mut calls = calls.lock().unwrap();
+        if calls.0 == 0 || calls.1.elapsed() >= PERIOD {
+            *calls = (0, std::time::Instant::now());
+        }
+        calls.0 += 1;
+        let left = PERIOD.saturating_sub(calls.1.elapsed());
+        (calls.0 > 10).then(|| Reply::rate_limited(left.as_millis() as i64 + 1))
+    });
+    // Several periods of the limit, and longer than a reading is held back.
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while unread.lock().unwrap().len() < 12 && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(WINDOW);
+    let list = s.account.room_list();
+    let rows = list.sections.iter().flat_map(|s| &s.rooms);
+    let shown: Vec<_> = rows
+        .filter(|r| rids.contains(&r.rid) && r.read)
+        .map(|r| r.rid.clone())
+        .collect();
+    let mut lost = rids.clone();
+    lost.retain(|rid| !unread.lock().unwrap().contains(rid));
+    let asked = s.mock.requests_to("POST", MARK_UNREAD).len();
+    assert!(
+        shown.is_empty() && lost.is_empty(),
+        "asked {asked} times; shown as read: {shown:?}; read at the server: {lost:?}"
+    );
+}
+
+/// The server takes none for a while, then all: six are asked for, and the
+/// others stay unread here until it is their turn.
+#[test]
+fn after_a_limit_a_few_rooms_are_asked_for_at_once() {
+    // Longer where the messages take that long.
+    let (many, _) = [3, 15, 50]
+        .into_iter()
+        .map(|secs| {
+            let first = Arc::new(std::sync::OnceLock::new());
+            let (asked, pause) = (first.clone(), Duration::from_secs(secs));
+            let many = many_rooms("wait-unread-few", move || {
+                let first: &std::time::Instant = asked.get_or_init(std::time::Instant::now);
+                let left = pause.checked_sub(first.elapsed())?;
+                Some(Reply::rate_limited(left.as_millis() as i64 + 1))
+            });
+            let sent_in_time = first.get().is_none_or(|f| f.elapsed() < pause);
+            (many, sent_in_time)
+        })
+        .find(|(_, sent_in_time)| *sent_in_time)
+        .expect("the messages go out within the limit");
+    let ManyRooms { s, rids, unread } = many;
+    let taken = || unread.lock().unwrap().len();
+    wait_until("some are asked for again", || taken() >= 6);
+    // Longer than a reading is held back.
+    std::thread::sleep(rustket_core::unseen::HOLD + WINDOW);
+    assert_eq!(taken(), 6);
+    let list = s.account.room_list();
+    let rows = list.sections.iter().flat_map(|s| &s.rooms);
+    let shown = rows.filter(|r| rids.contains(&r.rid) && r.read).count();
+    assert_eq!(shown, 0, "shown as read");
+}
+
+/// A server that has too many requests again after the time it named is left
+/// alone for a minute, and the room stays unread here.
+#[test]
+fn a_server_that_is_limited_again_is_left_alone() {
+    let limited = Reply::rate_limited(500);
+    let (s, _room, gate) = waiting_and_unread("wait-unread-bound", &["one"], limited);
+    s.mock
+        .route_fn("POST", MARK_UNREAD, |_| Reply::rate_limited(500));
+    tell_read(&s);
+    gate.open();
+    let asked = || s.mock.requests_to("POST", MARK_UNREAD).len();
+    wait_until("the room is asked for again", || asked() >= 2);
+    // Longer than a hold and than the wait where the server names none.
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(asked(), 2);
+    assert!(!is_read(&s));
+}
+
+/// During the wait for the server's limit nothing is under way: the person's
+/// reading goes out at once, and nothing marks the room unread after it, nor
+/// after a suspension or on a new connection.
+#[test]
+fn what_ends_the_wait_for_the_limit_does_not_wait() {
+    for case in ["read", "suspended", "connection"] {
+        let ok = Reply::json(200, json!({"success": true}));
+        let (s, room, gate) = waiting_and_unread("wait-unread-ends", &["one"], ok);
+        let pause = Duration::from_secs(if case == "read" { 10 } else { 4 });
+        s.mock.route_fn("POST", MARK_UNREAD, move |_| {
+            Reply::rate_limited(pause.as_millis() as i64)
+        });
+        tell_read(&s);
+        gate.open();
+        s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+        let limited = std::time::Instant::now();
+        std::thread::sleep(WINDOW);
+        assert!(!is_read(&s), "{case}");
+        match case {
+            "read" => {
+                assert_eq!(mark_read(&room, false), Ok(()));
+                assert!(limited.elapsed() < pause, "it waited");
+                assert_eq!(s.mock.requests_to("POST", MARK_READ).len(), 1);
+            }
+            "suspended" => {
+                let rk = s.rk.clone();
+                call("suspend", async move { rk.suspend().await }).unwrap();
+                s.rk.resume();
+            }
+            _ => {
+                go_offline(&s);
+                come_back(&s.account, &s.mock);
+            }
+        }
+        let over = pause + Duration::from_secs(1);
+        std::thread::sleep(over.saturating_sub(limited.elapsed()));
+        assert_eq!(s.mock.requests_to("POST", MARK_UNREAD).len(), 1, "{case}");
+    }
+}
+
 /// The person reads the room while it is marked unread for them: theirs goes
 /// after it, and stands.
 #[test]
@@ -1350,4 +1600,89 @@ fn a_failed_read_mark_leaves_the_room_unread() {
         assert_eq!(asked.json()["firstUnreadMessage"]["_id"], "m-news");
         assert_eq!(sent_ids(&s.mock).len(), 2);
     }
+}
+
+/// The server takes no `subscriptions.unread` for `pause` after the first,
+/// whoever asks; `QUIET` waits for that.
+fn limited_for(name: &str, pause: Duration) -> (Setup, Arc<Room>, std::time::Instant) {
+    let ok = Reply::json(200, json!({"success": true}));
+    let (s, room, gate) = waiting_and_unread(name, &["one"], ok);
+    let first = std::sync::OnceLock::new();
+    s.mock.route_fn("POST", MARK_UNREAD, move |_| {
+        let first: &std::time::Instant = first.get_or_init(std::time::Instant::now);
+        match pause.checked_sub(first.elapsed()) {
+            Some(left) => Reply::rate_limited(left.as_millis() as i64 + 1),
+            None => Reply::json(200, json!({"success": true})),
+        }
+    });
+    tell_read(&s);
+    gate.open();
+    s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    let limited = std::time::Instant::now();
+    std::thread::sleep(WINDOW);
+    assert!(!is_read(&s));
+    (s, room, limited)
+}
+
+/// The messages the server was asked to mark `QUIET` unread from.
+fn asked_from(s: &Setup) -> Vec<String> {
+    let all = s.mock.requests_to("POST", MARK_UNREAD);
+    let bodies = all.iter().map(|r| r.json());
+    bodies
+        .map(|v| {
+            let id = v["firstUnreadMessage"]["_id"].as_str();
+            id.unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// The person's own "mark unread" during the wait is one too many as well: the
+/// room is still asked for once the wait is over.
+#[test]
+fn a_refused_mark_unread_during_the_wait_loses_nothing() {
+    let pause = Duration::from_secs(6);
+    for id in ["m-more".to_owned(), mid(QUIET, 1)] {
+        let (s, room, limited) = limited_for(&format!("wait-unread-refused-{id}"), pause);
+        if id == "m-more" {
+            push_message(&s.mock, stored(&s.rooms, "m-more").unwrap());
+            shows(&room, "Bob's message", |t| row(t, "m-more").is_some());
+        }
+        let (r, from) = (room.clone(), id.clone());
+        let marked = call("mark_unread", async move { r.mark_unread(from).await });
+        assert!(limited.elapsed() < pause && marked.is_err(), "{marked:?}");
+        wait_until("the room is asked for again", || {
+            asked_from(&s).len() >= 3 || is_read(&s)
+        });
+        std::thread::sleep(WINDOW);
+        assert_eq!(
+            asked_from(&s),
+            ["m-news", &id, "m-news"],
+            "shown as read: {}",
+            is_read(&s)
+        );
+    }
+}
+
+/// A favourite made during the wait, whose change the server's stream does not
+/// bring in time, so that the account applies it itself.
+#[test]
+fn a_favourite_during_the_wait_loses_nothing() {
+    let pause = Duration::from_secs(12);
+    let (s, room, limited) = limited_for("wait-unread-favourite", pause);
+    let ok = Reply::json(200, json!({"success": true}));
+    s.mock.route("POST", "/api/v1/rooms.favorite", ok);
+    let r = room.clone();
+    let done = call("favourite", async move { r.set_favorite(true).await });
+    assert_eq!(done, Ok(()));
+    assert!(limited.elapsed() < pause, "during the wait");
+    wait_until("the room is asked for again", || {
+        asked_from(&s).len() >= 2 || is_read(&s)
+    });
+    std::thread::sleep(WINDOW);
+    assert_eq!(
+        asked_from(&s),
+        ["m-news", "m-news"],
+        "shown as read: {}",
+        is_read(&s)
+    );
 }

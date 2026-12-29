@@ -11,9 +11,17 @@
 //!   server is asked to mark the room unread from the oldest message of
 //!   someone else that is later than the last seen time from before
 //!   ([`Ask`]): one request, not repeated when it fails.
+//! - "Too many requests" is no failure: the room stays kept, without a request
+//!   under way, and is asked for anew, from the first unseen message of then,
+//!   once the server's wait is over. Until then no such request of the account
+//!   leaves, and after it at most `BATCH` in each `PERIOD` while more rooms wait. A
+//!   room waits for at most `MAX_WAITING`, and is given up at the answer that
+//!   makes `MAX_LIMITED`. After the second it waits for the server's whole
+//!   minute: the time named was too short (this device's clock is ahead).
 //! - From the send to the end of that request the subscription's reading is
 //!   held back ([`Unseen::incoming`]): the room keeps its mark, its numbers and
-//!   its last seen time here. At most [`HOLD`] after the server's reading came.
+//!   its last seen time here. At most [`HOLD`] after the server's reading came,
+//!   or after the end of such a wait.
 //!
 //! No request when the person read the room meanwhile:
 //! - here: every read mark says so before it goes out
@@ -29,14 +37,20 @@
 //!
 //! Where that cannot be told, no request either: the connection was lost or
 //! made anew, the app was suspended, the send has no answer. Not noticed is a
-//! reading elsewhere whose change comes after the request went out; the room is
-//! unread once more then.
+//! reading elsewhere whose change comes after the request went out, and one that
+//! the server does not tell of: it has the room as read until the request, and a
+//! client sends no read mark for such a room. The room is unread once more then,
+//! after a wait for the limit up to `MAX_WAITING` later.
 //!
 //! A "mark unread" of the person on this device
 //! ([`Workspace::marking_unread_here`](crate::Workspace::marking_unread_here))
 //! goes after the request under way, and stands over the readings of the
 //! messages on their way: the room is kept unread from there. Where it crosses
-//! a reading or another mark, the one that the server tells of last stands.
+//! a reading or another mark, the one that the server tells of last stands. One
+//! that failed
+//! ([`Workspace::marking_unread_failed`](crate::Workspace::marking_unread_failed))
+//! changes nothing: a room that waits for the limit is not given up for a mark
+//! before that is known.
 //!
 //! The server leaves the room with `unread: 1` and without its mentions
 //! (`setAsUnreadByRoomIdAndUserId`), as after a "mark unread" of the person's.
@@ -52,6 +66,8 @@ use rocketchat::rest::HistoryOptions;
 use rocketchat::{RcDate, RestClient};
 use tokio::sync::{Notify, watch};
 
+use crate::reads::RATE_LIMIT_PAUSE;
+
 /// Longest time a subscription's reading is held back.
 pub const HOLD: Duration = Duration::from_secs(5);
 /// Longest wait for the room's first unread message: marked much later, the
@@ -60,6 +76,18 @@ const FIND_WAIT: Duration = Duration::from_secs(10);
 /// Messages asked for to find it. With more unread ones the server names the
 /// first.
 const PAGE: u32 = 50;
+/// Longest wait after "too many requests", whatever the server names.
+const MAX_PAUSE: Duration = Duration::from_secs(60);
+/// The server takes ten calls of a route from one address in this time
+/// (`API_Enable_Rate_Limiter_Limit_Time_Default`), refused ones included.
+const PERIOD: Duration = Duration::from_secs(60);
+/// Requests in one [`PERIOD`] after a wait: the rest of the ten is for the
+/// marks of the person, which use the same route.
+const BATCH: usize = 6;
+/// "Too many requests" a room is told before it is given up.
+const MAX_LIMITED: u32 = 3;
+/// Longest time a room waits because of the limit.
+const MAX_WAITING: Duration = Duration::from_secs(180);
 /// Readings noted per room; more are not ours.
 const MAX_READS: usize = 32;
 
@@ -77,6 +105,15 @@ struct Word {
 }
 
 impl Word {
+    fn new(from: i64, ours: bool) -> Self {
+        Self {
+            said: OnceLock::new(),
+            stopped: Notify::new(),
+            from,
+            ours,
+        }
+    }
+
     /// Asked right before the request, which leaves the last seen time `at`.
     fn leaves(&self, at: i64) -> bool {
         self.said.set(Some(at)).is_ok()
@@ -147,9 +184,31 @@ struct Kept {
     /// and the next goes out then.
     going: Vec<String>,
     ask: Option<Asked>,
+    /// How many of its requests were too many for the server.
+    limited: u32,
+    /// Since when it waits because of that, for its own or another room's.
+    waits: Option<Instant>,
 }
 
 impl Kept {
+    /// Its request may leave as soon as the server takes one.
+    fn is_due(&self) -> bool {
+        self.going.is_empty() && self.ask.is_none()
+    }
+
+    /// No request before `until`: the hold is longer by that. `false`: it
+    /// would wait for too long.
+    fn wait(&mut self, until: Instant, now: Instant) -> bool {
+        let since = *self.waits.get_or_insert(now);
+        if self.limited >= MAX_LIMITED || until > since + MAX_WAITING {
+            return false;
+        }
+        if !self.over {
+            self.until = Some(until + HOLD);
+        }
+        true
+    }
+
     /// Marked unread, which leaves the last seen time `ls`: what was told before
     /// is over, with the messages it read the room for.
     fn restart(&mut self, ls: i64) {
@@ -241,6 +300,8 @@ pub struct Unseen {
     latest: HashMap<String, i64>,
     /// The last request of each room ([`Self::left_here`]).
     words: HashMap<String, Arc<Word>>,
+    /// The server had too many requests: none leaves before this time.
+    quiet: Option<Instant>,
     connection: u64,
     next: u64,
 }
@@ -285,8 +346,12 @@ impl Unseen {
                 k.earlier.retain(|at| *at > told);
                 // Told again with the next change, it is no reading of its own.
                 k.known = k.known.max(told);
+                // A "mark unread" sent since it was asked may be told only now.
+                k.marked.retain(|(_, at)| !k.reads.contains(at));
+                for (n, _) in &mut k.marked {
+                    *n = usize::MAX;
+                }
                 k.reads.clear();
-                k.marked.clear();
             }
             // One request after the last.
             k.going.push(id.to_owned());
@@ -321,6 +386,8 @@ impl Unseen {
             sends: Vec::new(),
             going: self.going.get(&sub.rid).cloned().unwrap_or_default(),
             ask: None,
+            limited: 0,
+            waits: None,
         };
         self.rooms.insert(sub.rid.clone(), kept);
     }
@@ -400,6 +467,22 @@ impl Unseen {
             return sub;
         };
         let Some(ls) = seen_at(&sub) else { return sub };
+        if let Some(h) = &mut k.held
+            && h.updated_at.is_some()
+            && h.updated_at == sub.updated_at
+            && seen_at(&k.base) == Some(ls)
+        {
+            // What is shown, changed on this device: the server said nothing.
+            **h = Subscription {
+                ls: h.ls,
+                alert: h.alert,
+                unread: h.unread,
+                user_mentions: h.user_mentions,
+                group_mentions: h.group_mentions,
+                ..sub.clone()
+            };
+            return sub;
+        }
         let marked = k.marked.iter().any(|(_, at)| *at == ls);
         if ls <= k.known && !marked && k.reads.is_empty() && k.earlier.contains(&0) {
             // From before the read mark.
@@ -511,18 +594,41 @@ impl Unseen {
         }
     }
 
-    /// The person marks the room unread from a message of `ts` (ms) while one
-    /// is on its way: that one reads the room maybe after it, so the room is
-    /// kept from there, if it is not unread from an earlier one already.
-    /// `false`: there is none.
+    /// The person marks the room unread from a message of `ts` (ms) while one is
+    /// on its way, or before the room's own request has its answer: a message
+    /// reads the room maybe after it, and the request may be one too many. So
+    /// the room is kept from there, if it is not unread from an earlier one
+    /// already. `false`: it is not kept.
     pub(crate) fn keep_from(&mut self, rid: &str, ts: i64) -> bool {
-        let Some(k) = self.rooms.get_mut(rid).filter(|k| !k.going.is_empty()) else {
+        let Some(k) = self.rooms.get_mut(rid) else {
             return false;
         };
         if k.marked.len() < MAX_READS {
             k.marked.push((k.reads.len(), ts - 1));
         }
         true
+    }
+
+    /// The "mark unread" from a message of `ts` (ms) failed.
+    pub(crate) fn unread_failed(&mut self, rid: &str, ts: i64) {
+        let at = ts - 1;
+        if self.unread.get(rid).is_some_and(|m| m.at == at) {
+            self.unread.remove(rid);
+        }
+        if let Some(k) = self.rooms.get_mut(rid)
+            && let Some(n) = k.marked.iter().rposition(|(_, m)| *m == at)
+        {
+            k.marked.remove(n);
+        }
+    }
+
+    /// Until when the kept room `rid`, which waits because of the limit, is not
+    /// given up for a "mark unread" of the person's: that may be one too many
+    /// as well.
+    fn marks_until(&self, rid: &str, k: &Kept) -> Option<Instant> {
+        let sent = self.unread.get(rid)?.since;
+        let gives_up = k.is_due() && k.from().is_none() && k.unexplained().2;
+        (k.waits.is_some() && gives_up).then(|| sent + FIND_WAIT)
     }
 
     /// The person marked the room of `sub` unread: it is kept from there over a
@@ -577,15 +683,29 @@ impl Unseen {
     }
 
     /// The rooms whose last message has its answer: the request for each, or
-    /// what to show of one that needs none.
-    pub(crate) fn due(&mut self, me: &str) -> (Vec<Ask>, Vec<Subscription>) {
+    /// what to show of one that needs none. While the server has too many
+    /// requests there is none, after it a few.
+    pub(crate) fn due(&mut self, me: &str, now: Instant) -> (Vec<Ask>, Vec<Subscription>) {
         let (mut asks, mut released) = (Vec::new(), Vec::new());
-        let done = |k: &Kept| k.going.is_empty() && k.ask.is_none();
-        let rids: Vec<String> = (self.rooms.iter())
-            .filter(|(_, k)| done(k))
-            .map(|(rid, _)| rid.clone())
+        let mut rids: Vec<(bool, Option<Instant>, String)> = (self.rooms.iter())
+            .filter(|(_, k)| k.is_due())
+            .map(|(rid, k)| (k.waits.is_none(), k.waits, rid.clone()))
             .collect();
-        for rid in rids {
+        // Those that wait longest first.
+        rids.sort_unstable();
+        let mut places = match self.quiet {
+            None => usize::MAX,
+            Some(until) if until > now => 0,
+            Some(_) => {
+                self.quiet = None;
+                BATCH
+            }
+        };
+        for (_, _, rid) in rids {
+            let marks = (self.rooms.get(&rid)).and_then(|k| self.marks_until(&rid, k));
+            if marks.is_some_and(|until| until > now) {
+                continue;
+            }
             let Some(k) = self.rooms.get_mut(&rid) else {
                 continue;
             };
@@ -602,10 +722,18 @@ impl Unseen {
             };
             if from != k.ls {
                 // Read elsewhere: maybe nothing is unread any more.
-                k.ls = from;
                 k.read = true;
                 released.extend(k.held.take().map(|s| *s));
             }
+            if places == 0 {
+                let until = *self.quiet.get_or_insert(now + PERIOD);
+                if !k.wait(until, now) {
+                    released.extend(self.drop_room(&rid));
+                }
+                continue;
+            }
+            places -= 1;
+            k.ls = from;
             if let Some(m) = self.unread.get_mut(&rid) {
                 // The request speaks for it.
                 m.lowers = false;
@@ -614,12 +742,7 @@ impl Unseen {
             let (end, ended) = watch::channel(());
             let told = Arc::new(());
             let ours = self.words.get(&rid).and_then(|w| w.left()) == Some(from);
-            let word = Arc::new(Word {
-                said: OnceLock::new(),
-                stopped: Notify::new(),
-                from,
-                ours,
-            });
+            let word = Arc::new(Word::new(from, ours));
             k.ask = Some(Asked {
                 number: self.next,
                 end: ended,
@@ -627,7 +750,7 @@ impl Unseen {
                 word: word.clone(),
             });
             self.words.insert(rid.clone(), word.clone());
-            k.until.get_or_insert_with(|| Instant::now() + HOLD);
+            k.until.get_or_insert_with(|| now + HOLD);
             asks.push(Ask {
                 rid,
                 ls,
@@ -644,7 +767,15 @@ impl Unseen {
     /// The request ended: what to show of the room.
     pub(crate) fn answered(&mut self, a: Answer) -> Released {
         let mine = |k: &Kept| k.ask.as_ref().is_some_and(|ask| ask.number == a.number);
-        if !self.rooms.get(&a.rid).is_some_and(mine) {
+        let mine = self.rooms.get(&a.rid).is_some_and(mine);
+        if let Marked::Limited(pause) = a.marked {
+            let again = self.rooms.get(&a.rid).is_some_and(|k| k.limited > 0);
+            self.limited(&a, if again { MAX_PAUSE } else { pause });
+            if mine && self.waits(&a.rid) {
+                return None;
+            }
+        }
+        if !mine {
             return None;
         }
         let held = self.drop_room(&a.rid);
@@ -653,7 +784,7 @@ impl Unseen {
             self.sent.remove(&a.rid);
         }
         match a.marked {
-            Marked::No => held,
+            Marked::No | Marked::Limited(_) => held,
             // The stream brings the server's record, if it has not yet.
             Marked::Yes(None) => held.filter(|s| s.alert || s.unread > 0),
             Marked::Yes(Some(sub)) => {
@@ -663,10 +794,37 @@ impl Unseen {
         }
     }
 
-    /// When the next hold ends.
+    /// The server had too many requests at that of `a`, which left nothing, and
+    /// takes none for `pause`.
+    fn limited(&mut self, a: &Answer, pause: Duration) {
+        self.quiet = self.quiet.max(Some(Instant::now() + pause));
+        let asked = self.words.get(&a.rid);
+        if asked.is_some_and(|w| Arc::ptr_eq(w, &a.word)) {
+            // What the one before it left still holds.
+            let word = Arc::new(Word::new(a.word.from, a.word.ours));
+            self.words.insert(a.rid.clone(), word);
+        }
+    }
+
+    /// The request of the kept room `rid` was one too many: whether it waits for
+    /// another.
+    fn waits(&mut self, rid: &str) -> bool {
+        let (Some(k), Some(until)) = (self.rooms.get_mut(rid), self.quiet) else {
+            return false;
+        };
+        k.ask = None;
+        k.limited += 1;
+        k.wait(until, Instant::now())
+    }
+
+    /// When the next hold ends, or the wait of a room for its request or for the
+    /// answer to a "mark unread".
     pub(crate) fn until(&self) -> Option<Instant> {
         let held = self.rooms.values().filter(|k| !k.over);
-        held.filter_map(|k| k.until).min()
+        let waits = self.rooms.values().any(Kept::is_due);
+        let asks = self.quiet.filter(|_| waits);
+        let marks = (self.rooms.iter()).filter_map(|(rid, k)| self.marks_until(rid, k));
+        held.filter_map(|k| k.until).chain(asks).chain(marks).min()
     }
 
     /// The holds that ended: what to show of their rooms.
@@ -706,6 +864,8 @@ pub async fn over(end: Option<watch::Receiver<()>>) {
 #[derive(Debug, Clone)]
 enum Marked {
     No,
+    /// Too many requests: none for that long.
+    Limited(Duration),
     /// With the subscription as the server has it since.
     Yes(Option<Box<Subscription>>),
 }
@@ -716,7 +876,18 @@ pub struct Answer {
     rid: String,
     number: u64,
     marked: Marked,
+    word: Arc<Word>,
     _told: Arc<()>,
+}
+
+fn refused(e: &rocketchat::Error) -> Marked {
+    let rocketchat::Error::RateLimited { retry_after, .. } = e else {
+        return Marked::No;
+    };
+    // None left by this device's clock: the two clocks differ.
+    let named = retry_after.filter(|d| !d.is_zero());
+    let pause = named.unwrap_or(RATE_LIMIT_PAUSE);
+    Marked::Limited(pause.clamp(Duration::from_secs(1), MAX_PAUSE))
 }
 
 impl Ask {
@@ -736,21 +907,23 @@ impl Ask {
             r = stopped => r,
             r = self.mark(&rest) => r,
         };
-        let marked = marked.unwrap_or_else(|e| {
-            tracing::debug!(rid = self.rid, error = %e, "the room could not be kept unread");
-            false
-        });
         drop(self.end);
-        let marked = if marked {
-            let sub = rest.subscriptions_get_one(&self.rid).await.ok();
-            Marked::Yes(sub.filter(|s| s.rid == self.rid).map(Box::new))
-        } else {
-            Marked::No
+        let marked = match marked {
+            Ok(true) => {
+                let sub = rest.subscriptions_get_one(&self.rid).await.ok();
+                Marked::Yes(sub.filter(|s| s.rid == self.rid).map(Box::new))
+            }
+            Ok(false) => Marked::No,
+            Err(e) => {
+                tracing::debug!(rid = self.rid, error = %e, "the room could not be kept unread");
+                refused(&e)
+            }
         };
         Answer {
             rid: self.rid,
             number: self.number,
             marked,
+            word: self.word,
             _told: self.told,
         }
     }

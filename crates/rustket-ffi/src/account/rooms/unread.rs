@@ -10,7 +10,9 @@
 //! always; so does an explicit `mark_read` on a handle that was left.
 //!
 //! The own subscription shows the change at once, as the server will have
-//! it: the room list has it before any answer. A refusal puts it back.
+//! it: the room list has it before any answer. A refusal puts it back. A room
+//! shown unread already because it is kept so (`rustket_core::unseen`) changes
+//! only with the server's answer.
 //!
 //! A "mark unread" goes out after the read marks of its room on their way,
 //! whichever handles asked, and later read marks after it ([`Turns`]): one
@@ -110,6 +112,8 @@ pub(crate) struct UnreadDone {
     rid: String,
     /// The number of the call (`RoomsState::next_unread`).
     seq: u64,
+    /// The time (ms) of the message.
+    ts: i64,
     /// The subscription before the call and as the call left it.
     changed: Option<Box<(Subscription, Subscription)>>,
     result: rocketchat::Result<()>,
@@ -164,8 +168,9 @@ pub(in crate::account) fn start(
     }
     // Its request has a place too.
     let _ = actor.ws.marking_unread_here(&rid, Some(ts));
+    let kept = actor.ws.kept_unread_from(&rid).is_some();
     let changed = actor.ws.subscription(&rid).and_then(|before| {
-        let after = marked(before, ts)?;
+        let after = marked(before, ts).filter(|_| !(kept && before.alert))?;
         Some(Box::new((before.clone(), after)))
     });
     if let Some(c) = &changed {
@@ -184,6 +189,7 @@ pub(in crate::account) fn start(
             epoch,
             rid,
             seq,
+            ts,
             changed,
             result,
             after,
@@ -197,6 +203,7 @@ pub(super) fn done(actor: &mut Actor, done: UnreadDone) {
         epoch,
         rid,
         seq,
+        ts,
         changed,
         result,
         after,
@@ -210,7 +217,10 @@ pub(super) fn done(actor: &mut Actor, done: UnreadDone) {
             }
             // The stream brings the server's record.
             (Ok(()), _) => {}
-            (Err(_), _) => refused(actor, &rid, seq, changed.as_deref()),
+            (Err(_), _) => {
+                actor.ws.marking_unread_failed(&rid, Some(ts));
+                refused(actor, &rid, seq, changed.as_deref());
+            }
         }
     }
     answer(actor, reply, result);

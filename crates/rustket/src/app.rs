@@ -1483,10 +1483,13 @@ impl App {
             Message::TokenRevoked(name, server, revoked) => {
                 self.on_token_revoked(&name, &server, revoked)
             }
-            Message::MarkedUnread(sid, r) => match r {
+            Message::MarkedUnread(sid, rid, ts, r) => match r {
                 Ok(()) => self.toast(BannerKind::Success, t!("app.marked_unread"), String::new()),
                 Err(e) => {
                     tracing::warn!(server = %sid, error = %e, "subscriptions.unread failed");
+                    if let Some(s) = self.servers.get_mut(&sid) {
+                        s.workspace.marking_unread_failed(&rid, ts);
+                    }
                     self.toast(
                         BannerKind::Error,
                         t!("app.mark_unread_failed"),

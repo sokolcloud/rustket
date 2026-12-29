@@ -281,8 +281,9 @@ pub enum Message {
     /// A picture was written to the disk cache of a server, of this cache
     /// generation (`Message::ImageLoaded`).
     ImageStored(ServerId, u64, std::path::PathBuf),
-    /// `subscriptions.unread` finished (the room was left before).
-    MarkedUnread(ServerId, Res<()>),
+    /// `subscriptions.unread` finished (the room was left before): server, room,
+    /// the time (ms) of the message, if known.
+    MarkedUnread(ServerId, String, Option<i64>, Res<()>),
     /// A thread row's server call (mark read, unfollow) finished: server, room.
     SidebarThreadDone(
         ServerId,

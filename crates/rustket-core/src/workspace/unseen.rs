@@ -70,6 +70,14 @@ impl Workspace {
         before
     }
 
+    /// The "mark unread" of `rid` that [`Self::marking_unread_here`] was told of
+    /// failed: the room is kept unread as before it.
+    pub fn marking_unread_failed(&mut self, rid: &str, ts: Option<i64>) {
+        if let Some(ts) = ts {
+            self.unseen.unread_failed(rid, ts);
+        }
+    }
+
     fn seen_until(&self, rid: &str) -> Option<i64> {
         crate::unseen::seen_at(self.subscription(rid)?)
     }
@@ -88,7 +96,9 @@ impl Workspace {
         }
     }
 
-    /// When [`Self::end_holds`] has something to do.
+    /// When [`Self::end_holds`] has something to do, or a request that waits for
+    /// the server's limit may leave
+    /// ([`SendQueue::keep_unseen`](crate::send_queue::SendQueue::keep_unseen)).
     pub fn holds_until(&self) -> Option<Instant> {
         self.unseen.until()
     }
@@ -116,7 +126,7 @@ impl Workspace {
 
     pub(crate) fn unseen_due(&mut self) -> Vec<Ask> {
         let me = self.user_id().unwrap_or_default().to_owned();
-        let (asks, released) = self.unseen.due(&me);
+        let (asks, released) = self.unseen.due(&me, Instant::now());
         for sub in released {
             self.release(sub);
         }

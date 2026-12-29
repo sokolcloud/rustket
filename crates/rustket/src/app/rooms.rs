@@ -468,7 +468,7 @@ impl App {
         typing
     }
 
-    pub(super) fn handle_effects(
+    pub(crate) fn handle_effects(
         &mut self,
         sid: &ServerId,
         rid: &str,
@@ -673,6 +673,9 @@ impl App {
     /// automatic read mark of the open room cannot undo it, then calls
     /// `subscriptions.unread`.
     fn mark_unread(&mut self, sid: &ServerId, rid: &str, mid: String) -> Task<Message> {
+        // The timeline goes with the view.
+        let ts =
+            (self.servers.get(sid)).and_then(|s| super::later::message_ts(&s.workspace, rid, &mid));
         let close = self.close_room_view(sid, rid);
         let Some((rest, ws)) = self.servers.get_mut(sid).and_then(|s| {
             let rest = s.session.as_ref()?.rest().clone();
@@ -680,9 +683,9 @@ impl App {
         }) else {
             return close;
         };
-        let ts = super::later::message_ts(ws, rid, &mid);
         let before = ws.marking_unread_here(rid, ts);
         let (s2, rid) = (sid.clone(), rid.to_owned());
+        let marked = rid.clone();
         let call = Task::perform(
             async move {
                 rustket_core::unseen::over(before).await;
@@ -690,7 +693,7 @@ impl App {
                     .await
                     .map_err(Failure::from)
             },
-            move |r| Message::MarkedUnread(s2.clone(), r),
+            move |r| Message::MarkedUnread(s2.clone(), marked.clone(), ts, r),
         );
         Task::batch([close, self.answers(sid, call)])
     }

@@ -110,6 +110,7 @@ fn answer(ask: Ask, marked: Marked) -> Answer {
         rid: ask.rid.clone(),
         number: ask.number,
         marked,
+        word: ask.word,
         _told: ask.told,
     }
 }
@@ -159,6 +160,287 @@ fn a_failed_request_is_not_repeated_and_shows_the_server() {
     p.ws.unseen_answered(answer(ask, Marked::No));
     assert_eq!(p.shown(), (501, false, 0));
     assert!(p.pass().1.is_empty());
+}
+
+/// Message `m1` read the room, which is asked for from 100.
+fn asked() -> (Phone, Ask) {
+    let mut p = Phone::new();
+    p.told(100, true, 3);
+    p.write("m1");
+    p.pass();
+    p.told(501, false, 0);
+    p.sent("m1", 500);
+    let ask = p.pass().1.remove(0);
+    (p, ask)
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+impl Phone {
+    fn limited(&mut self, ask: Ask) {
+        (self.ws).unseen_answered(answer(ask, Marked::Limited(MINUTE)));
+    }
+
+    /// `asked`, whose request was one too many.
+    fn waiting() -> Self {
+        let (mut p, ask) = asked();
+        // The history had passed.
+        assert!(ask.word.leaves(149));
+        p.limited(ask);
+        assert!(p.pass().1.is_empty());
+        p
+    }
+
+    /// `d` passes for the limit and what waits for it.
+    fn later(&mut self, d: Duration) {
+        let u = &mut self.ws.unseen;
+        let waits = u
+            .rooms
+            .values_mut()
+            .flat_map(|k| [&mut k.until, &mut k.waits]);
+        for at in waits.chain([&mut u.quiet]).flatten() {
+            *at -= d;
+        }
+        self.ws.end_holds(Instant::now());
+    }
+}
+
+/// Too many requests: the room stays unread with its numbers, and is asked for
+/// anew when the wait is over.
+#[test]
+fn a_limited_request_waits_and_the_room_stays_unread() {
+    let mut p = Phone::waiting();
+    assert_eq!(p.shown(), (100, true, 3));
+    p.later(HOLD + HOLD);
+    assert!(p.pass().1.is_empty());
+    assert_eq!(p.shown(), (100, true, 3), "longer than a hold");
+    let until = p.ws.holds_until().unwrap() - Instant::now();
+    assert!((MINUTE - 3 * HOLD..=MINUTE - HOLD - HOLD).contains(&until));
+    p.later(MINUTE - HOLD - HOLD);
+    assert!(p.ws.holds_until().unwrap() <= Instant::now(), "it is time");
+    let ask = p.pass().1.remove(0);
+    assert_eq!(from(std::slice::from_ref(&ask)), [100]);
+    assert_eq!(p.shown(), (100, true, 3));
+    p.marked(ask);
+    assert_eq!(p.shown(), (149, true, 1));
+    assert!(p.ws.holds_until().is_none());
+}
+
+/// Nothing is under way during the wait: nobody waits, and no request comes
+/// afterwards.
+#[test]
+fn what_ends_a_wait_for_the_limit_does_not_wait() {
+    for case in ["read", "word", "suspended", "connection", "gone"] {
+        let mut p = Phone::waiting();
+        match case {
+            "read" => assert!(p.ws.reading_here("a").is_none()),
+            "word" => p.ws.add_pending(msg("m2", "a", 2, "me")),
+            "suspended" => p.q.suspended(&mut p.ws),
+            "connection" => p.ws.session_ready(),
+            _ => {
+                let sub = record(501, false, 0, 1_000);
+                p.ws.apply_subscription(Change::Removed, sub);
+            }
+        }
+        assert!(p.pass().1.is_empty(), "{case}");
+        if case != "gone" {
+            assert_eq!(p.shown(), (501, false, 0), "{case}");
+        }
+        assert!(p.ws.holds_until().is_none(), "{case}");
+        p.later(MINUTE);
+        assert!(p.pass().1.is_empty(), "{case}");
+    }
+}
+
+/// A "mark unread" of the person's during the wait, from an earlier and from a
+/// later message than the first unseen one: it does not wait, and nothing
+/// unseen is read by it.
+#[test]
+fn a_mark_unread_during_the_wait_stands() {
+    let mut p = Phone::waiting();
+    assert!(p.ws.marking_unread_here("a", Some(180)).is_none());
+    p.told(179, true, 1);
+    p.later(MINUTE);
+    assert_eq!(from(&p.pass().1), [100]);
+
+    let mut p = Phone::waiting();
+    assert!(p.ws.marking_unread_here("a", Some(80)).is_none());
+    p.told(79, true, 1);
+    p.later(MINUTE);
+    assert!(p.pass().1.is_empty(), "unread from there already");
+    assert_eq!(p.shown(), (79, true, 1));
+}
+
+/// A message goes out by itself during the wait: it does not wait either, and
+/// has the one request.
+#[test]
+fn a_message_during_the_wait_makes_it_one_request() {
+    let mut p = Phone::waiting();
+    p.write("m2");
+    assert_eq!(p.pass().0, ["m2"]);
+    p.told(601, false, 0);
+    p.later(MINUTE);
+    assert!(p.pass().1.is_empty(), "after the last");
+    p.sent("m2", 600);
+    assert_eq!(from(&p.pass().1), [100]);
+    assert!(p.pass().1.is_empty());
+}
+
+#[test]
+fn a_reading_elsewhere_during_the_wait_counts() {
+    let mut p = Phone::waiting();
+    p.told(550, false, 0);
+    assert!(p.pass().1.is_empty());
+    assert_eq!(p.shown(), (550, false, 0));
+    p.later(MINUTE);
+    assert!(p.pass().1.is_empty());
+
+    // What came after it and before the next message is looked for, at once
+    // shown as the server has it.
+    let mut p = Phone::waiting();
+    p.told(550, false, 0);
+    p.write("m2");
+    p.pass();
+    p.told(601, false, 0);
+    p.sent("m2", 600);
+    assert!(p.pass().1.is_empty());
+    assert_eq!(p.shown(), (601, false, 0));
+    p.later(MINUTE);
+    assert_eq!(from(&p.pass().1), [550]);
+}
+
+/// A server that always has too many requests is asked three times, for no
+/// longer than three minutes; then the room is as the server has it.
+#[test]
+fn a_room_waits_for_the_limit_a_bounded_time() {
+    let mut p = Phone::waiting();
+    for _ in 0..2 {
+        assert_eq!(p.shown(), (100, true, 3));
+        p.later(MINUTE);
+        let ask = p.pass().1.remove(0);
+        p.limited(ask);
+    }
+    assert_eq!(p.shown(), (501, false, 0));
+    assert!(p.ws.holds_until().is_none());
+    p.later(MINUTE);
+    assert!(p.pass().1.is_empty());
+
+    // Three times also where that takes less.
+    let (mut p, mut ask) = asked();
+    for wait in [1, 60] {
+        let limited = Marked::Limited(Duration::from_secs(1));
+        p.ws.unseen_answered(answer(ask, limited));
+        assert!(p.pass().1.is_empty());
+        assert_eq!(p.shown(), (100, true, 3));
+        p.later(Duration::from_secs(wait));
+        ask = p.pass().1.remove(0);
+    }
+    (p.ws).unseen_answered(answer(ask, Marked::Limited(Duration::from_secs(1))));
+    assert_eq!(p.shown(), (501, false, 0));
+    assert!(p.ws.holds_until().is_none());
+}
+
+/// Behind other rooms' requests a room waits for three minutes, not longer.
+#[test]
+fn a_room_waits_no_longer_than_three_minutes() {
+    let mut p = Phone::waiting();
+    for _ in 0..3 {
+        assert_eq!(p.shown(), (100, true, 3));
+        p.later(MINUTE - Duration::from_secs(1));
+        p.ws.unseen.quiet = Some(Instant::now() + MINUTE);
+        assert!(p.pass().1.is_empty());
+    }
+    assert_eq!(p.shown(), (501, false, 0));
+    assert!(p.ws.holds_until().is_none());
+}
+
+/// A refused request left nothing: what the one before it left is still known,
+/// and of a first one nothing.
+#[test]
+fn a_limited_request_left_nothing() {
+    let p = Phone::waiting();
+    assert_eq!(p.ws.left_unread_here("a"), None);
+
+    let mut p = left_unread();
+    p.write("m2");
+    p.pass();
+    p.told(601, false, 0);
+    p.sent("m2", 600);
+    let ask = p.pass().1.remove(0);
+    assert!(ask.word.leaves(200));
+    // Read here meanwhile: the answer comes to a room not kept any more.
+    p.ws.reading_here("a");
+    p.limited(ask);
+    assert_eq!(p.ws.left_unread_here("a"), Some(149));
+}
+
+/// Eleven rooms are asked for at once, and are all too many: after the wait a
+/// few in each period, those that wait longest first, and a room that comes
+/// meanwhile waits too.
+#[test]
+fn many_rooms_do_not_reach_the_limit_together_again() {
+    let mut p = Phone::new();
+    let now = Instant::now();
+    let rids: Vec<String> = (0..13).map(|n| format!("r{n:02}")).collect();
+    let add = |p: &mut Phone, rid: &str| {
+        let sub = Subscription {
+            rid: rid.to_owned(),
+            ..record(100, true, 1, 2)
+        };
+        p.ws.unseen.sending(&sub, rid);
+        p.ws.unseen.sent(rid, rid, Some(500), Some(100));
+    };
+    for rid in &rids[..11] {
+        add(&mut p, rid);
+    }
+    let asks = p.ws.unseen.due("me", now).0;
+    assert_eq!(asks.len(), 11);
+    for ask in asks {
+        p.limited(ask);
+    }
+    add(&mut p, &rids[11]);
+    assert!(p.ws.unseen.due("me", Instant::now()).0.is_empty());
+    let mut all = HashSet::new();
+    for n in [6, 6] {
+        assert!(p.ws.unseen.due("me", Instant::now()).0.is_empty());
+        p.later(MINUTE);
+        let asks = p.ws.unseen.due("me", Instant::now()).0;
+        assert_eq!(asks.len(), n);
+        assert_eq!(asks.iter().any(|a| a.rid == rids[11]), all.len() == 6);
+        for ask in asks {
+            all.insert(ask.rid.clone());
+            (p.ws.unseen).answered(answer(ask, Marked::Yes(None)));
+        }
+    }
+    assert_eq!(all.len(), 12);
+    // It is over: the next one does not wait.
+    assert!(p.ws.holds_until().is_none());
+    p.ws.unseen.due("me", Instant::now());
+    add(&mut p, &rids[12]);
+    assert_eq!(p.ws.unseen.due("me", Instant::now()).0.len(), 1);
+}
+
+#[test]
+fn the_wait_is_the_servers_within_a_minute() {
+    let pause = |retry_after| {
+        let e = rocketchat::Error::RateLimited {
+            retry_after,
+            message: None,
+        };
+        match refused(&e) {
+            Marked::Limited(d) => d,
+            other => panic!("{other:?}"),
+        }
+    };
+    let secs = Duration::from_secs;
+    assert_eq!(pause(Some(secs(30))), secs(30));
+    assert_eq!(pause(Some(secs(600))), MINUTE);
+    assert_eq!(pause(Some(Duration::from_millis(1))), secs(1));
+    // A clock ahead of the server's.
+    assert_eq!(pause(Some(Duration::ZERO)), RATE_LIMIT_PAUSE);
+    assert_eq!(pause(None), RATE_LIMIT_PAUSE);
+    let other = rocketchat::Error::Timeout("read");
+    assert!(matches!(refused(&other), Marked::No));
 }
 
 #[test]
@@ -833,6 +1115,10 @@ struct Walk {
     own: usize,
     /// Holds that ended before their request.
     holds: usize,
+    /// Requests that were too many for the server.
+    limits: usize,
+    /// "Mark unread" of the person that were too many as well.
+    refusals: usize,
     log: Vec<String>,
 }
 
@@ -858,6 +1144,8 @@ impl Walk {
             unnoticed: false,
             own: 0,
             holds: 0,
+            limits: 0,
+            refusals: 0,
             log: vec![],
         }
     }
@@ -894,7 +1182,7 @@ impl Walk {
     }
 
     fn step(&mut self) {
-        match self.rng.below(16) {
+        match self.rng.below(17) {
             0 | 1 => {
                 let at = self.tick();
                 self.log.push(format!("other {at}"));
@@ -958,9 +1246,34 @@ impl Walk {
                 self.p.ws.end_holds(long);
                 self.holds += 1;
             }
+            16 => self.limit_ends(),
             _ => {}
         }
         self.pass();
+    }
+
+    /// The server takes requests again.
+    fn limit_ends(&mut self) {
+        if let Some(until) = &mut self.p.ws.unseen.quiet {
+            self.log.push("limit ends".into());
+            *until = Instant::now();
+        }
+    }
+
+    /// The server has too many requests, short of giving the room up.
+    fn is_limited(&mut self) -> bool {
+        let kept = self.p.ws.unseen.rooms.get("a");
+        let limited = kept.is_none_or(|k| k.limited < MAX_LIMITED - 1) && self.rng.below(4) == 0;
+        self.limits += usize::from(limited);
+        limited
+    }
+
+    /// The server refuses the person's "mark unread" while the room waits.
+    fn is_refused(&mut self) -> bool {
+        let kept = self.p.ws.unseen.rooms.get("a");
+        let refused = kept.is_some_and(|k| k.waits.is_some()) && self.rng.below(4) > 0;
+        self.refusals += usize::from(refused);
+        refused
     }
 
     /// The server handles one of the requests, in any order.
@@ -1002,7 +1315,14 @@ impl Walk {
             Request::Mark(ask) => {
                 let from = ask.ls.timestamp_millis();
                 let first = self.others.iter().copied().find(|t| *t > from);
-                let leaves = first.is_some_and(|first| ask.word.leaves(first - 1));
+                let history = self.is_limited();
+                let leaves = !history && first.is_some_and(|first| ask.word.leaves(first - 1));
+                if history || leaves && self.is_limited() {
+                    self.log.push(format!("limited {from}"));
+                    let pause = Marked::Limited(MAX_PAUSE);
+                    self.marks.push_back(answer(ask, pause));
+                    return;
+                }
                 self.log.push(format!("asked {from} {first:?} {leaves}"));
                 let Some(first) = first.filter(|_| leaves) else {
                     self.marks.push_back(answer(ask, Marked::No));
@@ -1028,6 +1348,15 @@ impl Walk {
                 self.seen = self.clock;
                 // A mark from before may be told only after it.
                 self.again = self.lowest_mark;
+            }
+            Request::Unread(at, ..) if self.is_refused() => {
+                self.log.push(format!("mark unread refused {at}"));
+                let kept = self.p.ws.unseen.rooms.get("a");
+                if kept.is_some_and(|k| k.ls == at - 1) {
+                    // The room's own request spoke for it meanwhile.
+                    self.again = self.again.min(at - 1);
+                }
+                self.p.ws.marking_unread_failed("a", Some(at));
             }
             Request::Unread(at, _, late) => {
                 let crossed = late || self.events.iter().any(|(s, _)| is_mark(s));
@@ -1091,12 +1420,14 @@ impl Walk {
                 && self.events.is_empty()
                 && self.answers.is_empty()
                 && self.marks.is_empty()
+                && self.p.ws.unseen.quiet.is_none()
                 && self.p.ws.outbox_items().next().is_none();
             if quiet {
                 break;
             }
             self.serve();
             self.deliver();
+            self.limit_ends();
             self.pass();
         }
         assert!(quiet, "{:?}", self.log);
@@ -1105,6 +1436,8 @@ impl Walk {
         self.lowest_mark = i64::MAX;
         self.p.ws.unseen.unread.clear();
         self.p.ws.unseen.sent.clear();
+        // A room that waited for the news of a "mark unread".
+        self.pass();
         assert!(self.p.ws.unseen.rooms.is_empty(), "{:?}", self.log);
     }
 }
@@ -1119,6 +1452,8 @@ fn a_random_walk_keeps_what_nobody_saw_unread() {
     let mut starts = HashSet::new();
     let mut strict = 0;
     let mut holds = 0;
+    let mut limits = 0;
+    let mut refusals = 0;
     for seed in 1..=400_u64 {
         let mut w = Walk::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..12 {
@@ -1143,9 +1478,105 @@ fn a_random_walk_keeps_what_nobody_saw_unread() {
             w.log.clear();
         }
         holds += w.holds;
+        limits += w.limits;
+        refusals += w.refusals;
     }
     assert!(holds > 400, "{holds}");
+    assert!(limits > 400, "{limits}");
+    assert!(refusals > 20, "{refusals}");
     assert!(asked > 1_000, "{asked}");
     assert!(strict > 1_000, "{strict} of 4800 leave no doubt");
     assert_eq!(starts.len(), 2);
+}
+
+/// The server names the end of its minute by its own clock, and this device's
+/// is `ahead` seconds: how many requests until one is taken; `None`: the room is
+/// given up. Refused two seconds into the minute.
+fn requests_until_taken(ahead: u64) -> Option<usize> {
+    let (mut p, mut ask) = asked();
+    let mut left = Duration::from_secs(58);
+    for n in 1.. {
+        if left.is_zero() {
+            return Some(n);
+        }
+        let e = rocketchat::Error::RateLimited {
+            retry_after: Some(left.saturating_sub(Duration::from_secs(ahead))),
+            message: None,
+        };
+        p.ws.unseen_answered(answer(ask, refused(&e)));
+        let until = p.ws.holds_until()?;
+        let pause = until.saturating_duration_since(Instant::now()) + Duration::from_millis(1);
+        p.later(pause);
+        left = left.saturating_sub(pause);
+        ask = p.pass().1.pop()?;
+    }
+    None
+}
+
+#[test]
+fn a_room_waits_for_the_limit_also_with_a_clock_ahead() {
+    let asked: Vec<_> = [0, 5, 9, 12, 20, 40, 120]
+        .into_iter()
+        .map(|s| (s, requests_until_taken(s)))
+        .collect();
+    assert!(asked.iter().all(|(_, n)| n.is_some()), "{asked:?}");
+}
+
+/// The person's own "mark unread" from an earlier message is one too many as
+/// well during the wait, also where its answer comes after the wait's end.
+#[test]
+fn a_refused_mark_unread_during_the_wait_ends_nothing() {
+    for late in [false, true] {
+        let mut p = Phone::waiting();
+        p.ws.marking_unread_here("a", Some(80));
+        assert!(p.pass().1.is_empty());
+        assert_eq!(p.shown(), (100, true, 3));
+        if late {
+            p.later(MINUTE);
+            assert!(p.pass().1.is_empty(), "its answer is not there");
+            assert!(p.ws.holds_until().is_some());
+        }
+        p.ws.marking_unread_failed("a", Some(80));
+        p.later(MINUTE);
+        assert_eq!(from(&p.pass().1), [100]);
+    }
+}
+
+/// One that never has an answer holds the room no longer than ten seconds.
+#[test]
+fn a_mark_unread_without_an_answer_ends_the_wait() {
+    let mut p = Phone::waiting();
+    p.ws.marking_unread_here("a", Some(80));
+    p.later(MINUTE);
+    assert!(p.pass().1.is_empty());
+    assert_eq!(p.shown(), (100, true, 3));
+    let until = p.ws.holds_until().unwrap();
+    assert!(until > Instant::now() && until <= Instant::now() + HOLD);
+    p.later(HOLD);
+    let until = p.ws.holds_until().unwrap();
+    assert!(until > Instant::now() && until <= Instant::now() + FIND_WAIT);
+    let sent = p.ws.unseen.unread.get_mut("a").unwrap();
+    sent.since -= FIND_WAIT;
+    assert!(p.pass().1.is_empty());
+    assert_eq!(p.shown(), (501, false, 0));
+    assert!(p.ws.holds_until().is_none());
+}
+
+/// What is shown of the room, changed on this device (a favourite): neither a
+/// reading nor a "mark unread".
+#[test]
+fn a_change_made_here_during_the_wait_ends_nothing() {
+    let mut p = Phone::waiting();
+    let sub = Subscription {
+        f: true,
+        ..p.sub().clone()
+    };
+    p.ws.apply_subscription(Change::Updated, sub);
+    assert!(p.pass().1.is_empty());
+    assert_eq!((p.shown(), p.sub().f), ((100, true, 3), true));
+    p.later(MINUTE);
+    let ask = p.pass().1.remove(0);
+    assert_eq!(from(std::slice::from_ref(&ask)), [100]);
+    p.ws.unseen_answered(answer(ask, Marked::No));
+    assert_eq!((p.shown(), p.sub().f), ((501, false, 0), true));
 }

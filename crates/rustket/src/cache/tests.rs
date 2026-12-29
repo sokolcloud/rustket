@@ -1705,6 +1705,8 @@ struct Chat {
     files: std::collections::VecDeque<Answer>,
     /// `rooms.history` has one message, `bobs`.
     news: bool,
+    /// So many requests to mark a room unread are too many.
+    limits: usize,
 }
 
 /// What an [`Answer`] is to a request that is neither a send nor a look-up.
@@ -1893,6 +1895,11 @@ impl Chat {
         if path.contains("subscriptions.unread") {
             let v: serde_json::Value = serde_json::from_str(body).unwrap();
             let id = v["firstUnreadMessage"]["_id"].as_str().unwrap();
+            if self.limits > 0 {
+                self.limits -= 1;
+                self.calls.push("too many".into());
+                return error(429, "error-too-many-requests");
+            }
             self.calls.push(format!("unread {id}"));
             return Some((200, r#"{"success":true}"#.into(), false));
         }
@@ -1966,8 +1973,10 @@ async fn serve_chat(mut sock: tokio::net::TcpStream, chat: SharedChat, gate: Gat
     } else {
         &body[..]
     };
+    // Only read with a 429; longer than a hold.
+    let reset = RcDate::now().timestamp_millis() + 6_000;
     let resp = format!(
-        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{shown}",
+        "HTTP/1.1 {status} X\r\nx-ratelimit-reset: {reset}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{shown}",
         body.len()
     );
     let _ = sock.write_all(resp.as_bytes()).await;
@@ -2237,10 +2246,12 @@ impl Live {
 }
 
 /// A message goes out by itself into a room that is unread: the room is marked
-/// unread again when nobody looks at it, and not when it is on screen.
+/// unread again when nobody looks at it, also when that is too much for the server
+/// at first, and a "mark unread" of the person's meanwhile as well, and not when it
+/// is on screen.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_sent_by_itself_leaves_its_room_unread() {
-    for looked_at in [false, true] {
+    for (looked_at, limits) in [(false, 0), (false, 1), (false, 2), (true, 0)] {
         let mut l = Live::new(&[Answer::BadGateway, Answer::BadGateway]).await;
         l.until("the first page failed", |l| {
             let t = l.e.s().workspace.timeline("a");
@@ -2266,6 +2277,7 @@ async fn a_message_sent_by_itself_leaves_its_room_unread() {
             l.e.ws().apply_subscription(Change::Updated, sub);
         };
         l.chat.lock().unwrap().news = true;
+        l.chat.lock().unwrap().limits = limits;
         told(&mut l, if looked_at { 6_000 } else { 1_000 }, true, 10);
         if looked_at {
             let s = l.e.s();
@@ -2282,7 +2294,31 @@ async fn a_message_sent_by_itself_leaves_its_room_unread() {
             assert!(l.e.s().workspace.holds_until().is_none());
             assert_eq!(l.count("unread"), 0);
         } else {
-            l.until_called("unread bobs").await;
+            // The timer of the holds alone brings the app back after the limit,
+            // before the room is shown as the server has it.
+            let end = tokio::time::Instant::now() + WAIT;
+            let mut marked = limits < 2;
+            while l.count("unread bobs") == 0 {
+                if !marked && l.count("too many") == 1 {
+                    marked = true;
+                    let sid = l.e.sid.clone();
+                    // Opened at an earlier message, the first unread one not seen.
+                    let _ = l.e.app.open_room(&sid, "a");
+                    l.e.ws().apply_message(msg("old", "a", 500));
+                    let mark = crate::room::Effect::MarkUnread("old".into());
+                    let task = l.e.app.handle_effects(&sid, "a", vec![mark]);
+                    l.run(task);
+                }
+                assert!(l.e.s().workspace.subscription("a").unwrap().alert);
+                let m = tokio::time::timeout_at(end, l.rx.recv()).await;
+                let m = m.expect("the room is asked for").unwrap();
+                let refused = matches!(&m, Message::Answer(_, _, m)
+                    if matches!(**m, Message::MarkedUnread(..)));
+                if refused || matches!(m, Message::Quiet(_) | Message::Cache(_)) {
+                    l.update(m);
+                }
+            }
+            assert_eq!(l.count("too many"), limits);
             l.until("the request ended", |l| {
                 l.e.s().workspace.holds_until().is_none()
             })

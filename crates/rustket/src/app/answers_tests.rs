@@ -106,7 +106,11 @@ fn kinds(sid: &ServerId) -> Vec<(&'static str, Message, Seen)> {
             Message::RoomLinkResolved(s(), None, None, Box::new(Err(failed()))),
             toast,
         ),
-        ("marked unread", Message::MarkedUnread(s(), Ok(())), toast),
+        (
+            "marked unread",
+            Message::MarkedUnread(s(), "r1".into(), None, Ok(())),
+            toast,
+        ),
         (
             "sidebar thread",
             Message::SidebarThreadDone(
@@ -259,7 +263,7 @@ async fn a_retry_keeps_the_answers_of_its_sign_in() {
     let _ = app.update(asked_in(
         &sid,
         at,
-        Message::MarkedUnread(sid.clone(), Ok(())),
+        Message::MarkedUnread(sid.clone(), "r1".into(), None, Ok(())),
     ));
     assert_eq!(app.toasts.len(), 1);
     let _ = app.logout(&sid, false);
