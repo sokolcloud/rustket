@@ -1,4 +1,3 @@
-import QuartzCore
 import XCTest
 
 /// Pass 18: a room that is closed for writing while a text stands in its field, and one that asks before readable text
@@ -49,52 +48,77 @@ final class WriteClosedWalk: WalkCase {
     }
 
     /// A finger that taps where "Send" stood just when the question comes agrees to nothing. The same place takes the
-    /// yes later.
+    /// yes later. The button rests for 0.8 seconds: a finger that came down later than `soon` proves nothing, and the
+    /// room is closed again for another try.
     @MainActor
     func testTapMeantForSend() async throws {
         let (walk, server) = try await enterWithText()
         try await walk.closeKeyboardByButton()
         let send = walk.button("composer.send").frame
-        try await walk.mock.set(server, Self.quiet, .encrypted, true)
-        try await walk.needClosed("mobile.room.no_encrypted_writing", keeps: Self.text)
-        let mark = try await walk.needPageRest()
-        let before = try XCTUnwrap(try walk.frame.writing).composer
         let place = walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: send.midX, dy: send.midY))
-        let (mock, rid) = (walk.mock, Self.quiet)
-        let switching = Task.detached {
-            try await Task.sleep(nanoseconds: 1_500_000_000)
-            try await mock.set(server, rid, .encrypted, false)
+        let (soon, tries) = (0.6, 5)
+        var isAgreed: () -> Bool = { false }
+        for number in 1...tries {
+            let late: Double
+            // The taps come at a pace of their own: each try has the question at another point of it.
+            let pause = 1.5 + 0.4 * Double(number - 1)
+            (late, isAgreed) = try await tapUntilAsked(walk, server, place, pause: pause)
+            try walk.note("question", "try \(number)", "the first finger after it \(Int(late * 1000)) ms later")
+            if late <= soon { break }
+            guard number < tries else {
+                throw Walk.Stuck(
+                    what: "this machine is too slow: \(tries) times no finger within \(soon) s of the question")
+            }
         }
-        // Tap after tap until one came down after the question. By the clock of the frames.
-        var taps: [(from: Double, to: Double)] = []
-        var came: Double?
-        let end = Date().addingTimeInterval(30)
-        while came.map({ time in !taps.contains { $0.from >= time } }) ?? true {
-            guard Date() < end else { throw Walk.Stuck(what: "the question does not come under the taps") }
-            let from = CACurrentMediaTime()
-            place.tap()
-            taps.append((from, CACurrentMediaTime()))
-            came = walk.frames?.since(mark).first { $0.writing.map { $0.composer != before } ?? false }?.time
-        }
-        try await switching.value
-        let shown = try XCTUnwrap(came)
-        let late = try XCTUnwrap(taps.first { $0.from >= shown })
-        try walk.note(
-            "question", "\(taps.count) taps",
-            "the first one after it from \(Int((late.from - shown) * 1000)) to \(Int((late.to - shown) * 1000)) ms")
+        // Of the frames: whether the question is there is what this is about.
+        let went = try await walk.wait(3, isAgreed)
+        XCTAssertFalse(went, "a tap meant for \"Send\" agreed")
         try await walk.needQuestion(keeps: Self.text)
         XCTAssertTrue(
             walk.button("composer.agree").frame.contains(CGPoint(x: send.midX, y: send.midY)),
             "the button is not where \"Send\" stood")
-        let isAgreed = try await walk.wait(3) { !walk.element("composer.question").exists }
-        XCTAssertFalse(isAgreed, "a tap meant for \"Send\" agreed")
         try await walk.expectServer(server, Self.quiet, [])
         place.tap()
         try await walk.need("the same place does not agree later") { !walk.element("composer.question").exists }
         try await walk.need(walk.field, "composer.field")
         XCTAssertTrue(walk.typed == Self.text, "the typed text is not in the field after the yes")
         try await walk.expectServer(server, Self.quiet, [])
+    }
+
+    /// Closes the room, opens it after `pause` seconds, and taps until one finger came down after the question. Gives how
+    /// many seconds after it, and whether the field has come back since.
+    @MainActor
+    private func tapUntilAsked(
+        _ walk: Walk, _ server: Mock.Server, _ place: XCUICoordinate, pause: TimeInterval
+    ) async throws -> (late: Double, isAgreed: () -> Bool) {
+        try await walk.mock.set(server, Self.quiet, .encrypted, true)
+        try await walk.needClosed("mobile.room.no_encrypted_writing", keeps: Self.text)
+        let mark = try await walk.needPageRest()
+        let before = try XCTUnwrap(try walk.frame.writing).composer
+        let (mock, rid) = (walk.mock, Self.quiet)
+        let switching = Task.detached {
+            try await Task.sleep(for: .seconds(pause))
+            try await mock.set(server, rid, .encrypted, false)
+        }
+        let end = Date().addingTimeInterval(30)
+        while true {
+            guard Date() < end else { throw Walk.Stuck(what: "the question does not come under the taps") }
+            place.tap()
+            let finger = try await walk.lastFinger()
+            let came = walk.frames?.since(mark).first { $0.writing.map { $0.composer != before } ?? false }?.time
+            guard let finger, let came, finger >= came else { continue }
+            try await switching.value
+            // The sentence takes more of the page than the field, and the question more than both.
+            return (
+                finger - came,
+                {
+                    walk.frames?.since(mark).contains {
+                        $0.time > came && ($0.writing?.composer[0] ?? 0) > before[0] + 1
+                    } ?? false
+                }
+            )
+        }
     }
 
     /// The person may not write any more, and then again.

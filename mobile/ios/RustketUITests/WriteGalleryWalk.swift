@@ -228,15 +228,15 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.openField()
         try await walk.write(said.one)
         if !walk.isLargest {
-            try await walk.needTyping(server, in: Self.quiet, "leo")
-            try await walk.shootWriting("typing-01-open", holds: said.one, audited: true)
-            XCTAssertTrue(walk.element("room.typing").exists, "the picture shows another state")
-            try await walk.needTyping(server, in: Self.quiet, "leo")
-            try walk.auditAlone("typing-01-open")
+            try await walk.whileTyping(server, in: Self.quiet, "leo") {
+                try await walk.shootWriting("typing-01-open", holds: said.one, audited: true)
+            }
+            try await walk.whileTyping(server, in: Self.quiet, "leo") { try walk.auditAlone("typing-01-open") }
         }
         try await walk.closeKeyboardByButton()
-        try await walk.needTyping(server, in: Self.quiet, "leo")
-        try await walk.shootWriting("typing-02-closed", holds: said.one, audited: true)
+        try await walk.whileTyping(server, in: Self.quiet, "leo") {
+            try await walk.shootWriting("typing-02-closed", holds: said.one, audited: true)
+        }
     }
 
     /// The way to the newest message, over the field with the keyboard open.

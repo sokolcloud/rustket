@@ -1,3 +1,4 @@
+import QuartzCore
 import UIKit
 import XCTest
 
@@ -218,6 +219,16 @@ final class Walk {
     /// "cancelled" or "lost".
     private var touchLines: [String] {
         ((try? String(contentsOf: touches, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+
+    /// When the last finger came down in the app, by the clock of the frames and at the latest: its end was written
+    /// `after` so many ms. Nil: it is still there, or none came.
+    func lastFinger() async throws -> Double? {
+        guard try await wait(5, { touchLines.last.map(Self.isEnd) ?? false }), let end = touchLines.last,
+            let held = end.split(separator: " ").dropLast().last.flatMap({ Double($0) }),
+            let written = try FileManager.default.attributesOfItem(atPath: touches.path)[.modificationDate] as? Date
+        else { return nil }
+        return CACurrentMediaTime() + written.timeIntervalSinceNow - held / 1000
     }
 
     private static func isEnd(_ line: String) -> Bool {

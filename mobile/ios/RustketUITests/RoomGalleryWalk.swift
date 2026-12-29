@@ -68,12 +68,10 @@ final class RoomGalleryWalk: WalkCase {
         // At the largest text the line gives way to the list between the bar and the field: pass 20 has it in a room
         // without the bar.
         if !walk.isLargest {
-            try await walk.needTyping(server, in: "demo-long", "leo")
-            try await walk.shoot("loading-02-typing", audited: true)
-            XCTAssertTrue(walk.element("room.typing").exists, "the picture shows another state")
-            // The core forgets it after 15 seconds.
-            try await walk.needTyping(server, in: "demo-long", "leo")
-            try walk.auditAlone("loading-02-typing")
+            try await walk.whileTyping(server, in: "demo-long", "leo") {
+                try await walk.shoot("loading-02-typing", audited: true)
+            }
+            try await walk.whileTyping(server, in: "demo-long", "leo") { try walk.auditAlone("loading-02-typing") }
         }
 
         try await walk.mock.answer(server, on: .history, how: .error)
@@ -160,9 +158,7 @@ final class RoomGalleryWalk: WalkCase {
     @MainActor
     private func typing(_ walk: Walk, _ server: Mock.Server, in rid: String) async throws {
         let mark = try await walk.needRest()
-        try await walk.needTyping(server, in: rid, "leo")
-        try await walk.shoot("turned-typing", audited: true)
-        XCTAssertTrue(walk.element("room.typing").exists, "the picture shows another state")
+        try await walk.whileTyping(server, in: rid, "leo") { try await walk.shoot("turned-typing", audited: true) }
         try await walk.mock.typing(server, in: rid, "leo", false)
         try await walk.need("somebody still types") { !walk.element("room.typing").exists }
         try await walk.needRest()

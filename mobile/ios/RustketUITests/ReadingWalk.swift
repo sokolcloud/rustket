@@ -336,10 +336,31 @@ final class ReadingWalk: WalkCase {
     }
 
     /// A finger holds Notification Center over the upper part of the app, which goes on: its connection lives, and
-    /// the list shows what comes.
+    /// the list shows what comes. Only while the finger is there the looks tell anything: on a slow machine another
+    /// message comes under a finger that stays longer.
     @MainActor
     func testUnderHeldNotifications() async throws {
         let (walk, server) = try await atEnd(of: "demo-quiet", "quiet-corner")
+        let holds: [TimeInterval] = [8, 14, 24]
+        for (reads, hold) in holds.enumerated() {
+            let late = try await held(walk, server, for: hold, after: reads)
+            guard late > 0 else {
+                return try await walk.expectOnlyRead(server, Array(repeating: "demo-quiet", count: reads + 1))
+            }
+            guard reads + 1 < holds.count else {
+                throw Walk.Stuck(
+                    what: "this machine is too slow: the finger was lifted \(late) s before the last look, "
+                        + "the last of \(holds.count) times")
+            }
+        }
+    }
+
+    /// One message under a finger that holds for so long. Gives how many seconds the last look came after the finger: more
+    /// than 0, and nothing was proved. `before`: the reads so far; there is one more after this.
+    @MainActor
+    private func held(
+        _ walk: Walk, _ server: Mock.Server, for hold: TimeInterval, after before: Int
+    ) async throws -> Double {
         let (mark, mock) = (try await walk.needRest(), walk.mock)
         let watch = try XCTUnwrap(walk.frames).watch
         // The finger keeps the test's own thread.
@@ -354,23 +375,29 @@ final class ReadingWalk: WalkCase {
             }
             return (id, live, reads, CACurrentMediaTime())
         }
-        walk.pullDown(at: 0.3, to: 0.45, holding: 8)
+        walk.pullDown(at: 0.3, to: 0.45, holding: hold)
         let (id, live, reads, end) = try await meanwhile.value
         try await walk.need("Notification Center stays") { (try? walk.frame.isActive) == true }
         let covered = try walk.seen(since: mark).drop(while: \.isActive)
         let lifted = try XCTUnwrap(covered.first(where: \.isActive)).time
+        let (alive, unread) = (Array(repeating: 1, count: 10), Array(repeating: before, count: 10))
         guard lifted > end else {
-            throw Walk.Stuck(
-                what: "this machine is too slow: the finger was lifted \(end - lifted) s before the last look")
+            // The room is read once the finger has gone: other numbers of reads can be right here.
+            try walk.note(
+                "held", "too slow", "held for \(Int(hold)) s, the last look \(Int((end - lifted) * 1000)) ms after it",
+                live == alive && reads == unread
+                    ? "every number as it should be" : "other numbers: connections \(live), reads \(reads)")
+            try await walk.needRead(server, "demo-quiet", after: before)
+            return end - lifted
         }
         try walk.note("held", "the last look", "\(Int((lifted - end) * 1000)) ms before the finger was lifted")
-        XCTAssertEqual(live, Array(repeating: 1, count: 10), "the connections meanwhile")
-        XCTAssertEqual(reads, Array(repeating: 0, count: 10), "the reads meanwhile")
-        let read = try await walk.needRead(server, "demo-quiet")
+        XCTAssertEqual(live, alive, "the connections meanwhile")
+        XCTAssertEqual(reads, unread, "the reads meanwhile")
+        let read = try await walk.needRead(server, "demo-quiet", after: before)
         try walk.expectSeen("m:\(id)", before: read, since: mark)
         // Seconds before, not frames: it was there all the time that the finger held.
         XCTAssertGreaterThan(try walk.sinceShown("m:\(id)", read, since: mark), 2, "the list did not show it")
-        try await walk.expectOnlyRead(server, ["demo-quiet"])
+        return 0
     }
 
     /// Control Center lies over the app and stays, and the app goes on under it.

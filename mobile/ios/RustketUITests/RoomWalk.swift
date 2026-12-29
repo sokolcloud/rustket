@@ -294,9 +294,9 @@ final class RoomWalk: WalkCase {
         XCTAssertLessThan(try XCTUnwrap(place.line(tall)).top, try XCTUnwrap(place.free).lowerBound)
         _ = try await walk.mock.message(server, in: Self.long, from: "leo", "And one that nobody sees yet")
         // What the server tells after the message comes after it.
-        try await walk.mock.typing(server, in: Self.long, "leo", true)
-        try await walk.need(walk.element("room.typing"), "room.typing")
-        try await walk.shoot("live-02-typing", audited: true)
+        try await walk.whileTyping(server, in: Self.long, "leo") {
+            try await walk.shoot("live-02-typing", audited: true)
+        }
         try await walk.mock.typing(server, in: Self.long, "leo", false)
         try await walk.need("somebody still types") { !walk.element("room.typing").exists }
         walk.expectStill(try walk.seen(since: mark), after: "a message below and somebody who typed")

@@ -1452,6 +1452,12 @@ A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test o
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine
 was too slow, and that the walk proved nothing about old presence.
+Lines `question` in pass 18 say how long after the question the first finger came down where "Send" had stood: later
+than 0.6 seconds proves nothing, since the button works after 0.8, and the walk tries again, five times at most. A
+line `held | too slow` in pass 17 says that the finger on Notification Center was lifted before the last look at the
+server: another message comes under a finger that stays longer, three times at most, and numbers that were other than
+they should be stand in the line. After the last try both end as "this machine is too slow". The app forgets who types
+after 15 seconds: while a picture or an audit of that line is made, the mock goes on saying it (`whileTyping`).
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 
