@@ -58,10 +58,9 @@ public final class MessageEdit: FieldOwner {
 
     /// When the message was sent; nil: not known, as after a new start.
     @ObservationIgnored private(set) var atMs: Int64?
-    /// The text that the edit takes the place of, by the core's word at its beginning. Nil: whatever is there.
+    /// The text that the edit takes the place of, by the core's word at its beginning. Nil: the person was told that the
+    /// message has another one, and the next save takes the place of whatever is there.
     @ObservationIgnored private var base: String?
-    /// The person was told that the message has another text: the next save takes the place of whatever is there.
-    @ObservationIgnored private var mayReplace = false
     @ObservationIgnored private var thread: String?
     @ObservationIgnored private var saving: Save?
     /// The question before a deletion stands there, or was answered with a yes: the edit's text as it was then.
@@ -161,11 +160,12 @@ public final class MessageEdit: FieldOwner {
         for edit in edits {
             if message == edit.message {
                 let isNew = !isChanged
-                (base, known, mayReplace, thread) = (edit.base, nil, false, edit.thread)
+                (base, known, thread) = (edit.base, nil, edit.thread)
                 atMs = atMs ?? edit.atMs
                 if isNew { content.clear() }
                 content.comesBack(edit.text)
                 field?.follow()
+                saysWhatItReplaces()
             } else if let index = waiting.firstIndex(where: { $0.message == edit.message }) {
                 waiting[index] = edit.back(waiting[index])
             } else if isOpen || holdsBack {
@@ -185,13 +185,17 @@ public final class MessageEdit: FieldOwner {
     }
 
     private func shows(_ edit: KeptTexts.Edit, known: String? = nil) {
-        (base, self.known, atMs, thread, mayReplace) = (edit.base, known, edit.atMs, edit.thread, false)
+        (base, self.known, atMs, thread) = (edit.base, known, edit.atMs, edit.thread)
         content.clear()
         content.comesBack(edit.text)
         excerpt = Self.excerpt(edit.base ?? edit.text)
         message = edit.message
         field?.follow()
+        saysWhatItReplaces()
     }
+
+    /// An edit without a `base` comes from an earlier process, whose sentence nobody may have read.
+    private func saysWhatItReplaces() { if base == nil { says(.changedMeanwhile) } }
 
     /// The first line that is not blank, of no more than what a message may have at its start.
     static func excerpt(_ text: String) -> String? {
@@ -235,10 +239,6 @@ public final class MessageEdit: FieldOwner {
         guard let message, let room, saving == nil else { return }
         if FieldRules.isBlank(content.whole) { return asks(.delete) }
         guard !FieldRules.isBlank(text) else { return }
-        if base == nil, !mayReplace {
-            mayReplace = true
-            return says(.changedMeanwhile)
-        }
         numbers += 1
         let save = Save(number: numbers, text: text, known: known)
         let isAsked = room.save(text, of: Quote(id: message, atMs: atMs, words: nil), base: base) { [weak self] in
@@ -268,9 +268,9 @@ public final class MessageEdit: FieldOwner {
             }
             // The message has this text now, also for the next process. The leave to replace whatever is there was for
             // this save alone.
-            (base, mayReplace) = (FieldRules.trimmed(save.text), false)
+            base = FieldRules.trimmed(save.text)
         case .refused, .notFound, .notLoaded: known = save.known
-        case .changedMeanwhile: (known, base, mayReplace) = (nil, nil, true)
+        case .changedMeanwhile: (known, base) = (nil, nil)
         case .unsure: (known, isUnsure) = (nil, true)
         }
         says(end)
@@ -361,7 +361,7 @@ public final class MessageEdit: FieldOwner {
     /// Whatever stands there goes. `next`: what the person has chosen in its place.
     private func close(then next: EditNext? = nil) {
         (saving, isSaving, isUnsure, known, base, atMs, thread) = (nil, false, false, nil, nil, nil, nil)
-        (message, excerpt, question, mayReplace) = (nil, nil, nil, false)
+        (message, excerpt, question) = (nil, nil, nil)
         forgetError()
         content.clear()
         if case .edit(let id, let source, let atMs)? = next, let edit = taken(id, source, atMs) {

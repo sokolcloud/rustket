@@ -8900,7 +8900,7 @@ rule changes, change the table and both rules.
 | `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
 | `message-actions.json` | The menu of a message, its quick reactions and the picker, in Kotlin (`MenuRules`, `QuickRules`, `PickerEmoji`) and in Swift (`MenuRules`, `QuickRules`, `PickerRules`) | `MessageActionsTableTest`, `MessageActionsTableTests` |
 | `threads.json` | Threads and their list, in Kotlin (`ThreadRules`, `AlsoSendBox`, `ThreadListRules`) | `ThreadsTableTest`; written for the iPhone's threads as well |
-| `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) | `SaveButtonTest`; written for the iPhone's composer as well |
+| `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) and in Swift (`RoomWriting`, `MessageEdit`) | `SaveButtonTest`, `SaveButtonTableTests` |
 | `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) | `PeopleTableTest`; written for the iPhone's card as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 

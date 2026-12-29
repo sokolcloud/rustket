@@ -13,7 +13,6 @@ final class EditWalkTests: EditTestCase {
         /// What the server is known to have.
         var known: String?
         var base: String?
-        var mayReplace = false
         var saving: Int?
         var isChanged: Bool { known == nil || text != known }
     }
@@ -207,7 +206,7 @@ final class EditWalkTests: EditTestCase {
     private func fromBefore() {
         waiting = (now.map { [$0] } ?? []).filter(\.isChanged) + waiting
         for index in waiting.indices {
-            (waiting[index].known, waiting[index].saving, waiting[index].mayReplace) = (nil, nil, false)
+            (waiting[index].known, waiting[index].saving) = (nil, nil)
         }
         (now, isHoldingBack) = (nil, false)
         close()
@@ -366,11 +365,6 @@ final class EditWalkTests: EditTestCase {
         }
         field.send()
         guard one.saving == nil else { return }
-        if one.base == nil, !one.mayReplace {
-            now?.mayReplace = true
-            isNews = true
-            return
-        }
         // An edit of the same message that was given up is on its way still.
         if held.contains(where: { $0.id == one.id }) { return }
         if isSecret {
@@ -409,9 +403,8 @@ final class EditWalkTests: EditTestCase {
             } else {
                 isNews = false
                 now?.base = one.text.trimmingCharacters(in: .whitespaces)
-                now?.mayReplace = false
             }
-        case .changed: (now!.known, now!.base, now!.mayReplace) = (nil, nil, true)
+        case .changed: (now!.known, now!.base) = (nil, nil)
         case .unsureDone, .unsureNot: now?.known = nil
         case .offline, .refused: now?.known = one.known
         }

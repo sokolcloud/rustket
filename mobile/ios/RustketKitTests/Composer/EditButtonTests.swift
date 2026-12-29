@@ -52,18 +52,20 @@ final class EditButtonTests: EditTestCase {
         shows("", edit: false)
     }
 
-    /// The first tap needs no answer: both are in one turn.
-    func testADoubleTapOnAnEditWithoutABase() async throws {
+    /// Its sentence stands there as the page opens.
+    func testAPageWhoseEditReplacesWhateverIsThereRestsTheButton() async throws {
         try await restart {
             try put(KeptTexts(user: "alice", edits: ["general": [kept("m", nil, "Pecans")]]))
         }
         try await waitUntil("read") { isMarked() }
         try await enter()
+        XCTAssertEqual(edit.failures, 1)
         field.tap()
+        clock.advance(by: FieldTap.rest - .milliseconds(1))
         field.tap()
         XCTAssertEqual(edit.failures, 1)
         try await quietWindow(0.05)
-        XCTAssertEqual(edits.saves.count, 0, "replaced within one double tap")
+        XCTAssertEqual(edits.saves.count, 0, "replaced before anybody could read it")
         try await save()
         XCTAssertEqual(edits.saves.count, 1)
     }

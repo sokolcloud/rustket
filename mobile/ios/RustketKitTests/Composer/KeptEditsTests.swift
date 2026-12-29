@@ -86,14 +86,12 @@ final class KeptEditsTests: EditTestCase {
         XCTAssertEqual(disk.names, [])
     }
 
-    func testAnEditWithoutABaseAsksAsIfTheMessageHadChanged() async throws {
+    func testAnEditWithoutABaseSaysAtOnceThatItReplacesWhateverIsThere() async throws {
         try await restart { try put(KeptTexts(user: "alice", edits: ["general": [kept("m", nil, "Pecans")]])) }
         try await waitUntil("read") { isMarked() }
         try await enter()
         shows("Pecans", edit: true)
-        field.send()
         XCTAssertEqual(error(), Texts.english.resolve(L10n.mobile_composer_edit_changed))
-        XCTAssertEqual(edits.saves.count, 0)
         try await save()
         XCTAssertEqual(edits.saves, [.init(message: "m", text: "Pecans", base: nil)])
         shows("", edit: false)

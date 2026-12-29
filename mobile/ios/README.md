@@ -979,9 +979,10 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 - **A save** is one call through `MessageChanges`, so neither the page nor the background ends it. The text stays in the
   field, and what is typed since is a new change of the same edit, whose `base` is the saved text, trimmed as the core
   does. The first one would do in this process alone, where the core knows its own texts. "Changed meanwhile" sent
-  nothing: the next save goes without a `base`, as does one of an edit that has none, after the same sentence. After every
-  other end the `base` stays, and an end that nobody knows says so. The answer to a save that was given up says nothing of
-  the next edit; only that it may stand there all the same is told.
+  nothing: the next save goes without a `base` and replaces whatever is there. An edit that comes back from the disk
+  without one says the same sentence at once. After every other end the `base` stays, and an end that nobody knows says
+  so. The answer to a save that was given up says nothing of the next edit; only that it may stand there all the same is
+  told. `mobile/rules/save-button.json` holds this and which tap counts, for Android too.
 - **A message above the loaded ones** is not known to the core, so a save asks for the older pages first, as a quote does
   (`QuotePages`, one of its own: `RoomWriting.editPages`). When they do not bring it the field says so, nothing was sent,
   and the text stays to be copied.

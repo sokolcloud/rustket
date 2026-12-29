@@ -57,6 +57,8 @@ public final class RoomField {
         edit.pageIsNew()
         edit.field = self
         connect()
+        // The sentence stands there before the person has seen the page.
+        if edit.error != nil { writing.buttonRests() }
     }
 
     /// The text has another owner, or the edit is another one.
