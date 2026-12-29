@@ -1173,3 +1173,105 @@ async fn what_another_computer_owes_is_not_forgotten_here() {
     assert_eq!(run.app.config.owed_revocations, [""; 0]);
     assert!(run.app.config.pending_secret_deletions.is_empty() && !run.complains());
 }
+
+/// Takes the shared settings from one computer to the other.
+fn share(from: &Home, to: &Home) {
+    let file = |home: &Home| home.dir.path().join(rustket_core::config::CONFIG_FILE);
+    std::fs::copy(file(from), file(to)).unwrap();
+}
+
+/// The settings that both computers use as they run: `there` saves anything,
+/// with the file as `here` left it.
+async fn saves_last(mut other: Run, there: &Home, here: &Home) {
+    share(here, there);
+    let task = other.app.save_config();
+    other.tasks.add(task);
+    other.saves_and_ends().await;
+    share(there, here);
+}
+
+/// Another computer started while this one was signed out, and saves after this
+/// one signed in again: the sign-out does not come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_out_that_is_over_does_not_come_back_from_another_computer() {
+    for locked in [false, true] {
+        let mut server = LoginMock::start().await;
+        let (home, sid) = signed_in(&server);
+        let [_, private] = account_secret_keys(&sid, "U1");
+        home.ring.locked.store(locked, SeqCst);
+        let mut run = home.plain_start().await;
+        run.settle().await;
+        if locked {
+            run.send(crate::app::keyring::Msg::SignIn(sid.clone()));
+            run.sign_in(&sid, "U1", "T1b");
+            run.settle().await;
+        }
+        run.log_out(&sid);
+        let _ = run.next(&mut server).await;
+        run.settle().await;
+        run.app.writer.as_ref().unwrap().flush();
+        assert!(!home.saved_config().servers[0].signed_out.is_empty());
+
+        let there = Home::new();
+        there.ring.locked.store(false, SeqCst);
+        there.installation();
+        share(&home, &there);
+        let mut other = there.start_as_it_is(Policy::default()).await;
+        other.settle().await;
+
+        if locked {
+            home.unlock(&run);
+            run.focus();
+            run.settle().await;
+            run.clears_the_store().await;
+            run.owes_nothing().await;
+        }
+        run.sign_in(&sid, "U1", "T2");
+        run.settle().await;
+        run.clears_the_store().await;
+        home.ring.put(&private, "private key");
+        run.saves_and_ends().await;
+        saves_last(other, &there, &home).await;
+
+        server.forget_seen();
+        let mut run = home.start_as_it_is(Policy::default()).await;
+        run.settle().await;
+        let a_while = tokio::time::sleep(Duration::from_millis(500));
+        run.tasks.during(&mut run.app, a_while).await;
+        server.nothing_more().await;
+        assert_eq!(run.token(&sid), Some("T2"), "locked {locked}");
+        assert_eq!(home.holding("T2"), [secret_key(&sid, "U1")]);
+        assert!(home.ring.has(&private).is_some(), "locked {locked}");
+    }
+}
+
+/// ... and what this one noted after the other one's start is not lost: the
+/// server is still told.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_owed_here_outlives_a_save_of_another_computer() {
+    let mut server = LoginMock::start().await;
+    let (home, sid) = signed_in(&server);
+    let mut run = home.plain_start().await;
+    run.settle().await;
+    let there = Home::new();
+    there.ring.locked.store(false, SeqCst);
+    there.installation();
+    share(&home, &there);
+    let mut other = there.start_as_it_is(Policy::default()).await;
+    other.settle().await;
+
+    *server.refusal.lock().unwrap() = Some(AWAY);
+    run.log_out(&sid);
+    assert_eq!(run.next(&mut server).await, seen(TOKEN));
+    run.still_owes(1).await;
+    run.saves_and_ends().await;
+    saves_last(other, &there, &home).await;
+
+    *server.refusal.lock().unwrap() = None;
+    let mut run = home.start_as_it_is(Policy::default()).await;
+    assert_eq!(run.next(&mut server).await, seen(TOKEN));
+    run.owes_nothing().await;
+    run.clears_the_store().await;
+    assert!(run.at_login(&sid));
+    assert_eq!(home.holding(TOKEN), [""; 0]);
+}

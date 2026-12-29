@@ -18,7 +18,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rocketchat::bound::text::{ELLIPSIS, cut_owned, floor_char_boundary, label_cut_chars};
 use serde::{Deserialize, Serialize};
@@ -1211,6 +1211,24 @@ fn syntax_error(text: &str, e: &toml::de::Error) -> String {
     format!("line {line}, column {column}: {message}")
 }
 
+fn read_to_delete(list: &[toml::Value]) -> Vec<ToDelete> {
+    list.iter()
+        .filter_map(toml::Value::as_table)
+        .map(|t| lenient::<ToDelete>(t, "to_delete"))
+        .filter(|d| !d.installation.is_empty())
+        .collect()
+}
+
+/// The elements of the list `key` that can be read; none when there is no such
+/// key, `None` when it is something else.
+fn list_of<T: serde::de::DeserializeOwned>(t: &toml::Table, key: &str) -> Option<Vec<T>> {
+    let Some(value) = t.get(key) else {
+        return Some(Vec::new());
+    };
+    let list = value.as_array()?.iter();
+    Some(list.filter_map(|v| v.clone().try_into().ok()).collect())
+}
+
 /// Upgrades an older document in place. Each step bumps `version` by one.
 /// Version 0 (no `version` key) has the same layout as version 1.
 fn migrate(doc: &mut toml::Table) {
@@ -1403,12 +1421,7 @@ impl AppConfig {
             cfg.read_deletions = cfg.pending_secret_deletions.clone();
         }
         if let Some(list) = doc.get("to_delete").and_then(toml::Value::as_array) {
-            cfg.to_delete = list
-                .iter()
-                .filter_map(toml::Value::as_table)
-                .map(|t| lenient::<ToDelete>(t, "to_delete"))
-                .filter(|d| !d.installation.is_empty())
-                .collect();
+            cfg.to_delete = read_to_delete(list);
         }
         if let Some(list) = doc.get("owed_revocations").and_then(toml::Value::as_array) {
             for key in list.iter().filter_map(toml::Value::as_str) {
@@ -1803,6 +1816,96 @@ impl AppConfig {
         }
         file.pending_secret_deletions = std::mem::take(&mut file.read_deletions);
         Cow::Owned(file)
+    }
+
+    /// The deletions this installation asked for, without those that lay in the
+    /// file without an id.
+    pub fn own_deletions(&self) -> impl Iterator<Item = &String> {
+        let pending = self.pending_secret_deletions.iter();
+        pending.filter(|k| !self.read_deletions.contains(k))
+    }
+
+    /// Before a save: what other installations noted is taken from `on_disk`,
+    /// the text of the file as it is now, instead of what was read at the
+    /// start. All else stays as it is here: this installation's own notes,
+    /// the workspaces and their order, the preferences. While its id is not
+    /// known it has written no note with one, so all of those are taken.
+    ///
+    /// Entries without an id (an older version's) are taken too, but for
+    /// `followed`: those that this installation had on its own list since the
+    /// file was last written ([`Self::own_deletions`]).
+    ///
+    /// Nothing is taken from a text that is no config, or a newer version's,
+    /// nor for a workspace or a list it does not have in a readable form. What
+    /// is old at `now` does not come back ([`Self::drop_old_foreign`]).
+    pub fn take_foreign_notes(&mut self, on_disk: &str, followed: &[String], now: i64) {
+        let Ok(doc) = toml::from_str::<toml::Table>(on_disk) else {
+            return;
+        };
+        // Every config names its version: an empty file says nothing.
+        let version = doc.get("version").and_then(toml::Value::as_integer);
+        if version.is_none_or(|v| v > i64::from(CONFIG_VERSION)) {
+            return;
+        }
+        let own = self.installation.clone();
+        let is_own = |by: &str| own.as_deref() == Some(by);
+        let old = |at: i64| installation::is_old(at, now);
+
+        if doc.get("to_delete").is_none_or(toml::Value::is_array) {
+            let list = doc.get("to_delete").and_then(toml::Value::as_array);
+            let theirs = list.map(|l| read_to_delete(l)).unwrap_or_default();
+            let own = |d: &ToDelete| is_own(&d.installation);
+            installation::take_foreign(&mut self.to_delete, theirs, own, |d| old(d.at));
+        }
+        if let Some(mut theirs) = list_of::<String>(&doc, "owed_revocations") {
+            theirs.retain(|k| !k.is_empty());
+            let own = |k: &String| installation::owed_by(k).is_some_and(is_own);
+            let old = |k: &String| old(installation::owed_since(k));
+            installation::take_foreign(&mut self.owed_revocations, theirs, own, old);
+        }
+        let entries = doc.get("servers").and_then(toml::Value::as_array);
+        let entries = entries.into_iter().flatten();
+        let mut by_id: HashMap<&str, &toml::Table> = HashMap::new();
+        for t in entries.filter_map(toml::Value::as_table) {
+            if let Some(id) = t.get("id").and_then(toml::Value::as_str) {
+                by_id.entry(id).or_insert(t);
+            }
+        }
+        for e in &mut self.servers {
+            let Some(entry) = by_id.get(e.id.as_str()) else {
+                continue;
+            };
+            for (marks, key) in [
+                (&mut e.signed_out, "signed_out"),
+                (&mut e.no_saved_token, "no_saved_token"),
+            ] {
+                if let Some(theirs) = list_of::<AccountMark>(entry, key) {
+                    let own = |m: &AccountMark| is_own(&m.installation);
+                    installation::take_foreign(marks, theirs, own, |m| old(m.at));
+                }
+            }
+        }
+        if let Some(listed) = list_of::<String>(&doc, "pending_secret_deletions") {
+            self.take_deletions_without_id(listed, followed);
+        }
+    }
+
+    fn take_deletions_without_id(&mut self, listed: Vec<String>, followed: &[String]) {
+        let own: HashSet<&String> = self.own_deletions().chain(followed).collect();
+        let mut theirs: Vec<String> = Vec::new();
+        let not_theirs = |k: &String| k.is_empty() || own.contains(k);
+        installation::take_foreign(&mut theirs, listed, not_theirs, |_| false);
+        if self.installation.is_some() {
+            let over = theirs.len().saturating_sub(MAX_PENDING_SECRET_DELETIONS);
+            self.read_deletions = theirs.split_off(over);
+            return;
+        }
+        // Without an id this list is followed here as well: what was read and
+        // has gone from it is done, only the rest is new.
+        let list = &mut self.pending_secret_deletions;
+        theirs.retain(|k| !self.read_deletions.contains(k));
+        theirs.truncate(MAX_PENDING_SECRET_DELETIONS.saturating_sub(list.len()));
+        list.append(&mut theirs);
     }
 
     fn note_removed(&mut self, id: ServerId) {
@@ -3680,6 +3783,251 @@ mod tests {
         let mut c = AppConfig::load(dir.path()).unwrap();
         c.set_installation("here".into(), false, at);
         assert_eq!(c.deletions_at, now + OWN_RENEWED);
+    }
+
+    const DAY: i64 = 24 * 3600;
+    const NOW: i64 = 100 * DAY;
+
+    fn owed(by: &str, at: i64) -> String {
+        format!("rustket-revoke:a:U1:{at}-{by}-x")
+    }
+
+    /// `c` as the installation `id` has it, which was made before.
+    fn as_of(c: &AppConfig, id: &str) -> AppConfig {
+        let mut c = AppConfig::parse(&file_of(c)).unwrap();
+        c.set_installation(id.into(), false, NOW);
+        c
+    }
+
+    fn file_of(c: &AppConfig) -> String {
+        toml::to_string(c.for_file().as_ref()).unwrap()
+    }
+
+    /// One note of each kind by `c`'s installation; another `user`, another
+    /// note.
+    fn note_all(c: &mut AppConfig, sid: &ServerId, user: &str, at: i64) {
+        c.mark_signed_out(sid, user, at);
+        c.note_no_token(sid, user, at);
+        let by = c.installation.clone().unwrap();
+        c.owe_revocation(&owed(&by, at));
+        c.mark_secret_deletion(&format!("{by}:{user}"));
+        c.deletions_at = at;
+    }
+
+    /// Who noted what: `to_delete`, owed, `signed_out`, `no_saved_token`.
+    fn notes(c: &AppConfig) -> [Vec<String>; 4] {
+        let file = AppConfig::parse(&file_of(c)).unwrap();
+        let marks = |of: fn(&ServerEntry) -> &Vec<AccountMark>| {
+            let all = file.servers.iter().flat_map(of);
+            all.map(|m| format!("{}:{}", m.installation, m.user_id))
+                .collect()
+        };
+        let lists = file.to_delete.iter();
+        [
+            lists.flat_map(|d| d.secrets.clone()).collect(),
+            file.owed_revocations.clone(),
+            marks(|s| &s.signed_out),
+            marks(|s| &s.no_saved_token),
+        ]
+    }
+
+    /// A workspace, and one note of each kind by `here` and by `there`.
+    fn noted_by_two() -> (AppConfig, ServerId) {
+        let mut c = AppConfig::default();
+        let sid = c.add_server(ServerEntry::new("https://a", "A"));
+        let mut there = as_of(&c, "there");
+        note_all(&mut there, &sid, "U1", NOW);
+        let mut here = as_of(&there, "here");
+        note_all(&mut here, &sid, "U1", NOW);
+        (here, sid)
+    }
+
+    /// What another installation has dropped, changed or added since the start
+    /// is so after a save here, and its copy of the own notes counts nothing.
+    #[test]
+    fn notes_of_others_are_those_of_the_file() {
+        let (here, sid) = noted_by_two();
+        // Without a change nothing changes, the order neither.
+        let mut c = here.clone();
+        c.take_foreign_notes(&file_of(&here), &[], NOW);
+        assert_eq!(file_of(&c), file_of(&here));
+
+        // The other one is done with its notes, and has old ones of this one.
+        let mut there = as_of(&here, "there");
+        there.signed_in(&sid);
+        there.owed_revocations.retain(|k| *k == owed("here", NOW));
+        there.pending_secret_deletions.clear();
+        let mut c = here.clone();
+        c.signed_in(&sid);
+        c.owed_revocations.retain(|k| *k != owed("here", NOW));
+        c.pending_secret_deletions.clear();
+        note_all(&mut c, &sid, "U2", NOW + 1);
+        c.take_foreign_notes(&file_of(&there), &[], NOW);
+        let own = |a: &str| vec![a.to_owned()];
+        let marks = || own("here:U2");
+        assert_eq!(
+            notes(&c),
+            [marks(), vec![owed("here", NOW + 1)], marks(), marks()]
+        );
+
+        // It has noted something else.
+        note_all(&mut there, &sid, "U3", NOW + 2);
+        c.take_foreign_notes(&file_of(&there), &[], NOW);
+        let both = || vec!["here:U2".to_owned(), "there:U3".to_owned()];
+        let [deletions, owes, out, none] = notes(&c);
+        let mut deletions = deletions;
+        deletions.sort();
+        assert_eq!([deletions, out, none], [both(), both(), both()]);
+        assert_eq!(owes, [owed("here", NOW + 1), owed("there", NOW + 2)]);
+    }
+
+    /// What was dropped for its age does not come back from the file; what grew
+    /// old while the program ran stays until the next start.
+    #[test]
+    fn old_notes_do_not_come_back_from_the_file() {
+        use crate::installation::FOREIGN_KEPT;
+        let (here, sid) = noted_by_two();
+        let file = file_of(&here);
+        let later = NOW + FOREIGN_KEPT;
+        let count = |c: &AppConfig| notes(c).map(|n| n.len());
+        // Without an id none is its own: as without the file, all go.
+        let unknown = AppConfig::parse(&file).unwrap();
+        for (mut c, left) in [(here.clone(), 1), (unknown, 0)] {
+            c.take_foreign_notes(&file, &[], later);
+            assert_eq!(count(&c), [2; 4], "not dropped yet");
+            assert!(c.drop_old_foreign(later));
+            c.take_foreign_notes(&file, &[], later);
+            assert_eq!(count(&c), [left; 4]);
+        }
+        // Nor does one arrive that was never read here.
+        let mut there = as_of(&here, "there");
+        note_all(&mut there, &sid, "U9", NOW - FOREIGN_KEPT);
+        let mut c = here.clone();
+        c.signed_in(&sid);
+        c.take_foreign_notes(&file_of(&there), &[], NOW);
+        assert_eq!(notes(&c)[2], [""; 0]);
+    }
+
+    /// From what is no config of this version nothing is taken, and a list that
+    /// is none leaves what was read.
+    #[test]
+    fn a_file_that_says_nothing_changes_no_note() {
+        let (here, _) = noted_by_two();
+        let newer = format!("version = {}\n", CONFIG_VERSION + 1);
+        let odd = format!(
+            "version = 1\nto_delete = 1\nowed_revocations = \"x\"\n\
+             [[servers]]\nid = \"{}\"\nsigned_out = 1\nno_saved_token = {{}}\n",
+            here.servers[0].id
+        );
+        for text in ["", "servers = []", "version = 1\n[[servers", &newer, &odd] {
+            let mut c = here.clone();
+            c.take_foreign_notes(text, &[], NOW);
+            assert_eq!(file_of(&c), file_of(&here), "{text}");
+        }
+    }
+
+    /// While the own id is not known, every note with an id is that of the
+    /// file; a deletion noted here is not lost, nor one that came meanwhile.
+    #[test]
+    fn without_an_id_the_notes_are_those_of_the_file() {
+        let (mut here, sid) = noted_by_two();
+        here.read_deletions = vec!["read".into(), "done".into()];
+        let mut c = AppConfig::parse(&file_of(&here)).unwrap();
+        c.mark_secret_deletion("noted here");
+        c.mark_secret_deletion("noted and done");
+        let followed: Vec<String> = c.own_deletions().cloned().collect();
+        assert_eq!(followed, ["noted here", "noted and done"]);
+        c.clear_secret_deletions(&["done".into(), "noted and done".into()]);
+
+        let mut there = as_of(&here, "there");
+        there.signed_in(&sid);
+        note_all(&mut there, &sid, "U3", NOW + 1);
+        there.read_deletions = ["read", "done", "noted and done", "came"]
+            .map(str::to_owned)
+            .to_vec();
+        c.take_foreign_notes(&file_of(&there), &followed, NOW);
+        assert_eq!(notes(&c), notes(&there));
+        assert_eq!(c.pending_secret_deletions, ["read", "noted here", "came"]);
+
+        // The limit holds, and what was noted here goes first.
+        let many: Vec<_> = (0..MAX_PENDING_SECRET_DELETIONS)
+            .map(|i| format!("k{i}"))
+            .collect();
+        there.read_deletions = many;
+        c.take_foreign_notes(&file_of(&there), &followed, NOW);
+        let list = &c.pending_secret_deletions;
+        assert_eq!(list.len(), MAX_PENDING_SECRET_DELETIONS);
+        assert_eq!(list[..3], ["read", "noted here", "came"]);
+    }
+
+    /// An older version's entries without an id are for whoever has still to
+    /// follow them, but for those that are this installation's now.
+    #[test]
+    fn deletions_without_an_id_are_those_of_the_file() {
+        let mut older = AppConfig::default();
+        older.mark_secret_deletion("mine now");
+        older.mark_secret_deletion("gone");
+        let mut c = as_of(&older, "here");
+        c.mark_secret_deletion("mine now");
+        let file = "version = 1\npending_secret_deletions = \
+                    [\"mine now\", \"done\", \"new\", \"new\", \"\"]";
+        c.take_foreign_notes(file, &["done".into()], NOW);
+        assert_eq!(c.read_deletions, ["new"]);
+        assert_eq!(c.pending_secret_deletions, ["mine now"]);
+
+        // The limit holds: the newest stay.
+        let keys = (0..MAX_PENDING_SECRET_DELETIONS + 3).map(|i| format!("k{i}"));
+        let keys: Vec<_> = keys.collect();
+        let file = format!("version = 1\npending_secret_deletions = {keys:?}");
+        c.take_foreign_notes(&file, &[], NOW);
+        assert_eq!(c.read_deletions, keys[3..]);
+        assert_eq!(c.pending_secret_deletions, ["mine now"]);
+    }
+
+    /// Only the notes are taken: a workspace that only the file has does not
+    /// come, one that only this config has stays with all it has, and the rest
+    /// of a workspace is as it is here.
+    #[test]
+    fn nothing_but_notes_is_taken_from_the_file() {
+        let (mut here, sid) = noted_by_two();
+        let mut there = as_of(&here, "there");
+        let gone = there.add_server(ServerEntry::new("https://gone", "Gone"));
+        there.mark_signed_out(&gone, "U1", NOW);
+        // Its entry written anew, without the own marks.
+        *there.server_mut(&sid).unwrap() = ServerEntry {
+            id: sid.clone(),
+            ..ServerEntry::new("https://other", "Other")
+        };
+        there.mark_signed_out(&sid, "U7", NOW);
+        there.servers.reverse();
+        there.ui.zoom = 2.0;
+        there.recent_emoji = vec![":x:".into()];
+        there.device_id = Some("other".into());
+        let mut entry = ServerEntry::new("https://b", "B");
+        entry.signed_out = here.servers[0].signed_out.clone();
+        here.add_server(entry);
+
+        let mut c = here.clone();
+        c.take_foreign_notes(&file_of(&there), &[], NOW);
+        let users = |i: usize| -> Vec<_> {
+            let marks = c.servers[i].signed_out.iter();
+            marks
+                .map(|m| (m.installation.as_str(), m.user_id.as_str()))
+                .collect()
+        };
+        assert_eq!(users(0), [("here", "U1"), ("there", "U7")]);
+        assert_eq!(users(1), [("there", "U1"), ("here", "U1")]);
+        let bare = |c: &AppConfig| {
+            let mut c = c.clone();
+            for s in &mut c.servers {
+                s.signed_out.clear();
+                s.no_saved_token.clear();
+            }
+            c.to_delete.clear();
+            c.owed_revocations.clear();
+            file_of(&c)
+        };
+        assert_eq!(bare(&c), bare(&here));
     }
 
     #[test]

@@ -84,6 +84,11 @@ impl LoginMock {
             .unwrap()
     }
 
+    /// Whatever came so far is not of interest.
+    pub fn forget_seen(&mut self) {
+        while self.seen.try_recv().is_ok() {}
+    }
+
     /// No further one arrives (within a short while).
     pub async fn nothing_more(&mut self) {
         let more = tokio::time::timeout(Duration::from_millis(500), self.seen.recv()).await;

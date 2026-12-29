@@ -5,10 +5,20 @@
 //! another one neither follows nor drops it before it is old
 //! ([`FOREIGN_KEPT`]).
 //!
+//! The whole file is written from the memory of one program, but the notes of
+//! others in it as the file has them at that moment
+//! (`AppConfig::take_foreign_notes`): what another one has dropped or noted
+//! since this program started stays so. It holds for programs that see each
+//! other's writes. A version before the notes writes them back as it read them;
+//! of two saves at the same moment, or of two copies that a folder's
+//! synchronisation brings together, one loses its notes.
+//!
 //! The id lies beside the secret file, not in the settings. A file that cannot
 //! be read, or holds no id, is left as it is: then this installation has none,
 //! and no entry counts as its own.
 
+use std::collections::HashSet;
+use std::hash::Hash;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -55,7 +65,7 @@ pub fn read_or_make(dir: &Path) -> Result<String, String> {
 }
 
 /// What one installation noted about the account `user_id` of a workspace.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AccountMark {
     pub installation: String,
     pub user_id: String,
@@ -64,7 +74,7 @@ pub struct AccountMark {
 }
 
 /// What one installation has still to delete on its computer.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToDelete {
     pub installation: String,
@@ -112,6 +122,24 @@ pub(crate) fn drop_old(marks: &mut Vec<AccountMark>, own: Option<&str>, now: i64
     let before = marks.len();
     marks.retain(|m| own == Some(m.installation.as_str()) || !is_old(m.at, now));
     marks.len() != before
+}
+
+/// Puts `on_disk`, what the file has now, in place of the notes of others in
+/// `notes`; the `own` ones stay as they are here. A note that is `old` comes
+/// only if it is here too.
+pub(crate) fn take_foreign<T: Clone + Eq + Hash>(
+    notes: &mut Vec<T>,
+    mut on_disk: Vec<T>,
+    own: impl Fn(&T) -> bool,
+    old: impl Fn(&T) -> bool,
+) {
+    let here: HashSet<&T> = notes.iter().collect();
+    on_disk.retain(|n| !own(n) && (!old(n) || here.contains(n)));
+    let there: HashSet<&T> = on_disk.iter().collect();
+    notes.retain(|n| own(n) || there.contains(n));
+    let mut here: HashSet<T> = notes.iter().cloned().collect();
+    on_disk.retain(|n| here.insert(n.clone()));
+    notes.append(&mut on_disk);
 }
 
 pub(crate) fn is_old(at: i64, now: i64) -> bool {
@@ -181,6 +209,43 @@ mod tests {
             let id = read(dir.path()).unwrap().unwrap();
             assert!(made.iter().all(|m| *m == id), "{made:?} {id}");
         }
+    }
+
+    /// A damaged file can hold any number of notes: the work grows with their
+    /// number, not with its square.
+    #[test]
+    fn many_notes_are_not_compared_each_with_each() {
+        use std::cell::Cell;
+        thread_local!(static COMPARED: Cell<usize> = const { Cell::new(0) });
+
+        #[derive(Debug, Clone, Eq)]
+        struct Note(usize);
+        impl PartialEq for Note {
+            fn eq(&self, other: &Self) -> bool {
+                COMPARED.set(COMPARED.get() + 1);
+                self.0 == other.0
+            }
+        }
+        impl Hash for Note {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+
+        const N: usize = 1000;
+        // Half of them on both sides, each twice in the file; every tenth is
+        // its own, the multiples of seven are old.
+        let mut notes: Vec<_> = (0..N).map(Note).collect();
+        let on_disk = (N / 2..N / 2 + N).flat_map(|i| [Note(i), Note(i)]);
+        let own = |n: &Note| n.0.is_multiple_of(10);
+        let old = |n: &Note| n.0.is_multiple_of(7);
+        take_foreign(&mut notes, on_disk.collect(), own, old);
+        assert!(COMPARED.get() < 10 * N, "{}", COMPARED.get());
+
+        let kept = (0..N).filter(|i| i % 10 == 0 || *i >= N / 2);
+        let new = (N..N / 2 + N).filter(|i| i % 10 != 0 && i % 7 != 0);
+        let kept: Vec<_> = kept.chain(new).collect();
+        assert_eq!(notes.iter().map(|n| n.0).collect::<Vec<_>>(), kept);
     }
 
     #[test]

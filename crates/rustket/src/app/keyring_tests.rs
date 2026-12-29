@@ -287,7 +287,7 @@ impl Home {
         self.start_as_it_is(policy).await
     }
 
-    async fn start_as_it_is(&self, policy: Policy) -> Run {
+    pub(in crate::app) async fn start_as_it_is(&self, policy: Policy) -> Run {
         let (mut app, _) = App::new(Flags {
             config_dir: Some(self.dir.path().to_owned()),
             cache_dir: Some(self.dir.path().join("cache")),
