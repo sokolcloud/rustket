@@ -830,6 +830,11 @@ pub struct KeptMessage {
     /// such a message could not be told from one that was never saved.
     #[uniffi(default = false)]
     pub settled: bool,
+    /// The thread it was written in, the id `open_thread` takes; also for one
+    /// that goes to the room too (`SendOptions.also_to_room`). `None` for a
+    /// message of the room itself.
+    #[uniffi(default = None)]
+    pub tmid: Option<String>,
 }
 
 /// One-off events of an account, delivered in order and never coalesced.

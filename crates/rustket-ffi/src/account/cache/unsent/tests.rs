@@ -616,6 +616,7 @@ fn read_of(user: &str, id: &str) -> Read {
         messages: vec![ReadMessage {
             ts: None,
             rid: "r1".to_owned(),
+            tmid: None,
             id: id.to_owned(),
         }],
     }
@@ -1306,6 +1307,7 @@ fn a_restart_of_the_account_names_on() {
                 id: "m1".to_owned(),
                 ts: None,
                 rid: "r1".into(),
+                tmid: None,
                 room_name: None,
             }],
             read: Some(read_of(user, "m2")),
@@ -1426,6 +1428,7 @@ fn a_restart_without_a_token_names_nothing() {
             id: "m1".to_owned(),
             ts: None,
             rid: "r1".into(),
+            tmid: None,
             room_name: None,
         }],
         read: Some(read_of("u1", "m2")),

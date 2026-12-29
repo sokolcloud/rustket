@@ -2717,14 +2717,16 @@ Android sets all four; the iPhone app sets none yet.
 - A failed write: a send, a suspension and the pass that hears of the failure
   do not wait for the pause of the other writes.
 - `Account.kept_messages() -> [KeptMessage { rid, id, on_disk, room_gone,
-  room_name, settled }]`: every
+  room_name, settled, tmid }]`: every
   message of the person's in the outbox (on its way, waiting, failed; encrypted
   rooms too), ids only, in the order of writing. After a start it answers once the
   saved data was read, with the 2 s and the `Storage` of `unsent()` (below).
   `on_disk`: it was written and is there after a kill now; false for one of an
   encrypted room, over the bounds, refused by the disk, not confirmed by the
   disk within those 2 s, or of a host that keeps no messages. While nothing
-  may be read it says what the suspension left there.
+  may be read it says what the suspension left there. `tmid`: the thread it was
+  written in, also of one that goes to the room too; `None` for one of the room
+  itself. Every kind below has it as well.
 - One whose room went (left, removed, deleted) is not sent any more, but stays
   named: `room_gone`, `on_disk` false, `room_name` the name the room had (`None`
   when none was known). So is one that was on its way then: nobody knows

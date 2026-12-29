@@ -143,6 +143,7 @@ struct Read {
 struct ReadMessage {
     ts: Option<RcDate>,
     rid: String,
+    tmid: Option<String>,
     id: String,
 }
 
@@ -426,6 +427,7 @@ fn remember_read(actor: &Actor, kept: &[OutboxEntry]) {
     let messages = kept.iter().map(|e| ReadMessage {
         ts: e.message.ts,
         rid: e.message.rid.clone(),
+        tmid: e.message.tmid.clone(),
         id: e.message.id.clone(),
     });
     named.read = Some(Read {
@@ -837,6 +839,7 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             room_gone: false,
             room_name: None,
             settled: false,
+            tmid: m.tmid.clone(),
         };
         (m.ts, told)
     });
@@ -849,6 +852,7 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             room_gone: true,
             room_name: name.filter(|n| !n.is_empty()),
             settled: false,
+            tmid: g.tmid.clone(),
         };
         (g.ts, told)
     });
@@ -868,6 +872,7 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             room_gone: false,
             room_name: None,
             settled: true,
+            tmid: m.tmid,
         };
         (m.ts, told)
     }));

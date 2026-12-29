@@ -395,17 +395,18 @@ impl Workspace {
         }
         self.later_forget_room(rid);
         let mut unsent = 0;
-        let mut ids = Vec::new();
+        let mut dropped = Vec::new();
         self.outbox.retain(|_, i| {
-            let gone = i.message.rid == rid;
+            let m = &i.message;
+            let gone = m.rid == rid;
             if gone {
-                ids.push((i.message.id.clone(), i.message.ts));
+                dropped.push((m.id.clone(), m.tmid.clone(), m.ts));
             }
             // One on its way may arrive all the same.
             unsent += usize::from(gone && !matches!(i.state, DeliveryState::Sending));
             !gone
         });
-        self.note_gone(rid, &name, ids);
+        self.note_gone(rid, &name, dropped);
         if unsent > 0 {
             // The app tells the user (`take_dropped_unsent`).
             self.dropped_unsent.push((name.clone(), unsent));

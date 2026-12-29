@@ -18,9 +18,14 @@ pub struct GoneUnsent {
     /// When it was written.
     pub ts: Option<RcDate>,
     pub rid: Arc<str>,
+    /// The thread it was written in.
+    pub tmid: Option<String>,
     /// The name the room had, when one was known.
     pub room_name: Option<Arc<str>>,
 }
+
+/// Id, thread and time of a message dropped with its room.
+pub(super) type Dropped = (String, Option<String>, Option<RcDate>);
 
 impl Workspace {
     /// The messages dropped with their rooms that the server has not confirmed
@@ -39,19 +44,20 @@ impl Workspace {
         self.gone_unsent.retain(|g| g.id != id);
     }
 
-    /// Pending messages `ids` were dropped with room `rid`, shown as `name`
+    /// Pending messages were dropped with room `rid`, shown as `name`
     /// (its id when no name is known).
-    pub(super) fn note_gone(&mut self, rid: &str, name: &str, ids: Vec<(String, Option<RcDate>)>) {
-        if ids.is_empty() {
+    pub(super) fn note_gone(&mut self, rid: &str, name: &str, dropped: Vec<Dropped>) {
+        if dropped.is_empty() {
             return;
         }
         let rid: Arc<str> = rid.into();
         let room_name: Option<Arc<str>> = (*name != *rid).then(|| name.into());
         let gone = &mut self.gone_unsent;
-        gone.extend(ids.into_iter().map(|(id, ts)| GoneUnsent {
+        gone.extend(dropped.into_iter().map(|(id, tmid, ts)| GoneUnsent {
             id,
             ts,
             rid: rid.clone(),
+            tmid,
             room_name: room_name.clone(),
         }));
         gone.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
@@ -165,6 +171,23 @@ mod tests {
         ws.drop_unsent_of_unknown_rooms();
         assert_eq!(ids(&ws), ["a", "b"]);
         assert!(ws.gone_unsent().iter().all(|g| g.room_name.is_none()));
+    }
+
+    #[test]
+    fn a_threads_message_keeps_its_thread() {
+        let mut ws = Workspace::new();
+        let sub = joined(&mut ws, "R1", "general");
+        pending(&mut ws, "R1", "a", 1);
+        ws.add_pending(Message {
+            id: "b".into(),
+            rid: "R1".into(),
+            tmid: Some("t".into()),
+            ts: RcDate::from_millis(2),
+            ..Default::default()
+        });
+        ws.apply_subscription(Change::Removed, sub);
+        let threads = ws.gone_unsent().iter().map(|g| g.tmid.as_deref());
+        assert!(threads.eq([None, Some("t")]));
     }
 
     #[test]

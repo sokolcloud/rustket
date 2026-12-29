@@ -7,6 +7,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
@@ -1364,6 +1365,7 @@ fn in_quiet(id: &str, on_disk: bool) -> KeptMessage {
         room_gone: false,
         room_name: None,
         settled: false,
+        tmid: None,
     }
 }
 
@@ -1797,6 +1799,74 @@ fn a_message_whose_room_went_is_named_until_the_server_has_it() {
         assert_eq!(s.login.unwrap().lost, None);
         assert_eq!(kept(&r.account), Ok(Vec::new()));
     }
+}
+
+/// A thread's message is named with its thread, one shown in the room too as
+/// well, whatever became of it: on its way, waiting, failed, read by the next
+/// process, over, and with its room gone; one of the room itself with none.
+/// Seen red with the `tmid` of each kind left out of `tell_kept`.
+#[test]
+fn a_kept_message_of_a_thread_names_the_thread() {
+    let mut w = world("unsent-kept-thread");
+    let tmid = mid(QUIET, 0);
+    ThreadRoutes::install(&w.mock, &w.rooms);
+    let named = |r: &Run| -> BTreeMap<String, Option<String>> {
+        let list = kept(&r.account).unwrap();
+        list.into_iter().map(|m| (m.id, m.tmid)).collect()
+    };
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let obs = RoomRec::new();
+    let thread = open_thread(&r.account, QUIET, &tmid, &obs).unwrap();
+    w.rooms.send_fail.store(1, SeqCst);
+    let failed = reply(&thread, "failed-marker", false).unwrap();
+    wait_until("failed", || failure(&thread, &failed).is_some());
+    w.wait_failed(&failed);
+    let gate = Gate::new();
+    *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    let on_way = reply(&thread, "on-way-marker", true).unwrap();
+    wait_until("on its way", || w.sends(&on_way) == 1);
+    let waiting = reply(&thread, "waiting-marker", false).unwrap();
+    let plain = send(&room, "plain-marker").unwrap();
+    let of = |id: &String| (id.clone(), Some(tmid.clone()));
+    let all = BTreeMap::from([of(&failed), of(&on_way), of(&waiting), (plain, None)]);
+    wait_until("all four", || named(&r) == all);
+    subscription_event(&w, "removed", QUIET);
+    wait_until("gone", || {
+        let list = kept(&r.account).unwrap();
+        list.len() == 4 && list.iter().all(|m| m.room_gone)
+    });
+    assert_eq!(named(&r), all);
+    gate.open();
+    drop((room, thread, r));
+
+    // The next process reads one from the disk; discarded, it is over.
+    subscription_event(&w, "inserted", QUIET);
+    w.killed();
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let obs = RoomRec::new();
+    let thread = open_thread(&r.account, QUIET, &tmid, &obs).unwrap();
+    w.rooms.send_fail.store(1, SeqCst);
+    let id = reply(&thread, "saved-marker", true).unwrap();
+    wait_until("failed", || failure(&thread, &id).is_some());
+    w.wait_failed(&id);
+    w.killed();
+    drop((room, thread, r));
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let there = |settled: bool| {
+        kept(&r.account).is_ok_and(|l| {
+            l.iter()
+                .any(|m| m.id == id && m.settled == settled && m.tmid.as_ref() == Some(&tmid))
+        })
+    };
+    wait_until("read", || there(false));
+    let thread = open_thread(&r.account, QUIET, &tmid, &RoomRec::new()).unwrap();
+    wait_until("in its thread", || failure(&thread, &id).is_some());
+    thread.discard(id.clone());
+    wait_until("over", || there(true));
+    drop((room, thread));
 }
 
 /// The room went while no process ran: its message, read from the disk before
