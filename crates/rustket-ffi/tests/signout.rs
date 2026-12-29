@@ -532,7 +532,13 @@ fn logged_out_by_the_server_purges_the_token() {
     wait_until("the token deleted", || {
         !store.entries().contains_key(&token_entry(&sid))
     });
-    wait_config(&dirs, "the marks cleared", |c| marked(c, &sid).is_empty());
+    // The user too: a saved config from before the marks has none either, and
+    // the purge may still hold the app, whose last save this start would miss.
+    wait_config(&dirs, "the user forgotten, the marks cleared", |c| {
+        marked(c, &sid).is_empty()
+            && c.server(&ServerId(sid.clone()))
+                .is_some_and(|e| e.user_id.is_none())
+    });
     drop((rk, account));
     mock.accept_token(true);
     restart_shows_login(&mock, &dirs, &store);
