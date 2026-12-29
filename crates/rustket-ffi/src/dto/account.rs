@@ -716,6 +716,14 @@ pub struct LoginScreen {
     /// failed: an earlier fetch filled them (before a sign-out, or on a slow
     /// server to which the app returned meanwhile).
     pub options: Option<LoginOptions>,
+    /// Why the last fetch failed; it stands until one succeeds. After a
+    /// failure to reach the server (no connection, a time-out, a proxy or the
+    /// web server in front that did not reach it: 502, 503, 504) the account
+    /// fetches again by itself after 5, 10, 20, 40 and then every 60 seconds,
+    /// not while suspended; any other failure waits for `resume`,
+    /// a changed network, `Account.reconnect` or
+    /// `Account.reload_login_options`, each of which also begins the pauses
+    /// anew.
     pub options_error: Option<ErrorInfo>,
     /// A login request (a password or a two-factor code) is in flight.
     pub busy: bool,

@@ -801,6 +801,32 @@ fn a_resume_repeats_a_failed_fetch_of_the_login_options() {
     rec.wait_state("the login options", options_loaded);
 }
 
+/// A server that is down when the app starts is found by itself once it is up
+/// again; until then the error stands. Seen red without the pause's fetch.
+#[test]
+fn a_server_that_comes_back_is_found_without_a_retry() {
+    let mock = MockRc::start();
+    let store = Arc::new(HostStore::default());
+    let dirs = added_before(&mock, "restore-back-again", &store);
+    let before = option_fetches(&mock);
+    mock.close();
+    let (_rk, account, rec) = second_run(&dirs, &store);
+    rec.wait_state("the failed fetch", options_failed);
+    mock.reopen();
+    rec.wait_state("the login options", options_loaded);
+    assert!(!options_failed(&account.state()), "{:?}", account.state());
+    assert_eq!(option_fetches(&mock), before + 1);
+    let seen = rec.seen.lock().unwrap();
+    let failed = seen.states.iter().position(options_failed).unwrap();
+    assert!(
+        seen.states[failed..]
+            .iter()
+            .all(|s| options_failed(s) != options_loaded(s)),
+        "{:?}",
+        seen.states
+    );
+}
+
 /// A fetch still running from before the suspension may hang on a dead
 /// socket: the resume fetches again, and on a server that never answers two
 /// fetches at most (the oldest and the newest) are open however often the

@@ -409,7 +409,7 @@ fn begin(actor: &mut Actor, service: Option<String>, reply: Reply<BrowserLoginRe
         None => (PendingKind::Browser, browser_login_url(&actor.url), None),
         Some(name) => {
             let Some(meta) = actor.login.meta.as_ref() else {
-                if !login::options_loading(actor) {
+                if !login::asked_for(actor) {
                     login::reload_options(actor);
                 }
                 let _ = reply.send(Err(FfiError::NotConnected));

@@ -136,6 +136,15 @@ class AppCoreTest {
         assertNotNull(entry.timed.value.snapshot.login?.optionsError)
         // The state's options_error says it; the call's error is not shown beside it.
         assertNull(entry.error.value)
+        assertEquals(1, entry.optionsFailures.value)
+    }
+
+    @Test
+    fun aReloadOfTheOptionsThatWorksIsNoFailure() = runBlocking<Unit> {
+        core.reloadLoginOptions(entry.serverId)
+        idle()
+        assertNotNull(entry.timed.value.snapshot.login?.options)
+        assertEquals(0, entry.optionsFailures.value)
     }
 
     @Test

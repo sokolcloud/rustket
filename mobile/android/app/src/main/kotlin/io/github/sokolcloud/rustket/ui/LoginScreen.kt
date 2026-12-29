@@ -138,21 +138,23 @@ private fun OptionsPanel(core: AppCore, entry: AccountEntry, login: LoginScreen,
     val id = entry.serverId
     val options = login.options
     val optionsError = login.optionsError
-    var retried by remember { mutableStateOf(false) }
-    val tries by entry.optionsTries.collectAsStateWithLifecycle()
-    // "Retry" goes when it worked: a screen reader goes on at the top of the form.
-    LaunchedEffect(options != null) { if (retried && options != null) top.take() }
+    val failures by entry.optionsFailures.collectAsStateWithLifecycle()
+    // The failures before the last "Retry".
+    var retriedAfter by remember { mutableStateOf<Int?>(null) }
+    // "Retry" goes when it worked: a screen reader goes on at the top of the form. Options that come by
+    // themselves, also after a "Retry" that failed, leave it where it is.
+    LaunchedEffect(options != null) { if (retriedAfter == failures && options != null) top.take() }
     if (optionsError != null) {
         // Each failure a line of its own: the same sentence again would not be said.
-        key(tries) { ErrorLine(tr(text("mobile.login.options_failed", "error" to ErrorText.of(optionsError)))) }
+        key(failures) { ErrorLine(tr(text("mobile.login.options_failed", "error" to ErrorText.of(optionsError)))) }
         SubmitButton(
             str(R.string.login_retry),
             str(R.string.mobile_login_options_loading),
             // At a touch it is only turned off, as the buttons under it.
-            busy = locked && retried && fieldEnabled(busy = true),
+            busy = locked && retriedAfter != null && fieldEnabled(busy = true),
             enabled = !locked,
             onClick = {
-                retried = true
+                retriedAfter = failures
                 core.reloadLoginOptions(id)
             },
             outlined = true,

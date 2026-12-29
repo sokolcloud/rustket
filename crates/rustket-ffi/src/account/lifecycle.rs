@@ -304,9 +304,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
                 if actor.phase == AccountPhase::WaitingForSecrets {
                     restore::retry_secrets(actor);
                 }
-                if login::options_stale(actor) {
-                    login::reload_options(actor);
-                }
+                login::refresh_options(actor);
             }
         }
         LifeCmd::Shutdown => {
@@ -488,6 +486,7 @@ pub(super) fn suspend(actor: &mut Actor) -> Option<Closing> {
         // The timers go, a deferred network action with them.
         actor.life.net_due = None;
         actor.timers.abort_all();
+        actor.login.suspend();
         super::kept::suspend(actor);
         browser::suspend(actor);
         super::find::suspended(actor);
@@ -540,9 +539,7 @@ fn resume(actor: &mut Actor) {
         // Not fetched while suspended (`restore`), and a fetch from before
         // the suspension may hang on a dead socket. An account whose token
         // is still being read fetches them only if it finds none.
-        if login::options_stale(actor) {
-            login::reload_options(actor);
-        }
+        login::refresh_options(actor);
     }
     match actor.life.closing.clone() {
         Some(closing) if !closing.is_done() => {
@@ -564,9 +561,14 @@ fn resume(actor: &mut Actor) {
 /// [`ACCOUNT_DEBOUNCE`], a waiting sync retry runs now, the live session
 /// reconnects, a session that is starting (a try that runs or its backoff)
 /// starts anew. One inside the interval is acted on at its end
-/// ([`network_due`]), once.
+/// ([`network_due`]), once. A signed-out account asks again for the login
+/// options it could not fetch.
 fn network_changed(actor: &mut Actor, now: Instant) {
-    if actor.life.suspended.is_some() || !actor.is_signed_in() {
+    if actor.life.suspended.is_some() {
+        return;
+    }
+    if !actor.is_signed_in() {
+        login::network_changed(actor);
         return;
     }
     if let Some(last) = actor.life.last_network
@@ -909,7 +911,8 @@ impl Rustket {
     /// themselves), except that one drops a change still waiting for the
     /// end of the app's interval. Otherwise each signed-in account reconnects its session,
     /// starts a connection attempt anew, one that runs as one waiting in its
-    /// backoff, and runs a waiting sync retry now. The app acts at most once in 2 s and each
+    /// backoff, and runs a waiting sync retry now; a signed-out one whose last
+    /// fetch of the login options failed fetches them now. The app acts at most once in 2 s and each
     /// account at most once in 10 s: a report inside such an interval is
     /// acted on when it ends (once, however many came), so a handover from
     /// Wi-Fi to cellular is never lost. Ignored while suspended, and a

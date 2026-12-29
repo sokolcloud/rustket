@@ -1446,14 +1446,15 @@ fn login_without_options_is_refused_and_fetches_them() {
     let mock = MockRc::start();
     let (rk, account, dirs) = account_on(&mock, "no-options");
     drop((rk, account));
-    mock.refuse(true);
+    // Not a lost connection, after which the account would fetch by itself.
+    mock.route("GET", "/api/info", Reply::json(500, json!({})));
     let (_rk, account) = restart(&dirs);
     let rec = Recorder::new();
     account.set_observer(Some(rec.clone()));
     rec.wait_state("the options error", |s| {
         s.login.as_ref().is_some_and(|l| l.options_error.is_some())
     });
-    mock.refuse(false);
+    mock.route("GET", "/api/info", Reply::fixture(200, "info.json"));
     assert_eq!(login(&account, "alice", "pw"), Err(FfiError::NotConnected));
     assert!(mock.requests_to("POST", "/api/v1/login").is_empty());
     rec.wait_state("the options", |s| {

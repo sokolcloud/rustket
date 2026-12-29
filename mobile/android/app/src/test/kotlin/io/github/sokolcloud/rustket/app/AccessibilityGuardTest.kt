@@ -1005,10 +1005,10 @@ class AccessibilityGuardTest {
         assertTrue(function(login, "private fun BrowserPanel(").contains("FormError(error)"))
         assertTrue(function(login, "private fun FormError(").contains("Box(Modifier.intoViewWhen(error)) { ErrorLine(tr(error), live = stop == null, modifier = if (stop != null) Modifier.readerAnswer(error, tr(error), stop) else Modifier) }"))
         assertTrue(function(login, "private fun Notice(").contains("liveRegion = LiveRegionMode.Polite"))
-        assertTrue(function(login, "private fun OptionsPanel(").contains("key(tries) { ErrorLine("))
-        assertTrue(function(login, "private fun OptionsPanel(").contains("if (retried && options != null) top.take()"))
+        assertTrue(function(login, "private fun OptionsPanel(").contains("key(failures) { ErrorLine("))
+        assertTrue(function(login, "private fun OptionsPanel(").contains("if (retriedAfter == failures && options != null) top.take()"))
         // "Retry" shows its work only to who needs the button to stay.
-        assertTrue(function(login, "private fun OptionsPanel(").contains("busy = locked && retried && fieldEnabled(busy = true),"))
+        assertTrue(function(login, "private fun OptionsPanel(").contains("busy = locked && retriedAfter != null && fieldEnabled(busy = true),"))
         // The panels that take the form's place, and their titles; the two-factor one's is where a reader is sent.
         assertTrue(function(login, "private fun TwoFactorPanel(").contains("LaunchedEffect(title) { title.takeSettled() }"))
         assertEquals(1, Regex("""semantics \{ paneTitle = title \}""").findAll(login).count())

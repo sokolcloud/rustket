@@ -113,7 +113,7 @@ class AccountEntry internal constructor(
     internal val timedFlow = MutableStateFlow(TimedSnapshot(flows.state.value, now))
     internal val errorFlow = MutableStateFlow<LocalizedText?>(null)
     internal val inFlightFlow = MutableStateFlow(0)
-    internal val optionsTriesFlow = MutableStateFlow(0)
+    internal val optionsFailuresFlow = MutableStateFlow(0)
     internal val browserFlow = MutableStateFlow<BrowserPending?>(null)
     internal val signingOutFlow = MutableStateFlow(false)
 
@@ -226,8 +226,8 @@ class AccountEntry internal constructor(
     /** Login calls that have not answered yet (the form stays locked meanwhile). */
     val inFlight: StateFlow<Int> = inFlightFlow.asStateFlow()
 
-    /** How many reloads of the login options answered: a failure like the one before changes nothing else. */
-    val optionsTries: StateFlow<Int> = optionsTriesFlow.asStateFlow()
+    /** How many reloads of the login options failed: a failure like the one before changes nothing else. */
+    val optionsFailures: StateFlow<Int> = optionsFailuresFlow.asStateFlow()
 
     val browser: StateFlow<BrowserPending?> = browserFlow.asStateFlow()
 
@@ -4018,10 +4018,12 @@ class AppCore(
 
     fun reloadLoginOptions(serverId: String) =
         loginCall(serverId, showError = false) {
+            var loaded = false
             try {
                 it.account.reloadLoginOptions()
+                loaded = true
             } finally {
-                it.optionsTriesFlow.update { n -> n + 1 }
+                if (!loaded) it.optionsFailuresFlow.update { n -> n + 1 }
             }
         }
 

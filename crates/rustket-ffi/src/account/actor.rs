@@ -870,6 +870,12 @@ pub(super) mod tests {
             .unwrap()
     }
 
+    /// The next result spawned work of `actor` posts, on the runtime (and its
+    /// clock) that polls this.
+    pub(in crate::account) async fn next_posted(actor: &mut Actor) -> Done {
+        actor.done_rx.recv().await.unwrap()
+    }
+
     /// What the actor's loop takes of the events its session queued: the waiting
     /// step's and the ready step's.
     pub(in crate::account) fn takes_from_the_session(

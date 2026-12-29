@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use rocketchat::auth::TwoFactorCode;
 use rocketchat::models::ServerInfo;
@@ -14,7 +15,8 @@ use rocketchat::{Error as RcError, RestClient, TwoFactorChallenge};
 use rustket_core::ServerId;
 use rustket_core::accounts::{account_e2e_pending_key, account_secret_keys};
 use rustket_core::config::TokenKind;
-use rustket_core::login::{LoginMeta, fetch_meta};
+use rustket_core::inbox::load::retry_delay;
+use rustket_core::login::{LoginMeta, fetch_meta, is_unreached};
 use rustket_core::secrets::{SecretStore as _, secret_key};
 use rustket_core::workspace::ConnectionState;
 use tokio::sync::{mpsc, watch};
@@ -24,7 +26,7 @@ use super::actor::{Actor, Cmd, Done, Reply};
 use super::browser::{self, BrowserLogin, LinkLogin};
 use super::cache::{CacheDone, OfflineShared};
 use super::{Account, AccountShared};
-use super::{session, signout};
+use super::{lifecycle, session, signout};
 use crate::dto::account::{
     AccountNotice, AccountPhase, LoginOptions, LoginOutcome, LoginScreen, TwoFactorMethod,
     TwoFactorPrompt,
@@ -75,6 +77,9 @@ pub(crate) enum LoginDone {
         seq: u64,
         result: Box<rocketchat::Result<(ServerInfo, LoginMeta)>>,
     },
+    /// The pause after fetch number `seq`, which did not reach the server, is
+    /// over.
+    OptionsAgain { seq: u64 },
     /// The token of a fresh login was stored, or why not (log-safe).
     TokenStored {
         epoch: u64,
@@ -103,10 +108,11 @@ struct Round {
     resends_at_submit: u64,
 }
 
-/// A running fetch of the login options, aborted when dropped.
-struct OptionsFetch(AbortHandle);
+/// A running fetch of the login options, or the pause before the next one;
+/// aborted when dropped.
+struct OptionsTask(AbortHandle);
 
-impl Drop for OptionsFetch {
+impl Drop for OptionsTask {
     fn drop(&mut self) {
         self.0.abort();
     }
@@ -125,12 +131,22 @@ pub(super) struct LoginState {
     /// nothing.
     options_seq: u64,
     /// The newest fetch (number `options_seq`) while it has not answered.
-    options_fetch: Option<OptionsFetch>,
+    options_fetch: Option<OptionsTask>,
+    /// The newest fetch is one the account began by itself ([`options_again`]).
+    /// It may hang on a dead route: nobody who asks waits for it.
+    options_by_itself: bool,
     /// The oldest fetch still running, with its number, kept beside newer
     /// ones while no options are held: on a slow server fetches started
     /// again and again would otherwise never fill the login screen. Only its
     /// success counts ([`options_done`]).
-    options_older: Option<(u64, OptionsFetch)>,
+    options_older: Option<(u64, OptionsTask)>,
+    /// The pause before the server, which was not reached, is asked again; a
+    /// timer of the actor. It ends when a fetch starts ([`reload_options`]),
+    /// the options come, or none are wanted any more.
+    options_pause: Option<OptionsTask>,
+    /// How often in a row the server was not reached; begins anew when the
+    /// options are asked for from outside ([`refresh_options`]).
+    options_unreached: u32,
     /// Callers of `reload_login_options` waiting for the options; they stay
     /// when another fetch replaces the newest one. Empty while that one does
     /// not run.
@@ -273,11 +289,20 @@ impl LoginState {
         self.two_factor = None;
     }
 
-    /// Ends the running fetches of the options; their callers stay.
+    /// Ends the running fetches of the options and the pause before the next
+    /// one; their callers stay.
     fn end_options_fetches(&mut self) {
         self.options_seq += 1;
         self.options_fetch = None;
         self.options_older = None;
+        self.options_pause = None;
+        self.options_unreached = 0;
+    }
+
+    /// The account is suspended: the server is not asked again by itself
+    /// until the resume.
+    pub(super) fn suspend(&mut self) {
+        self.options_pause = None;
     }
 
     fn answer_options(&mut self, outcome: impl Fn() -> Result<LoginOptions, FfiError>) {
@@ -311,7 +336,8 @@ pub(super) fn handle(actor: &mut Actor, cmd: LoginCmd) {
                 return;
             }
             actor.login.options_waiters.push(reply);
-            if !options_loading(actor) {
+            actor.login.options_unreached = 0;
+            if !asked_for(actor) {
                 reload_options(actor);
             }
         }
@@ -348,6 +374,7 @@ pub(super) fn done(actor: &mut Actor, done: LoginDone) {
             let _ = reply.send(result.map_err(|e| FfiError::from(&e)));
         }
         LoginDone::Options { epoch, seq, result } => options_done(actor, epoch, seq, *result),
+        LoginDone::OptionsAgain { seq } => options_again(actor, seq),
         LoginDone::TokenStored { epoch, result } => {
             if let Err(reason) = result {
                 tracing::warn!(server = %actor.sid, error = %reason, "the token was not stored");
@@ -405,11 +432,16 @@ fn options_done(
             l.options_error = None;
             // After the newest one's success; the older one's is over.
             l.options_older = None;
+            l.options_pause = None;
+            l.options_unreached = 0;
             Ok(options)
         }
         Err(e) => {
             tracing::debug!(server = %actor.sid, error = %log_safe(&e), "login options unavailable");
             l.options_error = Some(ErrorInfo::from(&e));
+            if is_unreached(&e) {
+                pause_options(actor);
+            }
             Err(FfiError::from(&e))
         }
     };
@@ -417,6 +449,52 @@ fn options_done(
         actor.publish_state();
         actor.login.answer_options(|| answer.clone());
     }
+}
+
+/// The login screen is shown and the app is not suspended: the options may be
+/// fetched without anybody asking.
+fn asks_by_itself(actor: &Actor) -> bool {
+    matches!(actor.phase, AccountPhase::SignedOut { .. }) && !lifecycle::is_suspended(actor)
+}
+
+/// The newest fetch did not reach the server: asks again after a while
+/// ([`options_again`]). The error stays on the screen until the options come.
+fn pause_options(actor: &mut Actor) {
+    if !asks_by_itself(actor) {
+        return;
+    }
+    let l = &mut actor.login;
+    l.options_unreached = l.options_unreached.saturating_add(1);
+    let (tx, seq) = (actor.done_tx.clone(), l.options_seq);
+    let wait = unreached_wait(l.options_unreached);
+    let timer = actor.timers.spawn(async move {
+        tokio::time::sleep(wait).await;
+        let _ = tx.send(Done::Login(LoginDone::OptionsAgain { seq }));
+    });
+    actor.login.options_pause = Some(OptionsTask(timer));
+}
+
+/// The pause after fetch number `seq` is over. Nothing is asked when another
+/// fetch started since or the fetches ended (the number passed), when an
+/// older fetch brought the options, or while suspended. A login request, a
+/// two-factor round or a pending browser login does not hold it back: the
+/// fetch has a client of its own and changes nothing of theirs.
+fn options_again(actor: &mut Actor, seq: u64) {
+    if seq != actor.login.options_seq {
+        return;
+    }
+    actor.login.options_pause = None;
+    if asks_by_itself(actor) && options_stale(actor) {
+        reload_options(actor);
+        actor.login.options_by_itself = true;
+    }
+}
+
+/// How long to wait before the options are asked for again by itself after
+/// the server was not reached `failures` times in a row: 5 s, doubling, at
+/// most a minute.
+fn unreached_wait(failures: u32) -> Duration {
+    retry_delay(failures).min(Duration::from_secs(60))
 }
 
 /// What the login screen shows while signed out.
@@ -442,11 +520,11 @@ pub(super) fn screen(actor: &Actor) -> Option<LoginScreen> {
 }
 
 /// The login options are worth fetching again: they are missing (a fetch
-/// still running may hang), or the last fetch failed and none runs now (the
-/// previous options may still be shown).
+/// still running may hang), or the last fetch failed and none that was asked
+/// for runs now (the previous options may still be shown).
 pub(super) fn options_stale(actor: &Actor) -> bool {
     let l = &actor.login;
-    l.meta.is_none() || (l.options_error.is_some() && l.options_fetch.is_none())
+    l.meta.is_none() || (l.options_error.is_some() && !asked_for(actor))
 }
 
 /// A fetch of the login options is running.
@@ -454,9 +532,33 @@ pub(super) fn options_loading(actor: &Actor) -> bool {
     actor.login.options_fetch.is_some()
 }
 
+/// A fetch of the login options is running that the account did not begin by
+/// itself: whoever asks for them now may wait for it.
+pub(super) fn asked_for(actor: &Actor) -> bool {
+    actor.login.options_fetch.is_some() && !actor.login.options_by_itself
+}
+
+/// The network changed: the options that could not be fetched are fetched now,
+/// not at the end of the pause.
+pub(super) fn network_changed(actor: &mut Actor) {
+    if asks_by_itself(actor) && actor.login.options_error.is_some() {
+        refresh_options(actor);
+    }
+}
+
+/// A resume, a `reconnect()` or a changed network: fetches the login options when they are stale,
+/// and the pauses after a server that is not reached begin anew.
+pub(super) fn refresh_options(actor: &mut Actor) {
+    actor.login.options_unreached = 0;
+    if options_stale(actor) {
+        reload_options(actor);
+    }
+}
+
 /// Fetches the login options (`fetch_meta`) for the signed-out screen. While
 /// none are held, the oldest fetch still running goes on beside this one;
-/// any other ends (on a server that never answers they would pile up). The
+/// any other ends (on a server that never answers they would pile up), as does
+/// the pause before the next one. The
 /// callers waiting get the first success or this fetch's failure. When the
 /// fetch cannot start, all end and the callers get the error at once.
 pub(super) fn reload_options(actor: &mut Actor) {
@@ -477,13 +579,15 @@ pub(super) fn reload_options(actor: &mut Actor) {
     if l.meta.is_none() && l.options_older.is_none() {
         l.options_older = running;
     }
+    l.options_pause = None;
+    l.options_by_itself = false;
     l.options_seq += 1;
     let (tx, epoch, seq) = (actor.done_tx.clone(), actor.epoch, l.options_seq);
     let task = tokio::spawn(async move {
         let result = Box::new(fetch_meta(&client).await);
         let _ = tx.send(Done::Login(LoginDone::Options { epoch, seq, result }));
     });
-    actor.login.options_fetch = Some(OptionsFetch(task.abort_handle()));
+    actor.login.options_fetch = Some(OptionsTask(task.abort_handle()));
 }
 
 /// An unauthenticated client for login requests to the account's server.
@@ -512,7 +616,7 @@ fn password_login(actor: &mut Actor, user: String, password: String, reply: Repl
     // Without the options it is unknown whether the form signs in through
     // LDAP (the desktop shows no form until they are in).
     let Some(ldap) = actor.login.meta.as_ref().map(|m| m.ldap) else {
-        if !options_loading(actor) {
+        if !asked_for(actor) {
             reload_options(actor);
         }
         let _ = reply.send(Err(FfiError::NotConnected));
@@ -1125,6 +1229,10 @@ impl Account {
     /// and with `Cancelled` when the account signs in meanwhile or its
     /// server is removed. When the account signs out meanwhile (`logout`),
     /// returns the options fetched for its login screen.
+    ///
+    /// After a fetch that did not reach the server the account fetches again
+    /// by itself (`LoginScreen.options_error`); a call of this need not wait
+    /// for that and begins its pauses anew.
     pub async fn reload_login_options(&self) -> Result<LoginOptions, FfiError> {
         self.ask(|reply| Cmd::Login(LoginCmd::ReloadOptions { reply }))
             .await
@@ -1308,6 +1416,333 @@ mod tests {
         actor.login.end_for_sign_in().cancel();
         assert!(none_run(&actor));
         assert_eq!(waiting.try_recv(), Ok(Err(FfiError::Cancelled)));
+    }
+
+    /// Runs `test` with a signed-out actor on a paused clock. Its server
+    /// accepts connections and never answers.
+    fn on_a_paused_clock(test: impl AsyncFnOnce(&mut Actor)) {
+        use crate::account::actor::tests::{app, bare_actor};
+
+        let (_rk, app, listener) = app();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (mut actor, _cmd_tx) = bare_actor(&app, ServerId("s1".into()), &url);
+            test(&mut actor).await;
+        });
+    }
+
+    fn unreached() -> rocketchat::Error {
+        rocketchat::Error::Timeout("the test")
+    }
+
+    /// The newest fetch, which runs, ends with `error`.
+    fn newest_fails(actor: &mut Actor, error: rocketchat::Error) {
+        assert!(options_loading(actor));
+        let answer = options_answer(actor, actor.login.options_seq, Err(error));
+        done(actor, answer);
+        assert!(actor.login.options_error.is_some() && !options_loading(actor));
+    }
+
+    /// The end of a pause, when one comes within `secs` seconds of the clock,
+    /// and after how many; what fetches post meanwhile is dropped.
+    async fn pause_over(actor: &mut Actor, secs: u64) -> Option<(LoginDone, u64)> {
+        use crate::account::actor::tests::next_posted;
+
+        let from = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(secs), async {
+            loop {
+                if let Done::Login(over @ LoginDone::OptionsAgain { .. }) = next_posted(actor).await
+                {
+                    return (over, from.elapsed().as_secs());
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
+    /// The pause that runs ends after `secs` seconds and the server is asked.
+    async fn asks_after(actor: &mut Actor, secs: u64) {
+        let (over, took) = pause_over(actor, 3_600).await.expect("no pause");
+        assert_eq!(took, secs);
+        assert!(!options_loading(actor));
+        done(actor, over);
+        assert!(options_loading(actor));
+    }
+
+    /// A server that was not reached is asked again by itself after growing
+    /// pauses; the screen stands still until it answers, and a waiting caller
+    /// has the failure at once. A success, a call of the host, `reconnect()`
+    /// and a resume begin the pauses anew. Seen red without the pause, with
+    /// the error cleared at the next try, and with each of the four keeping
+    /// the count.
+    #[test]
+    fn an_unreached_server_is_asked_again_for_the_options() {
+        on_a_paused_clock(async |actor| {
+            let (reply, mut waiting) = oneshot::channel();
+            handle(actor, LoginCmd::ReloadOptions { reply });
+            newest_fails(actor, unreached());
+            assert!(waiting.try_recv().unwrap().is_err());
+            let shown = screen(actor);
+            for secs in [5, 10, 20, 40, 60, 60] {
+                asks_after(actor, secs).await;
+                assert_eq!(screen(actor), shown);
+                newest_fails(actor, unreached());
+                assert_eq!(screen(actor), shown);
+            }
+
+            let (reply, _waiting) = oneshot::channel();
+            handle(actor, LoginCmd::ReloadOptions { reply });
+            newest_fails(actor, unreached());
+            asks_after(actor, 5).await;
+            newest_fails(actor, unreached());
+
+            let _ = lifecycle::handle(actor, lifecycle::LifeCmd::Reconnect);
+            newest_fails(actor, unreached());
+            asks_after(actor, 5).await;
+            newest_fails(actor, unreached());
+
+            actor.with_app(|app| app.net.set_suspended_for_tests(true));
+            lifecycle::suspend(actor);
+            actor.with_app(|app| app.net.set_suspended_for_tests(false));
+            let _ = lifecycle::handle(actor, lifecycle::LifeCmd::Resume);
+            newest_fails(actor, unreached());
+            asks_after(actor, 5).await;
+
+            let answer = options_answer(actor, actor.login.options_seq, fetched());
+            done(actor, answer);
+            let options = screen(actor).unwrap();
+            assert!(options.options.is_some() && options.options_error.is_none());
+            assert!(pause_over(actor, 600).await.is_none(), "asked after it");
+            reload_options(actor);
+            newest_fails(actor, unreached());
+            asks_after(actor, 5).await;
+        });
+    }
+
+    /// Any other failure stands until somebody asks, also one that ends a row
+    /// of lost connections. Seen red with every failure asked again.
+    #[test]
+    fn a_failure_that_is_no_lost_connection_is_not_asked_again() {
+        use rocketchat::proxy::ProxyFailure;
+
+        on_a_paused_clock(async |actor| {
+            for error in [
+                rocketchat::Error::Certificate {
+                    host: None,
+                    reason: "expired".into(),
+                },
+                rocketchat::Error::Proxy(ProxyFailure::SignIn { refused: true }),
+                rocketchat::Error::from_response(404, None, b"text"),
+            ] {
+                reload_options(actor);
+                newest_fails(actor, unreached());
+                asks_after(actor, 5).await;
+                newest_fails(actor, error);
+                assert!(pause_over(actor, 600).await.is_none());
+                actor.login.options_unreached = 0;
+            }
+
+            // The host takes the permission for the address back in a pause.
+            reload_options(actor);
+            newest_fails(actor, unreached());
+            actor.url = rocketchat::ServerUrl::parse("http://chat.example.invalid").unwrap();
+            let (over, _) = pause_over(actor, 600).await.unwrap();
+            done(actor, over);
+            let refused = actor.login.options_error.clone().unwrap();
+            assert_eq!(refused.kind, ErrorKind::CleartextNotAllowed);
+            assert!(!options_loading(actor));
+            assert!(pause_over(actor, 600).await.is_none());
+        });
+    }
+
+    /// A try of the account's own that hangs holds nobody up: a call of the
+    /// host, `reconnect()`, a resume and a changed network fetch at once beside
+    /// it, with and without options of an earlier fetch. The host's next call
+    /// joins that fetch. Seen red with each of them taking
+    /// the account's own try for one that was asked for.
+    #[test]
+    fn a_hanging_try_of_its_own_holds_nobody_up() {
+        type Step = fn(&mut Actor);
+        // What is asked for only while no options are held.
+        let without: [(&str, Step); 2] = [
+            ("a login", |a| {
+                let (reply, _) = oneshot::channel();
+                password_login(a, "ann".into(), "pw".into(), reply);
+            }),
+            ("a browser login", |a| {
+                let (reply, _) = oneshot::channel();
+                let service = Some("keycloak".into());
+                browser::handle(a, browser::BrowserCmd::Begin { service, reply });
+            }),
+        ];
+        let always: [(&str, Step); 4] = [
+            ("a call", |a| {
+                let (reply, _) = oneshot::channel();
+                handle(a, LoginCmd::ReloadOptions { reply });
+            }),
+            ("reconnect()", |a| {
+                let _ = lifecycle::handle(a, lifecycle::LifeCmd::Reconnect);
+            }),
+            ("a resume", |a| {
+                a.with_app(|app| app.net.set_suspended_for_tests(true));
+                lifecycle::suspend(a);
+                a.with_app(|app| app.net.set_suspended_for_tests(false));
+                let _ = lifecycle::handle(a, lifecycle::LifeCmd::Resume);
+            }),
+            ("a changed network", |a| {
+                let _ = lifecycle::handle(a, lifecycle::LifeCmd::Network);
+            }),
+        ];
+        let cases = [(false, &without[..]), (false, &always), (true, &always)];
+        for (held, (what, ask)) in cases
+            .into_iter()
+            .flat_map(|(held, asks)| asks.iter().map(move |ask| (held, ask)))
+        {
+            on_a_paused_clock(async |actor| {
+                reload_options(actor);
+                if held {
+                    let answer = options_answer(actor, actor.login.options_seq, fetched());
+                    done(actor, answer);
+                    reload_options(actor);
+                }
+                newest_fails(actor, unreached());
+                asks_after(actor, 5).await;
+                let own = actor.login.options_seq;
+                ask(actor);
+                let asked = actor.login.options_seq;
+                assert_eq!(asked, own + 1, "{what}, options held: {held}");
+                let (reply, _waiting) = oneshot::channel();
+                handle(actor, LoginCmd::ReloadOptions { reply });
+                assert_eq!(actor.login.options_seq, asked, "{what} was not joined");
+            });
+        }
+    }
+
+    /// A changed network ends the pause: the server is asked at once, and the
+    /// pauses begin anew. Not while suspended, and not without a failure (the
+    /// first report of a start comes beside the first fetch). Seen red without
+    /// the call in `lifecycle` and without the check of the error.
+    #[test]
+    fn a_changed_network_asks_for_the_options_at_once() {
+        let network = |actor: &mut Actor| {
+            let _ = lifecycle::handle(actor, lifecycle::LifeCmd::Network);
+        };
+        on_a_paused_clock(async |actor| {
+            reload_options(actor);
+            let first = actor.login.options_seq;
+            network(actor);
+            assert_eq!(actor.login.options_seq, first, "beside the first fetch");
+            newest_fails(actor, unreached());
+            for secs in [5, 10, 20] {
+                asks_after(actor, secs).await;
+                newest_fails(actor, unreached());
+            }
+            network(actor);
+            assert!(options_loading(actor));
+            assert!(actor.login.options_pause.is_none());
+            newest_fails(actor, unreached());
+            asks_after(actor, 5).await;
+            newest_fails(actor, unreached());
+
+            actor.with_app(|app| app.net.set_suspended_for_tests(true));
+            lifecycle::suspend(actor);
+            network(actor);
+            assert!(!options_loading(actor), "asked while suspended");
+        });
+    }
+
+    /// One pause at most: it ends with the next fetch, a suspension, a sign-in
+    /// (also a removal), a sign-out and an older fetch's success. Its end that
+    /// was already queued then asks for nothing. Seen red with each leaving the
+    /// pause, and without each check of [`options_again`].
+    #[test]
+    fn a_pause_ends_with_whatever_makes_it_needless() {
+        type Step = fn(&mut Actor);
+        let ends: [(&str, Step); 5] = [
+            ("a fetch", reload_options),
+            ("a suspension", |a| {
+                a.with_app(|app| app.net.set_suspended_for_tests(true));
+                lifecycle::suspend(a);
+            }),
+            ("a sign-in", |a| a.login.end_for_sign_in().cancel()),
+            ("a sign-out", |a| a.login.end_for_sign_out().cancel()),
+            ("the older fetch", |a| {
+                let (oldest, _) = a.login.options_older.as_ref().unwrap();
+                let answer = options_answer(a, *oldest, fetched());
+                done(a, answer);
+                assert!(a.login.meta.is_some());
+            }),
+        ];
+        for (what, end) in ends {
+            for queued in [false, true] {
+                on_a_paused_clock(async |actor| {
+                    reload_options(actor);
+                    reload_options(actor);
+                    newest_fails(actor, unreached());
+                    let over = if queued {
+                        pause_over(actor, 6).await
+                    } else {
+                        None
+                    };
+                    end(actor);
+                    let seq = actor.login.options_seq;
+                    assert!(actor.login.options_pause.is_none(), "{what}");
+                    match over {
+                        Some((over, _)) => done(actor, over),
+                        None => {
+                            assert!(!queued);
+                            assert!(pause_over(actor, 600).await.is_none(), "{what}");
+                        }
+                    }
+                    assert_eq!(actor.login.options_seq, seq, "asked after {what}");
+                });
+            }
+        }
+    }
+
+    /// A host's own request while the app is suspended that does not reach the
+    /// server is not followed by others. Seen red without the check of
+    /// [`pause_options`].
+    #[test]
+    fn a_suspended_account_does_not_ask_again() {
+        on_a_paused_clock(async |actor| {
+            actor.with_app(|app| app.net.set_suspended_for_tests(true));
+            lifecycle::suspend(actor);
+            let (reply, mut waiting) = oneshot::channel();
+            handle(actor, LoginCmd::ReloadOptions { reply });
+            newest_fails(actor, unreached());
+            assert!(waiting.try_recv().unwrap().is_err());
+            assert!(pause_over(actor, 600).await.is_none());
+        });
+    }
+
+    /// The options fetched by themselves leave a two-factor round as it is.
+    #[test]
+    fn the_options_asked_again_leave_a_two_factor_round_alone() {
+        on_a_paused_clock(async |actor| {
+            reload_options(actor);
+            newest_fails(actor, unreached());
+            let challenge = TwoFactorChallenge::from_details(None);
+            let request = LoginRequest::Password {
+                user: "ann".into(),
+                password: "pw".into(),
+            };
+            let prompt = start_round(actor, &challenge, request, "ann".into(), None);
+            let epoch = actor.login.epoch;
+            asks_after(actor, 5).await;
+            let answer = options_answer(actor, actor.login.options_seq, fetched());
+            done(actor, answer);
+            let shown = screen(actor).unwrap();
+            assert!(shown.options.is_some());
+            assert_eq!(shown.two_factor, Some(prompt));
+            assert_eq!(actor.login.epoch, epoch);
+        });
     }
 
     /// A login while the secrets of an earlier installation still have to go:

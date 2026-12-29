@@ -425,7 +425,8 @@ life after it, 60 s for the answer to the sign-in (a new session also asks
 `me`, 60 s, then subscribes, 30 s and at most 35 s in all, and beside that reads
 its settings, 60 s). A suspension and a sign-out end it at once; a network change
 starts it anew, a live connection's try and a new session's alike. Signed out or
-waiting: the login options are fetched again when missing or failed.
+waiting: the login options are fetched again when missing or failed (after a
+lost connection also by themselves: Password login, below).
 
 `AccountNotice`, delivered in order: `SignedOut { reason }` (the
 server ended the session), `LoginProgress { outcome }` and
@@ -461,18 +462,25 @@ the notice.
 
 - A login needs the login options (`LoginScreen.options`): without them it
   fails with `NotConnected` and a fetch starts; `reload_login_options()`
-  waits for them (it joins a fetch already running). A fetch that failed
+  waits for them (it joins a fetch already running, except one the account
+  began by itself, which may hang). A fetch that failed
   shows as `LoginScreen.options_error`, beside the options of an earlier
-  fetch when there are some. A fetch reads `/api/info`, then the public
-  settings and the login services; it fails when the network kept the answer
+  fetch when there are some, until one succeeds. After one that did not reach
+  the server (no connection, a time-out, a proxy or the web server in front
+  that did not reach it: 502, 503, 504) the account fetches again by itself
+  after 5, 10, 20, 40 and then every 60 seconds, not while suspended; a
+  success, a resume, a changed network, `reconnect()` and
+  `reload_login_options()` begin the pauses anew. Any other failure waits for
+  one of the last four. A fetch reads
+  `/api/info`, then the public settings and the login services; it fails when the network kept the answer
   to any of them away (no connection, one that broke while the answer was
   read, a time-out) or the server limits the rate. When the server does
   answer for the settings or the services, but with an error (also
   one whose body breaks off) or something unreadable, the defaults stand in (the password form, no LDAP, no
   services), so that a server with a broken endpoint stays usable with a
   password. `probe_server` fetches the same way and fails on the same errors
-  (`server_info` reads only `/api/info`). Nothing is repeated, so a server
-  that closes its connections right after an answer without announcing it
+  (`server_info` reads only `/api/info`). Within a fetch nothing is repeated,
+  so a server that closes its connections right after an answer without announcing it
   (no `Connection: close`) can fail nearly every fetch: a known limit.
 - `login_password(user, password)` signs in through LDAP when the server's
   form uses it. It returns `SignedIn` or `TwoFactorRequired { prompt }`;
@@ -9495,8 +9503,8 @@ again comes with another `viewing`, which asks for the rows on screen
   ends, so at most two run: on a slow server the login screen fills when the
   first one succeeds, however often the app returns, and the newest one's
   options then replace those (or its failure, also of only the settings or
-  the services, stands beside them as `options_error`, and the next return
-  or `reload_login_options()` fetches again). The oldest one's failure is not shown. A caller waiting
+  the services, stands beside them as `options_error`, and they are fetched
+  again as after any failed fetch: Password login, above). The oldest one's failure is not shown. A caller waiting
   gets the first success or the newest one's failure. `reconnect()` while
   signed out does the same. An account still reading its token
   fetches them only once it finds none. Without a `suspend` before it, every live session reconnects
@@ -9512,7 +9520,8 @@ again comes with another `viewing`, which asks for the rows on screen
   acts at most once in 2 s and each account at most once in 10 s, since each
   reconnect resets the session's backoff; a report inside such an interval
   is acted on once at its end, so a handover from Wi-Fi to cellular is never
-  lost. Ignored while suspended, and a suspension drops what was waiting.
+  lost. A signed-out account whose last fetch of the login options failed
+  fetches them now, held back only by the app's 2 seconds. Ignored while suspended, and a suspension drops what was waiting.
 - **A pending browser login across a suspension.** The poll stops between
   its requests (a login that a request already sent obtains is used or
   revoked); the pending login stays, with its 15-minute expiry, and its
