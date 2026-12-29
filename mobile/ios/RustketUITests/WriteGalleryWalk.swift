@@ -272,10 +272,12 @@ final class WriteGalleryWalk: WalkCase {
         let (walk, server, said) = try await enter()
         func menu(_ name: String, _ line: String) async throws {
             try await walk.openMenu(line)
-            XCTAssertEqual(try walk.choices(), Walk.Choice.allCases, "\(name): the choices")
             try await walk.shoot(name)
             // The audit changes the text size, and the menu may go with that.
-            if try !walk.choices().isEmpty { try await walk.closeMenu() }
+            if try walk.choices().isEmpty { try await walk.openMenu(line) }
+            // An old message of one's own: neither unread nor to be deleted any more.
+            try await walk.expectMenu([.quote, .copy, .select, .link, .star], reacts: true, name)
+            try await walk.closeMenu()
             try await walk.needPageRest()
         }
         func id(_ number: Int) -> String { "demo-quiet-h00\(number)" }

@@ -39,6 +39,9 @@ final class QuoteWalk: WalkCase {
         return String(text.prefix { $0 != "\n" })
     }
 
+    /// The menu of a message of somebody else there.
+    private static let ofOthers: [Walk.Choice] = [.quote, .copy, .select, .link, .star, .unread]
+
     private static func id(_ number: Int) -> String { "demo-long-h\(number)" }
 
     // Quote and send
@@ -54,7 +57,7 @@ final class QuoteWalk: WalkCase {
         try await walk.openField()
         let mark = try await walk.needPageRest()
         try await walk.openMenu(line)
-        XCTAssertEqual(try walk.choices(), [.quote, .copy, .select], "the choices")
+        XCTAssertEqual(try walk.choices(), Self.ofOthers, "the choices")
         try await walk.shoot("quote-01-menu", audited: true)
         try await walk.choose(.quote)
         try await walk.needBars(1)
@@ -208,7 +211,7 @@ final class QuoteWalk: WalkCase {
         try await walk.bring("m:\(spoiler)", to: 40...400)
         let row = walk.element("row.\(spoiler)")
         // To copy the text would tell what is covered.
-        try await press(walk, server, "m:\(spoiler)", "a spoiler", [.quote]) {
+        try await press(walk, server, "m:\(spoiler)", "a spoiler", [.quote, .link, .star, .unread]) {
             CGPoint(x: row.frame.maxX - 8, y: row.frame.maxY - 6)
         }
         XCTAssertTrue(row.label.contains(covered), "a long press uncovers a spoiler")
@@ -219,7 +222,7 @@ final class QuoteWalk: WalkCase {
         let links = "demo-blocks-links"
         try await walk.bring("m:\(links)", to: 40...300)
         let link = try walk.link(in: "row.\(links)", to: "/channel/release-planning?msg=demo-long-h200")
-        try await press(walk, server, "m:\(links)", "a link", Walk.Choice.allCases) { link.frame.center }
+        try await press(walk, server, "m:\(links)", "a link", Self.ofOthers) { link.frame.center }
         try await leads(walk, to: Walk.message(200)) { link.frame.center }
 
         let reply = "demo-blocks-reply"
@@ -229,7 +232,8 @@ final class QuoteWalk: WalkCase {
         func card() -> CGPoint {
             quoted.allElementsBoundByIndex.map(\.frame).min { $0.height < $1.height }?.center ?? .zero
         }
-        try await press(walk, server, "m:\(reply)", "the card of a quote", Walk.Choice.allCases, at: card)
+        // One's own, too old to delete.
+        try await press(walk, server, "m:\(reply)", "the card of a quote", Self.ofOthers.dropLast(), at: card)
         try await leads(walk, to: Walk.message(280), at: card)
         try await walk.expectServer(server, Self.blocks, [("Who has the list?", false)])
     }
@@ -400,5 +404,5 @@ final class QuoteWalk: WalkCase {
 }
 
 extension CGRect {
-    fileprivate var center: CGPoint { CGPoint(x: midX, y: midY) }
+    var center: CGPoint { CGPoint(x: midX, y: midY) }
 }

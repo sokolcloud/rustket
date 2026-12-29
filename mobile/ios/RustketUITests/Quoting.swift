@@ -5,19 +5,29 @@ import XCTest
 extension Walk {
     // The menu
 
-    /// By the key of its words: the system drops identifiers in a menu.
+    /// An entry of it, by the key of its words: the system drops identifiers in a menu.
     enum Choice: String, CaseIterable {
         case quote = "room_timeline.act_quote"
+        case reactions = "room_timeline.act_reactions"
         case copy = "room_timeline.act_copy_text"
         case select = "mobile.room.select_text"
+        case link = "room_timeline.act_copy_link"
+        case pin = "room_timeline.act_pin"
+        case unpin = "room_timeline.act_unpin"
+        case star = "room_timeline.act_star"
+        case unstar = "room_timeline.act_unstar"
+        case unread = "room_timeline.act_mark_unread"
+        case delete = "room_timeline.act_delete"
+        /// The core has not answered in time.
+        case more = "room_timeline.more"
     }
 
     func entry(_ choice: Choice) throws -> XCUIElement { app.buttons[try words(choice.rawValue)].firstMatch }
 
-    /// What the open menu offers; empty: there is none.
-    func choices() throws -> [Choice] { try Choice.allCases.filter { try entry($0).exists } }
+    /// What the open menu shows, from its first to its last entry, without the reactions; empty: there is none.
+    func choices() throws -> [Choice] { try menu().choices }
 
-    private var isMenuOpen: Bool { (try? choices().isEmpty) == false }
+    private var isMenuOpen: Bool { (try? menu().isOpen) == true }
 
     /// A long press on `point`, else in the middle of what is seen of the line, for longer than the system needs.
     func openMenu(_ line: String, at point: CGPoint? = nil) async throws {
@@ -47,6 +57,7 @@ extension Walk {
     }
 
     func choose(_ choice: Choice) async throws {
+        if isLargest { try await reachEntry(choice) }
         try await touch(try entry(choice), choice.rawValue)
         try await need("the menu stays after a choice") { !isMenuOpen }
     }

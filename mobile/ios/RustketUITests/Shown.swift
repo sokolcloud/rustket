@@ -37,17 +37,22 @@ struct Shown {
     private(set) var controls: [Part] = []
     /// The lines of an open menu, whose height the system decides.
     private(set) var menu: [Part] = []
+    /// Its place: the tree has lines beyond it, too.
+    private(set) var menuPlace = CGRect.zero
     /// The system's search field, its "Clear text" and "close", whose sizes the system decides.
     private(set) var search: [Part] = []
     /// The lines of the strip over the rooms or a room.
     private var strip: [CGRect] = []
     /// The line over the field of a room and the one over its unread messages.
     private var lines: [CGRect] = []
-    /// Of the display's sheet and the page of a text: "Close" in its bar, and the system's handle above it.
+    /// Of the display's sheet, the page of a text and the sheets over a message: "Close" in its bar, and the system's
+    /// handle above it.
     private(set) var sheet: [Part] = []
     /// Links in the text of a message, as high as its lines. The message is one element, and each of them an action
     /// of it.
     private(set) var textLinks: [Part] = []
+    /// The menu of a message as a sheet, its emoji or who reacted.
+    private(set) var hasMessageSheet = false
     /// An alert is open: the system draws it and holds the rest back.
     private(set) var hasAlert = false
     /// The list of the rooms shows.
@@ -62,12 +67,13 @@ struct Shown {
     static let idOfSuggestions = "SystemInputAssistantView"
     /// What was copied last, in that bar.
     private static let idOfPaste = "RecentPaste"
+    static let idsOfClose = ["display.close", "text.close", "sheet.close"]
     private static let idsOfLines = ["composer.line", "composer.agree", "bar.jump", "bar.words"]
 
     init(_ snapshot: any XCUIElementSnapshot) {
         add(snapshot, inKeyboard: false, inMenu: false, inSearch: false, inRow: false)
         takeCloseOfSearch()
-        guard let close = controls.first(where: { ["display.close", "text.close"].contains($0.id) }) else { return }
+        guard let close = controls.first(where: { Self.idsOfClose.contains($0.id) }) else { return }
         func isOfBar(_ part: Part) -> Bool {
             // iOS 27.3 names the handle, 27.2 does not.
             part == close
@@ -129,16 +135,19 @@ struct Shown {
             inKeyboard || part.type == .keyboard || part.id == "inputView"
             || (part.type == .window && Self.holds(.keyboard, element) && !Self.holds(.textField, element)
                 && !Self.holds(.textView, element))
-        // The app's own collection views hold the rooms, a room's messages and the display's choices, an open menu
-        // is one of the system's.
+        // The app's own collection views hold the rooms, a room's messages, the display's choices and the entries of a
+        // message's sheet, an open menu is one of the system's.
         let isOurs = part.type == .collectionView && ["rooms.list", "timeline"].contains(part.id)
         if isOurs, part.id == "timeline" { hasTimeline = true } else if isOurs { hasRooms = true }
-        let inMenu = inMenu || part.type == .collectionView && !isOurs && !Self.holdsChoices(element)
+        let isMenu = !inMenu && part.type == .collectionView && !isOurs && !Self.holdsChoices(element)
+        if isMenu { menuPlace = part.frame }
+        let inMenu = inMenu || isMenu
         // A field of ours has an identifier, and so has every button of ours.
         let inSearch = inSearch || part.type == .searchField && part.id.isEmpty
         let inRow = inRow || hasTimeline && part.id.hasPrefix("row.")
         if part.type == .alert { hasAlert = true }
         if part.id == "composer.field" { hasField = true }
+        if ["sheet.menu", "sheet.picker", "sheet.reacted"].contains(part.id) { hasMessageSheet = true }
         if part.id.hasPrefix("strip.") { strip.append(part.frame) }
         if Self.idsOfLines.contains(part.id) { lines.append(part.frame) }
         if part.id == Self.idOfSuggestions { suggestions.append(part.frame) }
@@ -160,7 +169,8 @@ struct Shown {
 
     /// The system drops the identifiers in a menu.
     private static func holdsChoices(_ element: any XCUIElementSnapshot) -> Bool {
-        element.identifier.hasPrefix("display.") || element.children.contains(where: holdsChoices)
+        ["display.", "menu.", "quick."].contains(where: element.identifier.hasPrefix)
+            || element.children.contains(where: holdsChoices)
     }
 
     private static func holds(_ type: XCUIElement.ElementType, _ element: any XCUIElementSnapshot) -> Bool {

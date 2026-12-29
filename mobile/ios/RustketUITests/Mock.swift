@@ -25,9 +25,13 @@ struct Mock {
     }
 
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
-    enum Asked: String { case options, login, rooms, avatars, history, read, sync, message, send }
-    /// `lost` and `refused`: of a send alone.
-    enum How: String { case ok, hold, cut, error, lost, refused }
+    /// `change`: all of those behind it.
+    enum Asked: String {
+        case options, login, rooms, avatars, history, read, sync, message, send
+        case change, react, delete, pin, star, unread
+    }
+    /// `lost` and `refused`: of a send or a change alone. `limit`: of the next request alone.
+    enum How: String { case ok, hold, cut, error, lost, refused, limit }
 
     /// The site name of the scene `demo` and of those of the sign-in, and the name of their user.
     static let demoName = "Rustket Demo"

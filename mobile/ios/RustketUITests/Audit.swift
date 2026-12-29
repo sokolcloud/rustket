@@ -167,6 +167,11 @@ extension Walk {
             } else if issue.type == .textClipped, hasSheet {
                 // Whole in the pictures. `expectWholeChoices` holds the rows to the height of their words.
                 try note(name, type, issue.words, "\(place) (the display's sheet, whole in the picture)")
+            } else if issue.type == .textClipped, let part = issue.place, Shown.idsOfClose.contains(part.id) {
+                try note(name, type, issue.words, "\(place) (the sheet's bar, whole in the picture)")
+            } else if issue.type == .textClipped, shown.hasMessageSheet {
+                // Whole in the pictures, as in the display's sheet: names, an emoji, the titles of the groups.
+                try note(name, type, issue.words, "\(place) (a message's sheet, whole in the picture)")
             } else if issue.type == .textClipped, language == "th", let part = issue.place, isWholeInThai(part) {
                 // Whole in the pictures. Likely the audit breaks Thai lines elsewhere than the system does.
                 try note(name, type, issue.words, "\(place) (Thai, whole in the picture)")
@@ -255,6 +260,9 @@ extension Walk {
         "21": 74,
         "22": 28,
         "23": 9,
+        "26": 16,
+        "27": 20,
+        "28": 9,
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
@@ -294,6 +302,7 @@ extension Walk {
     private static func keepsItsSize(_ part: Shown.Part) -> Bool {
         [
             "rooms.title", "room.title", "workspaces.menu", "rooms.display", "rooms.account", "display.close",
+            "sheet.close",
         ].contains(part.id)
             || part.id.isEmpty && part.type == .staticText && part.label.count == 1
                 && part.label.allSatisfy(\.isLetter)

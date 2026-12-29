@@ -147,6 +147,11 @@ final class Walk {
 
     /// `adding`: "Add a workspace" is open over the workspace that is there.
     func launch(state: String, adding: Bool = false) {
+        // A run that was cut off may have left it on, and no finger comes to the app as it is then.
+        if #available(iOS 27, *), XCUIDevice.shared.voiceOverService.isEnabled {
+            try? XCUIDevice.shared.voiceOverService.disable()
+            try? note("voice", "VoiceOver was on from before")
+        }
         app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", Self.locales[language] ?? ""]
         app.launchEnvironment = ["RUSTKET_UI_STATE": state]
         if !isAnimated { app.launchEnvironment["RUSTKET_UI_STILL"] = "1" }

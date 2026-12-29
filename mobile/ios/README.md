@@ -1138,7 +1138,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..25> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..28> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1194,6 +1194,9 @@ last is `stuck-<test>`.
 | `23-push-light-en` | light, English: notifications, from the system's question to the sign-out (below) |
 | `24-push-dark-ru` | dark, Russian: every state of "Notifications" in "My account" (below) |
 | `25-push-largest-th` | light, Thai, the largest text: the same |
+| `26-change-light-en` | light, English: what can be done with a message (below): reactions by the menu, a chip and the picker, two quick taps on a chip, a finger beside one; who reacted, also where one may not react and with "+N"; pin, star, the link, "Delete" with its question; three changes under way with their rings; the sentence of each failure; the menu of every message of six rooms with different rights; on iOS 27 a row's actions for VoiceOver |
+| `27-left-dark-ru` | dark, Russian: "Mark as unread", refused, and twice before the first answer; a change under way while one goes to the list, into another room and to the home screen; a message deleted after its room was left; the question, the picker and who reacted when their room or their message goes, or the message is only not loaded any more |
+| `28-change-largest-ru` | dark, Russian (the longest words), the largest text: the menu from end to end, the question, the picker, who reacted, a ring, the sentence of a failure; all but the ring also on a turned phone |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1264,6 +1267,17 @@ A picture with avatars waits until the server was asked for each one that is see
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
 identifiers and reads the whole list after each choice of the display.
 
+Each test of passes 26 to 28 (`Changing.swift`, `MockChanges.swift`) starts on a server of its own and compares at its
+end what that was asked to change (`expectChanges`): each change once for each tap, in their order, with its message and
+whether it was done. The entries of the system's menu have no identifiers: they are found by their words, in their order
+(`menu()`), and an entry with other words is counted and fails. The row's action "More…", which opens the menu as a
+sheet, is there for VoiceOver alone. XCTest moves VoiceOver since iOS 27 (`Hearing.swift`: a tap puts it on the row,
+flicks go through the actions, and what it says is read), but no two taps of XCTest do an action there: the walk holds
+that the action is there, the hosted `MessageMenuTests` hold the sheet, and before iOS 27 the test is skipped. Who
+reacted comes without the server: no walk sees that sheet wait or fail. VoiceOver is off again after the test, and a
+walk that finds it on from a run that was cut off turns it off, with a line `voice`; until then it is on for everybody
+else in that simulator.
+
 The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18, 21 and 22, and wherever
 something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
 stored, in their order, and the person's messages in the room as `rooms.history` gives them, by id, each once. `needSent`
@@ -1286,14 +1300,14 @@ points), the system's alerts, the keyboard (an empty place for a suggestion by t
 that is called by its address, names and previews of rooms that end after their lines, the search field with its
 two buttons, which the tree has with 28 or 38, 20 and 38 points (the system's sizes; only the field, what is in
 it and the button right beside it, and only without an identifier of ours), "Close" of the page of a text and of
-the display's sheet, and the system's handle above it, 35 and 23 points high in the tree (pass 11 taps "Close" at both edges of those 35
+the display's sheet and those over a message, and the system's handle above it, 35 and 23 points high in the tree (pass 11 taps "Close" at both edges of those 35
 points; since iOS 27 it takes a tap 20 points from its middle too, and before that a tap there is only noted),
 links in the text of a message, which are as high as its lines (each is an action of the message as well), and
 what does not grow with the text: the title and the buttons of the rooms' bar, "Close", the title of a room in
 its bar and the letter of an avatar. The bar draws that title once more without an identifier: known by its
 place and its words, so that a text cut off in the list still fails. Before iOS 27 the audit also says that a
 field with the keyboard and a text in it ignores the text size, which it does not: the walks measure the field
-instead. Eight more have a likely cause, not a proven one:
+instead. Nine more have a likely cause, not a proven one:
 
 - The texts of the strip "Connection lost" that ignore the text size, before iOS 27 only: iOS 26.5 says so of all
   three at once in some audits and not in others. The strip's countdown draws them anew each second while the
@@ -1341,6 +1355,9 @@ instead. Eight more have a likely cause, not a proven one:
   | 21 | 74 |
   | 22 | 28 |
   | 23 | 9 |
+  | 26 | 16 |
+  | 27 | 20 |
+  | 28 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
@@ -1352,6 +1369,9 @@ instead. Eight more have a likely cause, not a proven one:
 - Clipped text in the display's sheet, in every language. It is whole in the pictures, and each picture of the
   sheet holds the rows to the height of their words (`expectWholeChoices`). A header there that is said to
   ignore the text size at half height grows as well: at the largest text the audit has nothing to say of it.
+- Clipped text in the sheets over a message (its menu, the emoji, who reacted): an emoji, a name, the title of a group,
+  not the same ones in each run. Each is whole in the pictures. That no text has a limit of lines is held by
+  `ViewSourcesTests`.
 
 The check of the contrast sometimes does not end (iOS 26 and 27; the same screen passes in other runs): after 15
 seconds the audit runs without it, up to twice more, with a line that says so. The simulator's `testmanagerd` goes on

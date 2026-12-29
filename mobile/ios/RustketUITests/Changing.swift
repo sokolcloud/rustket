@@ -1,0 +1,289 @@
+import XCTest
+
+/// The steps around the changes of a message: its menu, the sheets over the room, the ring, the sentence of a change that
+/// failed. The rooms and the messages are the mock's invented ones: a failure names them by id and holds no word of them.
+extension Walk {
+    /// A room of the mock's scene `changes`.
+    struct Place {
+        let rid: String
+        let name: String
+
+        /// "demo-owner-leo" for `leo`.
+        func id(_ word: String) -> String { "\(rid)-\(word)" }
+        func line(_ word: String) -> String { "m:\(rid)-\(word)" }
+
+        /// She may do everything there, to everybody's messages.
+        static let workshop = Place(rid: "demo-owner", name: "workshop")
+        static let kitchen = Place(rid: "demo-member", name: "kitchen")
+        static let cellar = Place(rid: "demo-late", name: "cellar")
+        static let bulletin = Place(rid: "demo-ro-react", name: "bulletin")
+        static let rules = Place(rid: "demo-ro", name: "house-rules")
+        static let leo = Place(rid: "demo-dm-leo", name: "Leo Fischer")
+        static let long = Place(rid: "demo-long", name: "release-planning")
+        static let blocks = Place(rid: "demo-blocks", name: "formatting")
+    }
+
+    /// In a room of a new server, at its lower end. The app draws its animations: the frames are those that a person sees.
+    static func inTalk(_ test: XCTestCase, _ place: Place) async throws -> (Walk, Mock.Server) {
+        let walk = try Walk(test)
+        walk.isAnimated = true
+        let server = try await walk.enterReading("changes")
+        try await walk.enter(place)
+        return (walk, server)
+    }
+
+    func enter(_ place: Place) async throws {
+        try await openRoom(place.rid, place.name)
+        try await needPageRest()
+    }
+
+    /// A finger on a place of the window, whatever is there.
+    func tapWindow(at point: CGPoint) {
+        app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: point.x, dy: point.y)).tap()
+    }
+
+    // The menu
+
+    /// The system's menu in one snapshot.
+    struct Menu {
+        fileprivate(set) var choices: [Choice] = []
+        /// The quick reactions: whether each is the person's own.
+        fileprivate(set) var quick: [Bool] = []
+        /// "Add reaction" behind them.
+        fileprivate(set) var hasPicker = false
+        /// Entries that no text of the app has.
+        fileprivate(set) var others = 0
+
+        var isOpen: Bool { !choices.isEmpty || !quick.isEmpty || others > 0 }
+    }
+
+    func menu() throws -> Menu {
+        var menu = Menu()
+        let choices = try Dictionary(uniqueKeysWithValues: Choice.allCases.map { (try words($0.rawValue), $0) })
+        let picker = try words("room_timeline.act_react")
+        let (react, given) = (
+            try beginning("mobile.room.quick_reaction"), try beginning("mobile.room.quick_reaction_given")
+        )
+        for label in Shown(try app.snapshot()).menu.map(\.label) {
+            if let choice = choices[label] {
+                menu.choices.append(choice)
+            } else if label == picker {
+                menu.hasPicker = true
+            } else if label.hasPrefix(given) {
+                menu.quick.append(true)
+            } else if label.hasPrefix(react) {
+                menu.quick.append(false)
+            } else {
+                menu.others += 1
+            }
+        }
+        return menu
+    }
+
+    /// The open menu offers exactly these, and the reactions where one may react.
+    func expectMenu(
+        _ choices: [Choice], reacts: Bool, given: Int = 0, _ what: String, file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let menu = isLargest ? try await menuToItsEnd() : try menu()
+        XCTAssertEqual(menu.choices, choices, "\(what): the entries", file: file, line: line)
+        XCTAssertEqual(menu.quick.count, reacts ? 6 : 0, "\(what): the quick reactions", file: file, line: line)
+        XCTAssertEqual(menu.quick.count { $0 }, given, "\(what): one's own among them", file: file, line: line)
+        XCTAssertEqual(menu.hasPicker, reacts, "\(what): \"Add reaction\"", file: file, line: line)
+        XCTAssertEqual(menu.others, 0, "\(what): entries without a text of the app", file: file, line: line)
+    }
+
+    /// At a large text the menu is higher than its place: a finger draws it up. `false`: that was its end.
+    private func drawMenuUp() async throws -> Bool {
+        let before = Shown(try app.snapshot())
+        let all = before.menuPlace.intersection(window)
+        let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+        origin.withOffset(CGVector(dx: all.midX, dy: all.midY + all.height * 0.25)).press(
+            forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: all.midX, dy: all.midY - all.height * 0.25)),
+            withVelocity: .default, thenHoldForDuration: 0.2)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        return Shown(try app.snapshot()).menu != before.menu
+    }
+
+    /// From its first to its last entry. The tree has only those that are near the screen.
+    func menuToItsEnd() async throws -> Menu {
+        var all = try menu()
+        while try await drawMenuUp() {
+            let now = try menu()
+            all.choices += now.choices.filter { !all.choices.contains($0) }
+            all.others = max(all.others, now.others)
+        }
+        return all
+    }
+
+    func reachEntry(_ choice: Choice) async throws {
+        let entry = try entry(choice)
+        repeat {
+            if entry.exists, Shown(try app.snapshot()).menuPlace.contains(entry.frame) { return }
+        } while try await drawMenuUp()
+        throw Stuck(what: "\(choice.rawValue) cannot be reached in the menu")
+    }
+
+    func change(_ line: String, _ choice: Choice) async throws {
+        try await openMenu(line)
+        try await choose(choice)
+    }
+
+    /// A quick reaction of the open menu.
+    func choose(quick emoji: String, given: Bool = false) async throws {
+        let key = given ? "mobile.room.quick_reaction_given" : "mobile.room.quick_reaction"
+        try await touch(app.buttons[try words(key, ["emoji": emoji])].firstMatch, "a quick reaction")
+        try await needMenuGone()
+    }
+
+    // The sheets
+
+    enum Sheet: String {
+        case menu = "sheet.menu"
+        case picker = "sheet.picker"
+        case who = "sheet.reacted"
+    }
+
+    func needSheet(_ sheet: Sheet) async throws {
+        try await need(element(sheet.rawValue), sheet.rawValue)
+        try await restingFrame(of: button("sheet.close"), "sheet.close")
+    }
+
+    func needNoSheet() async throws {
+        try await need("a sheet stays") { !button("sheet.close").exists }
+        try await needPageRest()
+    }
+
+    func closeSheet() async throws {
+        try await touch(button("sheet.close"), "sheet.close")
+        try await needNoSheet()
+    }
+
+    /// By the menu's last small button.
+    func openPicker(_ line: String) async throws {
+        try await openMenu(line)
+        try await touch(app.buttons[try words("room_timeline.act_react")].firstMatch, "\"Add reaction\"")
+        try await needSheet(.picker)
+    }
+
+    func openWho(_ line: String) async throws {
+        try await change(line, .reactions)
+        try await needSheet(.who)
+    }
+
+    // The reactions
+
+    private static func bare(_ words: String) -> String {
+        String(String.UnicodeScalarView(words.unicodeScalars.filter { $0 != "\u{FE0F}" }))
+    }
+
+    /// The button of a reaction in its row, by what it shows.
+    func chip(_ id: String, _ emoji: String) -> XCUIElement {
+        app.buttons.matching(
+            // The app adds a selector to some, which makes another character of it.
+            NSPredicate(
+                format: "identifier BEGINSWITH %@ AND (label CONTAINS %@ OR label CONTAINS %@)",
+                "row.\(id).reaction.", emoji, "\(emoji)\u{FE0F}")
+        ).firstMatch
+    }
+
+    /// The row says that so many have reacted so, with the person or without; 0: nobody.
+    func needReaction(_ id: String, _ emoji: String, _ count: Int, mine: Bool = false) async throws {
+        let values = ["emoji": emoji, "count": "\(count)"]
+        let (any, own) = (try words("mobile.room.reaction", values), try words("mobile.room.reaction_mine", values))
+        try await need("\(id) does not say \(count) of a reaction, \(mine ? "with" : "without") one's own") {
+            let row = element("row.\(id)")
+            guard row.exists else { return false }
+            let label = Self.bare(row.label)
+            if count == 0 { return !label.contains(Self.bare(emoji)) }
+            return label.contains(Self.bare(mine ? own : any)) && (mine || !label.contains(Self.bare(own)))
+        }
+    }
+
+    // A change under way
+
+    /// The ring at the row, and the word for it.
+    func needRing(at id: String) async throws {
+        let busy = try words("mobile.details.busy")
+        try await need("no ring at \(id)") {
+            element("row.\(id).busy").exists && element("row.\(id)").value as? String == busy
+        }
+    }
+
+    func needNoRing(at id: String) async throws {
+        try await need("the ring stays at \(id)") {
+            !element("row.\(id).busy").exists && (element("row.\(id)").value as? String ?? "").isEmpty
+        }
+    }
+
+    // How a change ended
+
+    /// What is said of a change that failed. `why`: a key.
+    func failure(_ choice: Choice, _ why: String) throws -> String {
+        try words("mobile.report.failed_why", ["failed": words(choice.rawValue), "why": words(why)])
+    }
+
+    /// `room`: it is not on screen, and stands before the sentence.
+    func needSentence(_ sentence: String, room: String? = nil, _ what: String) async throws {
+        let whole = try room.map { try words("mobile.notice.in_room", ["room": $0, "text": sentence]) } ?? sentence
+        let message = element("message.text")
+        try await need("\(what): no message") { message.exists }
+        if message.label == whole { return }
+        try await need("\(what): another sentence than \"\(whole)\"", timeout: 0) { false }
+    }
+
+    /// Nothing is said: what was asked for has ended before.
+    func expectNoSentence(_ what: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        if try await wait(2, { element("message.text").exists }) {
+            XCTFail("\(what): a message", file: file, line: line)
+        }
+    }
+
+    /// The server was asked for exactly these changes, in this order: each once for each tap. `done`: it changed
+    /// something.
+    func expectChanges(
+        _ server: Mock.Server, _ expected: [Asked], file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let end = Date().addingTimeInterval(20)
+        while try await mock.changes(server).count < expected.count, Date() < end {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        // One too many would come on the heels of what the walk did last.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let asked = try await mock.changes(server).map {
+            Asked($0.what, $0.id ?? "no id", on: $0.what == .react ? $0.on : nil, done: $0.done)
+        }
+        XCTAssertEqual(asked, expected, "what the server was asked to change", file: file, line: line)
+    }
+
+    struct Asked: Equatable, CustomStringConvertible {
+        let what: Mock.Change.What
+        let id: String
+        let on: Bool?
+        let done: Bool
+
+        init(_ what: Mock.Change.What, _ id: String, on: Bool? = nil, done: Bool = true) {
+            (self.what, self.id, self.on, self.done) = (what, id, on, done)
+        }
+
+        var description: String {
+            "\(what.rawValue)\(on.map { $0 ? " on" : " off" } ?? "") \(id)\(done ? "" : ", not done")"
+        }
+    }
+
+    // The question
+
+    /// The question before a message is deleted. Its yes works once it was in sight for a while.
+    func askToDelete(_ line: String) async throws {
+        try await change(line, .delete)
+        try await needAlert("room_timeline.delete_title")
+    }
+
+    func confirmDelete() async throws {
+        let yes = app.alerts.buttons[try words("room_timeline.delete_confirm")].firstMatch
+        try await need("the yes stays off") { yes.exists && yes.isEnabled }
+        yes.tap()
+        try await needNoAlert()
+    }
+}

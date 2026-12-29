@@ -48,7 +48,7 @@ extension Walk {
         get throws { TimelineShown(try app.snapshot(), free: frames?.last?.free) }
     }
 
-    var isLargest: Bool { pass.hasSuffix("largest-th") }
+    var isLargest: Bool { pass.contains("-largest-") }
 
     /// The page's last line where it stands in the list, which can be scrolled, and not under it.
     var lastLine: XCUIElement? {
