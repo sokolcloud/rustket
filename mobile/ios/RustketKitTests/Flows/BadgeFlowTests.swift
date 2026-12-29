@@ -12,7 +12,7 @@ final class BadgeFlowTests: FlowTestCase {
     override func setUp() async throws {
         try await super.setUp()
         phone.push = push
-        phone.passingLog = ["push token given", "push token cleared"]
+        phone.passingLog.formUnion(["push token given", "push token cleared"])
     }
 
     private func total(_ account: AccountModel) -> Int { Int(account.rooms.latest.unreadTotal) }

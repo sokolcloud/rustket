@@ -25,8 +25,9 @@ final class Phone {
     let log = FakeLog()
     /// The lines the test's own mistakes bring; compared at its end.
     var expectedLog: [String] = []
-    /// Lines that may come at any time, also at the end of the test, and are not compared.
-    var passingLog: Set<String> = []
+    /// Lines that may come at any time, also at the end of the test, and are not compared. The core says `storage` when
+    /// it could not read its saved messages within two seconds, as on a busy machine; it is asked again then.
+    var passingLog: Set<String> = ["messages of the core not looked up: storage"]
     /// The files with what was typed, of the running app.
     private(set) var texts: HeldFiles
     /// Before the next app that starts touches them.

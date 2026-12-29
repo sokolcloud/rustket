@@ -13,7 +13,7 @@ final class PushTapFlowTests: WritingFlowTestCase {
     override func setUp() async throws {
         try await super.setUp()
         phone.push = push
-        phone.passingLog = ["push token given", "push token cleared"]
+        phone.passingLog.formUnion(["push token given", "push token cleared"])
     }
 
     private func tap(_ userInfo: String, _ id: String = "1", at seconds: TimeInterval = 0) {

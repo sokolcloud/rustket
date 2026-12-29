@@ -14,7 +14,7 @@ final class PushFlowTests: FlowTestCase {
         try await super.setUp()
         phone.push = push
         // Any other line fails the test, one with a token too.
-        phone.passingLog = ["push token given", "push token cleared", "no push token from the system"]
+        phone.passingLog.formUnion(["push token given", "push token cleared", "no push token from the system"])
     }
 
     private func start() async throws {

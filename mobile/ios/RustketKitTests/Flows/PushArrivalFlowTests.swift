@@ -11,7 +11,7 @@ final class PushArrivalFlowTests: RoomFlowTestCase {
     override func setUp() async throws {
         try await super.setUp()
         phone.push = push
-        phone.passingLog = ["push token given", "push token cleared"]
+        phone.passingLog.formUnion(["push token given", "push token cleared"])
     }
 
     func testOnlyThePushWithoutARoomIsShown() async throws {

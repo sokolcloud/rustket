@@ -14,7 +14,7 @@ final class PushShelfFlowTests: FlowTestCase {
     override func setUp() async throws {
         try await super.setUp()
         phone.push = push
-        phone.passingLog = ["push token given", "push token cleared"]
+        phone.passingLog.formUnion(["push token given", "push token cleared"])
     }
 
     private func add(_ mock: MockServer) async throws -> AccountModel {
