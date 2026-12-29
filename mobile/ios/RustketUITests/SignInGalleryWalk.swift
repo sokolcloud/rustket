@@ -71,8 +71,10 @@ final class SignInGalleryWalk: WalkCase {
         walk.launch(state: state)
         try await walk.need(walk.button("login.retry"), "login.retry")
         try await walk.shoot("options-02-failed", from: walk.element("login.options"), to: walk.button("login.retry"))
-        try await walk.mock.answer(server, on: .options, how: .ok)
+        // Held until the tap: the app asks again by itself too, and an answer would take the button away.
+        try await walk.mock.answer(server, on: .options, how: .hold)
         try await walk.tap("login.retry")
+        try await walk.mock.answer(server, on: .options, how: .ok)
         try await walk.expectSignIn(server.address)
         try await walk.need("the failure stays") { !walk.button("login.retry").exists }
         try await walk.expectEmptyForm(after: "Retry")
