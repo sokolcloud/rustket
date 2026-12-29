@@ -34,6 +34,9 @@
         let onlyLetters: Bool
         /// `RUSTKET_UI_ROOM_LEFT`: the field of that page begins with a text that leaves room for so many units.
         let roomLeft: Int?
+        /// `RUSTKET_UI_PUSH_TOKEN`, hex digits, or `RUSTKET_UI_PUSH_FAIL`: the answer to a registration for
+        /// notifications, in place of Apple's.
+        let pushAnswer: MadePushCenter.Answer?
 
         init(_ environment: [String: String]) {
             let name = environment["RUSTKET_UI_STATE"].map { $0.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
@@ -55,6 +58,25 @@
             writing = environment["RUSTKET_UI_WRITING"].flatMap(WritingTrial.Host.init)
             onlyLetters = environment["RUSTKET_UI_LETTERS"] == "1"
             roomLeft = environment["RUSTKET_UI_ROOM_LEFT"].flatMap { Int($0) }
+            let token = environment["RUSTKET_UI_PUSH_TOKEN"]
+            // Digits that are none are a failure too: never a real registration in their place.
+            pushAnswer =
+                environment["RUSTKET_UI_PUSH_FAIL"] == "1"
+                ? .failure : token.map { Self.bytes($0).map { .token($0) } ?? .failure }
+        }
+
+        private static func bytes(_ hex: String) -> Data? {
+            let digits = hex.compactMap(\.hexDigitValue)
+            guard !digits.isEmpty, digits.count == hex.count, digits.count.isMultiple(of: 2) else { return nil }
+            return Data(stride(from: 0, to: digits.count, by: 2).map { UInt8(digits[$0] << 4 | digits[$0 + 1]) })
+        }
+
+        /// None for an app with folders of its own and no made answer: a walk must not get the system's question
+        /// unasked, nor register this simulator with Apple.
+        @MainActor
+        func push(_ real: any PushPlatform) -> (any PushPlatform)? {
+            if let pushAnswer { return MadePushCenter(real, answer: pushAnswer) }
+            return root == nil ? real : nil
         }
 
         @MainActor
@@ -71,5 +93,46 @@
                 CFNotificationCenterGetDarwinNotifyCenter(),
                 CFNotificationName("io.github.sokolcloud.rustket.ui.background-done" as CFString), nil, nil, true)
         }
+    }
+
+    /// The system's notifications with a made answer to `register()`: Apple is not asked.
+    @MainActor
+    final class MadePushCenter: PushPlatform {
+        enum Answer: Equatable, Sendable {
+            case token(Data)
+            case failure
+        }
+
+        private let real: any PushPlatform
+        private let answer: Answer
+        private var token: @MainActor (PushToken) -> Void = { _ in }
+        private var failed: @MainActor () -> Void = {}
+
+        init(_ real: any PushPlatform, answer: Answer) {
+            self.real = real
+            self.answer = answer
+        }
+
+        func connect(token: @escaping @MainActor (PushToken) -> Void, failed: @escaping @MainActor () -> Void) {
+            self.token = token
+            self.failed = failed
+        }
+
+        func permission() async -> PushPermission { await real.permission() }
+
+        func ask() async -> Bool { await real.ask() }
+
+        /// A moment later, as the system does.
+        func register() {
+            Task {
+                try? await Task.sleep(for: .milliseconds(200))
+                switch answer {
+                case .token(let data): token(PushToken(data))
+                case .failure: failed()
+                }
+            }
+        }
+
+        func unregister() { real.unregister() }
     }
 #endif

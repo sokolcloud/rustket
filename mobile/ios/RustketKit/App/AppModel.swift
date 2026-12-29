@@ -15,6 +15,7 @@ public final class AppModel {
     public let browser: BrowserDriver
     public let roomPrefs: RoomPrefsModel
     public let readRule: ReadRuleModel
+    public let push: PushModel
     /// The last link named another address of a known server.
     public private(set) var warning: LinkWarning?
     /// In the core's order; empty before the start.
@@ -86,21 +87,24 @@ public final class AppModel {
 
     /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it. `pictures`
     /// is the caller's, for its views; this model tells it of the accounts and closes it. `texts`: a folder for what
-    /// was typed and not sent, which only this model writes to; without one it goes with the process.
+    /// was typed and not sent, which only this model writes to; without one it goes with the process. `push` and
+    /// `pushName` (`PushEnvironment`): without one of them there are no notifications.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
-        sendingTime: (any SendingTime)? = nil, texts: URL? = nil, makeCore: () throws -> Rustket
+        sendingTime: (any SendingTime)? = nil, texts: URL? = nil, push: (any PushPlatform)? = nil,
+        pushName: String? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(
             core: FacadeCore(try makeCore()), window: window, pictures: pictures, sendingTime: sendingTime,
-            texts: texts.map { TextFolder($0) }, log: log)
+            texts: texts.map { TextFolder($0) }, push: push, pushName: pushName, log: log)
     }
 
     /// Without a window a browser sign-in cannot open.
     init(
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
         clock: ModelClock = .system, sendingTime: (any SendingTime)? = nil,
-        texts: (any TextFiles)? = nil, log: @escaping @Sendable (String) -> Void
+        texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil, pushName: String? = nil,
+        log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
@@ -114,6 +118,11 @@ public final class AppModel {
         network = NetworkLink(core)
         roomPrefs = RoomPrefsModel(calls: core, tracker: tracker)
         readRule = ReadRuleModel(calls: core, tracker: tracker)
+        self.push = PushModel(
+            platform: push, name: pushName, calls: core, tracker: tracker,
+            termsAccepted: { owner.app?.terms.state.pending == false },
+            phases: { owner.app?.accounts.map(\.state.phase) ?? [] },
+            mayAsk: { owner.app?.mayAskForNotifications ?? false }, log: log)
         lastSettings = core.appSettings()
         lifecycle = LifecycleDriver(
             calls: core, tracker: tracker,
@@ -124,6 +133,8 @@ public final class AppModel {
                 owner.app?.roomPrefs.read()
                 owner.app?.readRule.read()
                 owner.app?.refreshAccounts()
+                owner.app?.push.read()
+                if owner.app?.terms.state.pending == false { owner.app?.push.begin() }
             },
             // A link that came before is followed only now: the core asks for no message while it is suspended.
             resumed: { owner.app?.followRequest() },
@@ -131,7 +142,10 @@ public final class AppModel {
         terms = TermsModel(
             calls: core, tracker: tracker,
             untilStarted: { await owner.app?.lifecycle.untilStarted() ?? false },
-            accepted: { owner.app?.lifecycle.termsAccepted() },
+            accepted: {
+                owner.app?.lifecycle.termsAccepted()
+                owner.app?.push.begin()
+            },
             log: log)
         addServer = AddServerModel(
             calls: core, tracker: tracker,
@@ -154,6 +168,7 @@ public final class AppModel {
             log: log)
         owner.app = self
         openRooms.follow { owner.app?.roomInFront }
+        followAsking()
         pictures?.connect { server, address in
             guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
             return try await account.fetchAsset(address)
@@ -215,6 +230,7 @@ public final class AppModel {
         switch move {
         case .foreground:
             lifecycle.foreground()
+            push.check()
             return nil
         case .background:
             let move = lifecycle.moveToBackground()
@@ -278,6 +294,7 @@ public final class AppModel {
         browser.close()
         roomPrefs.close()
         readRule.close()
+        push.close()
         pictures?.close()
         roomRequest = nil
         way.end()
@@ -309,6 +326,7 @@ public final class AppModel {
             left(account.id)
         }
         leave.screenChanged()
+        push.accountsChanged()
     }
 
     /// Of workspaces that are gone, as after a removal that the process did not outlive.
@@ -404,6 +422,7 @@ public final class AppModel {
                 self?.leave.screenChanged()
                 self?.settle()
                 self?.followRequest()
+                self?.push.accountsChanged()
             },
             onLeft: { [weak self] in self?.left(id) },
             onReachable: { [weak self] in self?.pictures?.retry(id) },
@@ -478,6 +497,7 @@ public final class AppModel {
     /// meanwhile where they are, or is asked something: by the sign-in from the browser, or whether they
     /// want to leave.
     private func settle() {
+        defer { push.askIfDue() }
         guard !closed, let from = waiting.map({ $0.from.flatMap(account) }) else { return }
         // Whoever signs out and in again meanwhile stays there.
         if from?.login.isSettled != true { waiting?.fromSignedIn = false }

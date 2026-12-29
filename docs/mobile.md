@@ -7897,7 +7897,9 @@ The facade registers the device's push token with every signed-in account's
 server that can deliver to this app (not one that sends through Rocket.Chat's
 own gateway) and reads an incoming push for display: the host hands in the
 token and the push's data map, on iOS the notification's `userInfo`. The
-Android app's side is below (Android); no code in the iOS app yet.
+Android app's side is below (Android). The iPhone app asks for the permission,
+gives the token and shows each account's state (`mobile/ios/README.md`,
+Notifications); it does not read an arriving push yet.
 
 - **`Rustket.set_push_token(kind, value, app_name)`**: `kind` is `Fcm` or
   `Apns`; `app_name` is the name the push gateway routes by (the APNs topic,
@@ -8668,7 +8670,7 @@ rule changes, change the table and both rules.
 | `room-list.json` | The room list's screens, in Kotlin and in Swift | `RoomListRulesTest`, `RoomListRulesTests` |
 | `reading.json` | Reading a room, in Kotlin and in Swift | `ReadingRulesTest`; written for the iPhone's Kit tests as well |
 | `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; `ComposerTextTests`, `QuoteRulesTests` and `SendFailureTests` |
-| `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`; written for the iPhone's Kit tests as well |
+| `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`, `PushRuleTableTests` |
 | `avatar-pictures.json` | Which avatar files are decoded, in Swift (`PictureFile`) | `PictureFileTests`; Android does not read it yet |
 | `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin | `ReadElsewhereTest`; the iPhone has no such rule yet |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |

@@ -95,7 +95,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          scripts=(mobile/ios/{build-rust,core-sources,pick-simulator,walks}.sh dev/ios-kit.sh dev/ios-ci.sh)
+          scripts=(mobile/ios/{build-rust,check-push,core-sources,pick-simulator,walks}.sh dev/ios-kit.sh dev/ios-ci.sh)
           {
             code=0
             for script in "${scripts[@]}"; do

@@ -646,6 +646,45 @@ What the walks find on the pages by its identifier:
 `room.title`, `room.opening`, `room.typing`, `room.bottom` and `room.note` begin like the row of a room: a walk that looks for
 rows by `room.` does so on the page of the rooms.
 
+### Notifications
+
+`RustketKit/Push`, and in the app `PushCenter`, the only file that knows `UserNotifications`, and `AppDelegate`, to
+which the system answers. So far the phone is registered with the servers and "My account" says how things stand;
+nothing reads a notification that arrives, and a tap only opens the app.
+
+- The system's question comes once in a process: after the first sign-in, over the rooms alone (`PushAskTests`). Not
+  over the terms, a sign-in in the browser, a question or a warning of ours or the page "Select text…", nor while the app
+  is not active; it comes when that is over. An app that ended under it asks again at its next start, since the system
+  then still says that nobody was asked. Turning the switch on asks too, as long as that is so.
+- The switch is one for all workspaces (`AppSettings.notifications` of the core). It holds at once and is saved before the
+  registration follows it.
+- `PushRules.wanted` says whether the phone's token is wanted: the switch is on, the system allows it and somebody is
+  signed in. It is not decided while an account is still restored or waits for the keychain: then nothing is asked and
+  nothing cleared.
+- Wanted: the system is asked for a token at the start, at each return to the front, when the switch is turned on, after
+  the answer to the question and when the first account signs in. The question makes the scene only inactive, which is no
+  return: `PushModel` looks again by itself. A token that comes is given to the core only if it is wanted still.
+- Not wanted: the core forgets the token, which takes it from the servers, and the app unregisters with the system, which
+  needs no server. Both once, also at the first look of a process: an earlier one may have registered.
+- When the system gives no token the section says so, and the next return asks again. There is no timer.
+- The token is in no model, no file and no line of the log (`PushToken` prints its type alone).
+- The rules are Android's (`mobile/rules/push.json`, `PushRuleTableTests`).
+- Apple has two services, one for builds with a development profile and one for TestFlight and the store, and a token does
+  not say whose it is. So the name under which the phone is registered does: the bundle identifier, for a development
+  build with `.sandbox` behind it (`PushEnvironment`). It is made of `RustketPushEnvironment` in the Info.plist, which
+  is the build setting `APS_ENVIRONMENT`: `development` in Debug, `production` in Release.
+- **For a phone `APS_ENVIRONMENT` is empty**, in both, until the App ID has Push Notifications and the app has the
+  entitlement. Such a build asks nothing and registers nothing, "My account" says that it cannot receive notifications,
+  and the log has one line, "notifications: not in this build".
+- `RUSTKET_UI_PUSH_TOKEN` and `RUSTKET_UI_PUSH_FAIL` (The walks) stand for Apple's answer. A walk without them has no
+  notifications at all, and "My account" says what it says on a phone.
+- `check-push.sh`, the app's last build step, compares the entitlement and that word in a build for a phone: both
+  absent, or both the same. Otherwise the build fails, since the phone would only stay silent.
+- Known: the core takes the token from a server only in a session that is ready. So a server keeps it when the switch is
+  turned off while it is not reached, and also when the notifications are forbidden in the system's settings: that is
+  seen at the return, before the session goes on. The server then goes on sending until Rustket's gateway hears from
+  Apple that the token is gone. The phone shows nothing: the app has unregistered.
+
 ### Writing in a room
 
 In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page needs of it: the room's composer,
@@ -1181,6 +1220,10 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
   leaves room for n units. The walk needs the on-screen keyboard; after a boot the simulator hides it again until
   `simctl spawn <id> defaults write com.apple.keyboard.preferences AutomaticMinimizationEnabled -bool false`, and
   `HardwareKeyboardLastSeen` the same.
+- `RUSTKET_UI_PUSH_TOKEN=<hex digits>`: the answer to a registration for notifications, in place of Apple's, a moment
+  after it; the permission, its question and everything else are the system's. `RUSTKET_UI_PUSH_FAIL=1`: the answer is a
+  failure, as it is for digits that are none. With `RUSTKET_UI_STATE` and neither of them the app has no notifications:
+  no question comes over a walk, and no simulator is registered with Apple.
 - `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
   changes.
 

@@ -41,6 +41,8 @@ final class FacadeCore: CoreCalls {
 
     func appSettings() -> AppSettings { rustket.appSettings() }
 
+    func setAppSettings(_ settings: AppSettings) { rustket.setAppSettings(settings: settings) }
+
     func accounts() -> [AccountInfo] { rustket.accounts() }
 
     func account(_ serverId: String) throws -> any AccountCalls {
@@ -60,6 +62,12 @@ final class FacadeCore: CoreCalls {
     func markReadOnOpen() -> Bool { rustket.markReadOnOpen() }
 
     func setMarkReadOnOpen(_ on: Bool) { rustket.setMarkReadOnOpen(on: on) }
+
+    func setPushToken(_ token: PushToken, appName: String) async throws {
+        try await rustket.setPushToken(kind: .apns, value: token.hex, appName: appName)
+    }
+
+    func clearPushToken() async throws { await rustket.clearPushToken() }
 }
 
 final class FacadeCandidate: CandidateCalls {

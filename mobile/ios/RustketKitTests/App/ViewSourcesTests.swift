@@ -22,6 +22,10 @@ private enum ViewSourceRules {
     static let witness = "Rustket/Timeline/TimelineWitness.swift"
     /// The only file with a field of UIKit, and the only one that may open the keyboard. The trial's pages are not looked at.
     static let field = "Rustket/Composer/MessageField.swift"
+    /// The only file that knows the system's notifications.
+    static let notifications = "Rustket/App/PushCenter.swift"
+    /// The only other file that names a registration with Apple: the system answers there.
+    static let delegate = "Rustket/App/AppDelegate.swift"
     /// The only file that writes the pasteboard. None reads it.
     static let clipboard = "Rustket/App/Clipboard.swift"
     /// The only other file with a text view of UIKit: one in which nobody types.
@@ -92,6 +96,17 @@ private enum ViewSourceRules {
                 let open = SwiftText.lastOpenBracket(in: code, of: call)
                 let said = SwiftText.insides(in: code, at: open)
                 if said.contains(#/(?i)address|url|link|absoluteString/#) { report(call, "an address in the log") }
+            }
+        }
+        // Another one could put the system's question at a wrong time, or register a phone whose switch is off.
+        if file != notifications {
+            forbid(
+                #/\bUserNotifications\b|\bUN(?:User)?Notification\w*/#,
+                "the system's notifications outside PushCenter.swift")
+            if file != delegate {
+                forbid(
+                    #/\b\w*[rR]egister\w*ForRemoteNotifications\w*/#,
+                    "a registration for notifications outside PushCenter.swift")
             }
         }
         // Only the core reads a link: a second reader could let a stranger's one sign in.
@@ -597,6 +612,29 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines(source, file: "Rustket/Screens/Say.swift").count, 1)
         }
         XCTAssertEqual(lines("UIAccessibility.isVoiceOverRunning"), [])
+    }
+
+    func testOnlyOneFileKnowsTheSystemsNotifications() {
+        let (center, delegate) = ("Rustket/App/PushCenter.swift", "Rustket/App/AppDelegate.swift")
+        for source in ["import UserNotifications", "UNUserNotificationCenter.current()", "a as UNNotification"] {
+            for file in ["Rustket/A.swift", delegate, "RustketKit/App/AppModel.swift"] {
+                XCTAssertEqual(
+                    lines(source, file: file), ["\(file):1: the system's notifications outside PushCenter.swift"],
+                    source)
+            }
+            XCTAssertEqual(lines(source, file: center), [], source)
+        }
+        for source in [
+            "UIApplication.shared.registerForRemoteNotifications()",
+            "UIApplication.shared.unregisterForRemoteNotifications()",
+            "func application(_ a: A, didRegisterForRemoteNotificationsWithDeviceToken b: Data) {}",
+            "func application(_ a: A, didFailToRegisterForRemoteNotificationsWithError b: any Error) {}",
+        ] {
+            XCTAssertEqual(
+                lines(source), ["Rustket/A.swift:1: a registration for notifications outside PushCenter.swift"], source)
+            XCTAssertEqual(lines(source, file: center) + lines(source, file: delegate), [], source)
+        }
+        XCTAssertEqual(lines("push.register()\nlet a = UNKNOWN\nPushCenter.shared.unregister()"), [])
     }
 
     func testOnlyOneFileTellsWhatWasSeen() {

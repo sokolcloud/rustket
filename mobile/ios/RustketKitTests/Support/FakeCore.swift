@@ -26,6 +26,12 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     private var marksOnOpen = false
     private var ruleAnswer: (@Sendable () -> Void)?
     private var writtenRules: [Bool] = []
+    private var notifies = true
+    private var settingsAnswer: (@Sendable () -> Void)?
+    private var writtenNotifies: [Bool] = []
+    private var givenTokens: [(token: String, name: String)] = []
+    private var clears = 0
+    private var pushFailure: (any Error)?
     private var linkAnswer: (@Sendable (_ link: String) async throws -> LinkOutcome)?
 
     init(_ accounts: [FakeAccount] = [], pending: Bool = false) {
@@ -68,6 +74,22 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
 
     /// Runs in the call that saves it, off the main actor.
     func onRule(_ answer: @escaping @Sendable () -> Void) { lock.withLock { ruleAnswer = answer } }
+
+    /// The switch of the notifications, as it was saved, in order.
+    var savedNotifications: [Bool] { lock.withLock { writtenNotifies } }
+
+    func setNotifications(_ on: Bool) { lock.withLock { notifies = on } }
+
+    /// Runs in the call that saves the settings, off the main actor.
+    func onSettings(_ answer: @escaping @Sendable () -> Void) { lock.withLock { settingsAnswer = answer } }
+
+    /// The push tokens given, in hex, with the names they were given under, in order.
+    var pushTokens: [String] { lock.withLock { givenTokens.map(\.token) } }
+    var pushNames: [String] { lock.withLock { givenTokens.map(\.name) } }
+    var pushClears: Int { lock.withLock { clears } }
+
+    /// Until it is nil the calls about a push token throw this and do nothing.
+    func failPush(with error: (any Error)?) { lock.withLock { pushFailure = error } }
 
     func set(_ accounts: [FakeAccount]) { lock.withLock { known = accounts } }
 
@@ -125,7 +147,16 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     func appSettings() -> AppSettings {
         lock.withLock {
             settingsReads += 1
-            return AppSettings(theme: .system, language: language, clock: .device, notifications: true)
+            return AppSettings(theme: .system, language: language, clock: .device, notifications: notifies)
+        }
+    }
+
+    func setAppSettings(_ settings: AppSettings) {
+        lock.withLock { settingsAnswer }?()
+        lock.withLock {
+            language = settings.language
+            notifies = settings.notifications
+            writtenNotifies.append(settings.notifications)
         }
     }
 
@@ -173,6 +204,20 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
         lock.withLock {
             marksOnOpen = on
             writtenRules.append(on)
+        }
+    }
+
+    func setPushToken(_ token: PushToken, appName: String) async throws {
+        try lock.withLock {
+            if let pushFailure { throw pushFailure }
+            givenTokens.append((token.hex, appName))
+        }
+    }
+
+    func clearPushToken() async throws {
+        try lock.withLock {
+            if let pushFailure { throw pushFailure }
+            clears += 1
         }
     }
 }

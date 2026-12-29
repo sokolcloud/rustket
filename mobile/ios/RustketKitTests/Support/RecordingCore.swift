@@ -109,6 +109,14 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     func setMarkReadOnOpen(_ on: Bool) { real.setMarkReadOnOpen(on) }
 
+    func setAppSettings(_ settings: AppSettings) { real.setAppSettings(settings) }
+
+    func setPushToken(_ token: PushToken, appName: String) async throws {
+        try await keepingErrors { try await real.setPushToken(token, appName: appName) }
+    }
+
+    func clearPushToken() async throws { try await real.clearPushToken() }
+
     private func recording(_ account: any AccountCalls) -> any AccountCalls {
         RecordingAccount(
             account, keep: { self.keep($0) }, see: { list in self.lock.withLock { self.seenLists.append(list) } },

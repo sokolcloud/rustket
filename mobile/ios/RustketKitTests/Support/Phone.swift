@@ -25,8 +25,12 @@ final class Phone {
     let log = FakeLog()
     /// The lines the test's own mistakes bring; compared at its end.
     var expectedLog: [String] = []
+    /// Lines that may come at any time, also at the end of the test, and are not compared.
+    var passingLog: Set<String> = []
     /// The files with what was typed, of the running app.
     private(set) var texts: HeldFiles
+    /// The system's notifications for the next app that starts; without them its build can receive none.
+    var push: FakePush?
     private weak var rustket: Rustket?
 
     init() throws {
@@ -44,7 +48,8 @@ final class Phone {
         pictures = PictureLoader(clock: pictureClock.model) { asset, _ in asset.bytes }
         texts = HeldFiles(dirs.texts)
         app = AppModel(
-            core: core, window: window, pictures: pictures, sendingTime: sendingTime, texts: texts,
+            core: core, window: window, pictures: pictures, sendingTime: sendingTime, texts: texts, push: push,
+            pushName: PushEnvironment.name(bundle: "io.github.sokolcloud.rustket", word: "development"),
             log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)
@@ -227,7 +232,10 @@ class FlowTestCase: XCTestCase {
     override func tearDown() async throws {
         guard let phone else { return }
         self.phone = nil
-        defer { XCTAssertEqual(phone.log.lines, phone.expectedLog, "the log") }
+        defer {
+            let lines = phone.log.lines.filter { !phone.passingLog.contains($0) }
+            XCTAssertEqual(lines, phone.expectedLog, "the log")
+        }
         try await phone.remove()
     }
 }

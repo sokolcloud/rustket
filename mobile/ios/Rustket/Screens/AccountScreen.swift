@@ -34,6 +34,7 @@ struct AccountScreen: View {
             ConnectionCard(account: account)
             if app.showsSecretsInMemory { SecretsInMemoryLine() }
             ReadRuleChoice(rule: app.readRule)
+            PushSection(app: app)
             Text(verbatim: texts.resolve(L10n.mobile_room_only_reading))
                 .font(.footnote)
                 .foregroundStyle(Color(.secondaryText))

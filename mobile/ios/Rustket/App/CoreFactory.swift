@@ -9,14 +9,28 @@ enum CoreFactory {
     @MainActor
     static func make(pictures: AvatarLoader, log: @escaping @Sendable (String) -> Void) throws -> AppModel {
         let dirs = try HostFolders.make()
+        let pushName = PushEnvironment.name(
+            bundle: Bundle.main.bundleIdentifier,
+            word: Bundle.main.object(forInfoDictionaryKey: "RustketPushEnvironment") as? String)
+        if pushName == nil { log("notifications: not in this build") }
         return try AppModel(
             log: log, window: BrowserSession(), pictures: pictures, sendingTime: SystemTime(),
-            texts: HostFolders.texts(dirs)
+            texts: HostFolders.texts(dirs), push: push, pushName: pushName
         ) {
             let rustket = try Rustket.withAppleKeychain(dirs: dirs, accessGroup: nil)
             if ownsKeychain { rustket.cleanFirstStart() }
             return rustket
         }
+    }
+
+    /// Nil: this app gets no notifications, whatever its build can.
+    @MainActor
+    private static var push: (any PushPlatform)? {
+        #if DEBUG
+            return LaunchOptions.current.push(PushCenter.shared)
+        #else
+            return PushCenter.shared
+        #endif
     }
 
     /// The keychain keeps the entries of a deleted app, and the first start deletes them. Never that

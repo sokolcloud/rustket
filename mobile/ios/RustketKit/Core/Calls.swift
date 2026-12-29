@@ -118,6 +118,8 @@ protocol RoomCalls: AnyObject, Sendable {
 
 protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
     func appSettings() -> AppSettings
+    /// Before `start` a change is ignored.
+    func setAppSettings(_ settings: AppSettings)
     func accounts() -> [AccountInfo]
     func account(_ serverId: String) throws -> any AccountCalls
     /// The only reader of a `rocketchat://` address.
@@ -130,4 +132,8 @@ protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
     /// Whether opening a room marks it as read, for all accounts. As with the prefs before `start`.
     func markReadOnOpen() -> Bool
     func setMarkReadOnOpen(_ on: Bool)
+    /// The phone's address for notifications, for every account's server; `appName`: of `PushEnvironment`. Waits for no
+    /// server, nor does the clear. Only `PushTokens` calls them.
+    func setPushToken(_ token: PushToken, appName: String) async throws
+    func clearPushToken() async throws
 }

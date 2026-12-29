@@ -83,6 +83,12 @@ targets:
     dependencies:
       - target: RustketCore
       - target: RustketKit
+    postBuildScripts:
+      - name: Compare the entitlement and the word for notifications
+        path: check-push.sh
+        # After the Info.plist is written, in every build.
+        inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
+        basedOnDependencyAnalysis: false
     info:
       path: Rustket/Info.plist
       properties:
@@ -96,6 +102,8 @@ targets:
             CFBundleURLSchemes:
               - rocketchat
         ITSAppUsesNonExemptEncryption: false
+        # Which of Apple's two services the phone's address belongs to (PushEnvironment).
+        RustketPushEnvironment: "$(APS_ENVIRONMENT)"
         LSRequiresIPhoneOS: true
         # Also in Rustket/InfoPlist, in five languages (the texts of packaging/macos/InfoPlist).
         NSLocalNetworkUsageDescription: >-
@@ -121,6 +129,15 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
+      # Empty for a phone until the App ID has Push Notifications and the app has the entitlement: without them Apple
+      # gives no address, and an app with an empty word says that it cannot receive notifications.
+      configs:
+        Debug:
+          APS_ENVIRONMENT: development
+          "APS_ENVIRONMENT[sdk=iphoneos*]": ""
+        Release:
+          APS_ENVIRONMENT: production
+          "APS_ENVIRONMENT[sdk=iphoneos*]": ""
 
   # The Kit's own tests, the ones `dev/ios-kit.sh test` runs, here on iOS.
   RustketKitTests:
@@ -162,8 +179,8 @@ targets:
       - path: RustketKitTests/Support/Resolved.swift
       # A whole core without a server, for a room's screen.
       - path: RustketKitTests/Support
-        includes: [FakeAccount.swift, FakeCore.swift, FakeLife.swift, FakeLog.swift, FakeRoom.swift,
-          FakeServers.swift, Gate.swift, HeldFiles.swift, ManualClock.swift, Records.swift, RoomRecords.swift,
+        includes: [FakeAccount.swift, FakeCore.swift, FakeLife.swift, FakeLog.swift, FakePush.swift,
+          FakeRoom.swift, FakeServers.swift, Gate.swift, HeldFiles.swift, ManualClock.swift, Records.swift, RoomRecords.swift,
           TempDirs.swift]
     dependencies:
       - target: Rustket

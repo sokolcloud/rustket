@@ -261,6 +261,28 @@ final class MockServer: Sendable {
         let _: Nothing = try await ask("POST", "avatar", Self.query(["user": user, "how": how.rawValue]))
     }
 
+    /// A phone's address for notifications that the server holds.
+    struct PushRecord: Decodable, Equatable, Sendable {
+        let user, app, kind: String
+        /// Its first eight digits.
+        let token: String
+    }
+
+    private struct PushRecords: Decodable { let tokens: [PushRecord] }
+
+    /// The oldest registration first. One goes with its login.
+    func pushRecords() async throws -> [PushRecord] {
+        let records: PushRecords = try await ask("GET", "pushTokens")
+        return records.tokens
+    }
+
+    enum PushServer: String { case on, off, official, broken }
+
+    /// How the server sends notifications from now on. The app hears of all but `off` at its next session.
+    func pushServer(_ state: PushServer) async throws {
+        let _: Nothing = try await ask("POST", "pushServer", "&state=\(state.rawValue)")
+    }
+
     /// Each value escaped whole: a text may hold "&", "+" and "#".
     private static func query(_ values: [String: String?]) -> String {
         values.compactMap { name, value in
