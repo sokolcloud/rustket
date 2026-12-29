@@ -2,25 +2,25 @@
 /// it, in the hands in which it is by now. A text that changes hands is no new one, and nothing new comes in by it.
 struct WrittenTexts: Unprinted {
     enum Move: Unprinted {
-        /// The draft of the room is a message now.
-        case took(rid: String, number: Int)
+        /// The draft of the page is a message now.
+        case took(chat: Chat, number: Int)
         /// The message stands in front of the draft again.
-        case returned(number: Int, rid: String)
+        case returned(number: Int, chat: Chat)
         /// The server has the message, or the person has thrown it away.
         case ended(number: Int)
-        /// The draft of the room has no text any more, or of its quotes only those with these ids.
-        case emptied(rid: String, text: Bool, keeps: Set<String>)
-        /// Of the edits of the room only those of these messages are left.
-        case edited(rid: String, keeps: Set<String>)
-        /// The room is encrypted.
+        /// The draft of the page has no text any more, or of its quotes only those with these ids.
+        case emptied(chat: Chat, text: Bool, keeps: Set<String>)
+        /// Of the edits of the page only those of these messages are left.
+        case edited(chat: Chat, keeps: Set<String>)
+        /// The room is encrypted, and its threads with it.
         case banned(rid: String, numbers: Set<Int>)
         /// They belong to nobody here any more.
         case forgotten
     }
 
-    private(set) var drafts: [String: KeptTexts.Draft] = [:]
+    private(set) var drafts: [Chat: KeptTexts.Draft] = [:]
     private(set) var messages: [Int: KeptTexts.Message] = [:]
-    private(set) var edits: [String: [KeptTexts.Edit]] = [:]
+    private(set) var edits: [Chat: [KeptTexts.Edit]] = [:]
     /// Since the write began that is under way, each with the revision that it was made after: the write may have taken
     /// the texts before it.
     private var moves: [(revision: Int, move: Move)] = []
@@ -46,26 +46,27 @@ struct WrittenTexts: Unprinted {
 
     private mutating func apply(_ move: Move) {
         switch move {
-        case .took(let rid, let number):
-            guard let draft = drafts.removeValue(forKey: rid) else { return }
+        case .took(let chat, let number):
+            guard let draft = drafts.removeValue(forKey: chat) else { return }
             messages[number] = KeptTexts.Message(
-                number: number, rid: rid, text: draft.text, quotes: draft.quotes, at: draft.at)
-        case .returned(let number, let rid):
+                number: number, chat: chat, text: draft.text, quotes: draft.quotes, at: draft.at)
+        case .returned(let number, let chat):
             guard let message = messages.removeValue(forKey: number) else { return }
-            let draft = drafts[rid]
-            drafts[rid] = KeptTexts.Draft(
+            let draft = drafts[chat]
+            drafts[chat] = KeptTexts.Draft(
                 Written.back(message.written, draft?.written ?? .none), at: max(message.at, draft?.at ?? 0))
         case .ended(let number): messages[number] = nil
-        case .emptied(let rid, let text, let ids):
-            guard let draft = drafts[rid] else { return }
+        case .emptied(let chat, let text, let ids):
+            guard let draft = drafts[chat] else { return }
             let rest = KeptTexts.Draft(
                 text: text ? "" : draft.text, quotes: draft.quotes.filter { ids.contains($0.id) }, at: draft.at)
-            drafts[rid] = rest.isEmpty ? nil : rest
-        case .edited(let rid, let ids):
-            let rest = edits[rid]?.filter { ids.contains($0.message) } ?? []
-            edits[rid] = rest.isEmpty ? nil : rest
+            drafts[chat] = rest.isEmpty ? nil : rest
+        case .edited(let chat, let ids):
+            let rest = edits[chat]?.filter { ids.contains($0.message) } ?? []
+            edits[chat] = rest.isEmpty ? nil : rest
         case .banned(let rid, let numbers):
-            (drafts[rid], edits[rid]) = (nil, nil)
+            drafts = drafts.filter { $0.key.rid != rid }
+            edits = edits.filter { $0.key.rid != rid }
             for number in numbers { messages[number] = nil }
         case .forgotten: (drafts, messages, edits) = ([:], [:], [:])
         }

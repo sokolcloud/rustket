@@ -2,18 +2,18 @@ import RustketCore
 import RustketKit
 import SwiftUI
 
-/// One room: its messages under a bar with its name.
+/// One room or thread: its messages under a bar with its name.
 struct RoomScreen: View, Unprinted {
     let app: AppModel
     let account: AccountModel
-    let rid: String
+    let chat: Chat
 
     /// The app forgets the model as soon as the page begins to slide away.
     @State private var kept: RoomModel?
 
     var body: some View {
         // The next workspace may have a room of the same id.
-        let model = (app.selectedAccount?.id == account.id ? app.room(rid) : nil) ?? kept
+        let model = (app.selectedAccount?.id == account.id ? app.room(chat) : nil) ?? kept
         ZStack {
             if let model {
                 RoomPage(app: app, account: account, model: model)
@@ -94,7 +94,7 @@ struct RoomPage: View, Unprinted {
                 }
                 // The short messages stand above the composer.
                 Color.clear
-                    .hasLowerBar("\(account.id)/\(model.rid)")
+                    .hasLowerBar("\(account.id)/\(model.rid)/\(model.chat.thread ?? String())")
                     .padding(.bottom, composer.height)
                     .allowsHitTesting(false)
                 VStack(spacing: 0) {
@@ -244,7 +244,7 @@ struct RoomPage: View, Unprinted {
 
     /// The app forgets a room whose page slides away; one under another page it still has.
     private var isSeen: Bool {
-        phase == .active && app.places.last == .room(rid: model.rid) && app.room(model.rid) === model
+        phase == .active && app.places.last == .chat(model.chat) && app.room(model.chat) === model
     }
 
     /// Nothing until it is known.
@@ -281,8 +281,8 @@ struct RoomPage: View, Unprinted {
         } goToQuoted: { [app, weak model] quoted, message in
             guard let model else { return }
             Task { await app.follow(quote: quoted, of: message, in: model) }
-        } markUnread: { [app, rid = model.rid] in
-            app.markUnread($0, in: rid)
+        } markUnread: { [app, chat = model.chat] in
+            app.markUnread($0, in: chat)
         }
     }
 

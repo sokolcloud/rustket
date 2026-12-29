@@ -57,7 +57,7 @@ final class KeptEditsTests: EditTestCase {
         let most = KeptTexts.longest
         for (base, text, isKept) in [(most, most, true), (most + 1, 5, false), (5, most + 1, false)] {
             let edit = kept("m", String(repeating: "a", count: base), String(repeating: "b", count: text))
-            let bytes = try KeptTexts(user: "alice", edits: ["r1": [edit]]).encoded()
+            let bytes = try KeptTexts(user: "alice", edits: [Chat(rid: "r1"): [edit]]).encoded()
             XCTAssertEqual(bytes != nil, isKept, "\(base), \(text)")
         }
         try await enter()
@@ -87,7 +87,9 @@ final class KeptEditsTests: EditTestCase {
     }
 
     func testAnEditWithoutABaseSaysAtOnceThatItReplacesWhateverIsThere() async throws {
-        try await restart { try put(KeptTexts(user: "alice", edits: ["general": [kept("m", nil, "Pecans")]])) }
+        try await restart {
+            try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): [kept("m", nil, "Pecans")]]))
+        }
         try await waitUntil("read") { isMarked() }
         try await enter()
         shows("Pecans", edit: true)
@@ -120,7 +122,7 @@ final class KeptEditsTests: EditTestCase {
         ]
         for (number, one) in table.enumerated() {
             try await end()
-            try put(KeptTexts(user: "alice", edits: ["general": [kept("m", "first", "Pecans")]]))
+            try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): [kept("m", "first", "Pecans")]]))
             let gate = disk.hold(.read)
             try await start()
             try await enter()
@@ -178,7 +180,7 @@ final class KeptEditsTests: EditTestCase {
     /// The file cannot be read yet when the session ends: both edits are there afterwards, the newer one open.
     func testASessionThatEndsBeforeTheFileIsReadLosesNoEdit() async throws {
         try await end()
-        try put(KeptTexts(user: "alice", edits: ["general": [kept("m", "first", "Pecans")]]))
+        try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): [kept("m", "first", "Pecans")]]))
         let gate = disk.hold(.read)
         try await start()
         try await enter()
@@ -220,9 +222,9 @@ final class KeptEditsTests: EditTestCase {
         let texts = KeptTexts(
             user: "alice",
             edits: [
-                "general": [kept("m", "a", "Walnuts", at: now - 90 * day)],
-                "gone": [kept("m", "a", "Pecans", at: now - 31 * day)],
-                "lately": [kept("m", "a", "Almonds", at: now - 29 * day)],
+                Chat(rid: "general"): [kept("m", "a", "Walnuts", at: now - 90 * day)],
+                Chat(rid: "gone"): [kept("m", "a", "Pecans", at: now - 31 * day)],
+                Chat(rid: "lately"): [kept("m", "a", "Almonds", at: now - 29 * day)],
             ])
         try await restart { try put(texts) }
         try await waitUntil("read") { isMarked() }
@@ -332,7 +334,7 @@ final class KeptEditsTests: EditTestCase {
     /// Encrypted while the app was away.
     func testTheFileIsReadAndTheRoomIsEncryptedByNow() async throws {
         try await end()
-        try put(KeptTexts(user: "alice", edits: ["general": [kept("m", "old", "Pecans")]]))
+        try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): [kept("m", "old", "Pecans")]]))
         let gate = disk.hold(.read)
         try await start()
         try encrypted(10)
@@ -363,7 +365,7 @@ final class KeptEditsTests: EditTestCase {
     /// Of two, the other one stays.
     func testAnEditThatEndsWhileTheEncryptionIsNotKnownLeavesTheFile() async throws {
         let two = [kept("m", "old", "Pecans"), kept("n", "other", "Walnuts")]
-        try await restart { try put(KeptTexts(user: "alice", edits: ["general": two])) }
+        try await restart { try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): two])) }
         try await waitUntil("read") { isMarked() }
         try await enter()
         shows("Pecans", edit: true)
@@ -406,7 +408,12 @@ final class KeptEditsTests: EditTestCase {
         let two = [kept("m", "a", "Pecans", at: now - 31 * day), kept("n", "a", "Walnuts", at: now - day)]
         let other = [kept("m", "a", "Almonds", at: now - 31 * day)]
         let here = [kept("m", "a", "Pistachios")]
-        try await restart { try put(KeptTexts(user: "alice", edits: ["both": two, "gone": other, "general": here])) }
+        try await restart {
+            try put(
+                KeptTexts(
+                    user: "alice",
+                    edits: [Chat(rid: "both"): two, Chat(rid: "gone"): other, Chat(rid: "general"): here]))
+        }
         try await waitUntil("read") { isMarked() }
         a.set(list(4, "general", "random"))
         try a.publish()
@@ -417,21 +424,21 @@ final class KeptEditsTests: EditTestCase {
     /// Thirty days are counted from its own last change.
     func testAnEditKeepsItsTimeWhenAnotherTextIsChanged() async throws {
         let two = [kept("m", "old", "Pecans", at: 7), kept("n", "other", "Walnuts", at: 8)]
-        try await restart { try put(KeptTexts(user: "alice", edits: ["general": two])) }
+        try await restart { try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): two])) }
         try await waitUntil("read") { isMarked() }
         try await enter()
         field.type("!")
         try await pause()
         has("Pecans!")
         let texts = try KeptTexts(decoding: Data(contentsOf: files!.file("a.json")))
-        XCTAssertEqual(texts.edits["general"]?.last?.at, 8)
+        XCTAssertEqual(texts.edits[Chat(rid: "general")]?.last?.at, 8)
     }
 
     // The end of the session
 
     func testAfterTheEndOfTheSessionNoWaitingEditIsShown() async throws {
         let two = [kept("m", "old", "Pecans"), kept("n", "other", "Walnuts")]
-        try await restart { try put(KeptTexts(user: "alice", edits: ["general": two])) }
+        try await restart { try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): two])) }
         try await waitUntil("read") { isMarked() }
         try await enter()
         let edit = edit

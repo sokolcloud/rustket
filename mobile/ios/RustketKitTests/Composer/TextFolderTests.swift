@@ -16,10 +16,10 @@ final class TextFolderTests: XCTestCase {
 
     private func texts(_ words: String = "Walnuts", user: String = "u1") -> KeptTexts {
         KeptTexts(
-            user: user, drafts: ["r1": KeptTexts.Draft(text: words, at: 5)],
+            user: user, drafts: [Chat(rid: "r1"): KeptTexts.Draft(text: words, at: 5)],
             messages: [
-                KeptTexts.Message(rid: "r1", id: nil, text: "first \(words)", at: 6),
-                KeptTexts.Message(rid: "r2", id: "m1", text: "second \(words)", at: 7),
+                KeptTexts.Message(chat: Chat(rid: "r1"), id: nil, text: "first \(words)", at: 6),
+                KeptTexts.Message(chat: Chat(rid: "r2"), id: "m1", text: "second \(words)", at: 7),
             ])
     }
 
@@ -49,12 +49,15 @@ final class TextFolderTests: XCTestCase {
     func testATextOfAMebibyteIsKeptAndNoneThatIsLonger() async throws {
         let most = String(repeating: "x", count: KeptTexts.longest)
         var texts = KeptTexts(
-            user: "u1", drafts: ["r1": .init(text: most, at: 1), "r2": .init(text: most + "y", at: 1)])
-        texts.messages = [.init(rid: "r1", text: most + "y", at: 1), .init(rid: "r2", text: "z", at: 1)]
+            user: "u1",
+            drafts: [Chat(rid: "r1"): .init(text: most, at: 1), Chat(rid: "r2"): .init(text: most + "y", at: 1)])
+        texts.messages = [
+            .init(chat: Chat(rid: "r1"), text: most + "y", at: 1), .init(chat: Chat(rid: "r2"), text: "z", at: 1),
+        ]
         _ = try await disk.write("a", latest(texts))
         let read = try await disk.read("a")
-        XCTAssertTrue(read?.drafts.keys.sorted() == ["r1"])
-        XCTAssertTrue(read?.drafts["r1"]?.text == most)
+        XCTAssertTrue(read?.drafts.keys.map(\.rid).sorted() == ["r1"])
+        XCTAssertTrue(read?.drafts[Chat(rid: "r1")]?.text == most)
         XCTAssertEqual(read?.messages.count, 1)
     }
 
@@ -145,7 +148,7 @@ final class TextFolderTests: XCTestCase {
         let texts = texts("Walnuts")
         let latest = latest(texts)
         var printed = ""
-        for value in [texts, texts.drafts["r1"]!, texts.messages[0], latest, latest.value!] as [Any] {
+        for value in [texts, texts.drafts[Chat(rid: "r1")]!, texts.messages[0], latest, latest.value!] as [Any] {
             printed += "\(value)" + String(reflecting: value)
             dump(value, to: &printed)
         }

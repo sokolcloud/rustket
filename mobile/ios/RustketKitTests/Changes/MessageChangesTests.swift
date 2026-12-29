@@ -347,7 +347,7 @@ final class MessageChangesTests: WritingAppTestCase {
     func testMarkUnreadIsAskedBeforeTheRoomIsLeftAndItsFailureIsStillSaid() async throws {
         let (_, room) = try await open(row)
         let gate = held(room, FfiError.Refused(refusal: .notAllowed))
-        app.markUnread("m", in: "general")
+        app.markUnread("m", in: Chat(rid: "general"))
         XCTAssertEqual(app.places, [], "it waits for nothing")
         XCTAssertFalse(room.calls.contains("unread m"), "the task cannot have run yet")
         XCTAssertFalse(room.calls.contains("detach"))
@@ -364,10 +364,10 @@ final class MessageChangesTests: WritingAppTestCase {
     func testMarkedUnreadTwiceIsAskedForTwice() async throws {
         let (_, first) = try await open(row)
         let gate = held(first)
-        app.markUnread("m", in: "general")
+        app.markUnread("m", in: Chat(rid: "general"))
         try await waitUntil("asked") { first.calls.contains("unread m") }
         let (_, second) = try await open(row)
-        app.markUnread("m", in: "general")
+        app.markUnread("m", in: Chat(rid: "general"))
         try await waitUntil("asked again") { second.calls.contains("unread m") }
         XCTAssertEqual(app.places, [])
         gate.open()
@@ -390,16 +390,16 @@ final class MessageChangesTests: WritingAppTestCase {
             throw FfiError.NotConnected
         }
         app.open(.room(rid: "general"))
-        app.markUnread("m", in: "general")
+        app.markUnread("m", in: Chat(rid: "general"))
         XCTAssertEqual(app.places.count, 1, "it goes for nothing")
         gate.open()
     }
 
     func testOnlyTheRoomOnTopIsMarkedUnread() async throws {
         let (_, room) = try await open(row)
-        app.markUnread("m", in: "random")
+        app.markUnread("m", in: Chat(rid: "random"))
         app.navigator.path = HomePath(server: "a", places: [.room(rid: "general"), .room(rid: "random")])
-        app.markUnread("m", in: "general")
+        app.markUnread("m", in: Chat(rid: "general"))
         try await quietWindow(0.05)
         XCTAssertFalse(room.calls.contains("unread m"))
         XCTAssertEqual(app.places.count, 2)
@@ -539,7 +539,7 @@ final class MessageChangesTests: WritingAppTestCase {
         let who = try XCTUnwrap(model.who)
         try await waitUntil("who") { who.phase != .loading }
         let told = ChangeTold(
-            rid: secret, room: secret, message: secret, change: change,
+            chat: Chat(rid: secret), room: secret, message: secret, change: change,
             end: .failed(isCertain: true, L10n.mobile_text(text: secret)))
         let group = ReactedGroup(MenuTests.users(secret))
         var values: [Any] = [

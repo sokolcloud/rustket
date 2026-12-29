@@ -41,7 +41,7 @@ final class UnseenMessagesTests: XCTestCase {
 
     private func start(_ timeline: TimelineSnapshot) async throws {
         model = RoomModel(
-            rid: "general", account: account, tracker: tracker,
+            chat: Chat(rid: "general"), account: account, tracker: tracker,
             around: RoomSurroundings(clock: clock.model, isInFront: { [weak self] in self?.isInFront ?? false }),
             onGone: {}, log: { _ in })
         model.draw(in: Records.setting())

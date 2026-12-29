@@ -14,8 +14,8 @@ final class UnsentTests: KeptTextsTestCase {
     /// A start over a file with these; an id of nil is a call that the end of the process has cut.
     private func start(with messages: [(id: String?, text: String)], draft: String? = nil) async throws {
         let texts = KeptTexts(
-            user: "alice", drafts: draft.map { ["general": .init(text: $0, at: 1)] } ?? [:],
-            messages: messages.map { .init(rid: "general", id: $0.id, text: $0.text, at: 1) })
+            user: "alice", drafts: draft.map { [Chat(rid: "general"): .init(text: $0, at: 1)] } ?? [:],
+            messages: messages.map { .init(chat: Chat(rid: "general"), id: $0.id, text: $0.text, at: 1) })
         try await restart { try texts.encoded()!.write(to: files!.file("a.json")) }
         try await waitUntil("read") { isMarked() }
     }

@@ -26,8 +26,8 @@ class TimelineFlowTestCase: RoomFlowTestCase {
         var printed = phone.log.lines.joined(separator: "\n")
         let app = phone.app!
         var values: [Any] = [app, app.navigator, app.messages, app.places] + app.accounts
-        for case .room(let rid) in app.places {
-            guard let room = app.room(rid) else { continue }
+        for case .chat(let chat) in app.places {
+            guard let room = app.room(chat) else { continue }
             values += [room, room.view, room.phase, room.top, room.place as Any] + room.view.lines.suffix(3)
             values += room.view.lines.suffix(3).compactMap { room.view.item($0.id) }
         }

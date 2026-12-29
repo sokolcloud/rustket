@@ -148,7 +148,7 @@ final class CoreOutboxSessionsTests: CoreOutboxTestCase {
             await gate.pass()
             return []
         }
-        let second = try XCTUnwrap(store.took("general", Written(text: "Pecans", quotes: []), rest: .none))
+        let second = try XCTUnwrap(store.took(Chat(rid: "general"), Written(text: "Pecans", quotes: []), rest: .none))
         store.unwatched()
         try await waitUntil("asked") { asked == 1 }
         composers.close()
@@ -170,11 +170,11 @@ final class CoreOutboxSessionsTests: CoreOutboxTestCase {
         }
         let outbox = CoreOutbox(ask, store: store, clock: clock.model, log: { _ in })
         outbox.look()
-        let second = try XCTUnwrap(store.took("general", Written(text: "Pecans", quotes: []), rest: .none))
+        let second = try XCTUnwrap(store.took(Chat(rid: "general"), Written(text: "Pecans", quotes: []), rest: .none))
         store.noted(second, "m2", isWatched: false)
         gate.open()
-        try await waitUntil("taken in") { store.left("general").count == 1 }
-        XCTAssertEqual(store.left("general").map(\.number), [second])
+        try await waitUntil("taken in") { store.left(Chat(rid: "general")).count == 1 }
+        XCTAssertEqual(store.left(Chat(rid: "general")).map(\.number), [second])
         outbox.ended()
     }
 
@@ -184,12 +184,12 @@ final class CoreOutboxSessionsTests: CoreOutboxTestCase {
         let (store, _) = try await store()
         store.newId = { "own-1" }
         let pecans = Written(text: "Pecans", quotes: [])
-        store.typed("random", pecans)
+        store.typed(Chat(rid: "random"), pecans)
         await store.save().value
         let asks = Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false))
         _ = store.saw("random", asks, isFresh: true)
         XCTAssertEqual(store.secrecy("random"), .unsure)
-        _ = store.took("random", pecans, rest: .none)
+        _ = store.took(Chat(rid: "random"), pecans, rest: .none)
         await store.save().value
         let read = try await disk.read("s")
         let texts = try XCTUnwrap(read)

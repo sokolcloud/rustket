@@ -1,12 +1,12 @@
 import RustketCore
 
-/// The room before the person's eyes. `showsAll`: with what the server has.
+/// The room or the thread before the person's eyes. `showsAll`: with what the server has.
 struct SeenRoom: Equatable, Sendable, Unprinted {
     let server: String
-    let rid: String
+    let chat: Chat
     let showsAll: Bool
 
-    func isSame(as other: SeenRoom?) -> Bool { server == other?.server && rid == other?.rid }
+    func isSame(as other: SeenRoom?) -> Bool { server == other?.server && chat == other?.chat }
 }
 
 /// What goes from the Notification Center by itself: everything while the switch is off, what belongs to nobody here, and

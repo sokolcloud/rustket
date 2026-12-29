@@ -87,7 +87,7 @@ final class RoomInFrontTests: XCTestCase {
         XCTAssertEqual(new(), ["hidden", "detach"])
         try await list.stand()
         XCTAssertEqual(new(), [])
-        XCTAssertNil(app.roomInFront)
+        XCTAssertNil(app.chatInFront)
     }
 
     /// The path stays: only where the person has gone says that the room is covered. Told in that very moment.

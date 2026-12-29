@@ -26,8 +26,8 @@ class EditTestCase: KeptTextsTestCase {
         try await super.tearDown()
     }
 
-    func enter() async throws {
-        (model, room) = try await open(own, next, theirs)
+    func enter(thread: String? = nil) async throws {
+        (model, room) = try await open(own, next, theirs, thread: thread)
         model.draw(in: Records.setting())
         try await waitUntil("drawn") { model.header != nil }
         field = FakeField(model.writing, clock: clock)

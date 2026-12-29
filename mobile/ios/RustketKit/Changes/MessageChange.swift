@@ -69,7 +69,8 @@ struct ChangeTold: Sendable, Unprinted {
         case failed(isCertain: Bool, LocalizedText)
     }
 
-    let rid: String
+    /// Where it was asked for.
+    let chat: Chat
     /// The room's name when it was asked for.
     let room: String
     let message: String

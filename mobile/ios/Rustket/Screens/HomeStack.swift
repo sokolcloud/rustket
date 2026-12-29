@@ -21,7 +21,7 @@ struct HomeStack: View {
         } page: { place in
             Group {
                 switch place {
-                case .room(let rid): RoomScreen(app: app, account: account, rid: rid).id(rid)
+                case .chat(let chat): RoomScreen(app: app, account: account, chat: chat).id(chat)
                 case .account: AccountScreen(title: title, app: app, account: account)
                 }
             }

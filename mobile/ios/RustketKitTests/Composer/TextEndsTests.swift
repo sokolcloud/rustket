@@ -252,8 +252,8 @@ final class TextEndsTests: KeptTextsTestCase {
                 // As it was before, for the new start.
                 try await end()
                 let texts = KeptTexts(
-                    user: "alice", drafts: ["general": .init(text: "Walnuts", at: 1)],
-                    messages: [.init(rid: "general", text: "Hazelnuts", at: 1)])
+                    user: "alice", drafts: [Chat(rid: "general"): .init(text: "Walnuts", at: 1)],
+                    messages: [.init(chat: Chat(rid: "general"), text: "Hazelnuts", at: 1)])
                 try texts.encoded()!.write(to: files!.file("a.json"))
                 try await start()
             }

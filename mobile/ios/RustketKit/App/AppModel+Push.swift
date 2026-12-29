@@ -27,13 +27,13 @@ extension AppModel {
         }
     }
 
-    /// The room before the person's eyes while nothing leads elsewhere; nil: none.
+    /// The room or the thread before the person's eyes while nothing leads elsewhere; nil: none.
     var roomSeen: SeenRoom? {
-        guard roomRequest == nil, way.server == nil, let rid = roomInFront, let server = navigator.path?.server,
-            let reading = openRooms.model(rid)?.reading, reading.isSeen
+        guard roomRequest == nil, way.server == nil, let chat = chatInFront, let server = navigator.path?.server,
+            let reading = openRooms.model(chat)?.reading, reading.isSeen
         else { return nil }
         let isCaughtUp = account(server)?.rooms.latest.caughtUp == true
-        return SeenRoom(server: server, rid: rid, showsAll: reading.showsAll && isCaughtUp)
+        return SeenRoom(server: server, chat: chat, showsAll: reading.showsAll && isCaughtUp)
     }
 
     /// What it depends on changes in many places.

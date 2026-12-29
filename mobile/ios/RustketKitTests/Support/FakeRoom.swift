@@ -7,6 +7,7 @@ import RustketCore
 /// is published has the number of the viewing, which grows with each `setVisible(true)` and `renewViewing()`.
 final class FakeRoom: RoomCalls, @unchecked Sendable {
     private let id: String
+    private let thread: String?
     private let lock = NSLock()
     private let observer: any RoomObserver
     private var shown: TimelineSnapshot
@@ -36,8 +37,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
 
-    init(_ rid: String, observer: any RoomObserver) {
+    init(_ rid: String, thread: String? = nil, observer: any RoomObserver) {
         id = rid
+        self.thread = thread
         self.observer = observer
         shown = Records.timeline(rid: rid, loading: true, loaded: false)
     }
@@ -160,6 +162,8 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     }
 
     func rid() -> String { id }
+
+    func tmid() -> String? { thread }
 
     func snapshot() -> TimelineSnapshot { lock.withLock { shown } }
 

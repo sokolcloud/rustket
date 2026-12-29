@@ -1,33 +1,39 @@
 import RustketCore
 
-/// The rooms of one account that were left while something of them was on its way. Each keeps its handle until that
-/// has settled, at most `OutLine.longest`, or as long as the core has something there to send by itself; then one
-/// message tells of what did not go out. Of a text that came back it tells before that, for the other can take hours.
+/// The rooms and threads of one account that were left while something of them was on its way. Each keeps its handle
+/// until that has settled, at most `OutLine.longest`, or as long as the core has something there to send by itself;
+/// then one message tells of what did not go out. Of a text that came back it tells before that, for the other can take
+/// hours.
 @MainActor
 final class LeftRooms {
     @MainActor
     private final class Left {
         let opened: OpenedRoom
+        let chat: Chat
         let exit: RoomExit
         /// The page was open and has said that the room is gone.
         var isSaidGone = false
-        init(_ opened: OpenedRoom, _ exit: RoomExit) { (self.opened, self.exit) = (opened, exit) }
+        init(_ opened: OpenedRoom, _ exit: RoomExit) {
+            (self.opened, self.exit) = (opened, exit)
+            chat = opened.chat
+        }
     }
 
     private var rooms: [Left] = []
-    private let openRoom: @MainActor (String) -> RoomModel?
+    private let openPages: @MainActor (String) -> [RoomModel]
     private let named: @MainActor (String) -> String
     private let tell: @MainActor (LocalizedText) -> Void
     private let onSaidGone: @MainActor (String) -> Void
 
-    /// `openRoom`: the room when it has a page again on which it is open, which says it itself. `named`: a room's name
-    /// for a sentence that can stand over another workspace. `onSaidGone`: it was told that this room is gone.
+    /// `openPages`: those on which this room or a thread of it is open again, which say it themselves. `named`: a
+    /// room's name for a sentence that can stand over another workspace. `onSaidGone`: it was told that this room is
+    /// gone.
     init(
-        openRoom: @escaping @MainActor (String) -> RoomModel?,
+        openPages: @escaping @MainActor (String) -> [RoomModel],
         named: @escaping @MainActor (String) -> String = { $0 }, tell: @escaping @MainActor (LocalizedText) -> Void,
         onSaidGone: @escaping @MainActor (String) -> Void = { _ in }
     ) {
-        self.openRoom = openRoom
+        self.openPages = openPages
         self.named = named
         self.tell = tell
         self.onSaidGone = onSaidGone
@@ -53,8 +59,8 @@ final class LeftRooms {
                 left.exit.ended(isGone: false)
                 self.letGo(left)
             })
-        // One handle for each room is enough, however often it is opened while a message waits.
-        for old in rooms where old !== left && old.opened.calls.rid() == opened.calls.rid() {
+        // One handle for each page is enough, however often it is opened while a message waits.
+        for old in rooms where old !== left && old.chat == left.chat {
             if exit.takeOver(old.exit) { letGo(old) }
         }
         look(left)
@@ -62,23 +68,23 @@ final class LeftRooms {
 
     /// The page of the room has said that it is gone.
     func saidGone(_ rid: String) {
-        for left in rooms where left.opened.calls.rid() == rid { left.isSaidGone = true }
+        for left in rooms where left.chat.rid == rid { left.isSaidGone = true }
     }
 
-    /// The core has ended the room, as it says or a call has found, and what was on its way there goes with it. Each
-    /// handle would hear of it; it is told once.
+    /// The core has ended the room, as it says or a call has found, and what was on its way there and in its threads
+    /// goes with it. Each handle would hear of it; it is told once.
     private func gone(_ left: Left) {
-        let rid = left.opened.calls.rid()
-        let all = rooms.filter { $0.opened.calls.rid() == rid }
+        let rid = left.chat.rid
+        let all = rooms.filter { $0.chat.rid == rid }
         let name = left.exit.endOfRoom().name
         let isLost = all.contains { !$0.isSaidGone && $0.exit.endOfRoom().end != nil }
         // Before the first is closed, which the line tells the others.
-        rooms.removeAll { $0.opened.calls.rid() == rid }
+        rooms.removeAll { $0.chat.rid == rid }
         for one in all {
             one.exit.ended(isGone: true)
             one.opened.close()
         }
-        guard isLost, openRoom(rid) == nil else { return }
+        guard isLost, openPages(rid).isEmpty else { return }
         onSaidGone(rid)
         tell(L10n.mobile_room_left_gone(room: named(name)))
     }
@@ -94,25 +100,28 @@ final class LeftRooms {
         if isOver, end == nil, left.exit.hasWaiting { return }
         let cameBack = left.exit.takeCameBack()
         // Before this one is let go of, which the line tells the other.
-        let other = rooms.last { $0 !== left && $0.opened.calls.rid() == room.rid }
+        let other = rooms.last { $0 !== left && $0.chat == left.chat }
         if let end { other?.exit.inherit(end) }
         letGo(left)
-        if let end, other == nil { announce(end, cameBack, of: room) }
+        if let end, other == nil { announce(end, cameBack, in: left.chat, named: room.header.name) }
     }
 
-    /// Once nothing of the room is on its way or in the line, by none of its handles. They stay for what waits.
+    /// Once nothing of the page is on its way or in the line, by none of its handles. They stay for what waits.
     private func tellCameBack(_ left: Left) {
         guard left.exit.hasCameBack, left.exit.isSettled else { return }
-        let room = left.exit.snapshot()
-        let all = rooms.filter { $0.opened.calls.rid() == room.rid }.map(\.exit)
+        let name = left.exit.snapshot().header.name
         // Of a room that has ended the end tells.
-        guard all.allSatisfy({ $0.isSettled && !$0.knowsOfEnd }) else { return }
-        if let end = all.compactMap({ $0.takeCameBack() }).max() { announce(end, end, of: room) }
+        guard !rooms.contains(where: { $0.chat.rid == left.chat.rid && $0.exit.knowsOfEnd }) else { return }
+        let all = rooms.filter { $0.chat == left.chat }.map(\.exit)
+        guard all.allSatisfy(\.isSettled) else { return }
+        if let end = all.compactMap({ $0.takeCameBack() }).max() { announce(end, end, in: left.chat, named: name) }
     }
 
     /// A page has the rows itself. Of a text it hears here: it may lie under another page.
-    private func announce(_ end: LeftEnd, _ cameBack: LeftEnd?, of room: TimelineSnapshot) {
-        guard let page = openRoom(room.rid) else { return tell(end.text(named(room.header.name))) }
+    private func announce(_ end: LeftEnd, _ cameBack: LeftEnd?, in chat: Chat, named name: String) {
+        guard let page = openPages(chat.rid).first(where: { $0.chat == chat }) else {
+            return tell(end.text(named(name)))
+        }
         if let cameBack { page.writing.cameBack(cameBack) }
     }
 

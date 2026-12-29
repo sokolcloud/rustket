@@ -1,7 +1,7 @@
 import RustketCore
 
-/// The composers of one account, one for each room, each with the room's line: a room's model ends when somebody
-/// leaves the room, the text does not, nor what is on its way. What outlives them is in the `TextStore`.
+/// The composers of one account, one for each room and each thread, each with a line of its own: a page's model ends
+/// when somebody leaves the page, the text does not, nor what is on its way. What outlives them is in the `TextStore`.
 @MainActor
 final class Composers {
     struct Desk: Unprinted {
@@ -11,7 +11,7 @@ final class Composers {
         let texts: RoomTexts
     }
 
-    private var desks: [String: Desk] = [:]
+    private var desks: [Chat: Desk] = [:]
     private var isInFront = true
     private var isOnline = false
     private let store: TextStore
@@ -21,8 +21,8 @@ final class Composers {
     /// Nil: nobody tells what the core has, or the account has closed.
     private var outbox: CoreOutbox?
     private var marked: Set<String> = []
-    /// Since the disk refuses: the rooms whose field has said it, and whether `onUnsaved` was told.
-    private var said: Set<String> = []
+    /// Since the disk refuses: the rooms and threads whose field has said it, and whether `onUnsaved` was told.
+    private var said: Set<Chat> = []
     private var isTold = false
     /// The person has agreed to the removal of the workspace, with what is typed there.
     private var isLeaving = false
@@ -38,8 +38,8 @@ final class Composers {
     var onUnsaved: @MainActor (Bool) -> Void = { _ in }
     /// A message went with its room, and nothing has told of the room's end. Nil: its name is not known.
     var onRoomGone: @MainActor (String?) -> Void = { _ in }
-    /// The room is on top of all pages.
-    var isOnTop: @MainActor (String) -> Bool = { _ in true }
+    /// The room or the thread is on top of all pages.
+    var isOnTop: @MainActor (Chat) -> Bool = { _ in true }
 
     init(
         clock: ModelClock = .system, time: (any SendingTime)? = nil, store: TextStore? = nil,
@@ -54,7 +54,7 @@ final class Composers {
         store.opened = { [weak self] in self?.opened() }
         store.changed = { [weak self] in self?.changed() }
         store.refused = { [weak self] in self?.lookForUnsaved() }
-        store.isHeard = { [weak self] in self?.desks[$0]?.texts.isWatched == true }
+        store.isHeard = { [weak self] in self?.has($0) { $0.isWatched } == true }
         store.wentWithRoom = { [weak self] message in
             guard let self, toldGone.insert(message.rid).inserted else { return }
             onRoomGone(message.roomName)
@@ -72,23 +72,28 @@ final class Composers {
     }
 
     /// The same one until the texts are taken away.
-    func desk(_ rid: String) -> Desk {
-        if let desk = desks[rid] { return desk }
+    func desk(_ chat: Chat) -> Desk {
+        if let desk = desks[chat] { return desk }
         let composer = ComposerModel(before: { [store] in await store.saved() }, log: log)
         let line = OutLine(clock: clock, time: time, isInFront: isInFront)
         let edit = MessageEdit()
-        let texts = RoomTexts(rid, store, composer, edit, clock: clock, isOnline: isOnline, log: log)
+        let texts = RoomTexts(chat, store, composer, edit, clock: clock, isOnline: isOnline, log: log)
         composer.keeper = texts
         line.keeper = texts
         let desk = Desk(composer: composer, edit: edit, line: line, texts: texts)
-        desks[rid] = desk
+        desks[chat] = desk
         return desk
     }
 
-    func of(_ rid: String) -> ComposerModel { desk(rid).composer }
+    func of(_ chat: Chat) -> ComposerModel { desk(chat).composer }
+
+    /// Whether it is so of the room or of a thread of it.
+    private func has(_ rid: String, _ isSo: (RoomTexts) -> Bool) -> Bool {
+        desks.contains { $0.key.rid == rid && isSo($0.value.texts) }
+    }
 
     /// The person has deleted this message.
-    func deleted(_ message: String, in rid: String) { desks[rid]?.edit.deleted(message) }
+    func deleted(_ message: String, in chat: Chat) { desks[chat]?.edit.deleted(message) }
 
     private func opened() {
         for desk in desks.values { desk.texts.opened() }
@@ -108,8 +113,8 @@ final class Composers {
         onMarks(rooms)
     }
 
-    /// After a try that has failed. The field of a room tells of its draft, never of a message. While nobody is signed in
-    /// the page belongs to the sign-in: whoever comes back is told, with the next try.
+    /// After a try that has failed. The field of a page tells of its draft, never of a message. While nobody is signed
+    /// in the page belongs to the sign-in: whoever comes back is told, with the next try.
     private func lookForUnsaved() {
         guard store.owners.isKnown, !isLeaving else { return }
         // The store tries again after the answer.
@@ -122,12 +127,12 @@ final class Composers {
     }
 
     /// What belongs to a room that is not in the list any more nobody could read, but for one that is open by a link.
-    private func isThere(_ rid: String) -> Bool { listed?.contains(rid) ?? true || desks[rid]?.texts.isOpen == true }
+    private func isThere(_ rid: String) -> Bool { listed?.contains(rid) ?? true || has(rid) { $0.isOpen } }
 
-    private func unsaved(goingToo: Bool = false) -> (drafts: Set<String>, messages: Set<String>) {
+    private func unsaved(goingToo: Bool = false) -> (drafts: Set<Chat>, messages: Set<Chat>) {
         let all = store.unsaved(
             desks.mapValues(\.composer.whole.text), edited: desks.mapValues(\.edit.kept), goingToo: goingToo)
-        return (all.drafts.filter(isThere), all.messages.filter(isThere))
+        return (all.drafts.filter { isThere($0.rid) }, all.messages.filter { isThere($0.rid) })
     }
 
     /// Also when the disk refuses still. A message on its way does not count as saved, or each try would tell anew.
@@ -145,8 +150,8 @@ final class Composers {
     }
 
     /// Over the field stands that its text goes with the app, and somebody can see it.
-    private func saysSo(_ rid: String) -> Bool {
-        guard let desk = desks[rid], desk.texts.isOpen, isOnTop(rid) else { return false }
+    private func saysSo(_ chat: Chat) -> Bool {
+        guard let desk = desks[chat], desk.texts.isOpen, isOnTop(chat) else { return false }
         return desk.edit.isOpen ? desk.edit.saysKept : desk.composer.saysKept
     }
 
@@ -178,7 +183,7 @@ final class Composers {
             return
         }
         listed = rids
-        store.forgetMissing(in: rids) { desks[$0]?.texts.isOpen == true }
+        store.forgetMissing(in: rids) { has($0) { $0.isOpen } }
     }
 
     /// A page, or whoever waited for a message there, has told that the room is gone, and its messages with it.
@@ -220,7 +225,7 @@ final class Composers {
         if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.
         let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole.text) || !$0.value.edit.kept.isEmpty }
-            .keys
+            .map(\.key.rid)
         var lost: Set<LeaveLoss> = []
         if store.draftRooms.union(typed).contains(where: isThere) { lost.insert(.drafts) }
         let copies = store.messageRooms

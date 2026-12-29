@@ -32,7 +32,7 @@ public final class AccountModel: Identifiable {
     @ObservationIgnored private let clock: ModelClock
     /// Which sign-out `signingOut` belongs to.
     @ObservationIgnored private var signOuts = 0
-    @ObservationIgnored private let isOnTop: @MainActor (String) -> Bool
+    @ObservationIgnored private let isOnTop: @MainActor (Chat) -> Bool
     @ObservationIgnored private let named: @MainActor (String) -> String
     @ObservationIgnored private let onShow: @MainActor () -> Void
     @ObservationIgnored private let onLeft: @MainActor () -> Void
@@ -58,15 +58,16 @@ public final class AccountModel: Identifiable {
     /// list before said; `onSearch` when the person opens the search;
     /// `onNotice` gets the notices once the state from before each is shown; `onLink` the address that the
     /// account's browser window gave back, with the window's number; `tell` posts a message; `onUnsaved`: the
-    /// disk refuses, and something typed here goes with the process, or that is over; `isOpen`: a page has this
-    /// room open; `isOnTop`: and nothing lies over it; `named`: a room's name for a sentence that can stand over
-    /// another workspace; `onUnseen`: a room that was before the person's eyes is not any more, and what is taken away
-    /// for a room that is seen has to know it now; `notifies`: the phone shows the notifications that servers send.
+    /// disk refuses, and something typed here goes with the process, or that is over; `openPages`: those of this
+    /// room and its threads on which it is open; `isOnTop`: a page of this one is there and nothing lies over it;
+    /// `named`: a room's name for a sentence that can stand over another workspace; `onUnseen`: a room that was before
+    /// the person's eyes is not any more, and what is taken away for a room that is seen has to know it now;
+    /// `notifies`: the phone shows the notifications that servers send.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
-        openRoom: @escaping @MainActor (String) -> RoomModel? = { _ in nil },
-        isOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
+        openPages: @escaping @MainActor (String) -> [RoomModel] = { _ in [] },
+        isOnTop: @escaping @MainActor (Chat) -> Bool = { _ in false },
         named: @escaping @MainActor (String) -> String = { $0 },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
         onReachable: @escaping @MainActor () -> Void = {},
@@ -105,7 +106,7 @@ public final class AccountModel: Identifiable {
         }
         composers.onRoomGone = { tell(Self.goneWithMessage($0.map(named))) }
         leftRooms = LeftRooms(
-            openRoom: openRoom, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) })
+            openPages: openPages, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) })
         changes = MessageChanges(tracker: tracker, clock: clock, log: log)
         self.isOnTop = isOnTop
         self.named = named
@@ -275,11 +276,11 @@ public final class AccountModel: Identifiable {
         }
     }
 
-    /// Opens a room of this workspace, or goes on with the `opened` one. Whoever asks closes the model;
+    /// Opens a room or a thread of this workspace, or goes on with the `opened` one. Whoever asks closes the model;
     /// `isInFront`: the room's page is on top of everything; `goesOn`: `RoomSurroundings`; `onGone`: the room is not
     /// there any more.
     func room(
-        _ rid: String, opened: OpenedRoom? = nil, isInFront: @escaping @MainActor () -> Bool,
+        _ chat: Chat, opened: OpenedRoom? = nil, isInFront: @escaping @MainActor () -> Bool,
         goesOn: @escaping @MainActor () -> Void = {},
         onGone: @escaping @MainActor () -> Void
     ) -> RoomModel? {
@@ -288,16 +289,16 @@ public final class AccountModel: Identifiable {
             return nil
         }
         let around = RoomSurroundings(
-            clock: clock, isInFront: isInFront, isOnTop: { [isOnTop] in isOnTop(rid) },
-            row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } },
+            clock: clock, isInFront: isInFront, isOnTop: { [isOnTop] in isOnTop(chat) },
+            row: { [rooms] in if case .shown(let row) = rooms.place(chat.rid) { row } else { nil } },
             named: named, unseen: onUnseen, tell: tell, goesOn: goesOn)
         if let opened {
             return RoomModel(
-                opened, account: calls, tracker: tracker, around: around, desk: composers.desk(rid),
+                opened, account: calls, tracker: tracker, around: around, desk: composers.desk(chat),
                 changes: changes, onGone: onGone, log: log)
         }
         return RoomModel(
-            rid: rid, account: calls, tracker: tracker, around: around, desk: composers.desk(rid),
+            chat: chat, account: calls, tracker: tracker, around: around, desk: composers.desk(chat),
             changes: changes, onGone: onGone, log: log)
     }
 
@@ -321,12 +322,12 @@ public final class AccountModel: Identifiable {
     private func changed(_ told: ChangeTold) {
         switch told.end {
         case .done:
-            if told.change == .delete { composers.deleted(told.message, in: told.rid) }
+            if told.change == .delete { composers.deleted(told.message, in: told.chat) }
             let number = (lastDone?.number ?? 0) + 1
-            let one = ChangeDone(number: number, rid: told.rid, message: told.message, change: told.change)
+            let one = ChangeDone(number: number, rid: told.chat.rid, message: told.message, change: told.change)
             lastDones = lastDones.suffix(Self.mostDones - 1) + [one]
         case .failed(_, let sentence):
-            tell(isOnTop(told.rid) ? sentence : L10n.mobile_notice_in_room(room: named(told.room), text: sentence))
+            tell(isOnTop(told.chat) ? sentence : L10n.mobile_notice_in_room(room: named(told.room), text: sentence))
         }
     }
 

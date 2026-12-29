@@ -86,7 +86,8 @@ final class ComposerLineTests: XCTestCase {
     /// A read-only room whose rights come later: with the next timeline, without another opening.
     func testTheFieldComesWithTheRights() async throws {
         let account = FakeAccount()
-        let model = RoomModel(rid: "general", account: account, tracker: CallTracker(), onGone: {}, log: { _ in })
+        let model = RoomModel(
+            chat: Chat(rid: "general"), account: account, tracker: CallTracker(), onGone: {}, log: { _ in })
         model.draw(in: Records.setting())
         try await waitUntil("open") { model.phase == .open }
         let room = try XCTUnwrap(account.opened.first)

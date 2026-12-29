@@ -184,7 +184,7 @@ public final class AppModel {
             onSettled: { owner.app?.settle() },
             log: log)
         owner.app = self
-        openRooms.follow { owner.app?.roomInFront }
+        openRooms.follow { owner.app?.chatInFront }
         followAsking()
         followSeen()
         self.push.connect { owner.app?.tapped($0) }
@@ -445,12 +445,12 @@ public final class AppModel {
         let account = AccountModel(
             calls: calls, tracker: tracker, browser: browser, clock: clock, sendingTime: sendingTime,
             texts: texts,
-            openRoom: { [weak self] in
-                guard let self, navigator.path?.holds(room: $0, of: id) == true else { return nil }
-                return openRooms.model($0).flatMap { $0.phase == .open ? $0 : nil }
+            openPages: { [weak self] in
+                guard let self, let path = navigator.path, path.server == id else { return [] }
+                return path.chats(of: $0).compactMap(openRooms.model).filter { $0.phase == .open }
             },
             isOnTop: { [weak self] in
-                self?.navigator.path?.server == id && self?.places.last == .room(rid: $0)
+                self?.navigator.path?.server == id && self?.places.last == .chat($0)
             },
             named: { [weak self] in self?.named($0, of: id) ?? $0 },
             onShow: { [weak self] in

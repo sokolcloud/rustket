@@ -59,7 +59,7 @@ final class OneReporterTests: XCTestCase {
         XCTAssertEqual(marks, ["RustketKit/Core/Calls.swift", "RustketKit/Timeline/ReadingModel.swift"])
         XCTAssertFalse(sources.contains { $0.text.contains("includeThreads: true") })
         // Its own way round the wrapper.
-        let opens = sources.filter { $0.text.contains(".openRoom(rid, observer:") }.map(\.file)
+        let opens = sources.filter { $0.text.contains(".openRoom(chat, observer:") }.map(\.file)
         XCTAssertEqual(opens, ["RustketKit/Timeline/RoomModel.swift"])
     }
 

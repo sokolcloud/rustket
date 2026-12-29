@@ -13,15 +13,15 @@ extension KeptTexts.Draft {
 }
 
 extension KeptTexts.Message {
-    init(number: Int = 0, rid: String, id: String? = nil, text: String, at: Int64) {
-        self.init(number: number, rid: rid, id: id, text: text, quotes: [], at: at)
+    init(number: Int = 0, chat: Chat, id: String? = nil, text: String, at: Int64) {
+        self.init(number: number, chat: chat, id: id, text: text, quotes: [], at: at)
     }
 }
 
 extension TextStore {
-    func typed(_ rid: String, _ text: String) { typed(rid, Written(text)) }
-    func took(_ rid: String, _ text: String, rest: String) -> Int? { took(rid, Written(text), rest: Written(rest)) }
-    func returned(_ number: Int, _ rid: String, _ text: String) { returned(number, rid, Written(text)) }
+    func typed(_ chat: Chat, _ text: String) { typed(chat, Written(text)) }
+    func took(_ chat: Chat, _ text: String, rest: String) -> Int? { took(chat, Written(text), rest: Written(rest)) }
+    func returned(_ number: Int, _ chat: Chat, _ text: String) { returned(number, chat, Written(text)) }
 }
 
 extension ComposerModel {

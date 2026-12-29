@@ -146,7 +146,7 @@ final class FailedSaidTests: XCTestCase {
         let account = FakeAccount()
         var isInFront = true
         let model = RoomModel(
-            rid: "general", account: account, tracker: CallTracker(),
+            chat: Chat(rid: "general"), account: account, tracker: CallTracker(),
             around: RoomSurroundings(isInFront: { isInFront }), onGone: {}, log: { _ in })
         let writing = model.writing
         try await waitUntil("open") { model.phase == .open }

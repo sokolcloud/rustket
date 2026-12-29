@@ -94,7 +94,7 @@ final class StayingPageTests: WritingAppTestCase {
         try await waitUntil("seen") { model.reading.isSeen && room.isShown }
         let gate = try await asked(for: "outside")
         defer { gate.open() }
-        XCTAssertEqual(app.roomInFront, "general")
+        XCTAssertEqual(app.chatInFront?.rid, "general")
         XCTAssertTrue(model.reading.isSeen && room.isShown)
         XCTAssertEqual(room.count("hidden"), 0)
         try room.publish(
@@ -112,7 +112,7 @@ final class StayingPageTests: WritingAppTestCase {
         XCTAssertEqual(app.places, [general])
         gate.open()
         try await waitUntil("the room") { app.places == [.room(rid: "outside")] }
-        XCTAssertEqual(app.roomInFront, "outside")
+        XCTAssertEqual(app.chatInFront?.rid, "outside")
         detached(room)
     }
 
@@ -211,7 +211,7 @@ final class StayingPageTests: WritingAppTestCase {
         try await link("new", message: "m7")
         XCTAssertFalse(model.reading.seeks)
         await app.scene(.background)?.value
-        XCTAssertEqual(app.roomRequest?.rid, "new")
+        XCTAssertEqual(app.roomRequest?.chat?.rid, "new")
         XCTAssertEqual(app.roomRequest?.message, "m7")
     }
 

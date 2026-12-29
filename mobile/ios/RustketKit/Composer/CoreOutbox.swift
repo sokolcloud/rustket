@@ -3,7 +3,7 @@ import RustketCore
 /// A message that the core has taken and not sent yet, or one of before this start that is over (`isSettled`). It is the
 /// core's then, also over the end of the process: it goes out by itself or fails there.
 struct CoreMessage: Equatable, Sendable, Unprinted {
-    let rid: String
+    let chat: Chat
     let id: String
     /// False: the core has it in memory only.
     let isOnDisk: Bool
@@ -14,8 +14,8 @@ struct CoreMessage: Equatable, Sendable, Unprinted {
     /// The core had it at its start, and it does not wait any more: the server has it, or it was thrown away. The core
     /// names it on in this session.
     var isSettled = false
-    /// The thread that it belongs to. Nil: it is one of the room.
-    var tmid: String?
+
+    var rid: String { chat.rid }
 }
 
 /// Asks the core which messages it has, also of rooms that nobody has open, and tells the store: one that was there and

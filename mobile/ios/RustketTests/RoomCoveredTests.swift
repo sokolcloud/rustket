@@ -139,7 +139,7 @@ final class RoomCoveredTests: RoomReadingTestCase {
         let account = try XCTUnwrap(stage.app.selectedAccount)
         let way = SwipeBack()
         let page = UIHostingController(
-            rootView: RoomScreen(app: stage.app, account: account, rid: RoomStage.rid)
+            rootView: RoomScreen(app: stage.app, account: account, chat: Chat(rid: RoomStage.rid))
                 .environment(\.texts, stage.shown.texts))
         let stack = UINavigationController(rootViewController: UIViewController())
         stack.delegate = way

@@ -6,28 +6,28 @@ import XCTest
 final class WrittenTextsTests: XCTestCase {
     private func texts(_ draft: String?, _ messages: [Int: String] = [:]) -> KeptTexts {
         KeptTexts(
-            user: "u1", drafts: draft.map { ["r1": .init(text: $0, at: 5)] } ?? [:],
+            user: "u1", drafts: draft.map { [Chat(rid: "r1"): .init(text: $0, at: 5)] } ?? [:],
             messages: messages.sorted { $0.key < $1.key }.map {
-                .init(number: $0.key, rid: "r1", text: $0.value, at: 7)
+                .init(number: $0.key, chat: Chat(rid: "r1"), text: $0.value, at: 7)
             })
     }
 
     private func check(
         _ kept: WrittenTexts, _ draft: String?, _ messages: [Int: String] = [:], line: UInt = #line
     ) {
-        XCTAssertTrue(kept.drafts["r1"]?.text == draft, "the draft", line: line)
+        XCTAssertTrue(kept.drafts[Chat(rid: "r1")]?.text == draft, "the draft", line: line)
         XCTAssertTrue(kept.messages.mapValues(\.text) == messages, "the messages", line: line)
     }
 
     func testATextGoesFromHandToHand() {
         var kept = WrittenTexts()
         kept.hold(texts("one"))
-        kept.move(.took(rid: "r1", number: 3), after: 1)
+        kept.move(.took(chat: Chat(rid: "r1"), number: 3), after: 1)
         check(kept, nil, [3: "one"])
         XCTAssertEqual(kept.messages[3]?.number, 3)
-        kept.move(.returned(number: 3, rid: "r1"), after: 2)
+        kept.move(.returned(number: 3, chat: Chat(rid: "r1")), after: 2)
         check(kept, "one")
-        kept.move(.took(rid: "r1", number: 4), after: 3)
+        kept.move(.took(chat: Chat(rid: "r1"), number: 4), after: 3)
         kept.move(.ended(number: 4), after: 4)
         check(kept, nil)
     }
@@ -41,7 +41,7 @@ final class WrittenTextsTests: XCTestCase {
         for (texts, draft) in cases {
             var kept = WrittenTexts()
             kept.hold(texts)
-            kept.move(.returned(number: 3, rid: "r1"), after: 1)
+            kept.move(.returned(number: 3, chat: Chat(rid: "r1")), after: 1)
             check(kept, draft)
         }
     }
@@ -49,9 +49,9 @@ final class WrittenTextsTests: XCTestCase {
     /// Nothing comes in by a move.
     func testATextThatWasNeverWrittenDoesNotEnter() {
         var kept = WrittenTexts()
-        kept.move(.took(rid: "r1", number: 3), after: 1)
+        kept.move(.took(chat: Chat(rid: "r1"), number: 3), after: 1)
         check(kept, nil)
-        kept.move(.returned(number: 3, rid: "r1"), after: 1)
+        kept.move(.returned(number: 3, chat: Chat(rid: "r1")), after: 1)
         check(kept, nil)
     }
 
@@ -64,7 +64,7 @@ final class WrittenTextsTests: XCTestCase {
         }
         var kept = WrittenTexts()
         kept.hold(texts("two", [3: "one"]))
-        kept.move(.emptied(rid: "r1", text: true, keeps: []), after: 1)
+        kept.move(.emptied(chat: Chat(rid: "r1"), text: true, keeps: []), after: 1)
         check(kept, nil, [3: "one"])
     }
 
@@ -73,7 +73,7 @@ final class WrittenTextsTests: XCTestCase {
         for (written, isBehind) in [(5, true), (6, false)] {
             var kept = WrittenTexts()
             kept.writeBegins()
-            kept.move(.took(rid: "r1", number: 3), after: 5)
+            kept.move(.took(chat: Chat(rid: "r1"), number: 3), after: 5)
             kept.hold(isBehind ? texts("one") : texts("two", [3: "one"]), revision: written)
             // What was written after the move has it already: the draft is a new one.
             check(kept, isBehind ? nil : "two", [3: "one"])

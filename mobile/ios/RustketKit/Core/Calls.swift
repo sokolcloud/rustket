@@ -54,7 +54,7 @@ protocol AccountCalls: AnyObject, Sendable {
     func fetchAsset(_ url: String) async throws -> Asset
     /// The first timeline is given to `observer` before this returns; the first page follows by itself. The
     /// room is there until `detach()`, also one that nobody waits for any more.
-    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls
+    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls
     /// The message of this server that a link names. Nil: the link is for the browser. Asks the server nothing.
     func linkTarget(_ url: String) async -> LinkTarget?
     /// As `openRoom`, also of a room that is not in the list: one the user is no member of opens as a preview,
@@ -84,6 +84,8 @@ enum AskedRoom: Equatable, Sendable, Unprinted {
 /// An open room. What the person has seen is told by `ShownReporter` alone: it marks the room as read.
 protocol RoomCalls: AnyObject, Sendable {
     func rid() -> String
+    /// The thread that is open; nil: the room itself.
+    func tmid() -> String?
     /// As last published; copies every row.
     func snapshot() -> TimelineSnapshot
     /// False at the start and while a page is loading. True also when all that came is hidden.
@@ -170,4 +172,8 @@ protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
     /// Whether anybody is here whom a notification can be for, also one who has to sign in again. Only `PushModel` calls
     /// it.
     func pushExpected() -> Bool
+}
+
+extension RoomCalls {
+    var chat: Chat { Chat(rid: rid(), thread: tmid()) }
 }

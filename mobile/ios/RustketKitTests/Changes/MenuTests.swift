@@ -566,7 +566,7 @@ final class MenuTests: WritingAppTestCase {
             let observer = RoomFeed()
             let account = FakeAccount("x")
             let model = RoomModel(
-                rid: "general", account: account, tracker: tracker, onGone: {}, log: { _ in })
+                chat: Chat(rid: "general"), account: account, tracker: tracker, onGone: {}, log: { _ in })
             try await waitUntil("open") { model.phase == .open }
             let room = try XCTUnwrap(account.opened.last)
             room.onWho { _ in

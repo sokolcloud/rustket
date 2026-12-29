@@ -255,7 +255,7 @@ final class PushTapFlowTests: WritingFlowTestCase {
         phone.closeMessages()
         phone.expectedLog.append(PushShelfFlowTests.unconfirmed)
         var printed = phone.log.lines.joined(separator: "\n")
-        let seen = SeenRoom(server: account.id, rid: Self.quiet, showsAll: true)
+        let seen = SeenRoom(server: account.id, chat: Chat(rid: Self.quiet), showsAll: true)
         for value in [app, app.push, app.navigator, PushAccount(account), PushOrigin(nowhere), seen] as [Any] {
             printed += "\n\(value)" + String(reflecting: value)
             dump(value, to: &printed)

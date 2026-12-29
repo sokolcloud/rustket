@@ -24,9 +24,15 @@ final class RoomOnScreenTests: XCTestCase {
 
     func testTheRoomInFront() {
         let places: [HomePlace] = [.room(rid: "a"), .room(rid: "b")]
-        XCTAssertEqual(FrontRules.room(places, isActive: true, isCovered: false), "b")
-        XCTAssertNil(FrontRules.room(places, isActive: false, isCovered: false))
-        XCTAssertNil(FrontRules.room(places, isActive: true, isCovered: true))
-        XCTAssertNil(FrontRules.room([], isActive: true, isCovered: false))
+        XCTAssertEqual(FrontRules.chat(places, isActive: true, isCovered: false), Chat(rid: "b"))
+        XCTAssertNil(FrontRules.chat(places, isActive: false, isCovered: false))
+        XCTAssertNil(FrontRules.chat(places, isActive: true, isCovered: true))
+        XCTAssertNil(FrontRules.chat([], isActive: true, isCovered: false))
+    }
+
+    func testARoomUnderItsThreadIsNotInFront() {
+        let (room, thread) = (Chat(rid: "a"), Chat(rid: "a", thread: "t"))
+        XCTAssertTrue(FrontRules.chat([.chat(room), .chat(thread)], isActive: true, isCovered: false) == thread)
+        XCTAssertTrue(FrontRules.chat([.chat(thread), .chat(room)], isActive: true, isCovered: false) == room)
     }
 }

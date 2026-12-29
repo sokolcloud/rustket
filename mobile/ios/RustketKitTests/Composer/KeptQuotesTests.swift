@@ -39,15 +39,15 @@ final class KeptQuotesTests: KeptTextsTestCase {
             "unsent":[{"rid":"r1","id":"m1","text":"Pecans","at":6}]}
             """
         let texts = try KeptTexts(decoding: Data(file.utf8))
-        XCTAssertTrue(texts.drafts["r1"] == .init(text: "Walnuts", quotes: [], at: 5))
-        XCTAssertTrue(texts.messages == [.init(rid: "r1", id: "m1", text: "Pecans", quotes: [], at: 6)])
+        XCTAssertTrue(texts.drafts[Chat(rid: "r1")] == .init(text: "Walnuts", quotes: [], at: 5))
+        XCTAssertTrue(texts.messages == [.init(chat: Chat(rid: "r1"), id: "m1", text: "Pecans", quotes: [], at: 6)])
     }
 
     func testTheAppBeforeReadsTheFileWithoutItsQuotes() async throws {
         let quotes = [KeptTexts.Quote(id: "a", at: 7), KeptTexts.Quote(id: "b", at: nil)]
         let texts = KeptTexts(
-            user: "alice", drafts: ["r1": .init(text: "Walnuts", quotes: quotes, at: 5)],
-            messages: [.init(rid: "r1", id: "m1", text: "Pecans", quotes: quotes, at: 6)])
+            user: "alice", drafts: [Chat(rid: "r1"): .init(text: "Walnuts", quotes: quotes, at: 5)],
+            messages: [.init(chat: Chat(rid: "r1"), id: "m1", text: "Pecans", quotes: quotes, at: 6)])
         let bytes = try XCTUnwrap(try texts.encoded())
         let before = try JSONDecoder().decode(Before.self, from: bytes)
         XCTAssertEqual(before.v, 1)
@@ -55,7 +55,7 @@ final class KeptQuotesTests: KeptTextsTestCase {
         XCTAssertTrue(before.unsent.map(\.text) == ["Pecans"])
         XCTAssertTrue(try KeptTexts(decoding: bytes) == texts)
         // One without quotes looks as it always did.
-        let plain = try KeptTexts(user: "alice", drafts: ["r1": .init(text: "Walnuts", at: 5)]).encoded()
+        let plain = try KeptTexts(user: "alice", drafts: [Chat(rid: "r1"): .init(text: "Walnuts", at: 5)]).encoded()
         XCTAssertFalse(String(decoding: plain ?? Data(), as: UTF8.self).contains("quotes"))
     }
 
@@ -79,7 +79,8 @@ final class KeptQuotesTests: KeptTextsTestCase {
                 "unsent":[{"rid":"r1","text":"Pecans","quotes":\(quotes),"at":6}]}
                 """
             let texts = try KeptTexts(decoding: Data(file.utf8))
-            XCTAssertTrue(texts.drafts["r1"] == .init(text: "Walnuts", quotes: read, at: 5), "number \(number)")
+            XCTAssertTrue(
+                texts.drafts[Chat(rid: "r1")] == .init(text: "Walnuts", quotes: read, at: 5), "number \(number)")
             XCTAssertTrue(texts.messages.first?.quotes == read, "number \(number)")
             XCTAssertTrue(texts.messages.first?.text == "Pecans", "number \(number)")
         }
@@ -111,7 +112,8 @@ final class KeptQuotesTests: KeptTextsTestCase {
     /// Two messages from before can bring more than one can have.
     func testMoreThanTwentySurviveTwoStarts() async throws {
         let quotes = (0..<25).map { KeptTexts.Quote(id: "quoted\($0)", at: Int64($0)) }
-        let texts = KeptTexts(user: "alice", drafts: ["general": .init(text: "Walnuts", quotes: quotes, at: 1)])
+        let texts = KeptTexts(
+            user: "alice", drafts: [Chat(rid: "general"): .init(text: "Walnuts", quotes: quotes, at: 1)])
         try await restart { try texts.encoded()!.write(to: files!.file("a.json")) }
         for text in ["Walnuts!", "Walnuts!!"] {
             try await waitUntil("read") { isMarked() }
@@ -127,7 +129,8 @@ final class KeptQuotesTests: KeptTextsTestCase {
     /// The file is read only after something was typed and chosen: nothing of either is lost.
     func testAFileThatIsReadLate() async throws {
         let texts = KeptTexts(
-            user: "alice", drafts: ["general": .init(text: "Walnuts", quotes: [.init(id: "old", at: 1)], at: 1)])
+            user: "alice",
+            drafts: [Chat(rid: "general"): .init(text: "Walnuts", quotes: [.init(id: "old", at: 1)], at: 1)])
         try await end()
         try texts.encoded()!.write(to: files!.file("a.json"))
         let gate = files!.hold(.read)
@@ -146,19 +149,19 @@ final class KeptQuotesTests: KeptTextsTestCase {
     /// The server ends the session twice before the disk has answered.
     func testSessionsThatEndBeforeTheFileIsRead() async throws {
         let texts = KeptTexts(
-            user: "alice", drafts: ["r1": .init(text: "Walnuts", quotes: [.init(id: "old", at: 1)], at: 1)])
+            user: "alice", drafts: [Chat(rid: "r1"): .init(text: "Walnuts", quotes: [.init(id: "old", at: 1)], at: 1)])
         try texts.encoded()!.write(to: disk.file("b.json"))
         let gate = disk.hold(.read)
         let store = TextStore(server: "b", files: disk, clock: clock.model, log: { _ in })
         store.signedIn("alice")
-        store.sessionEnded(["r1": Written(text: "Pecans", quotes: [quote("new"), quote("old")])])
+        store.sessionEnded([Chat(rid: "r1"): Written(text: "Pecans", quotes: [quote("new"), quote("old")])])
         store.signedIn("alice")
-        store.sessionEnded(["r1": Written(text: "Almonds", quotes: [quote("last")])])
+        store.sessionEnded([Chat(rid: "r1"): Written(text: "Almonds", quotes: [quote("last")])])
         gate.open()
         await store.idle()
         store.signedIn("alice")
         await store.idle()
-        let draft = store.draft("r1")
+        let draft = store.draft(Chat(rid: "r1"))
         XCTAssertTrue(draft?.text == "Walnuts\nPecans\nAlmonds")
         XCTAssertEqual(draft?.quotes.map(\.id), ["old", "new", "last"])
     }

@@ -14,7 +14,8 @@ final class RoomPagingTests: XCTestCase {
 
     override func setUp() async throws {
         let log = log
-        model = RoomModel(rid: "general", account: account, tracker: tracker, onGone: {}, log: { log.write($0) })
+        model = RoomModel(
+            chat: Chat(rid: "general"), account: account, tracker: tracker, onGone: {}, log: { log.write($0) })
         model.draw(in: Records.setting())
         try await waitUntil("open") { model.phase == .open && model.view.number > 0 }
         room = try XCTUnwrap(account.opened.first)

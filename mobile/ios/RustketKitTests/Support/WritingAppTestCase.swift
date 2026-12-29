@@ -52,13 +52,18 @@ class WritingAppTestCase: XCTestCase {
     }
 
     /// `version`: every handle of a room shows the same timeline. `lacks`: the server has none of the messages that it is
-    /// asked for.
+    /// asked for. `thread`: of the room, in place of the room itself.
     func open(
-        _ rows: MessageRow..., version: UInt64? = nil, lacks: Bool = false
+        _ rows: MessageRow..., thread: String? = nil, version: UInt64? = nil, lacks: Bool = false
     ) async throws -> (model: RoomModel, room: FakeRoom) {
         let before = a.opened.count
-        app.open(.room(rid: "general"))
-        let model = try XCTUnwrap(app.room("general"))
+        let chat = Chat(rid: "general", thread: thread)
+        if thread == nil {
+            app.open(.chat(chat))
+        } else {
+            app.navigator.path = HomePath(server: "a", places: [.chat(chat)])
+        }
+        let model = try XCTUnwrap(app.room(chat))
         try await waitUntil("open") { model.phase == .open && a.opened.count == before + 1 }
         let room = try XCTUnwrap(a.opened.last)
         if lacks { room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }

@@ -215,7 +215,7 @@ final class CoreOutboxToldTests: CoreOutboxTestCase {
             account.set(Records.list(2, loaded: true))
         }
         let texts = KeptTexts(
-            user: "alice", drafts: [:], messages: [.init(rid: "general", id: "m1", text: "Walnuts", at: 1)])
+            user: "alice", drafts: [:], messages: [.init(chat: Chat(rid: "general"), id: "m1", text: "Walnuts", at: 1)])
         try await restart { [texts] in
             let file = files!.file("a.json")
             if hasCopy {

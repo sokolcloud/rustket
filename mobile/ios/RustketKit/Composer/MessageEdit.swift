@@ -61,7 +61,6 @@ public final class MessageEdit: FieldOwner {
     /// The text that the edit takes the place of, by the core's word at its beginning. Nil: the person was told that the
     /// message has another one, and the next save takes the place of whatever is there.
     @ObservationIgnored private var base: String?
-    @ObservationIgnored private var thread: String?
     @ObservationIgnored private var saving: Save?
     /// The question before a deletion stands there, or was answered with a yes: the edit's text as it was then.
     @ObservationIgnored private var seen: (message: String, text: String?)?
@@ -112,7 +111,7 @@ public final class MessageEdit: FieldOwner {
     /// What is to be kept, with a word that is being composed; the first one is open.
     var kept: [KeptTexts.Edit] {
         guard let message, isChanged else { return waiting }
-        return [KeptTexts.Edit(message: message, base: base, text: content.whole, thread: thread, atMs: atMs)]
+        return [KeptTexts.Edit(message: message, base: base, text: content.whole, atMs: atMs)]
             + waiting
     }
 
@@ -162,7 +161,7 @@ public final class MessageEdit: FieldOwner {
         for edit in edits {
             if message == edit.message {
                 let isNew = !isChanged
-                (base, known, thread) = (edit.base, nil, edit.thread)
+                (base, known) = (edit.base, nil)
                 atMs = atMs ?? edit.atMs
                 if isNew { content.clear() }
                 content.comesBack(edit.text)
@@ -187,7 +186,7 @@ public final class MessageEdit: FieldOwner {
     }
 
     private func shows(_ edit: KeptTexts.Edit, known: String? = nil) {
-        (base, self.known, atMs, thread) = (edit.base, known, edit.atMs, edit.thread)
+        (base, self.known, atMs) = (edit.base, known, edit.atMs)
         content.clear()
         content.comesBack(edit.text)
         excerpt = Self.excerpt(edit.base ?? edit.text)
@@ -362,7 +361,7 @@ public final class MessageEdit: FieldOwner {
 
     /// Whatever stands there goes. `next`: what the person has chosen in its place.
     private func close(then next: EditNext? = nil) {
-        (saving, isSaving, isUnsure, known, base, atMs, thread) = (nil, false, false, nil, nil, nil, nil)
+        (saving, isSaving, isUnsure, known, base, atMs) = (nil, false, false, nil, nil, nil)
         (message, excerpt, question) = (nil, nil, nil)
         forgetError()
         content.clear()

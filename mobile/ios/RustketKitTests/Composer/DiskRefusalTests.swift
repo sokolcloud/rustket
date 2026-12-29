@@ -42,7 +42,7 @@ final class DiskRefusalTests: XCTestCase {
     }
 
     private func has(_ text: String?, _ rid: String = "r1", line: UInt = #line) {
-        XCTAssertTrue(files.stored?.drafts[rid]?.text == text, "the draft in the file", line: line)
+        XCTAssertTrue(files.stored?.drafts[Chat(rid: rid)]?.text == text, "the draft in the file", line: line)
     }
 
     private let kept = L10n.mobile_composer_kept_until_closed
@@ -246,7 +246,7 @@ final class DiskRefusalTests: XCTestCase {
     /// A draft and a message of "r1", and a draft of "r2", are on the disk.
     private func fill() async throws {
         await start()
-        _ = try XCTUnwrap(store.took("r1", "Hazelnuts", rest: ""))
+        _ = try XCTUnwrap(store.took(Chat(rid: "r1"), "Hazelnuts", rest: ""))
         type("Walnuts")
         type("Pecans", "r2")
         await save()
@@ -276,7 +276,7 @@ final class DiskRefusalTests: XCTestCase {
     /// Only a message of the room lies there.
     func testAMessageAloneHasToGoToo() async throws {
         await start()
-        _ = try XCTUnwrap(store.took("r1", "Hazelnuts", rest: ""))
+        _ = try XCTUnwrap(store.took(Chat(rid: "r1"), "Hazelnuts", rest: ""))
         type("Pecans", "r2")
         await save()
         files.fill(true)
@@ -303,7 +303,7 @@ final class DiskRefusalTests: XCTestCase {
         encrypt()
         await store.idle()
         XCTAssertNil(files.stored)
-        XCTAssertTrue(store.draft("r1")?.text == "Walnuts" && store.draft("r2")?.text == "Pecans")
+        XCTAssertTrue(store.draft(Chat(rid: "r1"))?.text == "Walnuts" && store.draft(Chat(rid: "r2"))?.text == "Pecans")
         says(L10n.mobile_composer_kept_memory)
         says(kept, "r2")
         XCTAssertEqual(log.taken().count, 1)

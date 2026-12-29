@@ -197,10 +197,10 @@ final class KeptDraftsTests: KeptTextsTestCase {
         let texts = KeptTexts(
             user: "alice",
             drafts: [
-                "general": .init(text: "Walnuts", at: now - 90 * day),
-                "gone": .init(text: "Pecans", at: now - 31 * day),
-                "lately": .init(text: "Almonds", at: now - 29 * day),
-            ], messages: [.init(rid: "gone", id: "m1", text: "Hazelnuts", at: now - 31 * day)])
+                Chat(rid: "general"): .init(text: "Walnuts", at: now - 90 * day),
+                Chat(rid: "gone"): .init(text: "Pecans", at: now - 31 * day),
+                Chat(rid: "lately"): .init(text: "Almonds", at: now - 29 * day),
+            ], messages: [.init(chat: Chat(rid: "gone"), id: "m1", text: "Hazelnuts", at: now - 31 * day)])
         try await restart { try texts.encoded()!.write(to: files!.file("a.json")) }
         try await waitUntil("read") { isMarked() }
         // A search shows a part.
@@ -219,7 +219,7 @@ final class KeptDraftsTests: KeptTextsTestCase {
 
     /// The page has it; the list, as after a reload of the server's, has not.
     func testTheDraftOfAnOpenRoomStaysThoughTheListHasItNot() async throws {
-        let texts = KeptTexts(user: "alice", drafts: ["general": .init(text: "Walnuts", at: 1)])
+        let texts = KeptTexts(user: "alice", drafts: [Chat(rid: "general"): .init(text: "Walnuts", at: 1)])
         try await restart { try texts.encoded()!.write(to: files!.file("a.json")) }
         try await waitUntil("read") { isMarked() }
         let composer = try await open().model.writing.composer

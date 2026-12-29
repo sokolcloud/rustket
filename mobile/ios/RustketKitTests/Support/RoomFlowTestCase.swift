@@ -91,7 +91,7 @@ class RoomFlowTestCase: FlowTestCase {
             + app.accounts.flatMap { [$0, $0.rooms, $0.strip, $0.said, $0.login] as [Any] }
             + [rooms.shown, rooms.shown.items, app.places, rooms.place("demo-design"), account.said.key(account.state)]
             + [phone.pictures as Any, app.roomRequest as Any, rooms.outcome as Any]
-            + app.places.map { if case .room(let rid) = $0 { app.room(rid) as Any } else { $0 as Any } }
+            + app.places.map { if case .chat(let chat) = $0 { app.room(chat) as Any } else { $0 as Any } }
         for model in models {
             printed += "\(model)" + String(reflecting: model)
             dump(model, to: &printed)

@@ -9,7 +9,7 @@ final class PushShelfRulesTests: XCTestCase {
     private static let failed = AccountPhase.failed(error: ErrorInfo(kind: .internal, reason: "x"))
 
     func testTheRoomTakesItsOwnAndItsThreads() async {
-        let room = SeenRoom(server: "a", rid: "general", showsAll: true)
+        let room = SeenRoom(server: "a", chat: Chat(rid: "general"), showsAll: true)
         let cases: [(PushNote, Bool)] = [
             (Records.note("a", "general"), true), (Records.note("a", "general", thread: "t"), true),
             (Records.note("a", "general", kind: .idOnly), true), (Records.note("a", "random"), false),

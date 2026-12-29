@@ -281,9 +281,9 @@ final class CoreOutboxTests: CoreOutboxTestCase {
     func testAFullDisk() async throws {
         let (store, number) = try await store(isFull: true)
         XCTAssertEqual(store.unsaved([:]).messages, [], "the core may have it")
-        XCTAssertEqual(store.unsaved([:], goingToo: true).messages, ["general"])
+        XCTAssertEqual(store.unsaved([:], goingToo: true).messages, [Chat(rid: "general")])
         store.coreHas([message("m1", isOnDisk: false)], of: [number])
-        XCTAssertEqual(store.unsaved([:]).messages, ["general"], "neither has it")
+        XCTAssertEqual(store.unsaved([:]).messages, [Chat(rid: "general")], "neither has it")
         store.coreHas([message("m1")], of: [number])
         XCTAssertEqual(store.unsaved([:]).messages, [])
     }

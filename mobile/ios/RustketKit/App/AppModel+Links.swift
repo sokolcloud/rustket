@@ -6,8 +6,8 @@ extension AppModel {
     /// show.
     public var isOnTheWay: Bool {
         if roomRequest?.isUnderPage == true, !places.isEmpty { return true }
-        guard case .room(let rid)? = places.last else { return way.isOpening }
-        return way.isOpening || openRooms.model(rid)?.reading.isSeeking == true
+        guard case .chat(let chat)? = places.last else { return way.isOpening }
+        return way.isOpening || openRooms.model(chat)?.reading.isSeeking == true
     }
 
     /// Another one for each link, quote and notification that is followed, whatever it takes to get there.
@@ -41,8 +41,8 @@ extension AppModel {
 
     /// Whatever ran before ends. Nil: the room is not on top.
     private func setOut(from room: RoomModel) -> (AccountModel, Int, ListWishes.Moment)? {
-        guard !closed, let path = navigator.path, path.places.last == .room(rid: room.rid),
-            openRooms.model(room.rid) === room, let account = account(path.server)
+        guard !closed, let path = navigator.path, path.places.last == .chat(room.chat),
+            openRooms.model(room.chat) === room, let account = account(path.server)
         else { return nil }
         dropRequest()
         room.reading.stopSeek()
@@ -58,22 +58,22 @@ extension AppModel {
         from start: Start? = nil
     ) async {
         guard way.isOn(number) else { return }
-        if case .id(let rid) = asked, isAtHand(rid, of: account, isOver: isOver) {
+        if case .id(let rid) = asked, isAtHand(Chat(rid: rid), of: account, isOver: isOver) {
             way.end()
-            return arrive(rid, message: message, of: account, isOver: isOver, from: start)
+            return arrive(Chat(rid: rid), message: message, of: account, isOver: isOver, from: start)
         }
         way.opens()
         do {
             let opened = try await account.open(asked)
             guard way.isOn(number) else { return opened.close() }
             way.end()
-            if !isOver, let room = onTop(opened.calls.rid(), of: account) {
+            if !isOver, let room = onTop(opened.chat, of: account) {
                 // Only the server knew that the link means it.
                 opened.close()
                 if let message { room.reading.show(message) }
                 return
             }
-            arrive(opened.calls.rid(), opened, message: message, of: account, isOver: isOver, from: start)
+            arrive(opened.chat, opened, message: message, of: account, isOver: isOver, from: start)
         } catch {
             guard way.isOn(number) else { return }
             way.end()
@@ -81,39 +81,39 @@ extension AppModel {
         }
     }
 
-    /// The model of this room when it is on top and open.
-    private func onTop(_ rid: String, of account: AccountModel) -> RoomModel? {
-        guard navigator.path?.server == account.id, places.last == .room(rid: rid), let model = openRooms.model(rid),
+    /// The model of this room or thread when it is on top and open.
+    private func onTop(_ chat: Chat, of account: AccountModel) -> RoomModel? {
+        guard navigator.path?.server == account.id, places.last == .chat(chat), let model = openRooms.model(chat),
             model.phase == .open
         else { return nil }
         return model
     }
 
     /// It is in the list, or open where one comes back to it: one that comes in place of the pages closes them first.
-    private func isAtHand(_ rid: String, of account: AccountModel, isOver: Bool) -> Bool {
-        if isOver, places.contains(.room(rid: rid)) { return true }
-        if case .shown = account.rooms.place(rid) { return true }
+    private func isAtHand(_ chat: Chat, of account: AccountModel, isOver: Bool) -> Bool {
+        if isOver, places.contains(.chat(chat)) { return true }
+        if case .shown = account.rooms.place(chat.rid) { return true }
         return false
     }
 
     /// Back to the room where it is open already, else to a new page.
     private func arrive(
-        _ rid: String, _ opened: OpenedRoom? = nil, message: String?, of account: AccountModel, isOver: Bool,
+        _ chat: Chat, _ opened: OpenedRoom? = nil, message: String?, of account: AccountModel, isOver: Bool,
         from start: Start? = nil
     ) {
-        let place = HomePlace.room(rid: rid)
+        let place = HomePlace.chat(chat)
         // One from outside is entered anew, also when it was among those that are open.
         if !isOver, navigator.path != nil { navigator.path = nil }
         let below = isOver ? places.prefix { $0 != place } : []
         openRooms.bring(opened) {
             navigator.path = HomePath(server: account.id, places: below + [place])
         }
-        if case .shown(let row) = account.rooms.place(rid) {
-            openRooms.listHas(rid)
+        if case .shown(let row) = account.rooms.place(chat.rid) {
+            openRooms.listHas(chat.rid)
             account.rooms.open(row)
         }
         account.rooms.letGo()
-        guard let message, let room = openRooms.model(rid) else { return }
+        guard let message, let room = openRooms.model(chat) else { return }
         room.reading.show(message, since: start?.room === room ? start?.since : nil)
     }
 
@@ -124,10 +124,11 @@ extension AppModel {
         way.end()
         // What came meanwhile is known only once the core has gone on again.
         endPatience()
-        guard case .room(let rid)? = places.last, let reading = openRooms.model(rid)?.reading else { return }
+        guard case .chat(let chat)? = places.last, let reading = openRooms.model(chat)?.reading else { return }
         if reading.seeks, let request = way.request {
             // The room is there already: only its message is gone to.
-            roomRequest = RoomRequest(server: request.server, rid: rid, path: nil, message: request.message)
+            roomRequest = RoomRequest(
+                server: request.server, rid: chat.rid, thread: chat.thread, path: nil, message: request.message)
         }
         reading.stopSeek(isLeft: true)
     }
@@ -137,15 +138,16 @@ extension AppModel {
     /// The room that a link names is on top already, with nothing over it: only its message is gone to, once the core
     /// goes on. False: it is another room, or not known to be this one.
     func stays(for request: RoomRequest) -> Bool {
-        guard case .home(request.server) = screen, case .room(let rid)? = places.last, let model = openRooms.model(rid),
+        guard case .home(request.server) = screen, case .chat(let chat)? = places.last,
+            let model = openRooms.model(chat),
             let account = account(request.server), !model.reading.isUnderSomething, leave.ask == nil, warning == nil
         else { return false }
         // One that did not open is opened anew.
         guard model.phase == .open || model.phase == .opening else { return false }
-        if request.rid != rid {
+        if request.chat != chat {
             let list = account.rooms.latest
             guard case .open(let row) = RoomLinks.decide(request, list: list, loaded: list.loaded, signedIn: true),
-                row.rid == rid
+                request.chat(in: row.rid) == chat
             else { return false }
         }
         dropRequest()
@@ -166,7 +168,7 @@ extension AppModel {
             let account = account(request.server), !account.signingOut, account.rooms.searchText == nil,
             leave.ask == nil, warning == nil
         else { return false }
-        if case .room(let rid) = top, let reading = openRooms.model(rid)?.reading {
+        if case .chat(let chat) = top, let reading = openRooms.model(chat)?.reading {
             guard !reading.isUnderSomething, !isRoomCovered else { return false }
             reading.stopSeek()
         }
@@ -193,7 +195,7 @@ extension AppModel {
         case .open(let row):
             way.passes(on: account.id, for: request)
             roomRequest = nil
-            arrive(row.rid, message: request.message, of: account, isOver: false)
+            arrive(request.chat(in: row.rid), message: request.message, of: account, isOver: false)
         case .notFound:
             guard let asked = request.asked else {
                 roomRequest = nil
@@ -213,7 +215,7 @@ extension AppModel {
         if case .open(let row) = RoomLinks.decide(request, list: list, loaded: list.loaded, signedIn: isIn) {
             way.passes(on: account.id, for: request)
             roomRequest = nil
-            return arrive(row.rid, message: nil, of: account, isOver: false)
+            return arrive(request.chat(in: row.rid), message: nil, of: account, isOver: false)
         }
         guard isPatienceOver else { return beginPatience() }
         roomRequest = nil
@@ -265,8 +267,8 @@ extension AppModel {
 
     /// The person goes on in this room (`RoomSurroundings.goesOn`): what is looked for from outside while its page stays
     /// does not take it away any more.
-    func goesOn(in rid: String, of id: String) {
-        guard navigator.path?.server == id, places.last == .room(rid: rid) else { return }
+    func goesOn(in chat: Chat, of id: String) {
+        guard navigator.path?.server == id, places.last == .chat(chat) else { return }
         let request = roomRequest ?? (way.server == nil ? nil : way.request)
         if request?.isUnderPage == true { dropRequest() }
     }

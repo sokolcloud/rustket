@@ -9,7 +9,7 @@ final class LateEditsTests: EditTestCase {
     /// The page is open, and the file with these is read once the gate is.
     private func startLate(_ all: KeptTexts.Edit...) async throws -> Gate {
         try await end()
-        try put(KeptTexts(user: "alice", edits: ["general": all]))
+        try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): all]))
         let gate = disk.hold(.read)
         try await start()
         try await enter()
@@ -17,7 +17,7 @@ final class LateEditsTests: EditTestCase {
     }
 
     private func begins(_ all: KeptTexts.Edit...) async throws {
-        try await restart { try put(KeptTexts(user: "alice", edits: ["general": all])) }
+        try await restart { try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): all])) }
         try await waitUntil("read") { isMarked() }
         try await enter()
     }

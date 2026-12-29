@@ -1,43 +1,43 @@
 import Observation
 import RustketCore
 
-/// The models of the rooms on the path of the shown workspace, one for each room. One lives as long as its room
-/// is there, also under another page.
+/// The models of the rooms and threads on the path of the shown workspace, one for each page. One lives as long as its
+/// page is there, also under another one.
 @MainActor
 @Observable
 final class OpenRooms {
-    private var models: [String: RoomModel] = [:]
+    private var models: [Chat: RoomModel] = [:]
     @ObservationIgnored private var server: String?
-    @ObservationIgnored private var rids: [String] = []
+    @ObservationIgnored private var chats: [Chat] = []
     /// The scene is active, which it is not under a pull of Notification Center either.
     private(set) var isActive = false
     @ObservationIgnored private var watch = 0
     /// A room that was opened before its place is there.
     @ObservationIgnored private var early: OpenedRoom?
     /// Those that the list has not had since they were opened by a link: that it lacks them says nothing.
-    @ObservationIgnored private var unlisted: Set<String> = []
+    @ObservationIgnored private var unlisted: Set<Chat> = []
 
-    func model(_ rid: String) -> RoomModel? { models[rid] }
+    func model(_ chat: Chat) -> RoomModel? { models[chat] }
 
     /// Closes the rooms that have left the path and opens those that are new there. `make` gives nil where no
     /// room can be opened. `leave` closes a room of this workspace, or keeps it while something of it is on its way.
     func follow(
-        _ path: HomePath?, make: (String) -> RoomModel?,
+        _ path: HomePath?, make: (Chat) -> RoomModel?,
         leave: (String, RoomModel) -> Void = { $1.close() }
     ) {
-        let rids = (path?.places ?? []).compactMap { if case .room(let rid) = $0 { rid } else { nil } }
+        let chats = (path?.places ?? []).compactMap { if case .chat(let chat) = $0 { chat } else { nil } }
         let isSame = path?.server == server
-        for (rid, model) in models where !isSame || !rids.contains(rid) {
-            models[rid] = nil
+        for (chat, model) in models where !isSame || !chats.contains(chat) {
+            models[chat] = nil
             if let server { leave(server, model) } else { model.close() }
         }
         server = path?.server
-        self.rids = rids
+        self.chats = chats
         unlisted.formIntersection(models.keys)
-        for rid in rids where models[rid] == nil {
-            let model = make(rid)
+        for chat in chats where models[chat] == nil {
+            let model = make(chat)
             // One that had ended by then has left the path while it was made.
-            if self.rids.contains(rid), self.server == path?.server { models[rid] = model } else { model?.close() }
+            if self.chats.contains(chat), self.server == path?.server { models[chat] = model } else { model?.close() }
         }
     }
 
@@ -51,20 +51,20 @@ final class OpenRooms {
     }
 
     /// The room of `bring`, for the model that is made for it.
-    func takeEarly(_ rid: String) -> OpenedRoom? {
-        guard let opened = early, opened.calls.rid() == rid else { return nil }
+    func takeEarly(_ chat: Chat) -> OpenedRoom? {
+        guard let opened = early, opened.chat == chat else { return nil }
         early = nil
-        unlisted.insert(rid)
+        unlisted.insert(chat)
         return opened
     }
 
-    func isUnlisted(_ rid: String) -> Bool { unlisted.contains(rid) }
+    func isUnlisted(_ rid: String) -> Bool { unlisted.contains { $0.rid == rid } }
 
-    func listHas(_ rid: String) { unlisted.remove(rid) }
+    func listHas(_ rid: String) { unlisted = unlisted.filter { $0.rid != rid } }
 
     /// What was looked for in a room under another page is not any more, and nothing of it lies over that page.
     func covered(by top: HomePlace?) {
-        for (rid, model) in models where top != .room(rid: rid) {
+        for (chat, model) in models where top != .chat(chat) {
             model.reading.stopSeek()
             model.closeOver()
         }
@@ -92,7 +92,7 @@ final class OpenRooms {
     }
 
     /// What lies over a room comes and goes in models that know nothing of rooms. `front` reads it.
-    func follow(front: @escaping @MainActor @Sendable () -> String?) {
+    func follow(front: @escaping @MainActor @Sendable () -> Chat?) {
         watch += 1
         let number = watch
         withObservationTracking {

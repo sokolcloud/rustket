@@ -34,6 +34,7 @@ public final class MessageChanges {
     /// From when on a change is shown by a ring.
     static let patience = Duration.milliseconds(500)
 
+    /// A message is the same one in its room and in its thread.
     private struct Place: Hashable, Unprinted {
         let rid: String
         let message: String
@@ -45,7 +46,8 @@ public final class MessageChanges {
 
     @MainActor
     private final class Running {
-        let place: Place
+        let chat: Chat
+        let message: String
         let room: String
         let change: MessageChange
         let state: MessageState
@@ -53,8 +55,8 @@ public final class MessageChanges {
         var timer: Task<Void, Never>?
         var ended: Ended?
 
-        init(_ place: Place, room: String, _ change: MessageChange, _ state: MessageState) {
-            (self.place, self.room, self.change, self.state) = (place, room, change, state)
+        init(_ message: String, in chat: Chat, room: String, _ change: MessageChange, _ state: MessageState) {
+            (self.message, self.chat, self.room, self.change, self.state) = (message, chat, room, change, state)
         }
     }
 
@@ -119,10 +121,10 @@ public final class MessageChanges {
         _ change: MessageChange, of message: String, atMs: Int64? = nil, in room: any RoomCalls, named name: String,
         ended: Ended? = nil
     ) -> Bool {
-        let rid = room.rid()
-        let state = state(rid, message)
+        let chat = room.chat
+        let state = state(chat.rid, message)
         guard !isClosed, change == .markUnread || !state.changes.contains(where: change.isSame) else { return false }
-        let one = Running(Place(rid: rid, message: message), room: name, change, state)
+        let one = Running(message, in: chat, room: name, change, state)
         one.ended = ended
         running.append(one)
         show(state)
@@ -190,7 +192,7 @@ public final class MessageChanges {
                     one.change, failure.error, send: failure.send, isNotLoaded: failure.isNotLoaded))
         }
         let ended = ChangeTold(
-            rid: one.place.rid, room: one.room, message: one.place.message, change: one.change, end: end)
+            chat: one.chat, room: one.room, message: one.message, change: one.change, end: end)
         if kept == nil { told(ended) } else { kept?.append(ended) }
     }
 

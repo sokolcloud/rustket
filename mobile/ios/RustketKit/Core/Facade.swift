@@ -138,8 +138,11 @@ final class FacadeAccount: AccountCalls {
 
     func fetchAsset(_ url: String) async throws -> Asset { try await account.fetchAsset(url: url) }
 
-    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
-        FacadeRoom(try await account.openRoom(rid: rid, observer: observer))
+    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls {
+        guard let thread = chat.thread else {
+            return FacadeRoom(try await account.openRoom(rid: chat.rid, observer: observer))
+        }
+        return FacadeRoom(try await account.openThread(rid: chat.rid, messageId: thread, observer: observer))
     }
 
     func linkTarget(_ url: String) async -> LinkTarget? { await account.linkTarget(url: url) }
@@ -156,8 +159,8 @@ final class FacadeAccount: AccountCalls {
     func keptMessages() async throws -> [CoreMessage] {
         try await account.keptMessages().map {
             CoreMessage(
-                rid: $0.rid, id: $0.id, isOnDisk: $0.onDisk, isRoomGone: $0.roomGone, roomName: $0.roomName,
-                isSettled: $0.settled, tmid: $0.tmid)
+                chat: Chat(rid: $0.rid, thread: $0.tmid), id: $0.id, isOnDisk: $0.onDisk, isRoomGone: $0.roomGone,
+                roomName: $0.roomName, isSettled: $0.settled)
         }
     }
 
@@ -173,6 +176,8 @@ final class FacadeRoom: RoomCalls {
     }
 
     func rid() -> String { room.rid() }
+
+    func tmid() -> String? { room.tmid() }
 
     func snapshot() -> TimelineSnapshot { room.snapshot() }
 

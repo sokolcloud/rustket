@@ -105,7 +105,8 @@ final class RoomPageTests: XCTestCase {
         try await waitUntil("its messages") { self.stage.model?.content == .lines }
 
         let host = UIHostingController(
-            rootView: RoomScreen(app: app, account: one, rid: RoomStage.rid).environment(\.texts, stage.shown.texts))
+            rootView: RoomScreen(app: app, account: one, chat: Chat(rid: RoomStage.rid)).environment(
+                \.texts, stage.shown.texts))
         stage.window.rootViewController = host
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertNil(stage.controller, "the messages of another workspace")

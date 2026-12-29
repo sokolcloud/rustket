@@ -108,7 +108,7 @@ final class RowBuilderTests: XCTestCase {
     func testTheTimeOfOneChangeInALongRoom() async throws {
         let account = FakeAccount()
         let tracker = CallTracker()
-        let model = RoomModel(rid: "general", account: account, tracker: tracker, onGone: {}, log: { _ in })
+        let model = RoomModel(chat: Chat(rid: "general"), account: account, tracker: tracker, onGone: {}, log: { _ in })
         model.draw(in: Records.setting())
         var rows = plain(1000)
         try await waitUntil("open") { model.phase == .open && model.view.number > 0 }

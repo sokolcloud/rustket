@@ -32,7 +32,8 @@ final class MessageSeekTests: XCTestCase {
             tell: { [weak self] in self?.messages.append($0) })
         let log = log
         model = RoomModel(
-            rid: "general", account: account, tracker: tracker, around: around, onGone: {}, log: { log.write($0) })
+            chat: Chat(rid: "general"), account: account, tracker: tracker, around: around, onGone: {},
+            log: { log.write($0) })
         model.draw(in: Records.setting())
     }
 

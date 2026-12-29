@@ -52,7 +52,7 @@ final class QuoteFlowTests: WritingFlowTestCase {
         try await phone.stop()
         let texts = KeptTexts(
             user: user,
-            drafts: [Self.long: .init(text: text, quotes: ids.map { .init(id: $0, at: nil) }, at: 1)])
+            drafts: [Chat(rid: Self.long): .init(text: text, quotes: ids.map { .init(id: $0, at: nil) }, at: 1)])
         try texts.encoded()?.write(to: phone.dirs.texts.appendingPathComponent("\(id).json"))
         try await phone.start()
         account = try XCTUnwrap(phone.app.accounts.first)

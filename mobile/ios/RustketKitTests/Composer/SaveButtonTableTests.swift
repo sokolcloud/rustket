@@ -48,7 +48,7 @@ final class SaveButtonTableTests: EditTestCase {
         field?.ends()
         try await restart {
             for name in files!.names { try FileManager.default.removeItem(at: files!.file(name)) }
-            if !edits.isEmpty { try put(KeptTexts(user: "alice", edits: ["general": edits])) }
+            if !edits.isEmpty { try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): edits])) }
         }
         if !edits.isEmpty { try await waitUntil("read") { isMarked() } }
         try await enter()

@@ -1,9 +1,11 @@
 import RustketCore
 
-/// The room that a link or a notification names, on one workspace. Its values come from outside: never shown, never logged.
+/// The room or the thread that a link or a notification names, on one workspace. Its values come from outside: never
+/// shown, never logged.
 struct RoomRequest: Equatable, Sendable, Unprinted {
     let server: String
-    let rid: String?
+    /// Nil: only the path says which room it is.
+    let chat: Chat?
     /// The room's id or name in the link's path.
     let name: String?
     /// What the path says that it is; nil: nothing that has rooms.
@@ -18,9 +20,9 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
     /// A page that was open stays while the room is looked for (`AppModel.keepsPage`).
     var isUnderPage = false
 
-    init(server: String, rid: String?, path: String?, message: String? = nil) {
+    init(server: String, rid: String?, thread: String? = nil, path: String?, message: String? = nil) {
         self.server = server
-        self.rid = rid
+        chat = rid.map { Chat(rid: $0, thread: thread) }
         self.message = message
         let room = path.flatMap(linkRoom(path:))
         name = room?.name
@@ -32,10 +34,13 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
     /// The room of a notification.
     init(server: String, room: String) {
         self.server = server
-        rid = room
+        chat = Chat(rid: room)
         (name, kind, message, asked) = (nil, nil, nil, nil)
         isFromList = true
     }
+
+    /// Where it leads once its room is found.
+    func chat(in rid: String) -> Chat { Chat(rid: rid, thread: chat?.thread) }
 }
 
 /// The first segment of a room's path.
@@ -79,7 +84,7 @@ enum RoomLinks {
     /// is not there.
     static func decide(_ request: RoomRequest, list: RoomListSnapshot, loaded: Bool, signedIn: Bool) -> Answer {
         guard signedIn, SpokenRules.said(list.filter) == nil else { return .wait }
-        if let row = request.rid.flatMap(list.sections.row) { return .open(row) }
+        if let row = request.chat.flatMap({ list.sections.row($0.rid) }) { return .open(row) }
         if let name = request.name, let kind = request.kind {
             let rows = list.sections.lazy.flatMap(\.rooms).filter { kind.names($0.kind) }
             // To Swift two names are equal that are written with other characters: another room can have the other one.

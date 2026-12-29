@@ -93,7 +93,7 @@ final class ChangesFlowTests: TimelineFlowTestCase {
         try await start()
         let room = try await read("demo-long")
         let id = try XCTUnwrap(messages(room).last)
-        phone.app.markUnread(id, in: room.rid)
+        phone.app.markUnread(id, in: room.chat)
         XCTAssertEqual(phone.app.places, [])
         try await mock.heard(1, "POST", "/api/v1/subscriptions.unread")
         try await waitUntil("answered", timeout: 30) { account.changes.count == 0 }
@@ -157,13 +157,13 @@ final class ChangesFlowTests: TimelineFlowTestCase {
         let (rid, id) = (room.rid, "demo-owner-leo")
         try await ScreenList(room).stand()
         try await mock.answer(.unread, .hold)
-        phone.app.markUnread(id, in: rid)
+        phone.app.markUnread(id, in: Chat(rid: rid))
         try await waitUntil("asked", timeout: 30) { phone.core.calls.contains("unread") }
         try await waitRow("unread", rid) { !$0.read }
         let again = try await read(rid)
         try await ScreenList(again).stand()
         try await quietWindow(1)
-        phone.app.markUnread(id, in: rid)
+        phone.app.markUnread(id, in: Chat(rid: rid))
         try await waitUntil("asked again", timeout: 30) { phone.core.count("unread") == 2 }
         try await mock.answer(.unread, .ok)
         try await ended()

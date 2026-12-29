@@ -324,13 +324,13 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         return try await answer?(url) ?? Records.asset()
     }
 
-    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
+    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls {
         let (answer, first) = lock.withLock {
-            askedRooms.append(rid)
+            askedRooms.append(chat.rid)
             return (openAnswer, firstTimeline)
         }
-        try await answer?(rid)
-        let room = FakeRoom(rid, observer: observer)
+        try await answer?(chat.rid)
+        let room = FakeRoom(chat.rid, thread: chat.thread, observer: observer)
         try room.publish(first ?? room.snapshot())
         lock.withLock { openedRooms.append(room) }
         return room

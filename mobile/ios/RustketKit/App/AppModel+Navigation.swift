@@ -35,17 +35,17 @@ extension AppModel {
     /// What is open over the shown workspace's rooms.
     public var places: [HomePlace] { ScreenRules.places(navigator, shown: selectedAccount?.id) }
 
-    /// The model of a room among `places`, made when the room came there. Nil once it has left: a page that is
+    /// The model of a room or a thread among `places`, made when it came there. Nil once it has left: a page that is
     /// still sliding away keeps the one it began with, which shows its last messages.
-    public func room(_ rid: String) -> RoomModel? { openRooms.model(rid) }
+    public func room(_ chat: Chat) -> RoomModel? { openRooms.model(chat) }
 
-    /// The model of a room that came among `places`.
-    func opened(_ rid: String) -> RoomModel? {
+    /// The model of a room or a thread that came among `places`.
+    func opened(_ chat: Chat) -> RoomModel? {
         guard !closed, let id = navigator.path?.server else { return nil }
         return account(id)?.room(
-            rid, opened: openRooms.takeEarly(rid), isInFront: { [weak self] in self?.roomInFront == rid },
-            goesOn: { [weak self] in self?.goesOn(in: rid, of: id) },
-            onGone: { [weak self] in self?.leaveGoneRoom(rid, of: id, hasEnded: true) })
+            chat, opened: openRooms.takeEarly(chat), isInFront: { [weak self] in self?.chatInFront == chat },
+            goesOn: { [weak self] in self?.goesOn(in: chat, of: id) },
+            onGone: { [weak self] in self?.leaveGoneRoom(chat.rid, of: id, hasEnded: true) })
     }
 
     /// The model of a room that is not among `places` any more.
@@ -54,18 +54,18 @@ extension AppModel {
         account.leave(room)
     }
 
-    /// The room that is before the person's eyes as far as the app knows; nil: none. A sheet of a view is the
-    /// list's to know.
-    var roomInFront: String? {
+    /// The room or the thread that is before the person's eyes as far as the app knows; nil: none. A sheet of a view is
+    /// the list's to know.
+    var chatInFront: Chat? {
         guard !closed, case .home = screen else { return nil }
-        return FrontRules.room(
+        return FrontRules.chat(
             places, isActive: openRooms.isActive, isCovered: browser.isUp || leave.ask != nil || warning != nil)
     }
 
     /// A page, a sheet or a question of the room on top lies over the app.
     public var isRoomCovered: Bool {
-        guard case .room(let rid)? = places.last else { return false }
-        return openRooms.model(rid)?.over != nil
+        guard case .chat(let chat)? = places.last else { return false }
+        return openRooms.model(chat)?.over != nil
     }
 
     /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.
@@ -77,8 +77,8 @@ extension AppModel {
     public func open(_ place: HomePlace) {
         guard case .home(let id) = screen, showsRooms(of: id), let rooms = account(id)?.rooms else { return }
         var row: RoomRow?
-        if case .room(let rid) = place {
-            row = rooms.row(rid)
+        if case .chat(let chat) = place {
+            row = rooms.row(chat.rid)
             guard row != nil else { return }
         }
         dropRequest()
@@ -106,23 +106,24 @@ extension AppModel {
     /// The list has come without a room that is open.
     func closeGoneRoom(of id: String) {
         guard let path = navigator.path, path.server == id, let rooms = account(id)?.rooms else { return }
-        for case .room(let rid) in path.places {
-            switch rooms.place(rid) {
+        for case .chat(let chat) in path.places {
+            switch rooms.place(chat.rid) {
             case .waiting: break
-            case .shown: openRooms.listHas(rid)
-            case .gone: if !openRooms.isUnlisted(rid) { leaveGoneRoom(rid, of: id, hasEnded: false) }
+            case .shown: openRooms.listHas(chat.rid)
+            case .gone: if !openRooms.isUnlisted(chat.rid) { leaveGoneRoom(chat.rid, of: id, hasEnded: false) }
             }
         }
     }
 
     /// The person left the room elsewhere, or it was deleted. The list and the room itself both tell it, in
-    /// either order: with the place gone the second says nothing. `hasEnded`: the room itself, else it may only be hidden.
+    /// either order: with the place gone the second says nothing, nor does one of its threads, which goes with it.
+    /// `hasEnded`: the room itself, else it may only be hidden.
     func leaveGoneRoom(_ rid: String, of id: String, hasEnded: Bool) {
-        guard !closed, let path = navigator.path, path.server == id, path.places.contains(.room(rid: rid)) else {
-            return
-        }
-        let name = openRooms.model(rid)?.writing.headerNow()?.name
-        let places = path.places.filter { $0 != .room(rid: rid) }
+        guard !closed, let path = navigator.path, path.server == id else { return }
+        let gone = path.chats(of: rid)
+        guard !gone.isEmpty else { return }
+        let name = gone.lazy.compactMap { self.openRooms.model($0)?.writing.headerNow()?.name }.first
+        let places = path.places.filter { if case .chat(let chat) = $0 { chat.rid != rid } else { true } }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
         messages.post(account(id)?.saysGone(rid, name, hasEnded: hasEnded) ?? L10n.mobile_room_closed_gone)
     }

@@ -127,8 +127,8 @@ final class RoomStage {
     }
 
     var model: RoomModel? {
-        guard case .room(let rid)? = app.places.last else { return nil }
-        return app.room(rid)
+        guard case .chat(let chat)? = app.places.last else { return nil }
+        return app.room(chat)
     }
 
     func publish(_ timeline: TimelineSnapshot, in room: FakeRoom) async throws {

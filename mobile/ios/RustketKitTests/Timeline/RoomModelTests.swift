@@ -21,7 +21,7 @@ final class RoomModelTests: XCTestCase {
     private func made(draws: Bool = true) -> RoomModel {
         let log = log
         let model = RoomModel(
-            rid: "general", account: account, tracker: tracker, onGone: { [weak self] in self?.gone += 1 },
+            chat: Chat(rid: "general"), account: account, tracker: tracker, onGone: { [weak self] in self?.gone += 1 },
             log: { log.write($0) })
         models.append(model)
         if draws { model.draw(in: Records.setting()) }

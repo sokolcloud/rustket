@@ -42,8 +42,8 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
     private func put(_ messages: [(id: String?, text: String)], draft: String? = nil) -> (URL, String) throws -> Void {
         { file, user in
             let texts = KeptTexts(
-                user: user, drafts: draft.map { [Self.quiet: .init(text: $0, at: 1)] } ?? [:],
-                messages: messages.map { .init(rid: Self.quiet, id: $0.id, text: $0.text, at: 1) })
+                user: user, drafts: draft.map { [Chat(rid: Self.quiet): .init(text: $0, at: 1)] } ?? [:],
+                messages: messages.map { .init(chat: Chat(rid: Self.quiet), id: $0.id, text: $0.text, at: 1) })
             try texts.encoded()?.write(to: file)
         }
     }

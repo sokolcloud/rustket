@@ -3,8 +3,9 @@ import XCTest
 
 @testable import RustketKit
 
-/// A person who types, edits, saves, leaves and comes back in any order, while each save ends when and as it likes,
-/// against a plain model of where every text has to be. The words are numbers, so a failure may name them.
+/// A person who types, edits, saves, leaves and comes back in any order, in a room and in a thread of it, while each
+/// save ends when and as it likes, against a plain model of where every text has to be. The words are numbers, so a
+/// failure may name them.
 @MainActor
 final class EditWalkTests: EditTestCase {
     private struct Edit: Equatable {
@@ -15,6 +16,14 @@ final class EditWalkTests: EditTestCase {
         var base: String?
         var saving: Int?
         var isChanged: Bool { known == nil || text != known }
+    }
+
+    /// What the other page has.
+    private struct Desk {
+        var draft = ""
+        var now: Edit?
+        var waiting: [Edit] = []
+        var isEmpty: Bool { draft.isEmpty && waiting.isEmpty && now?.isChanged != true }
     }
 
     private struct Held {
@@ -43,14 +52,14 @@ final class EditWalkTests: EditTestCase {
 
     private enum Step: CaseIterable {
         case type, compose, choose, back, edit, editSlowly, save, answer, cancel, quote, leave, disk, signOut, gone
-        case encrypted, restart, lateRestart, delete, send
+        case encrypted, restart, lateRestart, delete, send, turn
 
         var weight: Int {
             switch self {
             case .type: return 14
             case .compose, .back, .edit, .answer: return 9
             case .save: return 12
-            case .choose, .editSlowly, .cancel: return 4
+            case .choose, .editSlowly, .cancel, .turn: return 4
             case .quote, .leave, .send: return 3
             case .disk, .signOut, .gone, .encrypted, .restart, .lateRestart, .delete: return 1
             }
@@ -61,6 +70,8 @@ final class EditWalkTests: EditTestCase {
     private var draft = ""
     private var now: Edit?
     private var waiting: [Edit] = []
+    private var other = Desk()
+    private var isInThread = false
     /// They wait for a new page, or to be chosen.
     private var isHoldingBack = false
     /// For the composer, on this page.
@@ -100,6 +111,7 @@ final class EditWalkTests: EditTestCase {
         var dice = WalkDice(seed)
         (draft, now, waiting, held, isSecret, isRefusing, trail) = ("", nil, [], [], false, false, [])
         (server, user) = (["m": "old", "n": "other"], "alice")
+        (other, isInThread) = (Desk(), false)
         try await freshStart()
         for _ in 0..<steps {
             let step = Step.all.randomElement(using: &dice)!
@@ -136,7 +148,7 @@ final class EditWalkTests: EditTestCase {
     private func page() async throws {
         (isTyped, isHoldingBack, isNews) = (false, false, false)
         if now == nil { close() }
-        try await enter()
+        try await enter(thread: isInThread ? "t" : nil)
         isNews = false
         answers.set(server)
         edits.onSource { [answers] in answers.text($0) }
@@ -160,7 +172,7 @@ final class EditWalkTests: EditTestCase {
         try same("their messages", edit.kept.map(\.message), all.map(\.id))
         try same("their bases", edit.kept.map(\.base), all.map(\.base))
         try same("the field", field.shown, now?.text ?? draft)
-        try same("the mark", isMarked(), !draft.isEmpty || !all.isEmpty)
+        try same("the mark", isMarked(), !draft.isEmpty || !all.isEmpty || !other.isEmpty)
         if isSecret {
             try await written()
             try same("a secret on the disk", disk.holds("zz"), false)
@@ -212,6 +224,19 @@ final class EditWalkTests: EditTestCase {
         close()
     }
 
+    private func turn() {
+        let here = Desk(draft: draft, now: now, waiting: waiting)
+        (draft, now, waiting) = (other.draft, other.now, other.waiting)
+        other = here
+    }
+
+    private func onBothPages(_ change: () -> Void) {
+        for _ in 0..<2 {
+            change()
+            turn()
+        }
+    }
+
     private func pageWent() { if let one = now, !one.isChanged { close() } }
 
     /// Whoever was asked for has gone; the server does it all the same.
@@ -253,6 +278,12 @@ final class EditWalkTests: EditTestCase {
             leaveRoom()
             pageWent()
             if Bool.random(using: &dice) { try await answer(&dice) }
+            try await page()
+        case .turn:
+            leaveRoom()
+            pageWent()
+            turn()
+            isInThread.toggle()
             try await page()
         case .disk:
             isRefusing.toggle()
@@ -389,11 +420,24 @@ final class EditWalkTests: EditTestCase {
         one.gate.open()
         try await waitUntil("answered") { account.changes.count == held.count }
         if one.end.isDone { server[one.id] = one.text }
+        if other.now?.saving == one.number {
+            turn()
+            ended(one)
+            turn()
+            // Nobody sees its field.
+            isNews = false
+            says = one.end == .done ? 0 : 1
+            return
+        }
         guard now?.saving == one.number else {
             // Of one that was given up only that it may have been done.
             if one.end == .unsureDone || one.end == .unsureNot { says = 1 }
             return
         }
+        ended(one)
+    }
+
+    private func ended(_ one: Held) {
         now?.saving = nil
         isNews = true
         switch one.end {
@@ -419,9 +463,9 @@ final class EditWalkTests: EditTestCase {
         nobodyListens()
         if Int.random(in: 0..<3, using: &dice) == 0 {
             user = user == "alice" ? "bob" : "alice"
-            (draft, now, waiting) = ("", nil, [])
+            (draft, now, waiting, other) = ("", nil, [], Desk())
         } else {
-            fromBefore()
+            onBothPages(fromBefore)
         }
         revision += 20
         a.set(Records.state(revision, phase: .signedIn, connection: .online, user: user))
@@ -438,7 +482,11 @@ final class EditWalkTests: EditTestCase {
         disk.die()
         nobodyListens()
         field.ends()
-        if isSecret { (draft, now, waiting, isSecret) = ("", nil, [], false) } else { fromBefore() }
+        if isSecret {
+            (draft, now, waiting, other, isSecret) = ("", nil, [], Desk(), false)
+        } else {
+            onBothPages(fromBefore)
+        }
         try await end()
         let gate = late ? disk.hold(.read) : nil
         try await start(user: user)
@@ -453,7 +501,9 @@ final class EditWalkTests: EditTestCase {
         if Bool.random(using: &dice) { try await choose("m", false, &dice) }
         if Bool.random(using: &dice) { try await take(.type, &dice) }
         gate.open()
-        let isEmpty = before.draft.isEmpty && before.edits.isEmpty && draft.isEmpty && now?.isChanged != true
+        let isEmpty =
+            before.draft.isEmpty && before.edits.isEmpty && draft.isEmpty && now?.isChanged != true
+            && other.isEmpty
         try await waitUntil("read") { isEmpty ? !account.hasTexts() : isMarked() }
         if !before.edits.isEmpty, isTyped { isHoldingBack = true }
         draft = ComposerText.back(before.draft, draft)

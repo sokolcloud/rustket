@@ -386,7 +386,7 @@ final class RoomScreenTests: XCTestCase {
         let sentence = L10n.mobile_text(text: secret)
         let shown: [Any?] = [
             RoomPage(app: stage.app, account: account, model: model),
-            RoomScreen(app: stage.app, account: account, rid: secret),
+            RoomScreen(app: stage.app, account: account, chat: Chat(rid: secret)),
             RoomFacts(account, model), note, RoomArea.locked(note), RoomArea.failed(sentence),
             RoomEnd(note: note, reason: sentence), RoomEndLine(end: RoomEnd(note: note, reason: sentence)),
             RoomNoteLine(note: sentence),

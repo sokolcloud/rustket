@@ -43,7 +43,7 @@ final class PushShelfTests: XCTestCase {
     private var left: [String] { push.shelf.map(\.id) }
 
     private func room(_ rid: String = "general", showsAll: Bool = true) -> SeenRoom {
-        SeenRoom(server: "a", rid: rid, showsAll: showsAll)
+        SeenRoom(server: "a", chat: Chat(rid: rid), showsAll: showsAll)
     }
 
     /// The half second is asked for, and is over.

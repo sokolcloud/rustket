@@ -37,7 +37,7 @@ final class SendWishTests: XCTestCase {
     private func open(last: String, first: String? = "m-55") async throws {
         try await close()
         model = RoomModel(
-            rid: "general", account: account, tracker: tracker,
+            chat: Chat(rid: "general"), account: account, tracker: tracker,
             around: RoomSurroundings(clock: clock.model, isInFront: { true }), onGone: {}, log: { _ in })
         model.draw(in: Records.setting())
         try await waitUntil("open") { model.phase == .open }

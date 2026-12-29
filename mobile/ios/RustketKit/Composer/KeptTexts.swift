@@ -21,7 +21,7 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
     struct Message: Equatable, Sendable, Unprinted {
         /// Of this process; not in the file.
         var number = 0
-        let rid: String
+        let chat: Chat
         /// Nil: the call has not returned yet. In a file: of an app that gave none.
         var id: String?
         /// The id with which it goes out, made before its call; in the file it is the message's id. Nil: the core makes it.
@@ -37,11 +37,9 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
         /// The message's text as the edit began; nil: not known, or not to be looked at any more.
         let base: String?
         let text: String
-        /// Not used yet. Nil: the message is one of the room.
-        var thread: String?
         /// When the message was sent, in ms since 1970; nil: not known.
         var atMs: Int64?
-        /// When it was changed last, in ms since 1970; of an edit in a room's desk nobody knows it.
+        /// When it was changed last, in ms since 1970; of an edit in a page's desk nobody knows it.
         var at: Int64 = 0
     }
 
@@ -49,11 +47,11 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
     static let longest = 1 << 20
 
     let user: String
-    var drafts: [String: Draft] = [:]
+    var drafts: [Chat: Draft] = [:]
     /// In the order of the taps.
     var messages: [Message] = []
-    /// By room, those of each in the order in which they are to be opened.
-    var edits: [String: [Edit]] = [:]
+    /// Those of each page in the order in which they are to be opened.
+    var edits: [Chat: [Edit]] = [:]
 
     static func fits(_ text: String) -> Bool { text.utf8.count <= longest }
 }
@@ -70,14 +68,14 @@ extension KeptTexts.Draft {
 
 extension KeptTexts.Edit {
     func isSame(as other: Self) -> Bool {
-        (message, base, text, thread, atMs) == (other.message, other.base, other.text, other.thread, other.atMs)
+        (message, base, text, atMs) == (other.message, other.base, other.text, other.atMs)
     }
 
     /// With what was typed since of the same message behind it.
     func back(_ since: Self) -> Self {
         Self(
-            message: message, base: base, text: ComposerText.back(text, since.text), thread: thread,
-            atMs: atMs ?? since.atMs, at: max(at, since.at))
+            message: message, base: base, text: ComposerText.back(text, since.text), atMs: atMs ?? since.atMs,
+            at: max(at, since.at))
     }
 
     /// Those of the file, `before`, and those since: what was open stays so.
@@ -111,6 +109,8 @@ extension KeptTexts {
         }
         struct Message: Codable {
             let rid: String
+            /// Here and below nil: it is of the room itself.
+            let thread: String?
             let id: String?
             let text: String
             let quotes: Quotes?
@@ -118,12 +118,59 @@ extension KeptTexts {
         }
         var v = KeptTexts.version
         let user: String
+        /// Of the rooms themselves, by their ids.
         let drafts: [String: Draft]
         let unsent: [Message]
         let edits: Edits?
+        let threadDrafts: ThreadDrafts?
     }
 
-    /// Of all rooms. Each is read by itself, as the quotes are: whatever is damaged is left out, and the rest stays.
+    /// The drafts of the threads: of those of one room `drafts` could hold only one, and an app of before would take it
+    /// for the room's. Each is read by itself, as the edits are.
+    private struct ThreadDrafts: Codable {
+        private struct Entry: Codable {
+            let rid: String
+            let thread: String
+            let text: String
+            let quotes: Quotes?
+            let at: Int64
+        }
+        private struct Read: Decodable {
+            let entry: Entry?
+            init(from decoder: Decoder) { entry = try? Entry(from: decoder) }
+        }
+
+        let all: [Chat: KeptTexts.Draft]
+
+        /// Nil: there are none, and nothing of them is written.
+        init?(_ all: [Chat: KeptTexts.Draft]) {
+            self.all = all.filter { $0.key.thread != nil }
+            if self.all.isEmpty { return nil }
+        }
+
+        init(from decoder: Decoder) {
+            let read = ((try? [Read](from: decoder)) ?? []).compactMap(\.entry)
+            all = Dictionary(
+                read.map {
+                    let draft = KeptTexts.Draft(text: $0.text, quotes: $0.quotes?.all ?? [], at: $0.at)
+                    return (Chat(rid: $0.rid, thread: $0.thread), draft)
+                }, uniquingKeysWith: { $1 })
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try all.sorted { KeptTexts.isBefore($0.key, $1.key) }.compactMap { chat, draft in
+                chat.thread.map {
+                    Entry(rid: chat.rid, thread: $0, text: draft.text, quotes: Quotes(draft.quotes), at: draft.at)
+                }
+            }.encode(to: encoder)
+        }
+    }
+
+    private static func isBefore(_ one: Chat, _ other: Chat) -> Bool {
+        (one.rid, one.thread ?? "") < (other.rid, other.thread ?? "")
+    }
+
+    /// Of all pages. Each is read by itself, as the quotes are: whatever is damaged is left out, and the rest stays.
     private struct Edits: Codable {
         private struct Entry: Codable {
             let rid: String
@@ -139,10 +186,10 @@ extension KeptTexts {
             init(from decoder: Decoder) { entry = try? Entry(from: decoder) }
         }
 
-        let all: [String: [KeptTexts.Edit]]
+        let all: [Chat: [KeptTexts.Edit]]
 
         /// Nil: there are none, and nothing of them is written.
-        init?(_ all: [String: [KeptTexts.Edit]]) {
+        init?(_ all: [Chat: [KeptTexts.Edit]]) {
             self.all = all.mapValues { $0.filter(\.fits) }.filter { !$0.value.isEmpty }
             if self.all.isEmpty { return nil }
         }
@@ -150,20 +197,19 @@ extension KeptTexts {
         init(from decoder: Decoder) {
             let read = ((try? [Read](from: decoder)) ?? []).compactMap(\.entry)
             let known = read.filter { (1...KeptTexts.longestId).contains($0.id.utf8.count) }
-            all = Dictionary(grouping: known, by: \.rid).mapValues { entries in
+            all = Dictionary(grouping: known) { Chat(rid: $0.rid, thread: $0.thread) }.mapValues { entries in
                 entries.map {
-                    KeptTexts.Edit(
-                        message: $0.id, base: $0.base, text: $0.text, thread: $0.thread, atMs: $0.atMs, at: $0.at)
+                    KeptTexts.Edit(message: $0.id, base: $0.base, text: $0.text, atMs: $0.atMs, at: $0.at)
                 }
             }
         }
 
         func encode(to encoder: Encoder) throws {
-            try all.sorted { $0.key < $1.key }.flatMap { rid, edits in
+            try all.sorted { KeptTexts.isBefore($0.key, $1.key) }.flatMap { chat, edits in
                 edits.map {
                     Entry(
-                        rid: rid, id: $0.message, base: $0.base, text: $0.text, at: $0.at, atMs: $0.atMs,
-                        thread: $0.thread)
+                        rid: chat.rid, id: $0.message, base: $0.base, text: $0.text, at: $0.at, atMs: $0.atMs,
+                        thread: chat.thread)
                 }
             }.encode(to: encoder)
         }
@@ -206,30 +252,40 @@ extension KeptTexts {
 
     private struct OtherVersion: Error {}
 
-    /// The same with quotes and with edits: the app without them reads the file too, and leaves them out.
+    /// The same with quotes, edits and threads: the app without them reads the file too, and leaves them out.
     private static let version = 1
 
     /// Nil: there is nothing to keep.
     func encoded() throws -> Data? {
+        let fitting = drafts.filter { Self.fits($1.text) }
+        let ofRooms = fitting.filter { $0.key.thread == nil }.map {
+            ($0.key.rid, File.Draft(text: $0.value.text, quotes: Quotes($0.value.quotes), at: $0.value.at))
+        }
         let file = File(
-            user: user,
-            drafts: drafts.filter { Self.fits($1.text) }.mapValues {
-                File.Draft(text: $0.text, quotes: Quotes($0.quotes), at: $0.at)
-            },
+            user: user, drafts: Dictionary(uniqueKeysWithValues: ofRooms),
             unsent: messages.filter { Self.fits($0.text) }.map {
-                File.Message(rid: $0.rid, id: $0.id ?? $0.newId, text: $0.text, quotes: Quotes($0.quotes), at: $0.at)
+                File.Message(
+                    rid: $0.chat.rid, thread: $0.chat.thread, id: $0.id ?? $0.newId, text: $0.text,
+                    quotes: Quotes($0.quotes), at: $0.at)
             },
-            edits: Edits(edits))
-        return file.drafts.isEmpty && file.unsent.isEmpty && file.edits == nil ? nil : try JSONEncoder().encode(file)
+            edits: Edits(edits), threadDrafts: ThreadDrafts(fitting))
+        let isEmpty =
+            file.drafts.isEmpty && file.unsent.isEmpty && file.edits == nil && file.threadDrafts == nil
+        return isEmpty ? nil : try JSONEncoder().encode(file)
     }
 
     init(decoding data: Data) throws {
         guard try JSONDecoder().decode(Version.self, from: data).v == Self.version else { throw OtherVersion() }
         let file = try JSONDecoder().decode(File.self, from: data)
         user = file.user
-        drafts = file.drafts.mapValues { Draft(text: $0.text, quotes: $0.quotes?.all ?? [], at: $0.at) }
+        drafts = file.threadDrafts?.all ?? [:]
+        for (rid, draft) in file.drafts {
+            drafts[Chat(rid: rid)] = Draft(text: draft.text, quotes: draft.quotes?.all ?? [], at: draft.at)
+        }
         messages = file.unsent.map {
-            Message(rid: $0.rid, id: $0.id, text: $0.text, quotes: $0.quotes?.all ?? [], at: $0.at)
+            Message(
+                chat: Chat(rid: $0.rid, thread: $0.thread), id: $0.id, text: $0.text, quotes: $0.quotes?.all ?? [],
+                at: $0.at)
         }
         edits = file.edits?.all ?? [:]
     }

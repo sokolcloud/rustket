@@ -15,7 +15,7 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
             }
         }
         let texts = KeptTexts(
-            user: "alice", drafts: [:], messages: [.init(rid: "general", id: "m1", text: "Walnuts", at: 1)])
+            user: "alice", drafts: [:], messages: [.init(chat: Chat(rid: "general"), id: "m1", text: "Walnuts", at: 1)])
         var reads: Gate?
         try await restart { [texts] in
             try texts.encoded()!.write(to: files!.file("a.json"))
@@ -26,7 +26,7 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
     }
 
     private func settled(_ id: String) -> CoreMessage {
-        CoreMessage(rid: "general", id: id, isOnDisk: false, isSettled: true)
+        CoreMessage(chat: Chat(rid: "general"), id: id, isOnDisk: false, isSettled: true)
     }
 
     /// Until then it is in doubt what a sign-out would lose.

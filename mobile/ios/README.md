@@ -840,6 +840,11 @@ the room of its notification. In the background the system shows what comes with
 In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page needs of it: the room's composer,
 "Retry" and "Discard" of a row, and what VoiceOver says.
 
+A page is a `Chat`: a room, or a thread of it. Each has a composer, a line, an edit, texts, unsent messages and handles
+of its own. By the room alone, for all its chats together, go the rights, whether it is encrypted, its end, its name,
+its mark in the list and how long its texts are kept. Below, "room" stands for the page where it is about a field, a
+line, a text or a handle. No page of a thread is opened yet.
+
 - **Whether one may write** is decided by `ComposerLine.of` alone, with the newest header, in this order: the person's
   rights (no member, archived, muted, read-only, blocked) with their sentence; an encrypted room, which has no field
   whatever `send` says, also where the core would encrypt or the server take plain text; what the encryption waits for;
@@ -883,7 +888,7 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
 - After a "Discard" no other one takes a tap for 800 ms (`QuestionGate.delay`), by VoiceOver neither: the message before
   comes to the place of the discarded one, its "Discard" under the finger. "Retry" does not wait.
 - Several messages are told by ear by their numbers, "not sent" first, then "may have been sent", then those that wait.
-- **One line for each room** (`OutLine`): a send or a retry starts only when no message of ours is on its way in the
+- **One line for each page** (`OutLine`): a send or a retry starts only when no message of ours is on its way in the
   newest timeline. For a new message the core has an order of its own by now: it puts one behind the one before it that
   is on its way or waits (`send_queue::ahead_of`). The line is still needed for a retry, which the core lets go beside a
   new message that is on its way; so that whether one may write is asked with what became of the message before; and to
@@ -897,8 +902,8 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   deletion, 60 s for the request, 10 s to look into a refusal.
 - Known: on a bad network "Send" stays off until the message before has settled, for up to 95 s, although the core could
   take the next one at once. A later step.
-- `Composers` holds a composer and a line for each room of an account: both outlive the page. `RoomExit` is the way out
-  of one handle; a room that is left and opened again has two, in the same line.
+- `Composers` holds a composer and a line for each `Chat` of an account: both outlive the page. `RoomExit` is the way
+  out of one handle; a room that is left and opened again has two, in the same line.
 - **A room that is left** while its line is busy keeps its handle (`LeftRooms`, by `RoomModel.handOver`) until its
   messages have settled, at most `OutLine.longest` after the last start: without the handle "Send" and at once Back would
   send nothing. One message then names the room if something was not sent or may have been, also a retry that was given
@@ -911,9 +916,10 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   told by the same message once nothing of the room is in the line (`RoomWriting.tellMissed`), also a text of an earlier
   handle or from before; and by ear by the row when the page is seen again. What happens in the background, or under a
   question, is told only if the room is not on top at the return.
-- **A room that ends after it was left** takes its messages with it: `mobile.room.left_gone` says so, once, if something
-  of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which mostly comes before the
-  room's own word. Not when its page was open and has said that the room is gone, and not at the end of a session.
+- **A room that ends after it was left** takes its messages with it, those of its threads too: `mobile.room.left_gone`
+  says so, once, if something of it was not known to be sent. So does a call that is answered with `UnknownRoom`, which
+  mostly comes before the room's own word. Not when its page was open and has said that the room is gone, and not at the
+  end of a session.
 - A text that comes back while its room opens again a short message tells of too, although the field shows it already:
   the room may not open, or be left before it has.
 - Known: a person who is removed from a room at the moment of the tap may read "Open the room to try again": for a moment
@@ -1000,7 +1006,7 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 
 ### An edit
 
-`Composer/MessageEdit.swift`, one for each room beside its composer (`RoomWriting.edit`), and `RoomModel+Edit.swift`.
+`Composer/MessageEdit.swift`, one for each page beside its composer (`RoomWriting.edit`), and `RoomModel+Edit.swift`.
 
 - **The field has one owner at a time** (`FieldOwner`): the edit while it is open, else the composer, whose text and quotes
   stay as they are. The page's `RoomField` follows it. A new owner has a new `FieldLink`, whose first text goes through
@@ -1033,7 +1039,7 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 - An unchanged edit ends with the page. A changed one stays without a question, in the desk and in the file; `question` asks
   only before the person's own cancel, another edit or a quote, which is done after the yes, if
   it can be done still, or once a save that was under way is done.
-- Of two edits of one room, as when the file is read after another one was begun, the second is open once the first has
+- Of two edits of one page, as when the file is read after another one was begun, the second is open once the first has
   ended, or when the person chooses "Edit" of its message.
 - **An edit from a file that is read late takes no field in which the person has typed.** It waits until the page is opened
   anew or they choose it; the room has its mark meanwhile, and the question before one leaves counts it.
@@ -1060,13 +1066,17 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 
 - **A changed edit** is kept by the rules of a draft: the pause, the mark, the question before one leaves, whose it is,
   encrypted rooms, thirty days. In the file it is the optional part `edits`, `[{ rid, id, base?, text, at, atMs?,
-  thread? }]` (`atMs`: when the message was sent), which an app of before leaves out. A damaged one is dropped by itself, as is one whose text or base is more than 1 MiB.
-- **The file** holds `{ v, user, drafts, unsent, edits? }` (`KeptTexts`): for each room its draft, and the messages with their
-  room and their id, which each has before its call (`new_message_id`). Each has its text and the messages that it
-  quotes, by id and time: their words are somebody else's and are never written. After a start a bar names the time
-  until its message is loaded. The file is out of the backup, readable once the phone was unlocked after its start, and
-  replaced in one step (`TextFolder`). Only the app writes there. It exists for a quote alone too, and without a text or
-  a quote there is none.
+  thread? }]` (`atMs`: when the message was sent), which an app of before leaves out. A damaged one is dropped by
+  itself, as is one whose text or base is more than 1 MiB.
+- **The file** holds `{ v, user, drafts, unsent, threadDrafts?, edits? }` (`KeptTexts`): for each room its draft, and
+  the messages with their room and their id, which each has before its call (`new_message_id`). Each has its text and
+  the messages that it quotes, by id and time: their words are somebody else's and are never written. After a start a
+  bar names the time until its message is loaded. The file is out of the backup, readable once the phone was unlocked
+  after its start, and replaced in one step (`TextFolder`). Only the app writes there. It exists for a quote alone too,
+  and without a text or a quote there is none. `thread?` of an unsent message or an edit names the thread it belongs to;
+  without it, it is the room's. `drafts` has one draft for a room, by its id, so those of threads stand in
+  `threadDrafts`, `[{ rid, thread, text, quotes?, at }]`, which an app of before leaves out. Without a thread the file
+  is as it always was.
 - **It is written** at most half a second after a change, when the app is not in front any more (`.inactive`, and
   `.background`, whose time lasts until it is written), and around each send. A write takes the texts at its last moment
   (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
@@ -1095,14 +1105,14 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   error is asked again in 30 seconds, or with a higher number. An answer that comes after the end of its session, or
   during a removal, counts for nothing. The state read after the answer tells the end, and `CoreOutbox.session` the same
   person's next session: nobody can sign in here before the app has shown the end.
-- **A room that is gone** takes its messages with it. Whoever hears of it first tells it once: the page, the handle of a
-  room that was left (`LeftRooms`), or the core's answer, which names the room (`CoreMessage.isRoomGone`,
-  `Composers.onRoomGone`), also for a message of which there is no copy here. What was told of is not told again when the
-  room is back, though the core names it on (`TextStore.saidLost`). A room that is only missing from the list may be
-  hidden or archived: its messages stay, with their copies, and the core still sends one that waits. Without a page
-  nothing is told then. An open page has to go and says only that the room is not available
-  (`AccountModel.saysGone`). It names the message when the room itself has ended, or when the core's last answer says so.
-  The plain sentence silences nobody: of a room that has really gone the list comes first as a rule, and the core's
+- **A room that is gone** takes its messages with it, and those of its threads. Whoever hears of it first tells it once:
+  the page, the handle of a room that was left (`LeftRooms`), or the core's answer, which names the room
+  (`CoreMessage.isRoomGone`, `Composers.onRoomGone`), also for a message of which there is no copy here. What was told
+  of is not told again when the room is back, though the core names it on (`TextStore.saidLost`). A room that is only
+  missing from the list may be hidden or archived: its messages stay, with their copies, and the core still sends one
+  that waits. Without a page nothing is told then. An open page has to go and says only that the room is not available
+  (`AccountModel.saysGone`). It names the message when the room itself has ended, or when the core's last answer says
+  so. The plain sentence silences nobody: of a room that has really gone the list comes first as a rule, and the core's
   answer then names the message in a second sentence.
 - **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked or
   written over before the core has said who is signed in; only the question before leaving counts them. Another user
@@ -1125,13 +1135,14 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   core has not said who is signed in and there is a file, for which the folder is asked once; and while the core has not
   said what it has ("Before one leaves" below).
 - **An encrypted room** has nothing on the disk, nor in the core's draft: `RoomSecrecy` takes the word of the list or of
-  the open room, whichever comes first, and the room's texts leave the file at once. When the write that takes them out
-  fails, as on a full disk, the whole file is deleted and the write tried once more; if that fails too, the texts of the
-  other rooms are in memory until the next try, and if the deletion fails it is made up for as the others are. What was
-  typed in the encrypted room stays in memory, and `ComposerModel.keptNote` says so. While it is not known whether the
-  room is encrypted nothing new of it is written; what was in the file stays there when it changes hands, as a draft that
-  is sent or a message that comes back (`WrittenTexts`). That a room is less secret than it was counts only by a header taken fresh with `snapshot()`:
-  one that comes with a timeline may be older, and `RoomExit` then looks at the room again.
+  the open room, whichever comes first, and the texts of the room and of its threads leave the file at once. When the
+  write that takes them out fails, as on a full disk, the whole file is deleted and the write tried once more; if that
+  fails too, the texts of the other rooms are in memory until the next try, and if the deletion fails it is made up for
+  as the others are. What was typed in the encrypted room stays in memory, and `ComposerModel.keptNote` says so. While
+  it is not known whether the room is encrypted nothing new of it is written; what was in the file stays there when it
+  changes hands, as a draft that is sent or a message that comes back (`WrittenTexts`). That a room is less secret than
+  it was counts only by a header taken fresh with `snapshot()`: one that comes with a timeline may be older, and
+  `RoomExit` then looks at the room again.
 - **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
   last message came back; else that the text stays only until the app is closed (`keptNote`: the room is encrypted, or
   the disk refuses); else what it waits for; else that the locked messages of the room come later. Where nobody can
@@ -1165,9 +1176,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   again. One thing goes unnamed: a message that is still on its way at the last yes, which is not unsent yet. Each alert
   keeps its words while it goes (`LeaveDialogs`).
 - **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or
-  waits, or one that was left behind; never for a message on its way, nor for one that the core has and marks itself.
-  What the core says of a message goes before it (`RowRules.typedMark`): "Not sent", then that it waits. `CoreDraft`
-  gives the core the field's text and never reads it.
+  waits, or one that was left behind, of the room or of a thread of it; never for a message on its way, nor for one that
+  the core has and marks itself. What the core says of a message goes before it (`RowRules.typedMark`): "Not sent", then
+  that it waits. `CoreDraft` gives the core the field's text and never reads it.
 - **How long.** The texts of a room that is missing from the whole list go 30 days after their last change, but for a
   message that the core has; before the core has answered no message goes. A file that is not understood is deleted, and
   the log says why; one that cannot be read stays, is not written over, and is read again when the app is in front. At a

@@ -292,7 +292,7 @@ final class UnreadFlowTests: TimelineFlowTestCase {
         let number = room.view.viewing
         let feed = RoomFeed()
         defer { feed.close() }
-        let other = try await phone.core.account(account.id).openRoom(room.rid, observer: feed.relay)
+        let other = try await phone.core.account(account.id).openRoom(room.chat, observer: feed.relay)
         other.setVisible(true)
         try await waitUntil("another number", timeout: 30) { room.view.viewing != number }
         _ = new()

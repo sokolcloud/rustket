@@ -41,7 +41,7 @@ final class ReadingModelTests: XCTestCase {
                     $0, account: account, tracker: tracker, around: around, onGone: {}, log: { log.write($0) })
             }
             ?? RoomModel(
-                rid: "general", account: account, tracker: tracker, around: around, onGone: {},
+                chat: Chat(rid: "general"), account: account, tracker: tracker, around: around, onGone: {},
                 log: { log.write($0) })
         model.draw(in: Records.setting())
         return model

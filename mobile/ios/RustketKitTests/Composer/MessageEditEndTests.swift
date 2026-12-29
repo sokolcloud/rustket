@@ -340,8 +340,8 @@ final class MessageEditEndTests: EditTestCase {
 
     func testAMessageFromBeforeThatComesBackUnderAnEditIsTold() async throws {
         let texts = KeptTexts(
-            user: "alice", messages: [.init(rid: "general", id: "x1", text: "Hazelnuts", at: 1)],
-            edits: ["general": [kept("m", "old", "Pecans")]])
+            user: "alice", messages: [.init(chat: Chat(rid: "general"), id: "x1", text: "Hazelnuts", at: 1)],
+            edits: [Chat(rid: "general"): [kept("m", "old", "Pecans")]])
         try await restart { try put(texts) }
         try await waitUntil("read") { isMarked() }
         app.open(.room(rid: "general"))

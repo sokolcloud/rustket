@@ -26,6 +26,8 @@ struct OpenedRoom: Unprinted {
     /// Of the model that had it.
     var exit: RoomExit?
 
+    var chat: Chat { calls.chat }
+
     /// Nobody wants it any more.
     @MainActor
     func close() {
@@ -35,12 +37,14 @@ struct OpenedRoom: Unprinted {
     }
 }
 
-/// One room that is open: its timeline, ready to be drawn. It opens the room when it is made and lets go of it in
-/// `close()`; what it showed last stays, for a page that is sliding away. In the background it stays open.
+/// One room or thread that is open: its timeline, ready to be drawn. It opens the room when it is made and lets go of
+/// it in `close()`; what it showed last stays, for a page that is sliding away. In the background it stays open.
 @MainActor
 @Observable
 public final class RoomModel {
-    public let rid: String
+    public let chat: Chat
+    /// The room that it belongs to.
+    public var rid: String { chat.rid }
     public private(set) var phase: RoomPhase
     // All of one timeline, set together once its rows are made.
     /// Nil until the first timeline: the row of the room list knows the name before.
@@ -141,13 +145,13 @@ public final class RoomModel {
     @ObservationIgnored private var waitingTop: Int?
 
     /// `onGone`: the room is not there any more; called once, after `phase` says so. `desk`: the account's for this
-    /// room.
+    /// page.
     init(
-        rid: String, account: any AccountCalls, tracker: CallTracker, around: RoomSurroundings = RoomSurroundings(),
+        chat: Chat, account: any AccountCalls, tracker: CallTracker, around: RoomSurroundings = RoomSurroundings(),
         desk: Composers.Desk? = nil, changes: MessageChanges? = nil,
         onGone: @escaping @MainActor () -> Void, log: @escaping @Sendable (String) -> Void
     ) {
-        self.rid = rid
+        self.chat = chat
         self.account = account
         self.tracker = tracker
         self.around = around
@@ -157,7 +161,7 @@ public final class RoomModel {
         phase = .opening
         reading = ReadingModel(around: around, tracker: tracker, log: log)
         writing = RoomWriting(
-            desk ?? Composers(log: log).desk(rid), around: around, tracker: tracker, log: log)
+            desk ?? Composers(log: log).desk(chat), around: around, tracker: tracker, log: log)
         connect()
         open()
     }
@@ -169,7 +173,7 @@ public final class RoomModel {
         onGone: @escaping @MainActor () -> Void,
         log: @escaping @Sendable (String) -> Void
     ) {
-        rid = opened.calls.rid()
+        chat = opened.chat
         self.account = account
         self.tracker = tracker
         self.around = around
@@ -181,7 +185,7 @@ public final class RoomModel {
         feed = opened.feed
         reading = ReadingModel(around: around, tracker: tracker, log: log)
         writing = RoomWriting(
-            desk ?? Composers(log: log).desk(rid), around: around, tracker: tracker, log: log)
+            desk ?? Composers(log: log).desk(chat), around: around, tracker: tracker, log: log)
         connect()
         reading.begin(opened.calls)
         writing.begin(opened.calls, opened.exit)
@@ -329,9 +333,9 @@ public final class RoomModel {
         phase = .opening
         let feed = RoomFeed()
         self.feed = feed
-        Task { [weak self, tracker, rid, number] in
+        Task { [weak self, tracker, chat, number] in
             do {
-                let room = try await tracker.run { try await account.openRoom(rid, observer: feed.relay) }
+                let room = try await tracker.run { try await account.openRoom(chat, observer: feed.relay) }
                 guard let self, self.number == number else { return room.detach() }
                 calls = room
                 phase = .open

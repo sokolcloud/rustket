@@ -237,10 +237,11 @@ final class CoreOutboxGoneTests: CoreOutboxTestCase {
         store.coreHas([lost("m1")], of: [number])
         XCTAssertEqual(told, 1)
         let loses = { [self] (id: String) in
-            let number = try XCTUnwrap(store.took("general", Written(text: "Pecans", quotes: []), rest: .none))
+            let number = try XCTUnwrap(
+                store.took(Chat(rid: "general"), Written(text: "Pecans", quotes: []), rest: .none))
             store.noted(number, id, isWatched: false)
             store.coreHas([lost(id)], of: [number])
-            XCTAssertNil(store.number("general", id: id))
+            XCTAssertNil(store.number(Chat(rid: "general"), id: id))
         }
         try loses("m2")
         XCTAssertEqual(told, 1)
@@ -284,15 +285,15 @@ final class CoreOutboxGoneTests: CoreOutboxTestCase {
         let (store, number) = try await store()
         var told = 0
         store.wentWithRoom = { _ in told += 1 }
-        let other = try XCTUnwrap(store.took("general", Written(text: "Hazelnuts", quotes: []), rest: .none))
+        let other = try XCTUnwrap(store.took(Chat(rid: "general"), Written(text: "Hazelnuts", quotes: []), rest: .none))
         store.noted(other, "m2", isWatched: true)
         store.coreHas([lost("m2"), lost("m1")], of: [number, other])
-        XCTAssertNil(store.number("general", id: "m1"))
-        XCTAssertEqual(store.number("general", id: "m2"), other)
+        XCTAssertNil(store.number(Chat(rid: "general"), id: "m1"))
+        XCTAssertEqual(store.number(Chat(rid: "general"), id: "m2"), other)
         XCTAssertEqual(told, 1)
-        store.unwatched("general")
+        store.unwatched(Chat(rid: "general"))
         store.coreHas([lost("m2")], of: [other])
-        XCTAssertNil(store.number("general", id: "m2"))
+        XCTAssertNil(store.number(Chat(rid: "general"), id: "m2"))
         XCTAssertEqual(told, 2)
         await store.idle()
     }

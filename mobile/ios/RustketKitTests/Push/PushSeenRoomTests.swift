@@ -170,7 +170,7 @@ final class PushSeenRoomTests: XCTestCase {
     func testMarkUnreadTakesNoNotificationAway() async throws {
         try await open()
         try await waitUntil("the half second") { isCounting }
-        app.markUnread("a", in: "general")
+        app.markUnread("a", in: Chat(rid: "general"))
         XCTAssertFalse(isCounting)
         clock.advance(by: .seconds(1))
         app.push.check()

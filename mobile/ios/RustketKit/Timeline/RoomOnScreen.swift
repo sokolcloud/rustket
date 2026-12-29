@@ -22,7 +22,7 @@ public struct ListOnScreen: Equatable, Sendable {
         isInKeyWindow: false, hasAppeared: false, isInTransition: false, isPresentedOver: false)
 }
 
-/// Whether a room is before the person's eyes: every part has to say so.
+/// Whether a room or a thread is before the person's eyes: every part has to say so.
 enum RoomOnScreen {
     /// `isInFront`: the app's half, `FrontRules`.
     static func holds(isOpen: Bool, isInFront: Bool, list: ListOnScreen) -> Bool {
@@ -31,12 +31,12 @@ enum RoomOnScreen {
 }
 
 enum FrontRules {
-    /// The room whose page is on top of everything of the app; nil: none. `isActive`: of the scene, which is not
-    /// so under Notification Center or in the app switcher either. `isCovered`: by a question, a warning or the
-    /// browser window.
-    static func room(_ places: [HomePlace], isActive: Bool, isCovered: Bool) -> String? {
-        guard isActive, !isCovered, case .room(let rid)? = places.last else { return nil }
-        return rid
+    /// The room or the thread whose page is on top of everything of the app, never the room under its thread; nil:
+    /// none. `isActive`: of the scene, which is not so under Notification Center or in the app switcher either.
+    /// `isCovered`: by a question, a warning or the browser window.
+    static func chat(_ places: [HomePlace], isActive: Bool, isCovered: Bool) -> Chat? {
+        guard isActive, !isCovered, case .chat(let chat)? = places.last else { return nil }
+        return chat
     }
 }
 

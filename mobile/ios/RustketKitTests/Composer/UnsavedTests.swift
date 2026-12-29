@@ -56,13 +56,13 @@ final class UnsavedTests: XCTestCase {
 
     /// A message of "r1" that is on its way; its row.
     private func took(_ text: String) throws -> String {
-        let number = try XCTUnwrap(store.took("r1", Written(text), rest: .none))
+        let number = try XCTUnwrap(store.took(Chat(rid: "r1"), Written(text), rest: .none))
         store.noted(number, "own-\(number)", isWatched: true)
         return "own-\(number)"
     }
 
     private func settle(_ id: String, _ delivery: Delivery) {
-        store.saw("r1", [Records.message(id, mine: true, delivery: delivery)])
+        store.saw(Chat(rid: "r1"), [Records.message(id, mine: true, delivery: delivery)])
     }
 
     private func list(
@@ -120,12 +120,12 @@ final class UnsavedTests: XCTestCase {
     func testAMessageThatWaits() async throws {
         open()
         files.refuse(true)
-        let number = try XCTUnwrap(store.took("r1", "Walnuts", rest: ""))
+        let number = try XCTUnwrap(store.took(Chat(rid: "r1"), "Walnuts", rest: ""))
         store.noted(number, "own", isWatched: true)
         await save()
         isTold(0, "it is on its way")
         let failed = Delivery.failed(error: ErrorInfo(kind: .network, reason: nil))
-        store.saw("r1", [Records.message("own", mine: true, delivery: failed)])
+        store.saw(Chat(rid: "r1"), [Records.message("own", mine: true, delivery: failed)])
         isTold(0, "the disk is tried first")
         await store.idle()
         isTold(1, "also in an open room, whose field is empty")
@@ -134,7 +134,7 @@ final class UnsavedTests: XCTestCase {
     /// The disk has it.
     func testWhatWasSavedBefore() async throws {
         type("Pecans", "r2")
-        let number = try XCTUnwrap(store.took("r3", "Hazelnuts", rest: ""))
+        let number = try XCTUnwrap(store.took(Chat(rid: "r3"), "Hazelnuts", rest: ""))
         store.noted(number, "own", isWatched: false)
         await save()
         open()
@@ -282,7 +282,7 @@ final class UnsavedTests: XCTestCase {
         _ = try took("Walnuts")
         await save()
         isTold(0)
-        store.unwatched("r1")
+        store.unwatched(Chat(rid: "r1"))
         await store.idle()
         isTold(1)
     }

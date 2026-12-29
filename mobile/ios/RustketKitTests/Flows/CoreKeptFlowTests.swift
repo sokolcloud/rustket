@@ -183,7 +183,7 @@ final class CoreKeptFlowTests: WritingFlowTestCase {
     func testTwoSendsWithOneIdAreOneMessage() async throws {
         try await enterRoom()
         let calls = try core()
-        let handle = try await calls.openRoom(Self.quiet, observer: RoomFeed().relay)
+        let handle = try await calls.openRoom(Chat(rid: Self.quiet), observer: RoomFeed().relay)
         defer { handle.detach() }
         let id = calls.newMessageId()
         try await mock.answer(.send, .hold)

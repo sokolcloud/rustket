@@ -193,26 +193,27 @@ final class OpenRoomsTests: XCTestCase {
         var made: [String] = []
         let account = a
         func follow(_ places: [HomePlace], server: String = "a") {
-            rooms.follow(places.isEmpty ? nil : HomePath(server: server, places: places)) { rid in
-                made.append(rid)
-                return RoomModel(rid: rid, account: account, tracker: CallTracker(), onGone: {}, log: { _ in })
+            rooms.follow(places.isEmpty ? nil : HomePath(server: server, places: places)) { chat in
+                made.append(chat.rid)
+                return RoomModel(
+                    chat: chat, account: account, tracker: CallTracker(), onGone: {}, log: { _ in })
             }
         }
         let (general, random) = (HomePlace.room(rid: "general"), HomePlace.room(rid: "random"))
         follow([general])
-        let first = rooms.model("general")
+        let first = rooms.model(Chat(rid: "general"))
         follow([general, .account])
         follow([general, random])
-        XCTAssertTrue(rooms.model("general") === first)
+        XCTAssertTrue(rooms.model(Chat(rid: "general")) === first)
         XCTAssertEqual(made, ["general", "random"])
         follow([general])
-        XCTAssertNil(rooms.model("random"))
+        XCTAssertNil(rooms.model(Chat(rid: "random")))
         // A room of another workspace may have the same id.
         follow([general], server: "b")
-        XCTAssertFalse(rooms.model("general") === first)
+        XCTAssertFalse(rooms.model(Chat(rid: "general")) === first)
         XCTAssertEqual(made, ["general", "random", "general"])
         rooms.close()
-        XCTAssertNil(rooms.model("general"))
+        XCTAssertNil(rooms.model(Chat(rid: "general")))
         try await waitUntil("all let go of") { a.opened.count == 3 && a.opened.allSatisfy { $0.calls == ["detach"] } }
     }
 }

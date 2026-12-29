@@ -18,8 +18,11 @@ public struct Navigator: Equatable, Sendable {
 
 /// A screen over a workspace's rooms.
 public enum HomePlace: Hashable, Sendable, Unprinted {
-    case room(rid: String)
+    case chat(Chat)
     case account
+
+    /// The page of the room itself.
+    public static func room(rid: String) -> HomePlace { .chat(Chat(rid: rid)) }
 }
 
 /// What is open over the rooms of `server`, first to last.
@@ -27,8 +30,9 @@ public struct HomePath: Equatable, Sendable, Unprinted {
     public let server: String
     public let places: [HomePlace]
 
-    func holds(room rid: String, of server: String) -> Bool {
-        self.server == server && places.contains(.room(rid: rid))
+    /// The pages of this room, first to last.
+    func chats(of rid: String) -> [Chat] {
+        places.compactMap { if case .chat(let chat) = $0, chat.rid == rid { chat } else { nil } }
     }
 }
 

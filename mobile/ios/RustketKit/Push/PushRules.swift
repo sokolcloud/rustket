@@ -48,7 +48,7 @@ enum PushRules {
 
     /// Whether the person has read it: it is of the room before their eyes, or of a thread there.
     static func isSeen(_ note: PushNote, in room: SeenRoom) -> Bool {
-        note.accountId == room.server && note.roomId == room.rid
+        note.accountId == room.server && note.roomId == room.chat.rid
     }
 
     /// Whether a notification in which the core reads nothing belongs to nobody here. That it reads nothing proves

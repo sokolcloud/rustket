@@ -22,7 +22,7 @@ final class FirstPageTests: XCTestCase {
 
     override func setUp() async throws {
         model = RoomModel(
-            rid: "general", account: account, tracker: tracker,
+            chat: Chat(rid: "general"), account: account, tracker: tracker,
             around: RoomSurroundings(
                 clock: ManualClock().model, isInFront: { [weak self] in self?.isInFront ?? false }), onGone: {},
             log: { _ in })

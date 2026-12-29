@@ -183,6 +183,7 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
 
     // From the app
     func rid() -> String { "general" }
+    func tmid() -> String? { nil }
     func loadOlder() async throws -> Bool { false }
     func setVisible(_ visible: Bool) { commands.append { [unowned self] in show(visible) } }
     func renewViewing() {

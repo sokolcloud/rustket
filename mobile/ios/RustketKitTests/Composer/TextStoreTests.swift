@@ -24,13 +24,13 @@ final class TextStoreTests: XCTestCase {
     }
 
     private func has(_ draft: String?, line: UInt = #line) {
-        XCTAssertTrue(files.stored?.drafts["r1"]?.text == draft, "the draft in the file", line: line)
+        XCTAssertTrue(files.stored?.drafts[Chat(rid: "r1")]?.text == draft, "the draft in the file", line: line)
     }
 
     /// A write over the file that could not be deleted: what had to go is gone.
     func testNothingIsDeletedOnceTheFileWasWrittenOver() async {
         let store = await store()
-        store.typed("r1", "Walnuts")
+        store.typed(Chat(rid: "r1"), "Walnuts")
         await store.save().value
         store.sessionEnded([:])
         files.refuse(true)
@@ -38,7 +38,7 @@ final class TextStoreTests: XCTestCase {
         await store.idle()
         has("Walnuts")
         files.refuse(false)
-        store.typed("r1", "Pecans")
+        store.typed(Chat(rid: "r1"), "Pecans")
         await store.save().value
         has("Pecans")
         let count = files.deletions
@@ -52,7 +52,7 @@ final class TextStoreTests: XCTestCase {
     func testNothingFromBeforeASignOutComesIntoTheNextFile() async {
         for isOwn in [true, false] {
             let store = await store()
-            store.typed("r1", "Walnuts")
+            store.typed(Chat(rid: "r1"), "Walnuts")
             await store.save().value
             has("Walnuts")
             unsure(store)
@@ -63,7 +63,7 @@ final class TextStoreTests: XCTestCase {
                 store.sessionEnded([:])
             }
             store.signedIn("bob")
-            store.typed("r1", "Pecans")
+            store.typed(Chat(rid: "r1"), "Pecans")
             await store.save().value
             await store.idle()
             has(nil)
@@ -73,7 +73,7 @@ final class TextStoreTests: XCTestCase {
     /// Without its id nobody could ask the server for it after a new start.
     func testAMessageThatStaysInTheFileGetsItsId() async throws {
         let store = await store()
-        let number = try XCTUnwrap(store.took("r1", "Walnuts", rest: ""))
+        let number = try XCTUnwrap(store.took(Chat(rid: "r1"), "Walnuts", rest: ""))
         await store.save().value
         XCTAssertEqual(files.stored?.messages.map(\.id), [nil])
         unsure(store)
@@ -85,12 +85,12 @@ final class TextStoreTests: XCTestCase {
     /// The room becomes unsure before the empty field is written; what is typed then does not bring the old text back.
     func testADraftThatWasEmptiedIsNotKept() async {
         let store = await store()
-        store.typed("r1", "Walnuts")
+        store.typed(Chat(rid: "r1"), "Walnuts")
         await store.save().value
         has("Walnuts")
-        store.typed("r1", "")
+        store.typed(Chat(rid: "r1"), "")
         unsure(store)
-        store.typed("r1", "Pecans")
+        store.typed(Chat(rid: "r1"), "Pecans")
         await store.save().value
         has(nil)
     }

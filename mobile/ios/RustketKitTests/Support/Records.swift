@@ -156,3 +156,14 @@ enum Records {
         ServerCandidateInfo(url: url, version: "8.9", siteName: "Chat", login: options, existingServerId: nil)
     }
 }
+
+// Most tests have rooms and no thread.
+
+extension AppModel {
+    func room(_ rid: String) -> RoomModel? { room(Chat(rid: rid)) }
+}
+
+extension Composers {
+    func desk(_ rid: String) -> Desk { desk(Chat(rid: rid)) }
+    func of(_ rid: String) -> ComposerModel { of(Chat(rid: rid)) }
+}

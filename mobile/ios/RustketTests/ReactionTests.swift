@@ -353,7 +353,8 @@ final class ReactionTests: RoomReadingTestCase {
         defer { Say.told = nil }
         let changes = try XCTUnwrap(stage.app.accounts.first).changes
         for (message, change) in [("18", MessageChange.pin(true)), ("19", .star(true))] {
-            changes.told(ChangeTold(rid: RoomStage.rid, room: "", message: message, change: change, end: .done))
+            changes.told(
+                ChangeTold(chat: Chat(rid: RoomStage.rid), room: "", message: message, change: change, end: .done))
         }
         try await waitUntil("said") { !told.isEmpty }
         try await stage.frames(20)

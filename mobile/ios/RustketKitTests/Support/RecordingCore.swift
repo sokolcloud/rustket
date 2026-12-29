@@ -193,6 +193,7 @@ private final class RecordingRoom: RoomCalls {
     }
 
     func rid() -> String { real.rid() }
+    func tmid() -> String? { real.tmid() }
 
     func snapshot() -> TimelineSnapshot { real.snapshot() }
 
@@ -398,8 +399,8 @@ private final class RecordingAccount: AccountCalls {
 
     func fetchAsset(_ url: String) async throws -> Asset { try await real.fetchAsset(url) }
 
-    func openRoom(_ rid: String, observer: any RoomObserver) async throws -> any RoomCalls {
-        await opened(try await real.openRoom(rid, observer: RecordingRoomObserver(observer, see: rooms.see)))
+    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls {
+        await opened(try await real.openRoom(chat, observer: RecordingRoomObserver(observer, see: rooms.see)))
     }
 
     func linkTarget(_ url: String) async -> LinkTarget? { await real.linkTarget(url) }

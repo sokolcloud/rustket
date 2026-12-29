@@ -55,7 +55,7 @@ final class EditButtonTests: EditTestCase {
     /// Its sentence stands there as the page opens.
     func testAPageWhoseEditReplacesWhateverIsThereRestsTheButton() async throws {
         try await restart {
-            try put(KeptTexts(user: "alice", edits: ["general": [kept("m", nil, "Pecans")]]))
+            try put(KeptTexts(user: "alice", edits: [Chat(rid: "general"): [kept("m", nil, "Pecans")]]))
         }
         try await waitUntil("read") { isMarked() }
         try await enter()

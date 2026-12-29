@@ -31,11 +31,11 @@ class CoreOutboxTestCase: KeptTextsTestCase {
     let gone = FfiError.Refused(refusal: .messageGone)
 
     func message(_ id: String, isOnDisk: Bool = true) -> CoreMessage {
-        CoreMessage(rid: "general", id: id, isOnDisk: isOnDisk)
+        CoreMessage(chat: Chat(rid: "general"), id: id, isOnDisk: isOnDisk)
     }
 
     func lost(_ id: String, name: String? = "Lounge") -> CoreMessage {
-        CoreMessage(rid: "general", id: id, isOnDisk: false, isRoomGone: true, roomName: name)
+        CoreMessage(chat: Chat(rid: "general"), id: id, isOnDisk: false, isRoomGone: true, roomName: name)
     }
 
     static let left = L10n.mobile_room_left_gone(room: "Lounge (Server a)")
@@ -49,8 +49,8 @@ class CoreOutboxTestCase: KeptTextsTestCase {
             }
         }
         var texts = KeptTexts(
-            user: "alice", drafts: [:], messages: [.init(rid: "general", id: "m1", text: "Walnuts", at: 1)])
-        if let other { texts.messages.append(.init(rid: "general", id: "m2", text: other, at: 2)) }
+            user: "alice", drafts: [:], messages: [.init(chat: Chat(rid: "general"), id: "m1", text: "Walnuts", at: 1)])
+        if let other { texts.messages.append(.init(chat: Chat(rid: "general"), id: "m2", text: other, at: 2)) }
         try await restart { [texts] in try texts.encoded()!.write(to: files!.file("a.json")) }
         try await waitUntil("read and asked") { account.hasTexts() && a.askedForKept == 1 }
     }
@@ -128,7 +128,7 @@ class CoreOutboxTestCase: KeptTextsTestCase {
         await store.idle()
         store.coreHas([], of: [])
         if isFull { disk.refuseWrites(CocoaError(.fileWriteOutOfSpace)) }
-        let number = try XCTUnwrap(store.took("general", Written(text: "Walnuts", quotes: []), rest: .none))
+        let number = try XCTUnwrap(store.took(Chat(rid: "general"), Written(text: "Walnuts", quotes: []), rest: .none))
         store.noted(number, "m1", isWatched: false)
         await store.idle()
         return (store, number)
