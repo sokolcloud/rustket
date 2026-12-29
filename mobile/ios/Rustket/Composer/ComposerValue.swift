@@ -25,7 +25,7 @@ struct ComposerValue: Equatable, Unprinted {
         var cancel: String?
     }
 
-    /// A message that the next one quotes.
+    /// A message that the next one quotes, or the one that is edited.
     struct Bar: Equatable, Identifiable, Unprinted {
         let id: String
         let title: String
@@ -33,6 +33,7 @@ struct ComposerValue: Equatable, Unprinted {
         let excerpt: String?
         /// The words of its button.
         let remove: String
+        var isEdit = false
 
         var spoken: String { [title, excerpt].compactMap { $0 }.joined(separator: ", ") }
     }
@@ -65,6 +66,8 @@ struct ComposerValue: Equatable, Unprinted {
     struct Words: Equatable, Unprinted {
         /// The field's name; it stands in the empty field too.
         var field = String()
+        /// By ear alone, in place of that.
+        var spokenField: String?
         var send = String()
         /// Why it is off, or what it waits for: by ear alone.
         var sendState: String?
@@ -76,6 +79,10 @@ struct ComposerValue: Equatable, Unprinted {
     var line: Line?
     /// Under the line, in the order in which they were chosen. Only with a field.
     var quotes: [Bar] = []
+    /// The message whose text stands in the field, by its line's id. The button saves it, and its bar stands in place
+    /// of the quotes, which are the draft's.
+    var edit: Bar?
+    var bars: [Bar] { edit.map { [$0] } ?? quotes }
     /// Its bar comes into sight, with each choice anew.
     var chosen: ComposerModel.Chosen?
     /// Without it nothing can be written. A text that stands there can still be read, chosen and copied.

@@ -44,6 +44,8 @@ final class ComposerView: UIView {
     /// The button of a quote's bar was tapped, and the one in the line.
     var removes: (_ id: String) -> Void = { _ in }
     var cancels: () -> Void = {}
+    /// The one in the bar of an edit.
+    var endsEdit: () -> Void = {}
     /// That button goes, and VoiceOver, which may stand on it, has to go somewhere.
     private var leaving: Leaving?
     /// The quotes whose bars were on the page, or below one that was.
@@ -61,6 +63,9 @@ final class ComposerView: UIView {
     private let prompt = UILabel()
     /// It has its size with it: the button draws a symbol without one larger, and forgets what it was told of its size.
     private var arrow: UIImage?
+    /// The same of "Save".
+    private var tick: UIImage?
+    private var symbol: UIImage? { value.edit == nil ? arrow : tick }
     private let ring = UIActivityIndicatorView(style: .large)
     private lazy var height = heightAnchor.constraint(equalToConstant: 0)
     /// As the parts were given their room last.
@@ -118,7 +123,9 @@ final class ComposerView: UIView {
         typing.accessibilityElementsHidden = true
         line.show(nil)
         line.removes = { [weak self] id in
-            guard let self, let index = value.quotes.firstIndex(where: { $0.id == id }) else { return }
+            guard let self else { return }
+            if value.edit?.id == id { return endsEdit() }
+            guard let index = value.quotes.firstIndex(where: { $0.id == id }) else { return }
             leaving = .bar(id, index: index)
             removes(id)
         }
@@ -155,8 +162,8 @@ final class ComposerView: UIView {
                 ownWords.show(ComposerLineView(line: own))
             }
         }
-        if new.quotes != old.quotes {
-            line.show(new.quotes)
+        if new.bars != old.bars {
+            line.show(new.bars)
             drawn.formIntersection(new.quotes.map(\.id))
             if !new.quotes.contains(where: { $0.id == unseen }) { unseen = nil }
             // Also where the height stays the same: the new ones are on the page now.
@@ -164,7 +171,9 @@ final class ComposerView: UIView {
         }
         aim(from: old)
         if new.question != old.question { showAnswer() }
-        if new.words != old.words || (new.send, new.rests, new.hasField) != (old.send, old.rests, old.hasField) {
+        if new.words != old.words || (new.send, new.rests, new.hasField) != (old.send, old.rests, old.hasField)
+            || new.edit?.id != old.edit?.id
+        {
             showRow()
         }
         if (new.hasField, new.keepsPlace) != (old.hasField, old.keepsPlace) { look() }
@@ -176,6 +185,8 @@ final class ComposerView: UIView {
         let isToBeSeen = value.line?.kind == .error || value.line?.cancel != nil || value.quotes.isEmpty
         if value.line != old.line, isToBeSeen {
             line.aim(at: .line)
+        } else if let edit = value.edit {
+            if edit.id != old.edit?.id { line.aim(at: .bar(edit.id)) }
         } else if let chosen = value.chosen, chosen != old.chosen {
             line.aim(at: .bar(chosen.id))
         } else if !Set(old.quotes.map(\.id)).isSubset(of: value.quotes.map(\.id)) {
@@ -220,6 +231,15 @@ final class ComposerView: UIView {
         return sendButton.isHidden ? nil : sendButton
     }
 
+    /// Where VoiceOver goes when the question of an edit has gone, which goes on.
+    var editStop: UIView? {
+        if !line.isHidden, value.edit != nil, let bar = line.bars.first { return bar.words }
+        return sendButton.isHidden ? nil : sendButton
+    }
+
+    /// VoiceOver stands on the bar of the edit.
+    var isEditHeard: Bool { value.edit != nil && line.bars.contains { Say.stands(on: $0) } }
+
     private func showAnswer() {
         let question = value.question
         answer.show(
@@ -232,12 +252,13 @@ final class ComposerView: UIView {
 
     private func showRow() {
         let words = value.words
-        field.accessibilityLabel = words.field
+        field.accessibilityLabel = words.spokenField ?? words.field
         prompt.text = words.field
         sendButton.accessibilityLabel = words.send
         sendButton.accessibilityValue = words.sendState
         hideButton.accessibilityLabel = words.hide
         field.maySend = value.hasField && value.send == .on && !value.rests
+        field.keepsSent = value.edit != nil
         if value.hasField != field.isEditable {
             // Before it can be written in again too: whoever has chosen some of it has asked for no keyboard.
             field.closeKeyboard { [weak self] in
@@ -249,7 +270,7 @@ final class ComposerView: UIView {
         }
         field.accessibilityIdentifier = value.hasField ? "composer.field" : "composer.kept"
         let waits = value.send == .waits
-        sendButton.setImage(waits ? nil : arrow, for: .normal)
+        sendButton.setImage(waits ? nil : symbol, for: .normal)
         if waits != ring.isAnimating { waits ? ring.startAnimating() : ring.stopAnimating() }
         textChanged()
     }
@@ -260,7 +281,8 @@ final class ComposerView: UIView {
 
     /// The field has another text.
     func textChanged() {
-        sendButton.isEnabled = field.maySend && !field.isBlank && !isSendResting
+        // Without a text it is asked whether the message is to be deleted.
+        sendButton.isEnabled = field.maySend && (value.edit != nil || !field.isBlank) && !isSendResting
         prompt.isHidden = !value.hasField || field.textStorage.length > 0
     }
 
@@ -280,7 +302,8 @@ final class ComposerView: UIView {
             return UIImage.SymbolConfiguration(pointSize: min(most, grown), weight: .regular, scale: .medium)
         }
         arrow = UIImage(systemName: "arrow.up.circle.fill", withConfiguration: size(28, 34))
-        sendButton.setImage(value.send == .waits ? nil : arrow, for: .normal)
+        tick = UIImage(systemName: "checkmark.circle.fill", withConfiguration: size(28, 34))
+        sendButton.setImage(value.send == .waits ? nil : symbol, for: .normal)
         hideButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
         hideButton.setPreferredSymbolConfiguration(size(20, 26), forImageIn: .normal)
         let scale = (arrow?.size.height ?? 0) / max(1, ring.intrinsicContentSize.height)
@@ -346,7 +369,7 @@ final class ComposerView: UIView {
         var least = asks ? new.answer : row
         let givesWay = value.line?.givesWay == true
         let hasLine = value.line != nil && !givesWay
-        let first = value.quotes.isEmpty ? 0 : line.barHeight(0, width: bounds.width)
+        let first = value.bars.isEmpty ? 0 : line.barHeight(0, width: bounds.width)
         let lineHeight = hasLine ? line.lineHeight(width: bounds.width) : 0
         let whole = lineHeight + first
         // Of a question, what has to be read.
@@ -382,7 +405,7 @@ final class ComposerView: UIView {
             left -= new.field + rest
         }
         if new.line == whole {
-            for index in value.quotes.indices.prefix(mostBars).dropFirst() {
+            for index in value.bars.indices.prefix(mostBars).dropFirst() {
                 let bar = line.barHeight(index, width: bounds.width)
                 guard left - bar >= room.list else { break }
                 new.line += bar

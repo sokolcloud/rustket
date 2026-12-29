@@ -95,7 +95,7 @@ extension RoomModel {
     /// "Select text…": the page of the message, in place of another one.
     public func selectText(_ id: String, atMs: Int64? = nil) {
         around.goesOn()
-        if let text = copy(id, atMs: atMs) { lay(.text(text), id, atMs: text.atMs) } else { over = nil }
+        if let text = copy(id, atMs: atMs) { lay(.text(text), id, atMs: text.atMs) } else { laid = nil }
     }
 
     /// "Copy text" or "Select text…" in the sheet of the menu, which is done only once that has gone. True: the message is

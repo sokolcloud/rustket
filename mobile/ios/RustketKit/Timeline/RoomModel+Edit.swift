@@ -4,7 +4,9 @@ import RustketCore
 extension RoomModel: EditRoom {
     /// The person's choice "Edit" on a row; `atMs` as in `quote`. The field is the edit's once its text has come.
     public func edit(_ id: String, atMs: Int64? = nil) {
-        guard phase == .open, mayEdit else { return }
+        guard phase == .open else { return }
+        // The menu was opened while one could write there still.
+        guard mayEdit else { return saysNotLoaded(MenuEntry.edit.name) }
         around.goesOn()
         let atMs = newest?.rows.first { $0.id == id }?.tsMs ?? atMs
         if isDeleted(id, atMs: atMs) { return around.tell(L10n.mobile_refusal_message_gone) }
@@ -30,11 +32,23 @@ extension RoomModel: EditRoom {
 
     /// The button "Save" does something.
     public var canSaveEdit: Bool {
+        phase == .open && writing.edit.isOpen && !isSavingEdit && writing.restsUntil == nil
+    }
+
+    /// Something is on its way, and "Save" waits for it: also an edit of the same message that was given up while it
+    /// was saved.
+    public var isSavingEdit: Bool {
         let edit = writing.edit
-        guard phase == .open, let message = edit.message, !edit.isSaving, writing.restsUntil == nil
-        else { return false }
-        // Of an edit of the same message that was given up while it was saved.
-        return !state(of: message).isUnderWay(.edit)
+        return edit.isSaving || edit.message.map { state(of: $0).isUnderWay(.edit) } == true
+    }
+
+    /// Why the edit was not saved, or what its next save replaces, to be told by ear: each once, and what stands there
+    /// from before the page as well.
+    public func untoldOfEdit() -> LocalizedText? {
+        let edit = writing.edit
+        guard edit.isOpen, toldOfEdit != edit.failures else { return nil }
+        toldOfEdit = edit.failures
+        return edit.error
     }
 
     private var mayEdit: Bool { ComposerLine.of(newest?.header) == .field }

@@ -92,18 +92,23 @@ final class RoomKeeper {
     let over: RoomOver
     /// The choice of a quote whose bar has come.
     private var chosen: ComposerModel.Chosen?
+    /// Of the edits that the person has chosen the last one for which the field was given the keyboard.
+    private var begun: Int
+    /// The line of the message whose edit was ended by the button in its bar.
+    private var left: String?
 
     /// Something had no room in the text. The line about it stays until the text is shorter, or until a message comes
     /// back, which has a line of its own.
     private struct Cut {
         /// Of the text, in UTF-16 units.
         let length: Int
-        /// Of the composer, until then.
-        let failures: Int
+        /// Whose text it is, and how many failures there were until then.
+        let owner: FieldTap?
     }
 
     init(_ model: RoomModel) {
         self.model = model
+        begun = model.writing.edit.begun
         over = RoomOver(page, model)
         page.loadViewIfNeeded()
         page.isTopOptional = true
@@ -116,6 +121,11 @@ final class RoomKeeper {
         }
         field.typed = { [weak self] in self?.typed($0, $1, $2) }
         field.sent = { [weak self] in self?.sent($0, $1) }
+        // Blank there is nothing that could go out by mistake but the question whether the message is to be deleted.
+        field.sentBlank = { [weak self, weak model] in
+            guard let value = self?.page.composer.value, value.edit != nil else { return }
+            model?.saveEdit(for: value.tap)
+        }
         field.wasCut = { [weak self] in self?.wasCut() }
         page.toNewest = { [weak self, weak model] in
             // It comes under a finger that taps once more, too: the place in the list would be lost.
@@ -123,10 +133,21 @@ final class RoomKeeper {
             linesMove()
             model?.reading.goToNewest()
         }
-        page.composer.hides = { [weak self] in self?.linesMove() }
+        page.isFree = { [weak self] in self?.over.isIdle ?? true }
+        page.composer.hides = { [weak self] in
+            self?.page.leaveField()
+            self?.linesMove()
+        }
         page.composer.removes = { [weak self, weak model] in
             self?.linesMove()
             model?.writing.composer.removeQuote($0)
+        }
+        page.composer.endsEdit = { [weak self, weak model] in
+            self?.linesMove()
+            let line = model?.writing.edit.line
+            model?.endEdit()
+            // Else a question is there now.
+            if model?.writing.edit.isOpen == false { self?.left = line }
         }
         // By ear nothing else says that "Send" has sent nothing.
         page.composer.unseenCame = { [weak self] bar in
@@ -148,6 +169,7 @@ final class RoomKeeper {
         (value, tooLong, say, texts) = (new.value, new.tooLong, new.say, new.drawing.texts)
         page.stands = new.stands
         over.markUnread = new.markUnread
+        over.drawing = new.drawing
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
         show()
@@ -194,10 +216,14 @@ final class RoomKeeper {
     // The composer
 
     private func show() {
+        // The page slides away: the edit that has ended with it, or the draft, stands there until it is gone.
+        if model?.isLeft == true { return page.leaveField() }
         var value = value
         let old = page.composer.value
         // A message that had to wait for older pages takes the text away without a tap, or says why it does not go.
-        if let cut, page.field.textStorage.length < cut.length || failures != cut.failures { self.cut = nil }
+        if let cut, page.field.textStorage.length < cut.length || model?.writing.button != cut.owner {
+            self.cut = nil
+        }
         // What waits for older pages can be stopped only there.
         if cut != nil, value.hasField, value.line?.cancel == nil {
             value.line = ComposerValue.Line(kind: .note, text: tooLong)
@@ -211,18 +237,39 @@ final class RoomKeeper {
         }
         // So do those that come or go by themselves: a tap that was meant for "Cancel" may find a message.
         if old.line?.cancel != nil && value.line?.cancel == nil
-            || Set(old.quotes.map(\.id)) != Set(value.quotes.map(\.id))
+            || Set(old.bars.map(\.id)) != Set(value.bars.map(\.id))
         {
             linesMove()
         }
+        if let line = old.edit?.id, value.edit?.id != line, page.composer.isEditHeard { left = line }
         page.show(value)
         if let stop = page.composer.stop() { Say.changed(stop) }
+        followEdit()
         // The person has sent and waits: the keyboard goes for the reason, or for "Cancel", once. The text is in the
         // field again.
         if isNew, !page.place.lineFits {
             linesMove()
             page.field.closeKeyboard()
         }
+    }
+
+    /// Where the person is once an edit has begun or ended.
+    private func followEdit() {
+        guard let edit = model?.writing.edit else { return }
+        let value = page.composer.value
+        if edit.begun != begun, value.edit != nil || !value.hasField {
+            begun = edit.begun
+            left = nil
+            if value.edit != nil { page.awaitField() }
+        } else if !edit.isOpen {
+            page.leaveField()
+        }
+        guard let line = left, value.edit?.id != line else { return }
+        left = nil
+        // What lies over the list brings VoiceOver back itself.
+        guard value.edit == nil, !page.isPresentedOver else { return }
+        let row = page.timeline.flatMap { $0.cell($0.drawing.acts.back(to: line)) }
+        if let place = row ?? page.composer.editStop { Say.changed(place) }
     }
 
     /// Only what the person has seen goes out: the bars on the page are told, not the quotes of the model.
@@ -244,10 +291,8 @@ final class RoomKeeper {
         show()
     }
 
-    private var failures: Int { model?.writing.composer.failures ?? 0 }
-
     private func wasCut() {
-        cut = Cut(length: page.field.textStorage.length, failures: failures)
+        cut = Cut(length: page.field.textStorage.length, owner: model?.writing.button)
         show()
         say(L10n.room_composer_cannot_send_too_long)
     }

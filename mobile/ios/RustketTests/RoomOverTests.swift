@@ -398,9 +398,10 @@ final class RoomOverTests: RoomReadingTestCase {
         for (entry, said) in [
             ("menu.pin", "Pin failed"), ("menu.delete", "Delete failed"), ("menu.reactions", "Who reacted failed"),
             ("menu.copyText", "Copy text failed"), ("menu.selectText", "Select text failed"),
-            ("quick.0", "Add reaction failed"), ("quick.more", "Add reaction failed"),
+            ("menu.edit", "Edit failed"), ("quick.0", "Add reaction failed"), ("quick.more", "Add reaction failed"),
         ] {
             try await openRoom()
+            if entry == "menu.edit" { room.onActions { _ in [.react, .edit] } }
             acts.more("29", 29_000, nil)
             try await waitUntil("the sheet") { self.isThere("sheet.menu") && self.element("quick.0") != nil }
             try await press(entry)

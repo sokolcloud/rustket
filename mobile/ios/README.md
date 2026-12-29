@@ -5,9 +5,9 @@ built as a static library, wrapped in an XCFramework and called through generate
 bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
 second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
 live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
-messages can be written and quoted. The menu of a message quotes it, copies its text or its link, pins and stars it, marks
-it unread and deletes it, and one can react to it and see who did. The rest of what the facade offers for a message
-(`MessageAction`: threads, edit, forward, report and others) is shown nowhere yet.
+messages can be written, quoted and edited. The menu of a message edits and quotes it, copies its text or its link, pins and
+stars it, marks it unread and deletes it, and one can react to it and see who did. The rest of what the facade offers for a
+message (`MessageAction`: threads, forward, report and others) is shown nowhere yet.
 
 ## Prerequisites
 
@@ -671,6 +671,7 @@ What the walks find on the pages by its identifier:
 | `room.note` | at accessibility sizes the note beside what was typed, below `room.bottom` |
 | `composer.field`, `composer.send`, `composer.keyboard` | the row; the last one hides the keyboard and is there with it |
 | `composer.line` | an error, a wait or a note over the field |
+| `edit.bar`, `edit.words`, `edit.cancel` | the bar of the message that is edited, in place of the quotes: its words and its cross. "Save" is `composer.send` |
 | `composer.kept` | what was typed, where there is no field |
 | `composer.question`, `composer.agree` | the question in place of the field, and its button |
 | `home.missing` | in "My account": what this version cannot do |
@@ -926,11 +927,12 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 - The six quick reactions and "Add reaction" stand in two inline menus of small elements: in one the system draws only
   four beside each other, and a palette hides its end.
 - **One thing lies over the messages at a time** (`RoomModel.over`): the sheet of the menu, the emoji, "who reacted", the
-  question before a message is deleted, or the page of "Select text…". `RoomOver` shows it with the room's page as its
+  question before a message is deleted, the page of "Select text…", or a question about an edit (`EditQuestion`), which
+  waits until nothing else is there. `RoomOver` shows it with the room's page as its
   owner, and shows the next one once the last has left the screen: an entry of the sheet closes that first. All go with
   their message, and the sheet of the menu, the emoji and the question also with its row, for without that the core does
   nothing. They go with their room, another page over the room and the question about a link. The list under them counts as
-  covered (`TimelineWitness`). Afterwards VoiceOver stands on the message's row.
+  covered (`TimelineWitness`). Afterwards VoiceOver stands on the message's row, or at the bar of an edit that goes on.
 - After "Delete" the row goes only with the server's answer. If VoiceOver stands on it still, or was sent to it within the
   last second, it goes to the neighbour, by the rule of "Discard" (`DiscardedLine`, `TimelineActs.stop`); when the row goes
   under the question, it goes there once that has closed.
@@ -1000,6 +1002,19 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
   anew or they choose it; the room has its mark meanwhile, and the question before one leaves counts it.
 - A message that comes back while an edit has the field is told with the room's name, and its note stands there once the
   edit has ended.
+- **What the page shows** is one `ComposerValue`: with `edit` its bar stands in place of the quotes, the button is a tick
+  and takes a blank text too. Its spoken name is "Save", and "Saving…" its value while it waits. The field's hint stays
+  the draft's; by ear it is "Editing message".
+- **The field gets the keyboard** with each choice (`MessageEdit.begun`), never for an edit from the disk. What was tapped
+  lies over the page still then: `WritingController.awaitField` waits until a menu, a sheet or a question has gone, and
+  VoiceOver goes to the field.
+- "Save" leaves the text in the field as it stands (`MessageField.keepsSent`), with the cursor and what can be undone; a
+  word that is being composed ends there.
+- Why a save failed, and what the next one replaces, is told once on each page (`RoomModel.untoldOfEdit`): a sentence from
+  before the page as well.
+- After "Cancel editing" VoiceOver goes to the message's row if it was on the bar. The end of a save is said as "Saved".
+- A page that slides away keeps what it has shown (`RoomModel.isLeft`), though an unchanged edit has ended with it. While a
+  finger drags it the room is not left yet: let go near the edge, the edit goes on.
 
 ### What was typed survives
 
@@ -1628,6 +1643,7 @@ the rules below that can be read there.
 - No presence before the first load and while the strip shows, neither a dot nor a word.
 - The strip waits for the finger as the list does. At accessibility sizes it scrolls with the rooms.
 - The name and the preview of a room may take two lines each.
+- The cross of an edit works while the edit is saved; what is changed is asked about as ever.
 - The search field stands at the lower edge, with the system's button to cancel. On a turned phone the bar goes
   while it is open.
 - "Room list display" is a sheet, not a menu.

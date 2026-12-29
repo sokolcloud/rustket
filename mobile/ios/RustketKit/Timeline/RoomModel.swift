@@ -74,8 +74,8 @@ public final class RoomModel {
     /// The composer, and what becomes of the person's own messages.
     public let writing: RoomWriting
 
-    /// What lies over the messages.
-    public internal(set) var over: OverRoom? {
+    /// What was opened over the messages: `over`.
+    var laid: OverRoom? {
         didSet { if case .reacted(let old)? = oldValue?.kind, old !== who { old.close() } }
     }
     @ObservationIgnored var overs = 0
@@ -121,6 +121,8 @@ public final class RoomModel {
     @ObservationIgnored private var drawnVersion: UInt64 = 0
     @ObservationIgnored private var drawnHasPage = false
     @ObservationIgnored private var drawnViewing: UInt64 = 0
+    /// The failure of the edit that `untoldOfEdit` gave last.
+    @ObservationIgnored var toldOfEdit: Int?
     /// Without the ways to a message, whose pages the top line shows as loading.
     @ObservationIgnored private var restingTop = TopState.more
     @ObservationIgnored private var tops = 0
@@ -201,6 +203,9 @@ public final class RoomModel {
                 self?.draw()
             })
     }
+
+    /// Nobody has it any more, and nothing has ended it: its page slides away as it was.
+    public var isLeft: Bool { calls == nil && phase == .open }
 
     /// The page has an older header than the composer, which knows each timeline before its lines are made.
     public var isHeaderBehind: Bool { newest.map { $0.header != header } ?? false }
@@ -307,7 +312,7 @@ public final class RoomModel {
         feed?.close()
         feed = nil
         newest = nil
-        over = nil
+        laid = nil
         opening?.end()
         opening = nil
         known = nil

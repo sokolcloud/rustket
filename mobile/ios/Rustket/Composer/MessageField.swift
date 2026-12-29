@@ -10,6 +10,8 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     var typed: ((_ text: String, _ base: UInt64, _ withWord: String?) -> Void)?
     /// Told once the text has left the field.
     var sent: ((_ text: String, _ base: UInt64) -> Void)?
+    /// The same for "Send" or its key where there is no text.
+    var sentBlank: (() -> Void)?
     /// Told each time that not all of what somebody put in had room: never cut in silence.
     var wasCut: (() -> Void)?
     /// Something in the field is another than before, whoever has changed it.
@@ -19,6 +21,8 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
 
     /// Whether "Send" does something, the key for it too.
     var maySend = true
+    /// The text stays here when it is sent, with the cursor and what can be undone: that of an edit until it is saved.
+    var keepsSent = false
 
     /// Of the last write that is in the field.
     private(set) var version: UInt64 = 0
@@ -78,6 +82,9 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         }
     }
 
+    /// The person has asked for the field.
+    func openKeyboard() { if !isFirstResponder { becomeFirstResponder() } }
+
     /// A write waits for the end of a word.
     var isHolding: Bool { held != nil }
 
@@ -113,7 +120,8 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         let now: String = text
         version = held.version
         let new = FieldRules.merged(write: held.text, told: held.told, now: now)
-        put(new)
+        // Of the same text the cursor stays, and what can be undone.
+        if new.utf16.elementsEqual(now.utf16) { changed?() } else { put(new) }
         told = held.text
         tell()
     }
@@ -206,10 +214,16 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         let isOther = isHolding || isComposed && FieldRules.cut(text, from: whole, at: place) != nil
         if isComposed { unmarkText() }
         release()
-        guard !isOther, !isBlank else { return }
+        guard !isOther else { return }
+        if isBlank {
+            sentBlank?()
+            return
+        }
         let text: String = text
-        put("")
-        (told, whole, place) = ("", "", nil)
+        if !keepsSent {
+            put("")
+            (told, whole, place) = ("", "", nil)
+        }
         sent?(text, version)
     }
 

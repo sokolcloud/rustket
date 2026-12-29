@@ -166,12 +166,14 @@ struct RoomPage: View, Unprinted {
     private struct Failures: Equatable {
         let page: Int
         let composer: Int
+        /// Of the edit.
+        let edit: Int
         /// One that comes while nobody sees the page waits until somebody does.
         let isSeen: Bool
 
         @MainActor
         init(_ model: RoomModel, isSeen: Bool) {
-            (page, composer) = (model.failures, model.writing.composer.failures)
+            (page, composer, edit) = (model.failures, model.writing.composer.failures, model.writing.edit.failures)
             self.isSeen = isSeen
         }
     }
@@ -207,7 +209,10 @@ struct RoomPage: View, Unprinted {
         let page = now.page != old.page && (!isLate || model.isFailing) ? model.lastFailure : nil
         // Of two announcements at once one can be lost: of a page that a message waits for the message tells, and
         // another one is told with it.
-        if now.composer != old.composer, let error = composer.error, fieldEnd.tells(error) {
+        var why = now.composer != old.composer ? composer.error : nil
+        // A message that comes back while an edit is open is told by a short message.
+        if model.writing.edit.isOpen { why = now.isSeen ? model.untoldOfEdit() : nil }
+        if let error = why, fieldEnd.tells(error) {
             guard let page, error != L10n.mobile_composer_quote_not_loaded else {
                 return Say.sentence(error, in: texts)
             }

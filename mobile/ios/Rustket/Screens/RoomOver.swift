@@ -15,6 +15,7 @@ final class RoomOver {
         let number: Int
         let line: String
         let page: UIViewController
+        let isOfEdit: Bool
         /// It was presented.
         var hasCome = false
         /// Since when it is not there though nothing holds it back.
@@ -29,10 +30,15 @@ final class RoomOver {
     private var watch: Task<Void, Never>?
     /// Of the question that is there.
     private var gate: QuestionGate?
+    /// Of the page. A question about an edit can come where there is no list.
+    var drawing: TimelineDrawing?
     /// "Mark unread" ends the page, which is the app's matter.
     var markUnread: @MainActor (String) -> Void = { _ in }
 
     init(_ page: WritingController, _ model: RoomModel) { (self.page, self.model) = (page, model) }
+
+    /// Nothing is there, and VoiceOver was brought back from the last one.
+    var isIdle: Bool { shown == nil }
 
     // What is asked for
 
@@ -98,9 +104,11 @@ final class RoomOver {
             hasGone(now, page)
         }
         guard shown == nil, let model, let over = model.over else { return }
-        guard let drawing = page.timeline?.drawing else { return model.closeOver() }
+        var isOfEdit = false
+        if case .edit = over.kind { isOfEdit = true }
+        guard let drawing = page.timeline?.drawing ?? (isOfEdit ? drawing : nil) else { return model.closeOver() }
         let next = made(over, model, drawing)
-        shown = Shown(number: over.number, line: over.line, page: next)
+        shown = Shown(number: over.number, line: over.line, page: next, isOfEdit: isOfEdit)
         // By ear no menu has done so.
         page.keepCovered()
         present(next, over: page)
@@ -121,8 +129,13 @@ final class RoomOver {
         // The question about a link may have taken it away.
         guard !page.isPresentedOver else { return }
         chosen?()
-        guard model?.over == nil, let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: old.line))
-        else { return }
+        // One that was chosen brings VoiceOver to the field.
+        guard model?.over == nil, !page.isFieldAwaited else { return }
+        if old.isOfEdit, model?.writing.edit.isOpen == true {
+            if let stop = page.composer.editStop { Say.changed(stop) }
+            return
+        }
+        guard let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: old.line)) else { return }
         Say.changed(cell)
     }
 
@@ -211,7 +224,20 @@ final class RoomOver {
             let next = hosted(sheet, "sheet.reacted", drawing, isWanted, closed)
             next.hasCome = { [weak who] in who?.seen(tell) }
             return next
-        case .delete: return question(over, drawing)
+        case .delete:
+            let words = Asked(
+                title: L10n.room_timeline_delete_title, text: L10n.room_timeline_delete_body,
+                yes: L10n.room_timeline_delete_confirm, no: L10n.room_timeline_cancel)
+            return question(over, words, drawing) { [weak model] in
+                drawing.acts.deletes(id)
+                model?.confirmDelete(number)
+            }
+        case .edit(let asked):
+            let words = Asked(title: asked.title, text: asked.text, yes: asked.yes, no: asked.no)
+            return question(over, words, drawing) { [weak model] in
+                if asked.kind == .delete { drawing.acts.deletes(id) }
+                model?.answer(asked.id, yes: true)
+            }
         }
     }
 
@@ -234,25 +260,28 @@ final class RoomOver {
 
     private func choose(_ number: Int, _ act: @escaping () -> Void) { close(number) { chosen = act } }
 
+    private struct Asked: Unprinted {
+        let title, text, yes, no: LocalizedText
+    }
+
     /// Its yes works once it was before the person's eyes for a while: a second tap on "Delete" is not the yes.
-    private func question(_ over: OverRoom, _ drawing: TimelineDrawing) -> UIAlertController {
+    private func question(
+        _ over: OverRoom, _ words: Asked, _ drawing: TimelineDrawing, agreed: @escaping () -> Void
+    ) -> UIAlertController {
         let (number, texts) = (over.number, drawing.texts)
         let alert = UIAlertController(
-            title: texts.resolve(L10n.room_timeline_delete_title),
-            message: texts.resolve(L10n.room_timeline_delete_body), preferredStyle: .alert)
+            title: texts.resolve(words.title), message: texts.resolve(words.text), preferredStyle: .alert)
         let gate = QuestionGate { [weak alert] in
             guard let alert, let window = alert.viewIfLoaded?.window else { return false }
             return !alert.isBeingPresented && !alert.isBeingDismissed && alert.presentedViewController == nil
                 && window.windowScene?.activationState == .foregroundActive
         }
-        let yes = UIAlertAction(title: texts.resolve(L10n.room_timeline_delete_confirm), style: .destructive) {
+        let yes = UIAlertAction(title: texts.resolve(words.yes), style: .destructive) {
             [weak self] _ in
-            guard let model = self?.model, model.over?.number == number else { return }
-            drawing.acts.deletes(over.message)
-            model.confirmDelete(number)
+            if self?.model?.over?.number == number { agreed() }
         }
         yes.isEnabled = false
-        let no = UIAlertAction(title: texts.resolve(L10n.room_timeline_cancel), style: .cancel) { [weak self] _ in
+        let no = UIAlertAction(title: texts.resolve(words.no), style: .cancel) { [weak self] _ in
             self?.model?.closeOver(number)
         }
         alert.addAction(no)

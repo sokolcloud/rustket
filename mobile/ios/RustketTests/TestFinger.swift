@@ -9,6 +9,34 @@ enum TestFinger {
     static func tap(
         _ place: CGPoint, in window: UIWindow, between: (() async throws -> Void)? = nil
     ) async throws {
+        let touch = try begin(place, in: window)
+        try await go(touch, .began, place)
+        try await Task.sleep(for: .milliseconds(30))
+        try await between?()
+        try await go(touch, .ended, place)
+        // A list holds a finger back until it knows that it does not scroll.
+        try await Task.sleep(for: .milliseconds(50))
+    }
+
+    /// Along these places, one in each frame or so. `onWay`: at each of them.
+    static func drag(
+        _ places: [CGPoint], in window: UIWindow, onWay: () throws -> Void
+    ) async throws {
+        let (first, last) = (try XCTUnwrap(places.first), try XCTUnwrap(places.last))
+        let touch = try begin(first, in: window)
+        try await go(touch, .began, first)
+        for place in places.dropFirst() {
+            try await Task.sleep(for: .milliseconds(16))
+            try place.set(on: touch, isFirst: false)
+            try await go(touch, .moved, place)
+            try onWay()
+        }
+        // It rests: one that is lifted in its flight throws the page.
+        try await Task.sleep(for: .milliseconds(200))
+        try await go(touch, .ended, last)
+    }
+
+    private static func begin(_ place: CGPoint, in window: UIWindow) throws -> UITouch {
         let touch = try XCTUnwrap((NSClassFromString("UITouch") as? NSObject.Type)?.init() as? UITouch)
         try send(touch, "setWindow:", window)
         let view = try XCTUnwrap(window.hitTest(place, with: nil), "nothing is there")
@@ -22,12 +50,7 @@ enum TestFinger {
         if let found = all.compactMap({ container(window.convert(place, to: $0), in: $0) }).first {
             try send(touch, "_setResponder:", found)
         }
-        try await go(touch, .began, place)
-        try await Task.sleep(for: .milliseconds(30))
-        try await between?()
-        try await go(touch, .ended, place)
-        // A list holds a finger back until it knows that it does not scroll.
-        try await Task.sleep(for: .milliseconds(50))
+        return touch
     }
 
     private static func container(_ place: CGPoint, in view: UIView) -> NSObject? {
@@ -115,10 +138,10 @@ enum TestFinger {
 
 extension CGPoint {
     @MainActor
-    fileprivate func set(on touch: UITouch) throws {
+    fileprivate func set(on touch: UITouch, isFirst: Bool = true) throws {
         let selector = NSSelectorFromString("_setLocationInWindow:resetPrevious:")
         try XCTSkipUnless(touch.responds(to: selector), "this iOS has no such place")
         typealias Set = @convention(c) (NSObject, Selector, CGPoint, Bool) -> Void
-        unsafeBitCast(touch.method(for: selector), to: Set.self)(touch, selector, self, true)
+        unsafeBitCast(touch.method(for: selector), to: Set.self)(touch, selector, self, isFirst)
     }
 }

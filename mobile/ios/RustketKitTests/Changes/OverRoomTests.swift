@@ -322,6 +322,74 @@ final class OverRoomTests: WritingAppTestCase {
         XCTAssertFalse(list.isWaiting)
     }
 
+    // The question of an edit
+
+    private func edited() async throws -> (model: RoomModel, room: FakeRoom) {
+        let (model, room) = try await drawn()
+        model.edit("m")
+        try await waitUntil("the edit") { model.writing.edit.isOpen }
+        model.writing.edit.typed("new", base: model.writing.edit.version, withWord: nil)
+        return (model, room)
+    }
+
+    private func isOfEdit(_ over: OverRoom?) -> Bool {
+        if case .edit? = over?.kind { return true }
+        return false
+    }
+
+    func testTheQuestionOfAnEditIsOneOfThem() async throws {
+        let (model, _) = try await edited()
+        model.endEdit()
+        XCTAssertTrue(isOfEdit(model.over))
+        XCTAssertTrue(app.isRoomCovered)
+        let first = try XCTUnwrap(model.over)
+        XCTAssertEqual(first.message, "m")
+        // Closing it is a no, and the end of an earlier one is none.
+        model.closeOver(first.number)
+        XCTAssertNil(model.over)
+        XCTAssertNil(model.writing.edit.question)
+        XCTAssertTrue(model.writing.edit.isChanged)
+        model.endEdit()
+        XCTAssertNotEqual(model.over?.number, first.number)
+        model.closeOver(first.number)
+        XCTAssertNotNil(model.over)
+        app.navigator.path = HomePath(server: "a", places: [.room(rid: "general"), .account])
+        XCTAssertNil(model.over, "under another page")
+        XCTAssertNil(model.writing.edit.question)
+        app.setPath([.room(rid: "general")], for: "a")
+        model.endEdit()
+        XCTAssertNotNil(model.over)
+        leave()
+        XCTAssertNil(model.over, "the page has gone")
+    }
+
+    func testTheQuestionOfAnEditWaitsForWhatIsThere() async throws {
+        let (model, _) = try await edited()
+        for (what, show) in all {
+            show(model)
+            let number = try XCTUnwrap(model.over?.number, what)
+            model.endEdit()
+            XCTAssertEqual(model.over?.number, number, what)
+            XCTAssertFalse(isOfEdit(model.over), what)
+            model.closeOver(number)
+            XCTAssertTrue(isOfEdit(model.over), what)
+            model.closeOver()
+            XCTAssertNil(model.over, what)
+        }
+    }
+
+    /// The model stays until its page has slid away.
+    func testARoomThatWasLeftIsNotOneThatHasEnded() async throws {
+        let (model, _) = try await drawn()
+        XCTAssertFalse(model.isLeft)
+        leave()
+        XCTAssertTrue(model.isLeft)
+        let (other, room) = try await drawn()
+        try room.end(.gone)
+        try await waitUntil("the end") { other.phase != .open }
+        XCTAssertFalse(other.isLeft)
+    }
+
     // What is said of a change
 
     func testWhatIsSaidOfAChange() async {
@@ -330,6 +398,7 @@ final class OverRoomTests: WritingAppTestCase {
         }
         XCTAssertEqual(said(.pin(true)), Texts.english.resolve(L10n.room_timeline_act_pin))
         XCTAssertEqual(said(.delete), Texts.english.resolve(L10n.room_timeline_act_delete))
+        XCTAssertEqual(said(.edit("new", base: nil)), Texts.english.resolve(L10n.account_saved))
         XCTAssertNotEqual(
             said(.react(key: "x", emoji: "👍", on: true)), said(.react(key: "x", emoji: "👍", on: false)))
         XCTAssertTrue(said(.react(key: "x", emoji: "👍", on: true)).contains("👍"))

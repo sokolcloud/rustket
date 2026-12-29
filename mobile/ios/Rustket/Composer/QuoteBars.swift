@@ -1,7 +1,8 @@
 import RustketKit
 import UIKit
 
-/// The line over the field, and under it the bars of the quotes: one area, which scrolls where not all of it has room.
+/// The line over the field, and under it the bars of the quotes, or that of an edit: one area, which scrolls where not
+/// all of it has room.
 final class HostedLine: UIScrollView {
     /// What is to be in sight, also when there is another height for it: until a finger scrolls.
     enum Aim: Equatable {
@@ -174,8 +175,8 @@ extension HostedLine: CustomReflectable {
     nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
-/// One quote: a stroke, whose it is, its beginning, and the button that takes it away. A tap beside the button does
-/// nothing.
+/// One quote, or the message that is edited: a stroke, whose it is, its beginning, and the button that takes it away. A
+/// tap beside the button does nothing.
 final class QuoteBar: UIView {
     private(set) var value = ComposerValue.Bar(id: String(), title: String(), excerpt: nil, remove: String())
     /// One stop by ear.
@@ -204,7 +205,6 @@ final class QuoteBar: UIView {
             words.addSubview(label)
         }
         // A name can be very long. By ear it is whole.
-        title.numberOfLines = 2
         title.lineBreakMode = .byTruncatingTail
         excerpt.textColor = UIColor(resource: .secondaryText)
         stroke.backgroundColor = UIColor(resource: .secondaryText)
@@ -221,10 +221,12 @@ final class QuoteBar: UIView {
     required init?(coder: NSCoder) { nil }
 
     func show(_ new: ComposerValue.Bar, number: Int) {
-        words.accessibilityIdentifier = "composer.quote.\(number)"
-        button.accessibilityIdentifier = "composer.quote.\(number).remove"
+        accessibilityIdentifier = new.isEdit ? "edit.bar" : nil
+        words.accessibilityIdentifier = new.isEdit ? "edit.words" : "composer.quote.\(number)"
+        button.accessibilityIdentifier = new.isEdit ? "edit.cancel" : "composer.quote.\(number).remove"
         guard new != value else { return }
         value = new
+        title.numberOfLines = new.isEdit ? 0 : 2
         (title.text, excerpt.text) = (new.title, new.excerpt)
         words.accessibilityLabel = new.spoken
         button.accessibilityLabel = new.remove

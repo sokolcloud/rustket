@@ -44,7 +44,7 @@ public final class MessageEdit: FieldOwner {
     public private(set) var failures = 0
     /// Nobody knows whether the last save was done.
     public private(set) var isUnsure = false
-    /// To be asked over the page, and answered by `RoomModel.answer`.
+    /// To be asked over the page (`RoomModel.over`), and answered by `RoomModel.answer`.
     public private(set) var question: EditQuestion?
 
     // As in `ComposerModel`.
@@ -92,6 +92,8 @@ public final class MessageEdit: FieldOwner {
     init() {}
 
     public var isOpen: Bool { message != nil }
+    /// Of the message, in the list. Nil: no edit is open.
+    public var line: String? { message.map(TimelineLines.id(ofMessage:)) }
     public var text: String { content.text }
     public var version: UInt64 { content.version }
 

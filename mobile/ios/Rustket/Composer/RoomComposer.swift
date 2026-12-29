@@ -20,6 +20,7 @@ extension ComposerValue {
         send = composer.state != .ready ? .waits : model.phase == .open && !composer.isDropped ? .on : .off
         (tap, rests) = (model.writing.button, model.writing.restsUntil != nil)
         let note = model.composerNote
+        let failures = model.writing.edit.isOpen ? model.writing.edit.failures : composer.failures
         switch model.isEnded ? nil : ComposerLine.of(model.header) {
         case nil:
             hasField = false
@@ -27,7 +28,12 @@ extension ComposerValue {
             hasField = false
             keepsPlace = true
         case .field?:
-            line = note.map { Line($0, failures: composer.failures, in: texts) }
+            line = note.map { Line($0, failures: failures, in: texts) }
+            chosen = composer.chosen
+            if let line = model.writing.edit.line {
+                shows(model, line, in: texts)
+                return
+            }
             quotes = composer.quotes.map { quote in
                 Bar(
                     id: quote.id, title: texts.resolve(model.name(of: quote)),
@@ -35,7 +41,6 @@ extension ComposerValue {
                         ? texts.resolve(L10n.mobile_refusal_message_gone) : quote.words?.excerpt,
                     remove: texts.resolve(model.removal(of: quote)))
             }
-            chosen = composer.chosen
         case .question(let why)?:
             hasField = false
             question = Question(
@@ -53,6 +58,19 @@ extension ComposerValue {
                     more: model.note(behind: reason).map(texts.resolve), id: "room.bottom")
             }
         }
+    }
+
+    /// The edit of the message with this line.
+    @MainActor
+    private mutating func shows(_ model: RoomModel, _ line: String, in texts: Texts) {
+        let title = texts.resolve(L10n.room_composer_editing)
+        edit = Bar(
+            id: line, title: title, excerpt: model.writing.edit.excerpt,
+            remove: texts.resolve(L10n.mobile_composer_cancel_edit), isEdit: true)
+        words.spokenField = title
+        words.send = texts.resolve(L10n.room_composer_save)
+        words.sendState = model.isSavingEdit ? texts.resolve(L10n.mobile_settings_saving) : nil
+        send = model.isSavingEdit ? .waits : model.canSaveEdit ? .on : .off
     }
 
     /// Why "Send" waits, by ear.

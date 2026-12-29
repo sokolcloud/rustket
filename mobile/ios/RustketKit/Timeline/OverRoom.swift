@@ -11,10 +11,12 @@ public struct OverRoom: Sendable, Unprinted {
         case reacted(ReactedModel)
         /// The question before it is deleted.
         case delete
+        /// What the edit of a message asks.
+        case edit(EditQuestion)
 
         fileprivate var needsRow: Bool {
             switch self {
-            case .text, .reacted: false
+            case .text, .reacted, .edit: false
             case .entries, .picker, .delete: true
             }
         }
@@ -31,6 +33,18 @@ public struct OverRoom: Sendable, Unprinted {
 }
 
 extension RoomModel {
+    /// What lies over the messages. A question of the edit waits until nothing else does.
+    public var over: OverRoom? { laid ?? asked }
+
+    /// Not on the page that slides away from under another one of this room.
+    private var asked: OverRoom? {
+        let edit = writing.edit
+        guard edit.room === self, let question = edit.question, let message = question.next?.message ?? edit.message
+        else { return nil }
+        let atMs = message == edit.message ? edit.atMs : nil
+        return OverRoom(number: question.over, message: message, atMs: atMs, kind: .edit(question))
+    }
+
     /// The message whose text has a page of its own, "Select text…". Nil: there is no page.
     public var selecting: MessageText? { if case .text(let text)? = over?.kind { text } else { nil } }
 
@@ -40,22 +54,24 @@ extension RoomModel {
     /// In place of what was there.
     func lay(_ kind: OverRoom.Kind, _ id: String, atMs: Int64?) {
         overs += 1
-        over = OverRoom(number: overs, message: id, atMs: atMs, kind: kind)
+        laid = OverRoom(number: overs, message: id, atMs: atMs, kind: kind)
     }
 
-    /// The person has closed it, or something else has taken it away. `number`: only this one.
+    /// The person has closed it, or something else has taken it away. `number`: only this one, else also what waits.
     public func closeOver(_ number: Int? = nil) {
-        if let over, number == nil || over.number == number { self.over = nil }
+        if let laid, number == nil || laid.number == number { self.laid = nil }
+        guard writing.edit.room === self, let question = writing.edit.question else { return }
+        if number == nil || question.over == number { answer(question.id, yes: false) }
     }
 
     /// With each timeline that has rows. It stays as it was opened, whatever comes, but not longer than its message;
     /// what asks something of the message not longer than its row, for without that the core does nothing.
     func dropOver() {
-        guard let over, let newest else { return }
-        switch newest.standing(over.message, atMs: over.atMs) {
+        guard let laid, let newest else { return }
+        switch newest.standing(laid.message, atMs: laid.atMs) {
         case .there: break
-        case .deleted: self.over = nil
-        case .notLoaded: if over.kind.needsRow { self.over = nil }
+        case .deleted: self.laid = nil
+        case .notLoaded: if laid.kind.needsRow { self.laid = nil }
         }
     }
 
@@ -86,9 +102,9 @@ extension RoomModel {
 
     /// The yes to the question of this number, once.
     public func confirmDelete(_ number: Int) {
-        guard let over, over.number == number, case .delete = over.kind else { return }
-        self.over = nil
-        change(over.message, .delete, atMs: over.atMs)
+        guard let laid, laid.number == number, case .delete = laid.kind else { return }
+        self.laid = nil
+        change(laid.message, .delete, atMs: laid.atMs)
     }
 
     /// A page that is left keeps its phase.

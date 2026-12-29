@@ -15,6 +15,9 @@ public struct EditQuestion: Equatable, Sendable, Identifiable, Unprinted {
     /// What is done after a yes.
     let next: EditNext?
 
+    /// Its number among what lies over the room (`OverRoom`), where the others count upwards.
+    var over: Int { -id }
+
     public var title: LocalizedText {
         kind == .discard ? L10n.admin_unsaved_title : L10n.room_composer_delete_title
     }
@@ -35,6 +38,12 @@ enum EditNext: Sendable, Unprinted {
     /// `source`: the text of the message, by the core's word; nil: a changed one of it waits here.
     case edit(String, source: String?, atMs: Int64?)
     case quote(String, atMs: Int64?)
+
+    var message: String {
+        switch self {
+        case .edit(let id, _, _), .quote(let id, _): id
+        }
+    }
 }
 
 /// What came of a save.

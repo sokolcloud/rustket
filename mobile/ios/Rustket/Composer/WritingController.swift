@@ -182,11 +182,50 @@ final class WritingController: UIViewController {
     }
 
     /// The question can be read, with nothing over it.
-    private var isInSight: Bool {
-        guard hasAppeared, !isTurning, transitionCoordinator == nil, composer.lineFits, let window = view.window
-        else { return false }
+    private var isInSight: Bool { composer.lineFits && isBeforeEyes }
+
+    /// The page stands still with nothing over it.
+    private var isBeforeEyes: Bool {
+        guard hasAppeared, !isTurning, transitionCoordinator == nil, let window = view.window else { return false }
         return window.isKeyWindow && window.windowScene?.activationState == .foregroundActive && !isPresentedOver
     }
+
+    // The keyboard
+
+    private var opening: Task<Void, Never>?
+    /// The field is to have the keyboard as soon as it can.
+    var isFieldAwaited: Bool { opening != nil }
+
+    /// Asked of the owner: nothing lies over the page, nor is on its way there.
+    var isFree: () -> Bool = { true }
+
+    /// The person has chosen what they write in the field: it gets the keyboard, and VoiceOver goes there. Not while a
+    /// menu or a sheet, in which they chose it, is on screen still: the system would take the keyboard away again.
+    func awaitField() {
+        opening?.cancel()
+        opening = Task { [weak self] in
+            var isSaid = false
+            while let self, !Task.isCancelled {
+                if canOpenField {
+                    field.openKeyboard()
+                    if field.isFirstResponder, !isSaid {
+                        isSaid = true
+                        Say.changed(field)
+                    }
+                    if isSaid, timeline?.witness.hasMenu != true { break }
+                }
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+            }
+            if !Task.isCancelled { self?.opening = nil }
+        }
+    }
+
+    func leaveField() {
+        opening?.cancel()
+        opening = nil
+    }
+
+    private var canOpenField: Bool { field.isEditable && !field.isHidden && isBeforeEyes && isFree() }
 
     // The list
 

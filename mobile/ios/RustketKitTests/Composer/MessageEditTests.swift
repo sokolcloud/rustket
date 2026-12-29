@@ -165,8 +165,10 @@ final class MessageEditTests: EditTestCase {
     func testNothingBeginsWhereNobodyWrites() async throws {
         try await publish(send: .readOnly)
         model.edit("m")
+        XCTAssertEqual(told(), "Edit failed", "it ends with a word")
         try await publish(encrypted: true)
         model.edit("m")
+        XCTAssertEqual(told(), "Edit failed")
         XCTAssertEqual(room.count("source m"), 0)
         try await publish([next, Records.message("m", at: 10, revision: 9, body: .removed, mine: true)])
         model.edit("m")

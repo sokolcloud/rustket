@@ -87,6 +87,8 @@ public struct ChangeDone: Equatable, Sendable, Unprinted {
 
     /// What is said by ear.
     public var said: LocalizedText {
+        // "Edit" alone would sound like its beginning.
+        if change.kind == .edit { return L10n.account_saved }
         guard case .react(let key, let emoji, let on) = change else { return change.name }
         let shown = emoji ?? key
         return on ? L10n.mobile_room_quick_reaction(emoji: shown) : L10n.mobile_room_quick_reaction_given(emoji: shown)

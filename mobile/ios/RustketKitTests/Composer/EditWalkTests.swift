@@ -317,6 +317,7 @@ final class EditWalkTests: EditTestCase {
         }
         if !isSlow { gate.open() }
         model.edit(id)
+        if isSecret { says += 1 }
         if isSecret || now?.id == id { return gate.open() }
         let index = waiting.firstIndex { $0.id == id }
         if isSlow, index == nil {
