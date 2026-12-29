@@ -7819,8 +7819,9 @@ Android app's side is below (Android); no code in the iOS app yet.
     this process is removed (`DELETE push.token`), and once per login in this
     process the current token is removed without such a mark too: an earlier
     version of the app or an earlier process may have registered it (a 404
-    is "none there"). Best effort: a removal is not repeated in the session
-    or after a failure; only a registration sent since makes another one due.
+    is "none there"). While the token stays the current one the removal is not
+    repeated, also not after a failure; only a registration sent since makes
+    another one due.
   - false, no such field, or a server without the endpoint (a 404): the
     token is registered by the rules below.
   - Any other failure: nothing is registered, and the state is `Failed`. A
@@ -7841,35 +7842,60 @@ Android app's side is below (Android); no code in the iOS app yet.
   nothing. A failure is tried once more 60 seconds later while the session
   lives (also for the token this login had already registered), then at the
   next session start; a 401 or 403 is not retried in the session; the failure
-  of a request sent in an earlier session changes nothing. A cleared token is
-  removed from the server once, best effort, by an account with a session
-  (`DELETE push.token`); without one nothing is sent. A registration that
-  succeeds for a token cleared or replaced while it was in flight is removed
-  again the same way. So is a token cleared or replaced before the session's
-  `push.info` was answered (in flight, or held after a failure): an earlier
-  process may have registered it under this login, and once it is gone no
-  later answer would remove it (a 404 is "none there"). So a clear does not
-  always reach the server (a clear while suspended, or before a session's
-  first sync, or after a 401 or 403 of `push.info` in the session, or an
-  answer that failed although the server took the token). Nor does a clear made
-  before `push.info` or a registration was answered when the app is suspended
-  before that answer, or one made after a registration that failed when an
-  earlier process had registered the token. So when the person switches
-  notifications off, the host also deletes the device token at the platform
-  (Firebase's `deleteToken`, iOS's `unregisterForRemoteNotifications`): through
-  Rustket's gateway, which answers a send to a token it knows to be gone with
-  406, the server then drops the record at the next push (on other routes that
-  depends on the platform's answer); and the host drops incoming pushes while
-  its own switch is off, which is what makes the switch reliable on Android;
-  on the iPhone the system shows a push without asking an app in the
-  background, so there one may still come until the server has heard of it. A
-  sign-out
-  sends nothing for its own account (the server removes the login's record when
-  the revoke reaches it) and the next login registers again. A token call still queued when the
-  `Rustket` is gone changes nothing (an answer or a sync already in the actor's
-  batch may still send one request). Nothing is sent while the app is
-  suspended; the resume's session start asks the gateway again and registers
-  (within the hour only when the token or the login changed).
+  of a request sent in an earlier session changes nothing.
+- **A token that is not wanted any more** is removed from the server
+  (`DELETE push.token`), also when there is no session at that moment: the
+  account keeps it, while it stays signed in, until the removal was answered
+  (a 404 is "none there").
+  - Kept are: a cleared token this login registered; a cleared or replaced one
+    that an earlier process may have registered under this login (one cleared
+    before the first session or before `push.info` was answered, also while the
+    stored login could not be read yet; a removal too many is harmless); one
+    whose registration failed, since the server may have taken it, or whose
+    removal failed under Rocket.Chat's own gateway; and one
+    cleared or replaced while its registration was in flight. A registered
+    token that is replaced is not: the server keeps one record per login, and
+    the new one's registration takes its place.
+  - It goes out at once with a session, else with the next one: when its first
+    sync completed, or when a lost connection is back; before a registration,
+    whatever the gateway and `Push_enable` say. Nothing is sent while suspended
+    or to a cleartext server that is not allowed.
+  - A removal that failed (no connection, a time-out, any error status, a 401
+    or 403 too) goes out again in the next session, once per session. It holds
+    no registration back. After a 401 or 403 of `push.info` or of the current
+    token's registration the session sends no removal either.
+  - The same token set again before that is not removed; set again while its
+    removal is under way, it is registered after the answer. A removal that
+    failed here may still reach the server after that registration, so the
+    next session start registers once more, also within the hour.
+  - A sign-out and the server's end of the session drop what is kept: the
+    server removes the record with the login. So does another user's sign-in.
+    When the stored login could not be read and the same user signs in by
+    hand, it stays kept: the earlier login was not ended, and the server
+    removes by token and user. At most four tokens
+    are kept, the newest: the server holds one record per login, so the others
+    are there only because an answer did not say.
+  - **Only in memory**: the token is never written to the disk, so what was not
+    removed when the process ends (or the account's actor, after a panic)
+    stays on the server. So does a token whose registration was given up here
+    and reaches the server only after its removal. What cures that is the
+    platform: when the person switches notifications off, the host also deletes
+    the device token there (Firebase's `deleteToken`, iOS's
+    `unregisterForRemoteNotifications`): through Rustket's gateway, which
+    answers a send to a token it knows to be gone with 406, the server then
+    drops the record at the next push (on other routes that depends on the
+    platform's answer).
+  - The host drops incoming pushes while its own switch is off, which is what
+    makes the switch reliable on Android; on the iPhone the system shows a push
+    without asking an app in the background, so there one may still come until
+    the server has heard of it.
+- A sign-out sends nothing for its own account (the server removes the login's
+  record when the revoke reaches it) and the next login registers again. A
+  token call still queued when the `Rustket` is gone changes nothing (an answer
+  or a sync already in the actor's batch may still send one request). Nothing
+  is sent while the app is suspended; the resume's session start asks the
+  gateway again and registers (within the hour only when the token or the
+  login changed).
 - **Several accounts of one server.** The server keeps one record per token
   and app name, for the login that registered last; the others' `push.status`
   goes on saying `Registered`, although only that one gets pushes. When one of
@@ -8097,8 +8123,9 @@ pieces and the emulator's debug hook):
   drops incoming pushes while its switch is off. The device remembers that it
   may hold a token (marked before the first request) and that a clear is not
   finished, and clears again at the start and at each return to the foreground
-  until both deletes succeeded (the facade's `DELETE push.token` is best
-  effort, the platform's delete is what makes it stick). With no token wanted
+  until both deletes succeeded (the facade's `DELETE push.token` is remembered
+  only by the process, the platform's delete is what makes it stick). With no
+  token wanted
   and none held, Firebase is not contacted at all; an app updated from a
   version without the mark clears once. Each Firebase call is waited for at
   most 30 s; one given up still runs at Firebase, so the next waits for its

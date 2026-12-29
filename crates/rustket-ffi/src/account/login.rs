@@ -947,12 +947,17 @@ pub(super) fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -
     // The downloads and the saved data of another user (or of a user not
     // known to be this one) are not this user's to read: removed, as at a
     // sign-out. The next pass opens a fresh cache once the deletion is done.
-    if !matches!(edited, Some(Ok((true, ..)))) {
+    let same = matches!(edited, Some(Ok((true, ..))));
+    if !same {
         drop(super::download::signed_out(actor));
         super::cache::purge(actor);
     }
     let ended = actor.login.end_for_sign_in();
-    actor.reset_workspace();
+    if same {
+        super::push::restored(actor, Actor::reset_workspace);
+    } else {
+        actor.reset_workspace();
+    }
     actor.credentials = Some(r.credentials());
     super::kept::begin(actor);
     actor.rest = Some(client);

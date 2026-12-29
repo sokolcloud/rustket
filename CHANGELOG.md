@@ -273,6 +273,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list no longer says first that the room is no longer available.
 - Android app: pressing "Retry" twice, by keyboard or screen reader, in the room list's
   search or on the page for a new conversation no longer closes it with what was typed.
+- Android app: notifications turned off without a connection are now also turned off on
+  the server once it is reached again while the app runs.
 
 ## [0.6.0] - 2026-12-25
 

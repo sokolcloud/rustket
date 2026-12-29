@@ -18,7 +18,8 @@ use rustket_core::ServerId;
 use rustket_core::secrets::secret_key;
 use rustket_ffi::{
     Account, AccountNotice, AccountPhase, AccountSnapshot, Connection, FfiError, HostDirs,
-    LoginOptions, LoginOutcome, Rustket, SecretsBackend, SignedOutReason,
+    LoginOptions, LoginOutcome, PushStatus, PushTokenKind, Rustket, SecretsBackend,
+    SignedOutReason,
 };
 use serde_json::json;
 use support::account::*;
@@ -301,6 +302,56 @@ fn cancelled_secrets_status_still_wakes_waiting_accounts() {
     release.send(()).unwrap();
     rec.wait_state("online", online);
     assert!(account.info().signed_in);
+}
+
+/// A push token given and cleared again before the stored login could be
+/// read: an earlier process may have registered it under that login, so the
+/// first session removes it, once. So does the session of a sign-in by hand
+/// as the same user meanwhile. Seen red with a plain `reset_workspace` in
+/// `sign_in` and in `logged_in`, and with `unsure` false at first.
+#[test]
+fn a_push_token_cleared_before_the_restore_is_removed() {
+    push_token_cleared_before("restore-push", false);
+    push_token_cleared_before("restore-push-by-hand", true);
+}
+
+fn push_token_cleared_before(name: &str, by_hand: bool) {
+    const PUSH_TOKEN: &str = "/api/v1/push.token";
+    let mock = MockRc::start();
+    mock.route(
+        "DELETE",
+        PUSH_TOKEN,
+        Reply::json(200, json!({"success": true})),
+    );
+    let store = Arc::new(HostStore::default());
+    let (dirs, _) = signed_in_before(&mock, name, &store);
+    store.fail_token_get.store(true, Ordering::SeqCst);
+    let (rk, account, rec) = second_run(&dirs, &store);
+    rec.wait_state("waiting", phase(AccountPhase::WaitingForSecrets));
+    let r = rk.clone();
+    block_on_foreign(async move {
+        r.set_push_token(PushTokenKind::Fcm, "tok-a".into(), "app".into())
+            .await
+            .unwrap();
+        r.clear_push_token().await;
+    });
+    assert_eq!(account.state().push.status, PushStatus::NoToken);
+    assert!(mock.requests_to("DELETE", PUSH_TOKEN).is_empty());
+    if by_hand {
+        // The options are not loaded while waiting.
+        let a = account.clone();
+        block_on_foreign(async move { a.reload_login_options().await }).unwrap();
+        assert_eq!(login(&account, "alice", "pw"), Ok(LoginOutcome::SignedIn));
+    } else {
+        store.fail_token_get.store(false, Ordering::SeqCst);
+        assert_eq!(status(&rk), SecretsBackend::Platform);
+    }
+    rec.wait_state("online", online);
+    let sent = mock.wait_request(|r| r.is("DELETE", PUSH_TOKEN));
+    assert_eq!(sent.json(), json!({"token": "tok-a"}));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(mock.requests_to("DELETE", PUSH_TOKEN).len(), 1);
+    assert!(mock.requests_to("POST", PUSH_TOKEN).is_empty());
 }
 
 /// The store passes its probe but the token read fails (a busy keystore).

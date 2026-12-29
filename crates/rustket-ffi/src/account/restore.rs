@@ -303,7 +303,7 @@ fn show_login(actor: &mut Actor) {
 fn sign_in(actor: &mut Actor, creds: Credentials) {
     actor.restore.uid = None;
     let ended = actor.login.end_for_sign_in();
-    actor.reset_workspace();
+    super::push::restored(actor, Actor::reset_workspace);
     match session::client(actor) {
         Ok(rest) => {
             rest.set_credentials(Some(creds.clone()));

@@ -522,8 +522,9 @@ fn nothing_is_sent_while_suspended() {
 }
 
 /// With `Push_enable` off nothing is registered: `ServerOff`.
-/// Seen red with `server_off` false, and (the clear) with a token that goes
-/// kept for a removal without asking `server_off`.
+/// A clear removes the token all the same: an earlier process may have
+/// registered it, and the setting can come back. Seen red with `server_off`
+/// false, and (the clear) with `unsure` false at first.
 #[test]
 fn a_server_without_push_registers_nothing() {
     let Some(s) = setup("push-off", true, |m| {
@@ -537,15 +538,18 @@ fn a_server_without_push_registers_nothing() {
     assert!(s.posted().is_empty());
     assert_eq!(s.asked(), 0);
     s.clear();
+    wait_until("the removal", || !s.deleted().is_empty());
     quiet();
-    assert!(s.deleted().is_empty());
+    assert_eq!(s.deleted(), [json!({"token": "tok-a"})]);
+    assert!(s.posted().is_empty());
 }
 
-/// A clear with a session removes the token from the server once; without
-/// one nothing is sent, and the resume registers nothing. Both end
-/// `NoToken`. Seen red with the removal left out of `drive`.
+/// A clear with a session removes the token from the server once; while
+/// suspended nothing is sent, and the resume removes it. Both end `NoToken`.
+/// Seen red with the removal left out of `drive`, and (the second part) with
+/// what has to go dropped by `drive` without a session.
 #[test]
-fn a_clear_removes_the_token_with_a_session_only() {
+fn a_clear_removes_the_token_once_there_is_a_session() {
     let Some(s) = setup("push-clear", true, |_| {}) else {
         return;
     };
@@ -561,10 +565,341 @@ fn a_clear_removes_the_token_with_a_session_only() {
     s.suspend();
     s.clear();
     s.wait_status(PushStatus::NoToken);
+    quiet();
+    assert_eq!(s.deleted().len(), 1, "a removal while suspended");
+    s.resume();
+    wait_until("the second removal", || s.deleted().len() == 2);
+    quiet();
+    assert_eq!(s.deleted().len(), 2);
+    assert_eq!(s.deleted()[1], json!({"token": "tok-b"}));
+    assert_eq!(s.posted(), ["tok-a", "tok-b"]);
+    assert_eq!(s.status(), PushStatus::NoToken);
+}
+
+/// The server's record of this login: one, which a registration replaces and
+/// a removal of its token deletes (404 when it is not there). `push.token`
+/// answers from it, a removal only after the answers in the returned queue.
+fn keep_record(mock: &MockRc) -> (Arc<Mutex<Option<String>>>, Answers) {
+    let record: Arc<Mutex<Option<String>>> = Arc::default();
+    let failures: Answers = Arc::default();
+    let r = record.clone();
+    mock.route_fn("POST", TOKEN_PATH, move |req| {
+        let value = req.json()["value"].as_str().unwrap_or("").to_owned();
+        let reply = registered_reply(&value);
+        *r.lock().unwrap() = Some(value);
+        reply
+    });
+    let (r, f) = (record.clone(), failures.clone());
+    mock.route_fn("DELETE", TOKEN_PATH, move |req| {
+        if let Some(failure) = f.lock().unwrap().pop_front() {
+            return failure;
+        }
+        let mut record = r.lock().unwrap();
+        if record.as_deref() == req.json()["token"].as_str() {
+            *record = None;
+            Reply::json(200, json!({"success": true}))
+        } else {
+            Reply::json(
+                404,
+                json!({"success": false, "error": "Resource not found"}),
+            )
+        }
+    });
+    (record, failures)
+}
+
+/// Notifications forbidden in the phone's settings while the app was in the
+/// background: the return clears the token before the resumed session is
+/// ready. One removal goes out with it, and no record is left. Seen red with
+/// what has to go dropped by `drive` without a session.
+#[test]
+fn a_token_cleared_at_the_return_is_removed() {
+    let Some(s) = setup("push-clear-return", true, |_| {}) else {
+        return;
+    };
+    let (record, _) = keep_record(&s.mock);
+    s.set("tok-a");
+    s.wait_status(PushStatus::Registered);
+    s.suspend();
+    s.rk.resume();
+    s.clear();
+    assert_eq!(s.status(), PushStatus::NoToken);
+    wait_until("the removal", || record.lock().unwrap().is_none());
+    quiet();
+    assert_eq!(s.deleted(), [json!({"token": "tok-a"})]);
+    assert_eq!(s.posted(), ["tok-a"]);
+    // Nor does a later session send another one.
+    s.suspend();
     s.resume();
     quiet();
-    assert_eq!(s.deleted().len(), 1, "a removal without a session");
-    assert_eq!(s.posted(), ["tok-a", "tok-b"]);
+    assert_eq!(s.deleted().len(), 1);
+}
+
+/// A token cleared while the server cannot be reached is removed when the
+/// connection is back, also within the same session. Seen red with a removal
+/// tried without a connection, and with `session_synced` not calling `drive`
+/// after the session's first sync.
+#[test]
+fn a_token_cleared_without_a_connection_is_removed_when_it_is_back() {
+    let Some(s) = setup("push-clear-offline", true, |_| {}) else {
+        return;
+    };
+    let (record, _) = keep_record(&s.mock);
+    s.set("tok-a");
+    s.wait_status(PushStatus::Registered);
+    s.mock.shut();
+    wait_until("the loss", || !online(&s.account.state()));
+    s.clear();
+    assert_eq!(s.status(), PushStatus::NoToken);
+    // Long enough for a try that would fail.
+    quiet();
+    s.mock.reopen();
+    wait_until("the removal", || record.lock().unwrap().is_none());
+    quiet();
+    assert_eq!(s.deleted(), [json!({"token": "tok-a"})]);
+}
+
+/// A removal that fails (an error of the server, a refusal, a cut
+/// connection) goes out again in the next session, once per session until it
+/// is answered. It holds no registration of another token back. Seen red with
+/// a failed removal not kept, with `tried` not looked at, and with a refused
+/// removal counted as a refusal of the session.
+#[test]
+fn a_failed_removal_is_due_again_in_the_next_session() {
+    let removal = || json!({"token": "tok-a"});
+    let forbidden = json!({"success": false, "error": "forbidden"});
+    let signed_out = json!({"status": "error", "message": "You must be logged in to do this."});
+    for reply in [
+        server_error(json!({"success": false, "error": "boom"})),
+        Reply::json(403, forbidden),
+        Reply::json(401, signed_out),
+        Reply::cut(),
+    ] {
+        let Some(s) = setup("push-removal-fails", true, |_| {}) else {
+            return;
+        };
+        let (record, failures) = keep_record(&s.mock);
+        failures.lock().unwrap().extend([reply.clone(), reply]);
+        s.set("tok-a");
+        s.wait_status(PushStatus::Registered);
+        s.clear();
+        for n in 1..=3 {
+            wait_until("a removal", || s.deleted().len() >= n);
+            quiet();
+            assert_eq!(s.deleted(), vec![removal(); n]);
+            assert_eq!(s.status(), PushStatus::NoToken);
+            s.suspend();
+            s.resume();
+        }
+        assert_eq!(*record.lock().unwrap(), None);
+        quiet();
+        assert_eq!(s.deleted().len(), 3, "removed again after an answer");
+
+        s.set("tok-a");
+        s.wait_status(PushStatus::Registered);
+        failures
+            .lock()
+            .unwrap()
+            .push_back(Reply::json(403, json!({"success": false})));
+        s.clear();
+        wait_until("the fourth removal", || s.deleted().len() == 4);
+        s.set("tok-b");
+        s.wait_status(PushStatus::Registered);
+        assert_eq!(record.lock().unwrap().as_deref(), Some("tok-b"));
+    }
+}
+
+/// The same token set again before its removal went out is registered and
+/// not removed. Seen red with the token that is set not looked for among
+/// those that go.
+#[test]
+fn a_token_set_again_before_its_removal_is_not_removed() {
+    let Some(s) = setup("push-again-before", true, |_| {}) else {
+        return;
+    };
+    let (record, _) = keep_record(&s.mock);
+    s.set("tok-a");
+    s.wait_status(PushStatus::Registered);
+    s.suspend();
+    s.clear();
+    s.set("tok-a");
+    assert_eq!(s.status(), PushStatus::Waiting);
+    s.resume();
+    s.wait_status(PushStatus::Registered);
+    s.suspend();
+    s.resume();
+    quiet();
+    assert!(s.deleted().is_empty());
+    assert_eq!(s.posted(), ["tok-a", "tok-a"]);
+    assert_eq!(record.lock().unwrap().as_deref(), Some("tok-a"));
+}
+
+/// The same token set again while its removal is in flight is registered
+/// after the answer, whatever that is, and no later session removes it. After
+/// a removal that failed the next session registers once more. Seen red with
+/// the mark kept by a clear, with a failed removal of the current token kept,
+/// and with `late` not set by `keep`.
+#[test]
+fn a_token_set_again_while_its_removal_is_in_flight_ends_registered() {
+    let answers = [
+        (Reply::json(200, json!({"success": true})), 2),
+        (server_error(json!({"success": false, "error": "boom"})), 3),
+    ];
+    for (reply, posts) in answers {
+        let Some(s) = setup("push-again-during", true, |_| {}) else {
+            return;
+        };
+        let (record, removals) = keep_record(&s.mock);
+        let gate = Gate::new();
+        s.set("tok-a");
+        s.wait_status(PushStatus::Registered);
+        removals.lock().unwrap().push_back(reply.held(&gate));
+        s.clear();
+        wait_until("the removal", || !s.deleted().is_empty());
+        s.set("tok-a");
+        assert_eq!(s.status(), PushStatus::Waiting);
+        quiet();
+        assert_eq!(s.posted().len(), 1, "a registration beside the removal");
+        gate.open();
+        s.wait_posts(2);
+        s.wait_status(PushStatus::Registered);
+        for _ in 0..2 {
+            s.suspend();
+            s.resume();
+            s.wait_posts(posts);
+            quiet();
+        }
+        assert_eq!(s.deleted().len(), 1);
+        assert_eq!(s.posted(), vec!["tok-a"; posts]);
+        assert_eq!(record.lock().unwrap().as_deref(), Some("tok-a"));
+    }
+}
+
+/// A removal without an answer reaches the server only after the same token
+/// was registered again: the next session start registers it once more, within
+/// the hour too, and the one after that does not. Seen red with `late` not
+/// set by `token_changed`.
+#[test]
+fn a_removal_that_arrives_late_is_followed_by_a_registration() {
+    let Some(s) = setup("push-late-removal", true, |_| {}) else {
+        return;
+    };
+    let (record, failures) = keep_record(&s.mock);
+    s.set("tok-a");
+    s.wait_status(PushStatus::Registered);
+    failures.lock().unwrap().push_back(Reply::cut());
+    s.clear();
+    wait_until("the removal", || !s.deleted().is_empty());
+    quiet();
+    s.set("tok-a");
+    s.wait_posts(2);
+    s.wait_status(PushStatus::Registered);
+    // The removal arrives now.
+    assert_eq!(record.lock().unwrap().take().as_deref(), Some("tok-a"));
+    for _ in 0..2 {
+        s.suspend();
+        s.resume();
+        s.wait_posts(3);
+        quiet();
+    }
+    s.wait_status(PushStatus::Registered);
+    assert_eq!(s.posted(), ["tok-a"; 3]);
+    assert_eq!(s.deleted().len(), 1);
+    assert_eq!(record.lock().unwrap().as_deref(), Some("tok-a"));
+}
+
+/// A sign-out after the clear sends no removal, and neither does the next
+/// login: the record went with the login. Cleared while suspended, and after
+/// a removal that failed. Seen red with `workspace_replaced` keeping what has
+/// to go.
+#[test]
+fn a_sign_out_ends_what_waits_for_its_removal() {
+    for suspended in [true, false] {
+        let Some(s) = setup("push-clear-sign-out", true, |_| {}) else {
+            return;
+        };
+        let (_, failures) = keep_record(&s.mock);
+        s.set("tok-a");
+        s.wait_status(PushStatus::Registered);
+        let sent = if suspended {
+            s.suspend();
+            s.clear();
+            0
+        } else {
+            let failure = server_error(json!({"success": false, "error": "boom"}));
+            failures.lock().unwrap().push_back(failure);
+            s.clear();
+            wait_until("the removal", || !s.deleted().is_empty());
+            quiet();
+            1
+        };
+        s.logout();
+        if suspended {
+            s.rk.resume();
+        }
+        sign_in(&s.account, &s.rec);
+        quiet();
+        assert_eq!(s.deleted().len(), sent);
+        assert_eq!(s.posted(), ["tok-a"]);
+        assert_eq!(s.status(), PushStatus::NoToken);
+    }
+}
+
+/// The registered token set again while another one's registration is in
+/// flight, whose answer is then an error: the server may have replaced the
+/// record all the same, so the other one is removed and the first registered
+/// again. Seen red with the first one's mark left as it was.
+#[test]
+fn a_failed_registration_may_have_replaced_the_record() {
+    let gate = Gate::new();
+    let Some(s) = setup("push-replaced-unsure", true, |_| {}) else {
+        return;
+    };
+    s.set("tok-a");
+    s.wait_status(PushStatus::Registered);
+    s.answer_next(server_error(json!({"success": false, "error": "boom"})).held(&gate));
+    s.set("tok-b");
+    s.wait_posts(2);
+    s.set("tok-a");
+    gate.open();
+    s.wait_posts(3);
+    s.wait_status(PushStatus::Registered);
+    assert_eq!(s.posted(), ["tok-a", "tok-b", "tok-a"]);
+    assert_eq!(s.deleted(), [json!({"token": "tok-b"})]);
+}
+
+/// A registered token replaced while suspended is not removed: the new one's
+/// registration takes its place on the server. While that fails both may be
+/// there, so a clear removes both. Seen red with the mark kept for a removal
+/// by a replacement (one too many), and with a token whose registration
+/// failed not kept.
+#[test]
+fn a_replaced_token_goes_with_the_new_ones_registration() {
+    let Some(s) = setup("push-replaced-suspended", true, |_| {}) else {
+        return;
+    };
+    s.set("tok-a");
+    s.wait_status(PushStatus::Registered);
+    s.suspend();
+    s.set("tok-b");
+    s.resume();
+    s.wait_status(PushStatus::Registered);
+    quiet();
+    assert!(s.deleted().is_empty());
+
+    s.answer_next(server_error(json!({"success": false, "error": "boom"})));
+    s.suspend();
+    s.set("tok-c");
+    s.resume();
+    s.wait_status(PushStatus::Failed);
+    s.clear();
+    wait_until("the removals", || s.deleted().len() >= 2);
+    quiet();
+    assert_eq!(
+        s.deleted(),
+        [json!({"token": "tok-b"}), json!({"token": "tok-c"})]
+    );
+    assert_eq!(s.posted(), ["tok-a", "tok-b", "tok-c"]);
 }
 
 /// Bad arguments are refused and change nothing. Seen red with the length
@@ -621,7 +956,8 @@ fn the_token_never_reaches_a_log_a_state_or_an_error() {
     s.set(&other);
     s.wait_status(PushStatus::Registered);
     s.clear();
-    wait_until("the removal", || !s.deleted().is_empty());
+    // The one whose registration failed, then this one.
+    wait_until("the removals", || s.deleted().len() == 2);
     let echo = json!({"success": false, "error": format!("bad token {MARKER}")});
     s.info(Reply::json(500, echo));
     s.suspend();
@@ -632,7 +968,7 @@ fn the_token_never_reaches_a_log_a_state_or_an_error() {
     s.suspend();
     s.resume();
     s.wait_status(PushStatus::OfficialGateway);
-    wait_until("the official gateway's removal", || s.deleted().len() == 2);
+    wait_until("the official gateway's removal", || s.deleted().len() == 3);
     let errors: Vec<String> = [
         set_token(
             &s.rk,
@@ -1505,11 +1841,11 @@ fn a_token_set_again_during_its_removal_is_registered_again() {
 }
 
 /// A stale token (cleared while its registration was in flight) whose
-/// registration answers while the app is suspended is dropped: the next
-/// session does not remove it (one attempt, with the session the account
-/// has). Seen red with the stale token kept without a session.
+/// registration answers while the app is suspended is removed in the next
+/// session. Seen red with what has to go dropped by `drive` without a
+/// session.
 #[test]
-fn a_stale_token_without_a_session_is_not_removed_later() {
+fn a_stale_token_without_a_session_is_removed_in_the_next() {
     let gate = Gate::new();
     let logs = logs();
     let Some(s) = setup("push-stale-suspended", true, |_| {}) else {
@@ -1526,21 +1862,23 @@ fn a_stale_token_without_a_session_is_not_removed_later() {
             .iter()
             .any(|l| l.contains("push token registered"))
     });
+    assert!(s.deleted().is_empty());
     s.resume();
+    wait_until("the removal", || !s.deleted().is_empty());
     quiet();
-    assert!(s.deleted().is_empty(), "removed in a later session");
+    assert_eq!(s.deleted(), [json!({"token": "tok-a"})]);
     assert_eq!(s.status(), PushStatus::NoToken);
 }
 
 /// A server on Rocket.Chat's own gateway gets no registration, and one
 /// removal of the current token per login: an earlier process may have
-/// registered it. Not repeated in the session, for another token or in a
-/// later session, also when it failed; the next login sends its own. Seen
-/// red with an official gateway taken for another one (a registration), with
-/// `swept` never set (a removal after each answer), and, while the next
-/// session's question has no answer, with `official` cleared by
-/// `session_synced` (the state) and with a token that goes then kept without
-/// asking `swept` (a second removal).
+/// registered it. Not repeated in the session or for another token; one that
+/// failed is due again in the next session once another token replaced it;
+/// the next login sends its own. Seen red with an official gateway taken for
+/// another one (a registration), with `swept` never set (a removal after each
+/// answer), with `tried` not kept for the current token (a removal at once
+/// after `tok-b`), and, while the next session's question has no answer, with
+/// `official` cleared by `session_synced` (the state).
 #[test]
 fn an_official_gateway_gets_no_registration_and_one_removal() {
     let Some(s) = setup("push-official", true, official_gateway) else {
@@ -1559,6 +1897,7 @@ fn an_official_gateway_gets_no_registration_and_one_removal() {
     s.set("tok-b");
     quiet();
     assert_eq!(s.asked(), 1, "asked again within the session");
+    assert_eq!(s.deleted().len(), 1, "removed again within the session");
     let gate = Gate::new();
     s.info(info_reply(true).held(&gate));
     s.suspend();
@@ -1571,19 +1910,18 @@ fn an_official_gateway_gets_no_registration_and_one_removal() {
     s.set("tok-c");
     gate.open();
     quiet();
-    assert_eq!(s.deleted(), [json!({"token": "tok-a"})]);
+    let twice = [json!({"token": "tok-a"}), json!({"token": "tok-a"})];
+    assert_eq!(s.deleted(), twice);
     assert_eq!(s.status(), PushStatus::OfficialGateway);
 
     s.logout();
     s.wait_status(PushStatus::Waiting);
     sign_in(&s.account, &s.rec);
     s.wait_status(PushStatus::OfficialGateway);
-    wait_until("the next login's removal", || s.deleted().len() == 2);
+    wait_until("the next login's removal", || s.deleted().len() == 3);
     quiet();
-    assert_eq!(
-        s.deleted(),
-        [json!({"token": "tok-a"}), json!({"token": "tok-c"})]
-    );
+    assert_eq!(s.deleted()[2], json!({"token": "tok-c"}));
+    assert_eq!(s.deleted().len(), 3);
     assert!(s.posted().is_empty());
 }
 
@@ -2023,8 +2361,9 @@ fn a_token_replaced_during_the_question_is_removed() {
 }
 
 /// A token cleared after `push.info` failed, while the retry is awaited, is
-/// removed at once; after a 401 nothing more is sent in the session. Seen red
-/// with the token that goes not kept, and with `refused` not asked for it.
+/// removed at once; after a 401 nothing more is sent in the session, and the
+/// next one removes it. Seen red with the token that goes not kept, and with
+/// `refused` not asked for it.
 #[test]
 fn a_token_cleared_after_a_failed_question_is_removed() {
     for (status, removals) in [(500, 1), (401, 0)] {
@@ -2043,6 +2382,11 @@ fn a_token_cleared_after_a_failed_question_is_removed() {
         assert_eq!(s.status(), PushStatus::NoToken);
         assert!(s.posted().is_empty());
         assert_eq!(s.asked(), 1);
+        s.suspend();
+        s.resume();
+        wait_until("the removal", || !s.deleted().is_empty());
+        quiet();
+        assert_eq!(s.deleted(), [json!({"token": "tok-a"})]);
     }
 }
 

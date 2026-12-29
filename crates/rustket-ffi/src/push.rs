@@ -151,11 +151,14 @@ impl Rustket {
     }
 
     /// Forgets the device's push token (the user turned pushes off, or the
-    /// platform withdrew the token): each account with a session removes it
-    /// from its server, once and best effort (the server forgets it anyway
-    /// when the login ends; a host that must be sure also deletes the token
-    /// at the platform); every account's `push.status` becomes `NoToken`. As
-    /// `set_push_token`, it returns once every account's state shows it.
+    /// platform withdrew the token): each signed-in account removes it from
+    /// its server, at once with a session, else in its next one; a removal
+    /// that failed is tried again in the next session. Only this process
+    /// remembers that (the token is never written to the disk), so a host
+    /// also deletes the token at the platform. The server forgets it anyway
+    /// when the login ends. Every account's `push.status` becomes `NoToken`
+    /// at once. As `set_push_token`, it returns once every account's state
+    /// shows it.
     pub async fn clear_push_token(&self) {
         if self.shared.push.token().is_some() {
             self.shared.push.replace(None);
