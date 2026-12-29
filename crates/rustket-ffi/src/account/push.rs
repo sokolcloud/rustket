@@ -923,13 +923,13 @@ mod tests {
         DeviceToken, Job, MAX_GONE, PushAcct, PushCmd, PushDone, done, handle, session_synced,
         state,
     };
+    use crate::Rustket;
     use crate::account::AccountShared;
     use crate::account::actor::Actor;
     use crate::account::actor::tests::{app, bare_actor};
     use crate::account::{session, view};
     use crate::dto::account::AccountPhase;
     use crate::dto::push::{PushStatus, PushTokenKind};
-    use crate::{Rustket, runtime};
 
     /// Reads the account's published push status when the reply wakes it
     /// (a oneshot's send wakes its receiver on the sending thread).
@@ -1202,13 +1202,18 @@ mod tests {
     #[test]
     fn the_server_ends_with_the_wanted_token_or_none() {
         const TOKENS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
-        let rt = runtime::runtime().unwrap();
-        let _in = rt.enter();
         let (rk, app, _listener) = app();
         let mut client = None;
         for seed in 1..=5000u64 {
             futures::executor::block_on(rk.clear_push_token());
-            // Nothing listens there: what the actor sends ends at once.
+            // Never driven, so that no request of the actor leaves. Tens of
+            // thousands to a closed port, each refused only after two seconds
+            // on Windows, held up the tests beside this one.
+            let still = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _in = still.enter();
             let (mut actor, _cmd) = bare_actor(&app, ServerId("s1".into()), "http://127.0.0.1:1");
             actor.credentials = Some(rocketchat::Credentials::new("u1", "token-1"));
             actor.phase = AccountPhase::SignedIn;

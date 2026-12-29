@@ -785,9 +785,29 @@ pub async fn post_raw(
 
 /// Writes `bytes`, then reads the answer until the server closes.
 pub async fn raw(addr: SocketAddr, bytes: &[u8]) -> (u16, Vec<u8>) {
-    let mut s = TcpStream::connect(addr).await.expect("connect");
+    let mut s = connect(addr).await;
     let _ = s.write_all(bytes).await;
     read_answer(&mut s).await
+}
+
+/// Thousands of connections in one test can use up what the system has for
+/// them (Windows: `WSAENOBUFS`), for as long as the closed ones linger.
+async fn connect(addr: SocketAddr) -> TcpStream {
+    const WSAENOBUFS: i32 = 10055;
+    let until = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        match TcpStream::connect(addr).await {
+            Ok(s) => return s,
+            Err(e)
+                if std::time::Instant::now() < until
+                    && (e.raw_os_error() == Some(WSAENOBUFS)
+                        || e.kind() == std::io::ErrorKind::AddrNotAvailable) =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(e) => panic!("connect: {e}"),
+        }
+    }
 }
 
 pub async fn read_answer(s: &mut TcpStream) -> (u16, Vec<u8>) {
