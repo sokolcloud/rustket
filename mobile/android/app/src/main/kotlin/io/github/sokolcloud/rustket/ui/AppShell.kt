@@ -93,6 +93,7 @@ import io.github.sokolcloud.rustket.app.StatusRules
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.LastMedia
 import io.github.sokolcloud.rustket.app.OpenRoom
+import io.github.sokolcloud.rustket.app.PickRules
 import io.github.sokolcloud.rustket.app.RoomPhase
 import io.github.sokolcloud.rustket.app.DirectoryRules
 import io.github.sokolcloud.rustket.app.NewRules
@@ -729,7 +730,8 @@ private fun Body(
     onRemove: (String) -> Unit,
 ) {
     // Each account's screens are their own composition: nothing typed for one workspace (a
-    // password, a code) may stay in a field when another workspace is shown.
+    // password, a code) may stay in a field when another workspace is shown. The page of a share is no
+    // account's: the workspace is chosen on it.
     val account = when (screen) {
         is Screen.Restoring -> screen.serverId
         is Screen.WaitingForSecrets -> screen.serverId
@@ -751,7 +753,7 @@ private fun Body(
         is Screen.Viewer -> screen.media.serverId
         is Screen.Video -> screen.media.serverId
         is Screen.SelectText -> screen.text.room.serverId
-        is Screen.Pick -> screen.pick.serverId
+        is Screen.Pick -> screen.pick.serverId.takeIf { screen.pick.shared == null }
         is Screen.Failed -> screen.serverId
         Screen.Starting, is Screen.StartFailed, is Screen.AddServer, Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> null
     }
@@ -814,7 +816,7 @@ private fun Screens(
         is Screen.Viewer -> ViewerScreen(core, screen, padding)
         is Screen.Video -> key(screen.media) { VideoScreen(core, screen, padding) }
         is Screen.SelectText -> key(screen.text) { SelectTextScreen(screen.text, padding, core::post) }
-        is Screen.Pick -> key(screen.pick) { PickScreen(core, screen, padding) }
+        is Screen.Pick -> key(PickRules.page(screen.pick)) { PickScreen(core, screen, padding) }
         // Drawn by the shell alone (Shell).
         Screen.Diagnostics, Screen.Terms, is Screen.AgeClosed -> Unit
     }

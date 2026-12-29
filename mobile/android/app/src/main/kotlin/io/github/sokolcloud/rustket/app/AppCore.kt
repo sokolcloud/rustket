@@ -1335,11 +1335,12 @@ class AppCore(
 
     /** Ends the search of the page left, starts the one of [pick]. */
     private fun switchPicker(pick: OpenPick?) {
-        pickerFlow.value?.close()
+        val before = pickerFlow.value
+        before?.close()
         pickerFlow.value = null
         val entry = pick?.let { entry(it.serverId) } ?: return
         val modelScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
-        val model = RoomPicker(pick, modelScope, searchPauseMs, { text -> startCalls.forwardTargets(entry.account, text, pick.rooms) }, log, entry.viewFlow, entry.timedFlow)
+        val model = RoomPicker(pick, modelScope, searchPauseMs, { text -> startCalls.forwardTargets(entry.account, text, pick.rooms) }, log, entry.viewFlow, entry.timedFlow, PickRules.kept(before, pick))
         // Asked before the page shows it: an answer not there yet is no "No matches".
         model.start()
         pickerFlow.value = model

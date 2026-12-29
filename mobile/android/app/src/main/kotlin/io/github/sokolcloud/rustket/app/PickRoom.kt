@@ -80,9 +80,11 @@ class RoomPicker(
     /** The account's room list and its state. */
     private val list: StateFlow<RoomListView>,
     private val account: StateFlow<TimedSnapshot>,
+    /** What the field holds as the search starts ([PickRules.kept]). */
+    typed: String = "",
 ) {
     val search = FindSearch(scope, pauseMs, find, log, asksEmpty = true)
-    // Not over what was shared: the workspace and the rooms are read first.
+    // Not over what was shared: the workspace and the rooms are read first, without a soft keyboard over them.
     private val focus = AtomicBoolean(pick.shared == null)
 
     private val roomsFlow = MutableStateFlow(PickRules.known(list.value, account.value))
@@ -95,18 +97,21 @@ class RoomPicker(
     /** The last of the [taps] whose outcome was said; -1: not even the first failure. Main thread. */
     private var said = -1
 
+    /** What a screen reader is told of how the search ended: for a text typed here or kept from the workspace before, not again after a rotation. */
+    val outcome = OutcomeWatch("", null)
+
     /** Gives the field the keyboard's focus, at once; null while there is no field. Main thread. */
     var field: (() -> Unit)? = null
 
     /** The field's text: here, so that a rotation keeps it; never in the saved state. */
     @Volatile
-    var typed: String = ""
+    var typed: String = typed
         private set
 
     /** Asks for the own rooms, and again whenever the account's list has others ([PickRules.basis]). */
     fun start() {
         var basis = PickRules.basis(list.value)
-        search.start()
+        search.start(typed)
         scope.launch {
             var seen = 0
             var tapped: TimedSnapshot? = null
@@ -158,7 +163,7 @@ class RoomPicker(
         search.typed(text)
     }
 
-    /** Whether the field takes the focus: once, when the page opens. */
+    /** Whether the field takes the focus, also of one who uses no keys: once, when the page opens. */
     fun takeFocus(): Boolean = focus.getAndSet(false)
 
     fun close() {
@@ -226,6 +231,16 @@ object PickRules {
 
     /** What of [list] an answer depends on: whether it was loaded, its rooms and their names; not their order, which changes with each message. */
     fun basis(list: RoomListView): Any = Triple(list.knows, list.loaded, list.sections.flatMapTo(HashSet()) { s -> s.rooms.map { it.rid to it.name } })
+
+    /**
+     * What makes the page of [pick] a page of its own: each forwarding, and each share, which keeps its page, and
+     * the keyboard's focus on it, when another workspace is chosen.
+     */
+    fun page(pick: OpenPick): Any = pick.shared ?: pick
+
+    /** The text the search of [pick] starts with: what was typed on the same page ([page]) for the workspace [before]. */
+    fun kept(before: RoomPicker?, pick: OpenPick): String =
+        before?.takeIf { pick.shared != null && page(it.pick) === page(pick) }?.typed.orEmpty()
 
     /** The page's title: the desktop's, for one message. */
     fun title(pick: OpenPick? = null): LocalizedText =

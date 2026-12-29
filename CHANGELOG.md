@@ -260,6 +260,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: messages that arrive while a picture or a dialog covers the room stay
   unread, and "Jump to latest" counts them.
 - Android app: when a file could not be downloaded or saved, the message names the file.
+- Android app, with a keyboard: a second Enter after taking a file out of "Send files",
+  or after a refused change of the password or e-mail address, no longer closes the
+  sheet.
 
 ## [0.6.0] - 2026-12-25
 

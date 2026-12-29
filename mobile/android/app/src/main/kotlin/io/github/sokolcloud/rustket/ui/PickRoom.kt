@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.FindRules
+import io.github.sokolcloud.rustket.app.FindState
 import io.github.sokolcloud.rustket.app.FoundLine
 import io.github.sokolcloud.rustket.app.OpenPick
 import io.github.sokolcloud.rustket.app.PickRooms
@@ -71,21 +74,27 @@ fun PickBar(core: AppCore, screen: Screen.Pick) {
     val m = model?.takeIf { it.pick === screen.pick }
     TopAppBar(
         navigationIcon = { BackButton { core.back(screen) } },
-        title = { if (m != null) PickField(m) },
+        title = { key(PickRules.page(screen.pick)) { PickField(m) } },
     )
 }
 
+/** [m]: null for the moment until the search of the workspace just chosen is there; the field stays. */
 @Composable
-private fun PickField(m: RoomPicker) {
+private fun PickField(m: RoomPicker?) {
     val keyboard = LocalSoftwareKeyboardController.current
     // The field's own state, so that typing never waits for a flow; the model gets each change.
-    var value by remember(m) { mutableStateOf(TextFieldValue(m.typed, TextRange(m.typed.length))) }
+    var value by remember { mutableStateOf(m?.typed.orEmpty().let { TextFieldValue(it, TextRange(it.length)) }) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(m) { if (m.takeFocus()) focus.requestFocus() }
+    LaunchedEffect(m) { if (m?.takeFocus() == true) focus.requestFocus() }
+    // Each time the page is drawn anew (a second share, a rotation): on Back, where Android puts the focus, Enter would end it.
+    val fieldKeys = rememberFieldKeys()
+    LaunchedEffect(Unit) { if (fieldKeys()) focus.requestFocus() }
     DisposableEffect(m) {
         val take: () -> Unit = { focus.requestFocus() }
-        m.field = take
-        onDispose { if (m.field === take) m.field = null }
+        m?.field = take
+        // What was typed as the workspace changed.
+        m?.type(value.text)
+        onDispose { if (m?.field === take) m.field = null }
     }
     val hint = str(R.string.quick_switcher_forward_placeholder)
     TextField(
@@ -93,7 +102,7 @@ private fun PickField(m: RoomPicker) {
         onValueChange = { v ->
             val cut = TextLimits.cut(v.text, FindRules.MAX_TEXT)
             value = if (cut == v.text) v else TextFieldValue(cut, TextRange(minOf(v.selection.end, cut.length)))
-            m.type(cut)
+            m?.type(cut)
         },
         placeholder = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         trailingIcon = if (value.text.isEmpty()) {
@@ -103,7 +112,7 @@ private fun PickField(m: RoomPicker) {
                 IconButton(
                     onClick = {
                         value = TextFieldValue("")
-                        m.type("")
+                        m?.type("")
                         focus.requestFocus()
                     },
                 ) { Icon(AppIcons.Close, contentDescription = str(R.string.search_clear)) }
@@ -122,17 +131,29 @@ private fun PickField(m: RoomPicker) {
     )
 }
 
+/**
+ * What [m] found and knows of the rooms. Keyed: another workspace's picker never shows, not for a frame, what the one
+ * before it found, whose rooms a tap would then look for in the new workspace.
+ */
+@Composable
+internal fun pickerState(m: RoomPicker): Pair<FindState, PickRooms> = key(m) {
+    val find by m.search.state.collectAsStateWithLifecycle()
+    val rooms by m.rooms.collectAsStateWithLifecycle()
+    find to rooms
+}
+
 /** What is asked of the person, then the rooms, the people, and how the search stands ([PickRules.lines]). */
 @Composable
 fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
     val model by core.picker.collectAsStateWithLifecycle()
-    val m = model?.takeIf { it.pick === screen.pick } ?: return
-    val find by m.search.state.collectAsStateWithLifecycle()
+    // Null for the moment until the search of the workspace just chosen is there: the page stands without rows then.
+    val m = model?.takeIf { it.pick === screen.pick }
     val serverId = screen.pick.serverId
-    val rooms by m.rooms.collectAsStateWithLifecycle()
+    val state = m?.let { pickerState(it) }
+    val rooms = state?.second
     val accounts by core.accounts.collectAsStateWithLifecycle()
-    val lines = remember(find, rooms) { PickRules.lines(find, core.me(serverId), rooms) }
-    OutcomeSay(m, find.text, 0, PickRules.outcome(lines))
+    val lines = remember(serverId, state) { state?.let { (find, rooms) -> PickRules.lines(find, core.me(serverId), rooms) }.orEmpty() }
+    if (m != null && state != null) OutcomeSayBy(m.outcome, state.first.text, null, PickRules.outcome(lines))
     // "Retry now" goes as the rooms come: the focus to the field, a screen reader to the title, not to Back.
     val retry = (rooms as? PickRooms.Missing)?.retry == true
     val top = rememberReaderStop()
@@ -143,14 +164,24 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
         offered = retry
         if (went && back != null) top.takeFrom(back)
     }
-    val onRetry = remember(m) { HasFocus() }
-    FocusGoesAtOnce(retry, onRetry) { m.goToField() }
+    val onRetry = remember { HasFocus() }
+    val retryStop = rememberReaderStop()
+    FocusGoesAtOnce(retry, onRetry, reader = { top.takeAtOnce(retryStop) }) { m?.goToField() }
+    // As does "Retry" of the search, while the server is asked again.
+    val partial = lines.any { it is SearchItem.Partial && it.canRetry }
+    val onPartial = remember { HasFocus() }
+    val partialStop = rememberReaderStop()
+    FocusGoesAtOnce(partial, onPartial, reader = { top.takeAtOnce(partialStop) }) { m?.goToField() }
+    // The rows of another workspace start under the chooser, wherever those before were left.
+    val list = rememberLazyListState()
+    val opened = remember { screen.pick }
+    LaunchedEffect(screen.pick) { if (screen.pick !== opened && list.firstVisibleItemIndex > CHOOSER) list.scrollToItem(CHOOSER) }
     Column(
         modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()
-            .focusGoesOn(retry, field = top) { m.goToField() },
+            .focusGoesOn(retry, field = top) { m?.goToField() },
     ) {
         BoundedRows(Widths.List) { side ->
-            LazyColumn(contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
+            LazyColumn(state = list, contentPadding = PaddingValues(horizontal = side), modifier = Modifier.fillMaxSize()) {
                 item(key = "title") {
                     Text(
                         tr(PickRules.title(screen.pick)),
@@ -160,14 +191,18 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
                 }
                 if (screen.pick.accounts.size > 1) item(key = "accounts") { PickAccount(core, screen.pick) }
                 if (PickRules.onlyWorkspace(screen.pick, accounts.size)) item(key = "account") { OnlyAccount(core, serverId) }
-                items(lines, key = { it.key }) { line ->
+                // By the workspace too: two of them may have a room of one id.
+                items(lines, key = { "$serverId ${it.key}" }) { line ->
                     when (line) {
                         is SearchItem.Title -> FoundTitle(tr(line.text))
                         is SearchItem.Found -> PickRow(core, serverId, line.line) { core.pickRoom(screen.pick, line.line) }
                         SearchItem.Asking -> FindAsking()
-                        is SearchItem.Partial -> FindPartial(line.canRetry, m.search::retry)
+                        is SearchItem.Partial -> FindPartial(
+                            line.canRetry,
+                            Modifier.onFocusChanged { onPartial.now = it.hasFocus }.readerStop(partialStop),
+                        ) { m?.search?.retry() }
                         SearchItem.Nothing -> FindNothing(tr(PickRules.NOTHING))
-                        is SearchItem.Missing -> RoomsMissing(core, m, serverId, line.rooms, onRetry)
+                        is SearchItem.Missing -> if (m != null) RoomsMissing(core, m, serverId, line.rooms, onRetry, retryStop)
                         is SearchItem.Own, SearchItem.Waiting, is SearchItem.Messages -> Unit
                     }
                 }
@@ -176,9 +211,12 @@ fun PickScreen(core: AppCore, screen: Screen.Pick, padding: PaddingValues) {
     }
 }
 
+/** The place of the workspaces in the list, under the title. */
+private const val CHOOSER = 1
+
 /** Why the rooms are not there, when they are asked for again or that they are now, and "Retry now". */
 @Composable
-private fun RoomsMissing(core: AppCore, m: RoomPicker, serverId: String, missing: PickRooms.Missing, onRetry: HasFocus) {
+private fun RoomsMissing(core: AppCore, m: RoomPicker, serverId: String, missing: PickRooms.Missing, onRetry: HasFocus, stop: ReaderStop) {
     val why = tr(missing.why)
     val say = rememberSay()
     // Not a live region: it would speak at every try.
@@ -203,7 +241,7 @@ private fun RoomsMissing(core: AppCore, m: RoomPicker, serverId: String, missing
             }
         }
         val entry = core.entry(serverId)
-        if (missing.retry && entry != null) RetryButton(core, entry, Modifier.onFocusChanged { onRetry.now = it.hasFocus }, onTap = m::asked)
+        if (missing.retry && entry != null) RetryButton(core, entry, Modifier.onFocusChanged { onRetry.now = it.hasFocus }.readerStop(stop), onTap = m::asked)
     }
 }
 

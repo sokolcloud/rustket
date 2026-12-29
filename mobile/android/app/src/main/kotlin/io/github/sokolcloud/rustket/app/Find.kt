@@ -192,8 +192,8 @@ class FindSearch(
 
     val state: StateFlow<FindState> = stateFlow.asStateFlow()
 
-    /** Asks for the empty field, now ([asksEmpty]). */
-    fun start() = synchronized(lock) { ask("", pause = false) }
+    /** Asks for the empty field ([asksEmpty]), or for what it holds already ([typed]), now. */
+    fun start(typed: String = "") = synchronized(lock) { ask(typed.trim(), pause = false) }
 
     private fun askable(text: String): Boolean = FindRules.askable(text) || asksEmpty && text.isEmpty()
 

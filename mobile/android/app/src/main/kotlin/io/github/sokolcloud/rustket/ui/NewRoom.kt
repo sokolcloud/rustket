@@ -324,7 +324,7 @@ internal fun ColumnScope.PeoplePickerPart(
                     picker.toggle(line.row.person)
                 }
                 PickerItem.Asking -> FindAsking()
-                is PickerItem.Partial -> FindPartial(line.canRetry, picker::retry)
+                is PickerItem.Partial -> FindPartial(line.canRetry, onRetry = picker::retry)
                 PickerItem.Nothing -> FindNothing()
             }
         }

@@ -825,7 +825,7 @@ class AccessibilityGuardTest {
         val common = ui("Common.kt")
         val stop = common.substringAfter("class ReaderStop(").substringBefore("\n}\n")
         // Only for one that explores by touch: nothing moves for anyone else.
-        assertEquals(5, Regex("""if \(!reader\(\)\) return""").findAll(stop).count())
+        assertEquals(6, Regex("""if \(!reader\(\)(?: \|\| \S+)?\) return""").findAll(stop).count())
         // An edit begins as its menu closes: the reader goes to the field after TalkBack chose its place in the window.
         assertTrue(stop.contains("view.hasWindowFocus() && at() != null }") && ui("RoomScreen.kt").contains("if (begun) composerFocus.stop.takeReturned()"))
         assertTrue(function(common, "fun Modifier.readerAnswer(").contains("if (!reader()) liveRegion = LiveRegionMode.Polite"))
@@ -833,6 +833,9 @@ class AccessibilityGuardTest {
         assertTrue(stop.contains("if (!take() && reader()) say()"))
         // The rooms came and took "Retry now" away: not to Back, where a tap would end the share.
         assertTrue(ui("PickRoom.kt").contains("if (went && back != null) top.takeFrom(back)"))
+        assertTrue(ui("PickRoom.kt").contains("reader = { top.takeAtOnce(retryStop) }"))
+        // One that stands here already is not moved: the title would be read twice.
+        assertTrue(stop.substringAfter("suspend fun takeFrom(").substringBefore("\n    }").contains("if (!reader() || stands()) return"))
         assertTrue(function(common, "fun Modifier.readerAnswer(").contains("LaunchedEffect(key) { if (key != null) stop.takeOr { say(text) } }"))
         val shell = ui("AppShell.kt")
         assertTrue(shell.contains("if (twoPanes && !first) backStop.takeLost()"))
@@ -962,7 +965,9 @@ class AccessibilityGuardTest {
         assertEquals(1, Regex("""\.focusRequester\(focus\)""").findAll(login).count())
         assertTrue(login.contains(Regex("""locked,\s+passwordFocus,\s+passwordStop,""")) && login.contains("locked, codeFocus, codeStop, refused,"))
         val credentials = ui("CredentialSheet.kt")
-        assertTrue(credentials.contains(".focusGoesOn(SubmitRules.enabled(s.sending, canSubmit), field = if (s.fieldError != null) errorStop else proofStop) { proof.requestFocus() }"))
+        // At once, as in "Send files": on the sheet's handle a second Enter closes it.
+        assertTrue(credentials.contains("val on = SubmitRules.enabled(s.sending, canSubmit)") && credentials.contains("FocusGoesAtOnce(on, onSubmit) { proof.requestFocus() }"))
+        assertTrue(credentials.contains(".onFocusChanged { onSubmit.now = it.hasFocus }.focusGoesOn(on, field = if (s.fieldError != null) errorStop else proofStop) { proof.requestFocus() }"))
         assertTrue(credentials.contains("if (CredentialRules.showsProof(factor, s.code)) Modifier else Modifier.focusRequester(focus).readerStop(stop)"))
         assertTrue(credentials.contains("ime, onDone, errorStop, focus, stop)"))
         assertTrue(credentials.contains("val modifier = Modifier.fillMaxWidth().focusRequester(focus).then(if (stop != null) Modifier.readerStop(stop) else Modifier).semantics"))
@@ -976,7 +981,7 @@ class AccessibilityGuardTest {
         assertEquals(3, calls(login, Regex("""\bSubmitButton\(""")).size)
         assertEquals(2, calls(ui("AddServerScreen.kt"), Regex("""\bSubmitButton\(""")).size)
         assertEquals(1, calls(ui("CredentialSheet.kt"), Regex("""\bSubmitButton\(""")).size)
-        assertTrue(ui("CredentialSheet.kt").contains("enabled = SubmitRules.enabled(s.sending, canSubmit),"))
+        assertTrue(ui("CredentialSheet.kt").contains("enabled = on,"))
         assertEquals(3, Regex("""(enabled|val on) = SubmitRules\.enabled\(s\.(busy|saving), """).findAll(ui("Encryption.kt")).count())
         val status = function(ui("StatusSheet.kt"), "private fun SheetBody(")
         assertTrue(status.contains("val enabled = model.offersWrites(state)"))
@@ -1082,6 +1087,10 @@ class AccessibilityGuardTest {
         assertTrue(strip.contains("Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, lost = onLeft)"))
         assertTrue(ui("RoomScreen.kt").contains("for (q in state.quotes) key(q.id) { QuoteBar(q)"))
         assertTrue(function(ui("SendFiles.kt"), "fun SendFilesSheet(").contains("Modifier.focusGoesOn(state.items.map { it.key }, field = messageStop) { message.requestFocus() }"))
+        // At once: on the sheet's handle a second Enter closes it with all its files.
+        val files = function(ui("SendFiles.kt"), "fun SendFilesSheet(")
+        assertTrue(files.contains(Regex("""sheet\.remove\(key\)\s+if \(fieldKeys\(\)\) \{\s+message\.requestFocus\(\)\s+scope\.launch \{ messageStop\.takeSettled\(\) \}""")))
+        assertTrue(files.contains("SheetLine(item, route, enabled = !state.sending) { remove(item.key) }"))
     }
 
     @Test

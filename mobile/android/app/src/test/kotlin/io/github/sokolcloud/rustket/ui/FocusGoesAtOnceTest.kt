@@ -17,16 +17,17 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/** For a composition that draws nothing. */
+internal object NoNodes : AbstractApplier<Unit>(Unit) {
+    override fun insertTopDown(index: Int, instance: Unit) = Unit
+    override fun insertBottomUp(index: Int, instance: Unit) = Unit
+    override fun remove(index: Int, count: Int) = Unit
+    override fun move(from: Int, to: Int, count: Int) = Unit
+    override fun onClear() = Unit
+}
+
 /** [FocusGoesAtOnce] composed without a screen. */
 class FocusGoesAtOnceTest {
-    private object Nothing : AbstractApplier<Unit>(Unit) {
-        override fun insertTopDown(index: Int, instance: Unit) = Unit
-        override fun insertBottomUp(index: Int, instance: Unit) = Unit
-        override fun remove(index: Int, count: Int) = Unit
-        override fun move(from: Int, to: Int, count: Int) = Unit
-        override fun onClear() = Unit
-    }
-
     /** What happens as the button goes, comes back and goes again; it has the focus only the first time, where [focused]. */
     private fun goes(focused: Boolean, fieldKeys: Boolean): List<String> = runBlocking {
         var there by mutableStateOf(true)
@@ -35,20 +36,22 @@ class FocusGoesAtOnceTest {
         val clock = BroadcastFrameClock()
         val recomposer = Recomposer(coroutineContext + clock)
         val running = launch(clock, start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
-        val composition = Composition(Nothing, recomposer)
+        val composition = Composition(NoNodes, recomposer)
         composition.setContent {
             val shown = there
-            FocusGoesAtOnce(shown, button, { fieldKeys }) { order += "field" }
+            // A button that is turned off loses the focus as the change is applied.
+            SideEffect { if (!shown) button.now = false }
+            FocusGoesAtOnce(shown, button, { fieldKeys }, reader = { order += "reader" }) { order += "field" }
             // The list takes the button away only after this composition.
             SideEffect { order += if (shown) "shown" else "taken away" }
         }
         button.now = focused
         for (now in listOf(false, true, false)) {
-            val steps = order.count { it != "field" }
+            val steps = order.count { it in STEPS }
             there = now
             Snapshot.sendApplyNotifications()
             withTimeout(10_000) {
-                while (order.count { it != "field" } == steps) {
+                while (order.count { it in STEPS } == steps) {
                     clock.sendFrame(0)
                     yield()
                 }
@@ -62,9 +65,13 @@ class FocusGoesAtOnceTest {
 
     @Test
     fun theFieldHasTheFocusBeforeTheButtonIsTakenAway() {
-        assertEquals(listOf("shown", "field", "taken away", "shown", "taken away"), goes(focused = true, fieldKeys = true))
-        val stays = listOf("shown", "taken away", "shown", "taken away")
+        assertEquals(listOf("shown", "reader", "field", "taken away", "shown", "reader", "taken away"), goes(focused = true, fieldKeys = true))
+        val stays = listOf("shown", "reader", "taken away", "shown", "reader", "taken away")
         assertEquals("the focus is elsewhere", stays, goes(focused = false, fieldKeys = true))
         assertEquals("a finger, or a screen reader alone", stays, goes(focused = true, fieldKeys = false))
+    }
+
+    private companion object {
+        val STEPS = setOf("shown", "taken away")
     }
 }

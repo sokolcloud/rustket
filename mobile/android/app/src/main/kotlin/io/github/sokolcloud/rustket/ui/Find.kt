@@ -205,9 +205,9 @@ internal fun FindAsking() {
     }
 }
 
-/** The server's part is missing: one line with Retry (off until the server's wait is over). */
+/** The server's part is missing: one line with Retry (off until the server's wait is over), the button having [modifier]. */
 @Composable
-internal fun FindPartial(canRetry: Boolean, onRetry: () -> Unit) {
+internal fun FindPartial(canRetry: Boolean, modifier: Modifier = Modifier, onRetry: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 8.dp),
@@ -218,7 +218,7 @@ internal fun FindPartial(canRetry: Boolean, onRetry: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         )
-        TextButton(onClick = onRetry, enabled = canRetry) { Text(str(R.string.login_retry)) }
+        TextButton(onClick = onRetry, enabled = canRetry, modifier = modifier) { Text(str(R.string.login_retry)) }
     }
 }
 

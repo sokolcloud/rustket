@@ -600,11 +600,21 @@ class ReaderStop(private val view: View, private val reader: () -> Boolean) {
     }
 
     /**
+     * [take] in this moment from [there], which is about to go: the reader never stands on another control in
+     * between, where a second double tap would press that one. A reader that stands elsewhere is left there.
+     */
+    fun takeAtOnce(there: ReaderStop) {
+        if (!reader() || !there.stands()) return
+        asked = ++readerAsks
+        focus()
+    }
+
+    /**
      * [take] from [first], the screen's first control, where TalkBack goes by itself once its place went away; a
-     * reader that stands elsewhere is left there.
+     * reader that stands elsewhere, or here already ([takeAtOnce]), is left there.
      */
     suspend fun takeFrom(first: ReaderStop) {
-        if (!reader()) return
+        if (!reader() || stands()) return
         val mine = ++readerAsks
         asked = mine
         within(RETURN_NANOS) { mine != readerAsks || first.stands() && focus() }
@@ -873,18 +883,27 @@ internal class HasFocus {
 }
 
 /**
- * [focusGoesOn] from one button in a list ([there]: it is shown) to a text field that stays: [toField] is called
- * already in the composition in which the button goes, if it had the focus ([button]). A list lets go of it only
- * after that, so the focus stands on no other control in between, where a second Enter would press that one.
+ * [focusGoesOn] from one button ([there]: it is shown and on) to a text field that stays: [toField] is called
+ * already in the composition in which the button goes or is turned off, if it had the focus ([button]). So the focus
+ * stands on no other control at the next key: a second Enter would press that one (Back, or a sheet's handle, which closes it).
+ * [reader] is called with it, whatever had the focus: a screen reader's own place ([ReaderStop.takeAtOnce]).
  */
 @Composable
-internal fun FocusGoesAtOnce(there: Boolean, button: HasFocus, fieldKeys: () -> Boolean = rememberFieldKeys(), toField: () -> Unit) {
+internal fun FocusGoesAtOnce(
+    there: Boolean,
+    button: HasFocus,
+    fieldKeys: () -> Boolean = rememberFieldKeys(),
+    reader: () -> Unit = {},
+    toField: () -> Unit,
+) {
     val was = remember { booleanArrayOf(there) }
+    // As it was before this change is applied.
+    val had = button.now
     SideEffect {
         if (was[0] && !there) {
-            val had = button.now
             // A button that is taken away may not say that it lost the focus.
             button.now = false
+            reader()
             if (had && fieldKeys()) toField()
         }
         was[0] = there

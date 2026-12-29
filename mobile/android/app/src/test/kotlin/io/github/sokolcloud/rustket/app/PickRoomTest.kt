@@ -390,8 +390,8 @@ class PickRoomTest {
         assertTrue(code.contains(".fieldHint(value.text, hint)"))
         assertTrue(code.contains("contentDescription = str(R.string.search_clear)"))
         assertTrue(code.contains("semantics { heading() }"))
-        assertTrue(code.contains("OutcomeSay(m, find.text, 0, PickRules.outcome(lines))"))
-        assertTrue(ui("AppShell.kt").contains("is Screen.Pick -> key(screen.pick) { PickScreen(core, screen, padding) }"))
+        assertTrue(code.contains("if (m != null && state != null) OutcomeSayBy(m.outcome, state.first.text, null, PickRules.outcome(lines))"))
+        assertTrue(ui("AppShell.kt").contains("is Screen.Pick -> key(PickRules.page(screen.pick)) { PickScreen(core, screen, padding) }"))
         assertTrue(ui("MessageActions.kt").contains("if (actions.chooseForward(open.id)) core.openPick("))
     }
 

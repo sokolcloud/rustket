@@ -190,7 +190,10 @@ class ShareInTest {
     }
 
     /** The names of the copies on the disk. */
-    private fun copies(): List<String> = outgoing.walkTopDown().filter { it.isFile }.map { it.name }.sorted().toList()
+    private fun copies(): List<String> = files(outgoing).map { it.name }.sorted()
+
+    /** No `walkTopDown`: it throws on a directory that is deleted meanwhile. */
+    private fun files(dir: File): List<File> = dir.listFiles().orEmpty().flatMap { if (it.isDirectory) files(it) else listOfNotNull(it.takeIf(File::isFile)) }
 
     private fun said(): List<String> = core.messages.value.map { it.text.key }
 
@@ -542,6 +545,64 @@ class ShareInTest {
         assertEquals(emptyList<String>(), said())
     }
 
+    /** The page stays with the keyboard's focus on it, and what was typed; the workspace left takes and shows nothing more. */
+    @Test
+    fun anotherWorkspaceIsChosenOnTheSamePage() = runBlocking<Unit> {
+        started()
+        val a = workspace()
+        val b = workspace()
+        core.select(a)
+        share("x")
+        val pick = page()
+        val m = core.picker.await("its search") { it?.pick === pick }!!
+        m.type("des ")
+        val row = PickRules.rooms(m.search.state.await("answered") { it.text == "des" && !it.asking }.results).single()
+        asked.clear()
+        core.shareTo(pick, b)
+        val other = core.nav.value.pick!!
+        val n = core.picker.await("the other's rooms") { it?.pick === other }!!
+        assertEquals("one page", PickRules.page(pick), PickRules.page(other))
+        assertEquals("des ", n.typed)
+        n.search.state.await("the same text there") { it.text == "des" && !it.asking }
+        assertEquals(listOf("find WRITE:des"), asked.toList())
+        fun said(m: RoomPicker) = m.search.state.value.let { m.outcome.next(it.text, null, PickRules.outcome(PickRules.lines(it, null)) != null) }
+        assertTrue("a screen reader hears how the kept text's search ended", said(n))
+        assertFalse("once", said(n))
+        core.pickRoom(pick, row)
+        m.type("more")
+        assertEquals(other, core.nav.value.pick)
+        assertNull("no room of the workspace left", core.nav.value.opening)
+        assertEquals(null, m.search.state.value.results)
+        assertEquals("des ", n.typed)
+
+        share("y")
+        val newer = core.nav.await("the newer page") { it.pick != null && it.pick !== other }.pick!!
+        assertFalse("a page of its own", PickRules.page(newer) == PickRules.page(other))
+        val fresh = core.picker.await("its search") { it?.pick === newer }!!
+        assertEquals("", fresh.typed)
+        fresh.search.state.await("its rooms") { it.results != null && !it.asking }
+        assertFalse("nobody typed", said(fresh))
+
+        val shell = source("ui/AppShell.kt")
+        assertTrue(shell.contains("is Screen.Pick -> screen.pick.serverId.takeIf { screen.pick.shared == null }"))
+        assertTrue(source("ui/PickRoom.kt").contains("title = { key(PickRules.page(screen.pick)) { PickField(m) } }"))
+        assertTrue(source("ui/PickRoom.kt").contains("items(lines, key = { \"\$serverId \${it.key}\" })"))
+        assertTrue("letters typed as it changed", source("ui/PickRoom.kt").contains("        m?.type(value.text)\n        onDispose {"))
+        assertTrue(source("ui/PickRoom.kt").contains("LaunchedEffect(screen.pick) { if (screen.pick !== opened && list.firstVisibleItemIndex > CHOOSER) list.scrollToItem(CHOOSER) }"))
+    }
+
+    /** On Back, where Android puts it by itself, the next Enter would end the share. */
+    @Test
+    fun theKeyboardsFocusIsInTheFieldAsThePageOpensAndAsRetryGoes() {
+        val page = source("ui/PickRoom.kt")
+        val field = page.substringAfter("private fun PickField(").substringBefore("\n}\n")
+        assertTrue(field.contains("LaunchedEffect(Unit) { if (fieldKeys()) focus.requestFocus() }"))
+        assertTrue(page.contains("val partial = lines.any { it is SearchItem.Partial && it.canRetry }"))
+        assertTrue(page.contains("FocusGoesAtOnce(partial, onPartial, reader = { top.takeAtOnce(partialStop) }) { m?.goToField() }"))
+        assertTrue(page.contains("Modifier.onFocusChanged { onPartial.now = it.hasFocus }.readerStop(partialStop),"))
+        assertTrue(source("ui/Find.kt").contains("TextButton(onClick = onRetry, enabled = canRetry, modifier = modifier)"))
+    }
+
     @Test
     fun filesChosenInAnotherWorkspaceGoWithTheRoomPickedAndItIsSaid() = runBlocking<Unit> {
         started()
@@ -712,6 +773,7 @@ class ShareInTest {
         }
         val scope = CoroutineScope(Dispatchers.Default)
         val m = RoomPicker(OpenPick.share("S", listOf("S"), Shared("x", emptyList())), scope, 20, { if (list.value.loaded) found("B") else found() }, {}, list, account)
+        // Told a moment after the page: waited for by itself.
         val said = CopyOnWriteArrayList<PickRooms>()
         scope.launch(Dispatchers.Unconfined) { m.rooms.collect { said += it } }
         fun lines() = PickRules.lines(m.search.state.value, null, m.rooms.value)
@@ -719,13 +781,13 @@ class ShareInTest {
             m.start()
             waitUntil("asked") { lines() == listOf(SearchItem.Asking) }
             state(RETRYING)
-            waitUntil("it failed") { lines() == listOf(SearchItem.Missing(FAILED)) }
+            waitUntil("it failed") { lines() == listOf(SearchItem.Missing(FAILED)) && said.last() == FAILED }
             assertTrue("the first failure is said", m.says(FAILED))
             // The line and its button stay while a further try runs.
             state(SyncStatus.Loading)
-            waitUntil("a further try") { lines() == listOf(SearchItem.Missing(RUNS)) }
+            waitUntil("a further try") { lines() == listOf(SearchItem.Missing(RUNS)) && said.last() == RUNS }
             state(RETRYING)
-            waitUntil("it failed too") { m.rooms.value == FAILED }
+            waitUntil("it failed too") { said.last() == FAILED }
             assertFalse("nobody asked for that one", m.says(FAILED))
             // A tap is answered at once.
             m.asked()
@@ -734,15 +796,15 @@ class ShareInTest {
             state(SyncStatus.Loading)
             state(RETRYING)
             val answered = FAILED.copy(taps = 1)
-            waitUntil("the tap's try failed") { m.rooms.value == answered }
+            waitUntil("the tap's try failed") { said.last() == answered }
             assertTrue(m.says(answered))
             assertFalse("once", m.says(answered))
             // One that changes nothing does not run for ever.
             m.asked()
-            waitUntil("nothing came of it") { m.rooms.value == FAILED.copy(taps = 2) }
+            waitUntil("nothing came of it") { said.last() == FAILED.copy(taps = 2) }
             state(SyncStatus.Loading)
             list.value = rooms("B", revision = 2u)
-            waitUntil("the rooms, unasked") { lines().singleOrNull() is SearchItem.Found }
+            waitUntil("the rooms, unasked") { lines().singleOrNull() is SearchItem.Found && said.last() == PickRooms.Known }
             val again = answered.copy(nextAtMs = null, runs = true)
             assertEquals(PickRooms.Known, said.last())
             assertTrue("$said", said.drop(1).dropLast(1).all { it is PickRooms.Missing && it.retry })
@@ -751,13 +813,13 @@ class ShareInTest {
             m.close()
         }
         val page = source("ui/PickRoom.kt")
-        assertTrue(page.contains("if (missing.retry && entry != null) RetryButton(core, entry, Modifier.onFocusChanged { onRetry.now = it.hasFocus }, onTap = m::asked)"))
+        assertTrue(page.contains("if (missing.retry && entry != null) RetryButton(core, entry, Modifier.onFocusChanged { onRetry.now = it.hasFocus }.readerStop(stop), onTap = m::asked)"))
         assertTrue(page.contains("LaunchedEffect(m, missing) { if (m.says(missing)) say(why) }"))
         assertFalse(page.contains("liveRegion"))
         // The button goes only as the rooms come.
-        assertTrue(page.contains(".focusGoesOn(retry, field = top) { m.goToField() }"))
-        assertTrue(page.contains("FocusGoesAtOnce(retry, onRetry) { m.goToField() }"))
-        assertTrue(page.contains("val take: () -> Unit = { focus.requestFocus() }\n        m.field = take"))
+        assertTrue(page.contains(".focusGoesOn(retry, field = top) { m?.goToField() }"))
+        assertTrue(page.contains("FocusGoesAtOnce(retry, onRetry, reader = { top.takeAtOnce(retryStop) }) { m?.goToField() }"))
+        assertTrue(page.contains("val take: () -> Unit = { focus.requestFocus() }\n        m?.field = take"))
     }
 
     @Test

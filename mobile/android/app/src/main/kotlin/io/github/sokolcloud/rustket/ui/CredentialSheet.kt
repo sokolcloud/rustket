@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
@@ -199,12 +200,16 @@ private fun SheetBody(model: CredentialModel, s: CredentialState, kind: Credenti
         if (CredentialRules.retries(s, screen)) ReadFailure(why, s.loading || screen.loading, retry) else Quiet(tr(why))
     }
     val reset = kind == CredentialKind.ENCRYPTION_RESET
+    val on = SubmitRules.enabled(s.sending, canSubmit)
+    val onSubmit = remember { HasFocus() }
+    // At once: a second Enter on the sheet's handle would close it with all that was typed.
+    FocusGoesAtOnce(on, onSubmit) { proof.requestFocus() }
     Button(
         onClick = submit,
-        enabled = SubmitRules.enabled(s.sending, canSubmit),
+        enabled = on,
         colors = if (reset) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors(),
         // A refusal that emptied the second factor turns the button off: on to it.
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).focusGoesOn(SubmitRules.enabled(s.sending, canSubmit), field = if (s.fieldError != null) errorStop else proofStop) { proof.requestFocus() },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).onFocusChanged { onSubmit.now = it.hasFocus }.focusGoesOn(on, field = if (s.fieldError != null) errorStop else proofStop) { proof.requestFocus() },
     ) {
         Text(
             str(

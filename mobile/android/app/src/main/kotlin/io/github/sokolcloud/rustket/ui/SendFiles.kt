@@ -362,10 +362,20 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?, question: Encryption
                     modifier = Modifier.padding(bottom = 8.dp).semantics { heading() },
                 )
                 if (question != null) QuestionText(question) else FileRoute.sheetRefusal(route)?.let { ErrorLine(tr(it)) }
-                // A file taken out goes with its button: on to the message.
+                // A file taken out goes with its button: on to the message. At once: the focus would fall to the
+                // sheet's handle, where a second Enter would close the sheet with all the files.
+                val fieldKeys = rememberFieldKeys()
+                val scope = rememberCoroutineScope()
+                val remove = { key: Long ->
+                    sheet.remove(key)
+                    if (fieldKeys()) {
+                        message.requestFocus()
+                        scope.launch { messageStop.takeSettled() }
+                    }
+                }
                 Column(Modifier.focusGoesOn(state.items.map { it.key }, field = messageStop) { message.requestFocus() }) {
                     for (item in state.items) {
-                        key(item.key) { SheetLine(item, route, enabled = !state.sending) { sheet.remove(item.key) } }
+                        key(item.key) { SheetLine(item, route, enabled = !state.sending) { remove(item.key) } }
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))

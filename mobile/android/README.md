@@ -1637,8 +1637,14 @@ Rustket stands in other apps' "Share" for a text and for files of any type (`ACT
 - **The page** is the one that picks where a forwarded message goes (`OpenPick.share`, `TargetRooms.WRITE`: encrypted
   rooms too, where this device can write), over whatever is on screen; the workspace is chosen on
   it when several are signed in, and named when it is the only one signed in of several. The page has a workspace of
-  its own: the app's selection changes only when a room is picked. Files that waited in the "Send files" sheet of a
-  room in another workspace go then, as with any room opened there, and a sentence says so (`AppCore.sayFilesLeft`).
+  its own: the app's selection changes only when a room is picked. Another workspace chosen there keeps the page
+  (`PickRules.page`: one for each share), with the keyboard's focus and a screen reader on the chooser, and what was
+  typed in the field, which is searched for in the new workspace (`PickRules.kept`); the rooms, their search and what
+  was said of them start anew, and nothing of the workspace left shows or can be picked (`pickerState`). How the
+  search ended is said once for each text typed or kept (`RoomPicker.outcome`).
+  With the keyboard's keys the page opens in the field, a second share's and after a rotation too (`fieldKeys`): on
+  Back, Android's own choice, Enter would end the share. Without them no soft keyboard comes over the workspace and the rooms.
+  Files that waited in the "Send files" sheet of a room in another workspace go then, as with any room opened there, and a sentence says so (`AppCore.sayFilesLeft`).
   The rooms are asked again when the account's list has others (`RoomPicker.start`), and until they are known once
   the page never shows "No matches" (`PickRules.known`; the page of a forwarded message too): while the connection is
   made or the rooms are loaded it says that the server is asked, after a try that failed why, with "Retry now"
@@ -1647,7 +1653,9 @@ Rustket stands in other apps' "Share" for a text and for files of any type (`ACT
   within 0.3 s changes nothing on the page. Sentence and button keep their place from try to try, and with them the
   keyboard's focus and a screen reader (`PickRules.after`): from a button that goes, the focus jumps to Back, where
   a second Enter would end the share. Once the rooms are there it goes to the field, already in the
-  composition that takes the button away (`FocusGoesAtOnce`), and a screen reader to the title. A
+  composition that takes the button away (`FocusGoesAtOnce`), and a screen reader to the title, as early
+  (`ReaderStop.takeAtOnce`): on Back a second double tap would end the share too. "Retry" of a search the server did
+  not answer goes the same way while it is asked again. A
   screen reader is told the first failure and once how each tap on "Retry now" ended (`RoomPicker.says`), not the
   tries in between; `ConnectionSay` says nothing of these taps.
   Back on it ends the share and leads to the other app (`AppCore.leaves`), or to what
@@ -2447,6 +2455,9 @@ helpers are in `ui/Common.kt`:
   text field given the focus unasked would open the soft keyboard: under a reader a field gets it only after
   a press by a key (`SubmitRules.fieldKeys`, `rememberFieldKeys`). The reader itself is sent to the field, or after a
   refusal to the line that says why (`focusGoesOn`'s `field`). "Marked as read" is said first.
+- For a frame before `focusGoesOn` acts the focus stands on the screen's or the sheet's first control: Back, or the
+  sheet's handle, which closes it. Where a second Enter there would lose something the person chose or typed, the
+  focus goes at once: a file taken out of "Send files", the refused change of the password or the e-mail address (`FocusGoesAtOnce`).
 - An upload refused at once on "Retry" is read, each time (`RoomSession.uploadTries`: it looks as before); one that was seen to run
   (after 0.15 s) and then fails, be it half a second later, is a live line, and the reader keeps its place: the field; one refused
   by a key within that 0.15 s, but not at once, is often not heard (the field's focus takes the reader);
