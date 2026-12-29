@@ -497,7 +497,8 @@ final class MessageLinkTests: XCTestCase {
     func testWhoeverLeavesIsNotTakenAnywhere() async throws {
         let ways: [(String, @MainActor (AppModel) -> Void)] = [
             ("back", { $0.setPath([], for: "a") }), ("another workspace", { $0.select("b") }),
-            ("add a workspace", { $0.openAddServer() }), ("closed", { $0.leaveGoneRoom("general", of: "a") }),
+            ("add a workspace", { $0.openAddServer() }),
+            ("closed", { $0.leaveGoneRoom("general", of: "a", hasEnded: true) }),
         ]
         for (what, leave) in ways {
             app.select("a")

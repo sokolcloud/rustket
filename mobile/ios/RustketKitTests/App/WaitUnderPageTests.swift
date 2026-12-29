@@ -111,7 +111,7 @@ final class WaitUnderPageTests: WritingAppTestCase {
         _ = try await enter()
         try await link("nobody")
         XCTAssertTrue(app.isOnTheWay)
-        app.leaveGoneRoom("general", of: "a")
+        app.leaveGoneRoom("general", of: "a", hasEnded: true)
         XCTAssertNotNil(app.roomRequest)
         XCTAssertFalse(app.isOnTheWay)
     }
@@ -271,7 +271,7 @@ final class WaitUnderPageTests: WritingAppTestCase {
         _ = try await enter()
         try await link("outside")
         try await waitUntil("the wait") { clock.waits.contains(patience) }
-        app.leaveGoneRoom("general", of: "a")
+        app.leaveGoneRoom("general", of: "a", hasEnded: true)
         XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
         clock.advance(by: .seconds(3600))
         try await quietWindow(0.05)

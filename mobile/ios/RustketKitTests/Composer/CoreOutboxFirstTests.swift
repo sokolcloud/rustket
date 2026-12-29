@@ -25,10 +25,6 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
         return try XCTUnwrap(reads)
     }
 
-    private func lost(_ id: String, name: String? = "general") -> CoreMessage {
-        CoreMessage(rid: "general", id: id, isOnDisk: false, isRoomGone: true, roomName: name)
-    }
-
     private func settled(_ id: String) -> CoreMessage {
         CoreMessage(rid: "general", id: id, isOnDisk: false, isSettled: true)
     }
@@ -213,10 +209,17 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
     func testAMessageOnItsWayBeforeLeaving() async throws {
         let core = Core([message("own-1")])
         a.answerKept { try core.answer() }
-        let (model, room) = try await open()
+        let ((model, room), returns) = (try await open(), Gate())
+        room.onSent { await returns.pass() }
         tap("Walnuts", model.writing.composer)
-        try await waitUntil("noted") { model.writing.composer.state != .taking }
+        // The core has it before the call returns, which waits for the disk.
+        try await waitUntil("a row") { room.snapshot().onItsWay.count == 1 }
         try await isTaken { try number(1) }
+        XCTAssertEqual(model.writing.composer.state, .taking)
+        XCTAssertEqual(account.lostTexts(), [])
+        returns.open()
+        try await waitUntil("noted") { model.writing.composer.state != .taking }
+        try await isTaken { try number(2) }
         XCTAssertEqual(account.lostTexts(), [])
         // Its end is seen here before the core's next answer.
         try room.settle("own-1")
@@ -242,7 +245,7 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
         XCTAssertNil(app.messages.current)
     }
 
-    /// The page has told it.
+    /// The page tells it.
     func testAGoneMessageWithoutACopyWhoseRoomIsOpen() async throws {
         let core = Core([])
         a.answerKept { try core.answer() }
@@ -252,7 +255,7 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
         XCTAssertNil(app.messages.current, "its page will say it")
         try room.end(.gone)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
+        XCTAssertEqual(try said(), Self.left)
         try await isTaken { try number(2) }
         try await quietWindow(0.05)
         XCTAssertNil(app.messages.current)

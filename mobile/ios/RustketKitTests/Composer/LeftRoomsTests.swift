@@ -331,6 +331,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         detached(room)
     }
 
+    /// The list alone does not say that the message goes with the room; whoever waits for it does.
     func testARoomThatIsGoneIsNotSaidToBeOpenedAgain() async throws {
         let (model, room) = try await open()
         model.writing.composer.send("hello", base: 0)
@@ -338,6 +339,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         a.set(list(3, "random"))
         try a.publish()
         try await waitUntil("back at the list") { app.places.isEmpty }
+        XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
         try room.end(.gone)
         try await waitUntil("let go of") { room.count("detach") == 1 }
         XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))

@@ -175,11 +175,14 @@ final class Composers {
         store.forgetMissing(in: rids) { desks[$0]?.texts.isOpen == true }
     }
 
-    /// A page, or whoever waited for a message there, has told that the room is gone.
-    func saidGone(_ rid: String) { toldGone.insert(rid) }
+    /// A page, or whoever waited for a message there, has told that the room is gone, and its messages with it.
+    func saidGone(_ rid: String) {
+        toldGone.insert(rid)
+        store.saidLost(rid)
+    }
 
-    /// The room is about to be said to be gone, and a message goes with it.
-    func hasUnsent(_ rid: String) -> Bool { store.hasUnsent(rid) }
+    /// The room is about to be said to be gone: `TextStore.losesMessage`.
+    func losesMessage(_ rid: String, hasEnded: Bool) -> Bool { store.losesMessage(rid, hasEnded: hasEnded) }
 
     /// `AccountSnapshot.keptRevision` of the newest state. To be told before `signedIn`, which asks by itself.
     func coreKeeps(_ number: UInt64) { outbox?.take(number) }
@@ -206,14 +209,16 @@ final class Composers {
 
     /// What of the person's would go with a sign-out or a removal: drafts, and messages that failed, wait or are from
     /// before, also of a session that has ended; and whatever the core would send, also in a room that is hidden or
-    /// with no copy here. In doubt both.
+    /// with no copy here. Until it has said what it has, each copy may be such a one. In doubt both.
     func lostTexts() -> Set<LeaveLoss> {
         if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.
         let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole.text) }.keys
         var lost: Set<LeaveLoss> = []
         if store.draftRooms.union(typed).contains(where: isThere) { lost.insert(.drafts) }
-        if store.coreHasUnsent || store.messageRooms.contains(where: isThere) { lost.insert(.messages) }
+        let copies = store.messageRooms
+        let isCounted = store.coreWord == .known ? copies.contains(where: isThere) : !copies.isEmpty
+        if isCounted || store.coreHasUnsent || store.isCoreUnread { lost.insert(.messages) }
         return lost
     }
 

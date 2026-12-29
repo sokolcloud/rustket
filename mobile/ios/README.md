@@ -930,9 +930,13 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   person's next session: nobody can sign in here before the app has shown the end.
 - **A room that is gone** takes its messages with it. Whoever hears of it first tells it once: the page, the handle of a
   room that was left (`LeftRooms`), or the core's answer, which names the room (`CoreMessage.isRoomGone`,
-  `Composers.onRoomGone`), also for a message of which there is no copy here. The page's sentence names the message when
-  one goes with the room (`AccountModel.saysGone`), but not for an archived room, whose messages stay. A room that is
-  only missing from the list may be hidden: nothing is told, and the copy stays.
+  `Composers.onRoomGone`), also for a message of which there is no copy here. What was told of is not told again when the
+  room is back, though the core names it on (`TextStore.saidLost`). A room that is only missing from the list may be
+  hidden or archived: its messages stay, with their copies, and the core still sends one that waits. Without a page
+  nothing is told then. An open page has to go and says only that the room is not available
+  (`AccountModel.saysGone`). It names the message when the room itself has ended, or when the core's last answer says so.
+  The plain sentence silences nobody: of a room that has really gone the list comes first as a rule, and the core's
+  answer then names the message in a second sentence.
 - **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked or
   written over before the core has said who is signed in; only the question before leaving counts them. Another user
   id deletes the file. What was typed before the file was read stands behind what it holds. A deletion that the disk
@@ -950,8 +954,9 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   in. When the server ends the session, the file keeps everything for the same person. A removal writes, stops writing,
   and deletes once the core has removed the workspace; one that fails goes on as before. The end of the app writes and
   deletes nothing. `LeaveGuard` tells before the first and the third what would be lost (`LeaveAsk.losses`), without
-  a room or a text. In doubt it tells: also when the server has ended the session, whose texts are kept, and while the
-  core has not said who is signed in and there is a file, for which the folder is asked once.
+  a room or a text. In doubt it tells: also when the server has ended the session, whose texts are kept; while the
+  core has not said who is signed in and there is a file, for which the folder is asked once; and while the core has not
+  said what it has ("Before one leaves" below).
 - **An encrypted room** has nothing on the disk, nor in the core's draft: `RoomSecrecy` takes the word of the list or of
   the open room, whichever comes first, and the room's texts leave the file at once. When the write that takes them out
   fails, as on a full disk, the whole file is deleted and the write tried once more; if that fails too, the texts of the
@@ -983,7 +988,10 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   does. A text that the disk gives later than the page is there comes in one frame with its height.
 - **Before one leaves** the question names what there is: drafts, unsent messages or both; both in doubt
   (`Composers.lostTexts`). What the core named last counts also when its room is hidden or no copy is here, for the core
-  would send it; other texts of a room that is not in the list do not. A sign-out warns, with the sentence about the
+  would send it; other texts of a room that is not in the list do not. Until the core has answered in this session each
+  copy of a message counts, whatever its room. Its silence alone warns nobody who has nothing here, but its word that it
+  cannot read what it has (`Storage`, `TextStore.isCoreUnread`) does, until it can: when its saved data takes longer than
+  2 seconds after a start, or could not be opened, as on a full disk. A sign-out warns, with the sentence about the
   encryption password when that waits too. A removal says it in its own question, or in the warning about the password
   if there is one. Nothing is deleted that was not named: after the yes `LeaveGuard` looks again, at the texts always
   and at the password until it was named, and what came meanwhile has a warning of its own. What was told is not told

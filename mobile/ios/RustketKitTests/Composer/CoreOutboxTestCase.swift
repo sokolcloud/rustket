@@ -34,6 +34,12 @@ class CoreOutboxTestCase: KeptTextsTestCase {
         CoreMessage(rid: "general", id: id, isOnDisk: isOnDisk)
     }
 
+    func lost(_ id: String, name: String? = "general") -> CoreMessage {
+        CoreMessage(rid: "general", id: id, isOnDisk: false, isRoomGone: true, roomName: name)
+    }
+
+    static let left = L10n.mobile_room_left_gone(room: "general (Server a)")
+
     /// A start over a file with "Walnuts" as `m1`. `gate`: the core answers no sooner. `other`: the text of an `m2`.
     func start(_ core: Core, gate: Gate? = nil, other: String? = nil) async throws {
         prepares = { account in

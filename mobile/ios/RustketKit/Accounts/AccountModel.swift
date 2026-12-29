@@ -287,13 +287,13 @@ public final class AccountModel: Identifiable {
     /// Closes the model of a room whose page is gone. The room itself stays while something of it is on its way.
     func leave(_ room: RoomModel) { leftRooms.take(room) }
 
-    /// The page of the room says that it is not there any more: the sentence for that. The messages of an archived
-    /// room, which is only out of the list, stay.
-    func saysGone(_ rid: String, _ header: RoomHeader?) -> LocalizedText {
+    /// The page of the room says that it is not there any more: the sentence for that. The messages of a room that is
+    /// only out of the list, as a hidden or an archived one, stay: whoever hears of its end later still tells of them.
+    func saysGone(_ rid: String, _ name: String?, hasEnded: Bool) -> LocalizedText {
+        guard composers.losesMessage(rid, hasEnded: hasEnded) else { return L10n.mobile_room_closed_gone }
         leftRooms.saidGone(rid)
         composers.saidGone(rid)
-        guard composers.hasUnsent(rid), header?.send != .archived else { return L10n.mobile_room_closed_gone }
-        return Self.goneWithMessage((header?.name).map(named))
+        return Self.goneWithMessage(name.map(named))
     }
 
     private static func goneWithMessage(_ room: String?) -> LocalizedText {

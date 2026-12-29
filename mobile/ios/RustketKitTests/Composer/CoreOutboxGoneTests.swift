@@ -6,12 +6,6 @@ import XCTest
 /// Messages that the core has and whose room is not there any more: they go nowhere, and nobody could find them here.
 @MainActor
 final class CoreOutboxGoneTests: CoreOutboxTestCase {
-    private static let left = L10n.mobile_room_left_gone(room: "general (Server a)")
-
-    private func lost(_ id: String, name: String? = "general") -> CoreMessage {
-        CoreMessage(rid: "general", id: id, isOnDisk: false, isRoomGone: true, roomName: name)
-    }
-
     /// The room goes from the list, which the core's own answer follows.
     private func roomGoes(_ core: Core, _ messages: [CoreMessage], after revision: UInt64) throws {
         core.messages = messages
@@ -129,7 +123,8 @@ final class CoreOutboxGoneTests: CoreOutboxTestCase {
         try await waitUntil("nothing is kept") { !account.hasTexts() && disk.names.isEmpty }
     }
 
-    /// A message has failed on the open page. The list and the room both tell of the end, in either order.
+    /// A message has failed on the open page. The list and the room both tell of the end, in either order. The list alone
+    /// does not know that it is one: then the core's word names the message.
     func testAMessageThatGoesWithTheOpenPageIsNamed() async throws {
         for isListFirst in [true, false] {
             let core = Core([message("own-1")])
@@ -141,7 +136,15 @@ final class CoreOutboxGoneTests: CoreOutboxTestCase {
             try await waitUntil("failed") { isMarked() }
             core.messages = [lost("own-1")]
             a.set(list(3, "random"))
-            if isListFirst { try number(1) } else { try room.end(.gone) }
+            if isListFirst {
+                let answers = holdAnswers(core)
+                try number(1)
+                try await waitUntil("closed") { app.messages.current != nil }
+                XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
+                answers.open()
+            } else {
+                try room.end(.gone)
+            }
             try await waitUntil("told") { app.messages.current != nil }
             XCTAssertEqual(try said(), Self.left)
             if isListFirst { try room.end(.gone) } else { try number(1) }

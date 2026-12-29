@@ -190,7 +190,7 @@ final class StayingPageTests: WritingAppTestCase {
     func testTheOpenRoomThatGoesDoesNotEndIt() async throws {
         _ = try await enter()
         let gate = try await asked(for: "outside")
-        app.leaveGoneRoom("general", of: "a")
+        app.leaveGoneRoom("general", of: "a", hasEnded: true)
         XCTAssertEqual(app.places, [])
         XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
         gate.open()

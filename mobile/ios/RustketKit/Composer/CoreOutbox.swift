@@ -120,7 +120,9 @@ final class CoreOutbox {
                 if !hasFailed { log("messages of the core not looked up: \(ErrorName.of(error))") }
                 hasFailed = true
             }
-            store.coreIsSilent()
+            var isUnread = false
+            if case .Storage? = error as? FfiError { isUnread = true }
+            store.coreIsSilent(isUnread: isUnread)
             askAgain()
         }
     }

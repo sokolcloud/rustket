@@ -44,11 +44,13 @@ final class TextStore {
     /// named last as not sent, without those that have ended here since.
     private var known: Set<String> = []
     private var named: [String: CoreMessage] = [:]
-    /// Those of a room that is gone which `wentWithRoom` was told of: the core names them on.
+    /// Those of which somebody was told that they went with their room: the core names them on, also when it is back.
     private var lost: Set<String> = []
     /// Those about which the core was asked in this session, whether it has answered or not.
     private var answered: Set<Int> = []
     private(set) var coreWord: CoreWord
+    /// It has said that it cannot read what it has, and has not answered yet.
+    private(set) var isCoreUnread = false
     private var numbers = 0
     private var secrecy: [String: RoomSecrecy] = [:]
 
@@ -213,7 +215,7 @@ final class TextStore {
             tryAgain()
         }
         // What the core said of them meanwhile was left to whoever heard of the rows, and it does not say it again.
-        if isThere { unwatched() }
+        if isThere || losesMessage(rid, hasEnded: false) { unwatched() }
     }
 
     // What the core has
@@ -231,7 +233,7 @@ final class TextStore {
         named = Dictionary(
             kept.lazy.filter { !$0.isSettled }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         known.formUnion(kept.lazy.map(\.id))
-        coreWord = .known
+        (coreWord, isCoreUnread) = (.known, false)
         let (isOver, gone) = settle()
         let isNew = covers(asked)
         change()
@@ -268,13 +270,27 @@ final class TextStore {
         return named.contains { !$1.isRoomGone && !going.contains($0) }
     }
 
-    /// A message of the room is here that the server does not have, as far as is known.
-    func hasUnsent(_ rid: String) -> Bool { messages.contains { $0.rid == rid } }
+    /// A message goes with the room of which nobody has told yet, whether it is here or not. `hasEnded`: the room has,
+    /// and takes each with it that the server does not have; else only the core's last answer can say so.
+    func losesMessage(_ rid: String, hasEnded: Bool) -> Bool {
+        named.contains { $1.rid == rid && (hasEnded || $1.isRoomGone) && !lost.contains($0) }
+            || hasEnded && ids(rid).contains { $0.map(lost.contains) != true }
+    }
+
+    /// It was told that the room is gone, and what is unsent there with it.
+    func saidLost(_ rid: String) {
+        lost.formUnion(ids(rid).compactMap(\.self))
+        lost.formUnion(named.values.lazy.filter { $0.rid == rid }.map(\.id))
+    }
+
+    /// Of the messages of the room that are here; nil: it has none.
+    private func ids(_ rid: String) -> [String?] { messages.filter { $0.rid == rid }.map { $0.id ?? $0.newId } }
 
     /// No answer yet, or an error: what was left behind is marked, since a text that nobody sees is the worse fault.
-    /// The same of one that has come since the question.
-    func coreIsSilent() {
+    /// The same of one that has come since the question. `isUnread`: it cannot read what it has.
+    func coreIsSilent(isUnread: Bool = false) {
         guard isAskable else { return }
+        if isUnread, coreWord != .known { isCoreUnread = true }
         let isNew = covers(numbered)
         if coreWord == .waits {
             coreWord = .silent
@@ -471,7 +487,10 @@ final class TextStore {
         owners.isHeld = false
         // The core may have emptied itself for the removal: what it had and has no more was not sent.
         for (number, state) in states where state == .kept { states[number] = .left }
+        // What was told of stays told: the session goes on.
+        let told = lost
         forgetCore()
+        lost = told
         change()
         save()
     }
@@ -522,7 +541,7 @@ final class TextStore {
 
     private func forgetCore() {
         (known, named, lost, answered) = ([], [:], [], [])
-        coreWord = asksCore ? .waits : .known
+        (coreWord, isCoreUnread) = (asksCore ? .waits : .known, false)
     }
 
     private func move(_ move: WrittenTexts.Move) { stays.move(move, after: revision) }

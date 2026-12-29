@@ -45,7 +45,7 @@ extension AppModel {
         return account(id)?.room(
             rid, opened: openRooms.takeEarly(rid), isInFront: { [weak self] in self?.roomInFront == rid },
             goesOn: { [weak self] in self?.goesOn(in: rid, of: id) },
-            onGone: { [weak self] in self?.leaveGoneRoom(rid, of: id) })
+            onGone: { [weak self] in self?.leaveGoneRoom(rid, of: id, hasEnded: true) })
     }
 
     /// The model of a room that is not among `places` any more.
@@ -110,21 +110,21 @@ extension AppModel {
             switch rooms.place(rid) {
             case .waiting: break
             case .shown: openRooms.listHas(rid)
-            case .gone: if !openRooms.isUnlisted(rid) { leaveGoneRoom(rid, of: id) }
+            case .gone: if !openRooms.isUnlisted(rid) { leaveGoneRoom(rid, of: id, hasEnded: false) }
             }
         }
     }
 
     /// The person left the room elsewhere, or it was deleted. The list and the room itself both tell it, in
-    /// either order: with the place gone the second says nothing.
-    func leaveGoneRoom(_ rid: String, of id: String) {
+    /// either order: with the place gone the second says nothing. `hasEnded`: the room itself, else it may only be hidden.
+    func leaveGoneRoom(_ rid: String, of id: String, hasEnded: Bool) {
         guard !closed, let path = navigator.path, path.server == id, path.places.contains(.room(rid: rid)) else {
             return
         }
-        let header = openRooms.model(rid)?.writing.headerNow()
+        let name = openRooms.model(rid)?.writing.headerNow()?.name
         let places = path.places.filter { $0 != .room(rid: rid) }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
-        messages.post(account(id)?.saysGone(rid, header) ?? L10n.mobile_room_closed_gone)
+        messages.post(account(id)?.saysGone(rid, name, hasEnded: hasEnded) ?? L10n.mobile_room_closed_gone)
     }
 
     /// False when there is nothing to close.
