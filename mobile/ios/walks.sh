@@ -380,7 +380,7 @@ unit_tests() {
 # Does what the walks of the notifications ask for, each once, until it is stopped: files in the folder $1, answered by
 # <name>.done with the exit code. It ends too when the script was killed. A notification's words are never told.
 #   <name>.apns   a notification for the app
-#   <name>.again  the app deleted and installed again: the system asks for its permission anew
+#   <name>.again  the app deleted and installed again, its environment taken back: the system asks for its permission anew
 #   <name>.env    lines NAME=value, the environment of an app that the system starts from now on, in place of the last
 serve_pushes() {
     local file name code
@@ -391,7 +391,7 @@ serve_pushes() {
             code=0
             case "$file" in
             *.apns) xcrun simctl push "$simulator" "$bundle" "$file" >/dev/null 2>&1 || code=$? ;;
-            *.again) install_again >/dev/null 2>&1 || code=$? ;;
+            *.again) { take_environment "$1/names" && install_again; } >/dev/null 2>&1 || code=$? ;;
             *.env) give_environment "$file" "$1/names" >/dev/null 2>&1 || code=$? ;;
             esac
             [ "$code" -eq 0 ] || echo "walks.sh: ${file##*.} of a walk failed ($code)" >&2
@@ -411,15 +411,17 @@ install_again() {
 # From the file $1; the names are kept in $2. An app that a tap on a notification starts gets the environment of the
 # simulator's launchd, and none from the test.
 give_environment() {
-    local name value
+    local line name
     take_environment "$2" || return 1
-    while IFS='=' read -r name value; do
-        case "$name" in
-        RUSTKET_UI_*) ;;
+    # Not cut by `read`: it would drop a "=" at the very end of a value.
+    while IFS= read -r line; do
+        name="${line%%=*}"
+        case "$line" in
+        RUSTKET_UI_*=*) ;;
         *) return 1 ;;
         esac
         echo "$name" >>"$2"
-        xcrun simctl spawn "$simulator" launchctl setenv "$name" "$value" </dev/null || return 1
+        xcrun simctl spawn "$simulator" launchctl setenv "$name" "${line#*=}" </dev/null || return 1
     done <"$1"
 }
 

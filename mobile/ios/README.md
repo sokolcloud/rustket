@@ -1296,7 +1296,8 @@ chosen once more, with a line `paste | chosen again`. That happened once, on Git
 right place. A tap on the clock is the system's and not among the fingers: where the rooms have not moved at all after
 it there is another, once, with a line `lost tap`. Where a covered message of `testHidden` stays covered after a tap
 that came, the walk taps the same place once more, writes `second tap | answered` or `not answered`, and fails all the
-same.
+same. A field that is not empty 5 seconds after as many deletes as its text is long gets more of them for what is left,
+twice at most, each time with a line `lost key`: one now and then is the simulator's too.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine

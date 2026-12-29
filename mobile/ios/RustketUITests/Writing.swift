@@ -34,10 +34,16 @@ extension Walk {
         try await need("the field does not hold what was typed", timeout: 10) { typed == whole }
     }
 
-    /// Takes all away that stands there; the keyboard is open.
+    /// Takes all away that stands there; the keyboard is open. The simulator loses a key now and then: only then more are
+    /// typed, for what is left, with a line in `audit.txt`.
     func emptyField() async throws {
-        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed.utf16.count))
-        try await need("the field cannot be emptied", timeout: 10) { typed.isEmpty }
+        for round in 1...3 {
+            let count = typed.utf16.count
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count))
+            if try await wait(5, { typed.isEmpty }) { return }
+            if round < 3 { try note("composer.field", "lost key", "\(typed.utf16.count) of \(count) are left") }
+        }
+        try await need("the field cannot be emptied", timeout: 0) { typed.isEmpty }
     }
 
     func closeKeyboardByButton() async throws {
