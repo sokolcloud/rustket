@@ -8674,7 +8674,7 @@ rule changes, change the table and both rules.
 | `composer.json` | Writing a message, in Kotlin and in Swift | `ComposerRulesTest`; `ComposerTextTests`, `QuoteRulesTests` and `SendFailureTests` |
 | `push.json` | Push notifications, in Kotlin and in Swift | `PushRuleTableTest`, `PushRuleTableTests` |
 | `avatar-pictures.json` | Which avatar files are decoded, in Swift (`PictureFile`) | `PictureFileTests`; Android does not read it yet |
-| `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin | `ReadElsewhereTest`; the iPhone has no such rule yet |
+| `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin and in Swift | `ReadElsewhereTest`, `ReadElsewhereTableTests` |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 | `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |

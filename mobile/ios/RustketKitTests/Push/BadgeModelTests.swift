@@ -33,7 +33,9 @@ final class BadgeModelTests: XCTestCase {
         revision += 1
         let next = Records.account(
             id, phase: phase, user: "user-\(id)", connection: connection, revision: revision,
-            list: .init(revision: revision, isLoaded: unread != nil, isCaughtUp: isCaughtUp, unread: unread ?? 0))
+            list: .init(
+                revision: revision, isLoaded: unread != nil, isCaughtUp: isCaughtUp, unread: unread ?? 0,
+                readUpTo: [:]))
         if let index = accounts.firstIndex(where: { $0.id == id }) {
             accounts[index] = next
         } else {

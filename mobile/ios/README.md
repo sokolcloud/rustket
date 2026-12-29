@@ -699,12 +699,24 @@ the room of its notification. In the background the system shows what comes with
 - A room that is on top already stays. A thread's notification opens its room; the message is not gone to. One that
   names no room, or one that cannot be (an id of more than 255 bytes or with a control character), opens the list of its
   workspace.
-- What goes from the Notification Center by itself (`PushShelf`, `PushRules.isSeen` and `isNobodys`):
+- What goes from the Notification Center by itself (`PushShelf`, `PushRules.isSeen` and `isNobodys`, `ReadElsewhere`):
   - everything, once the switch is off;
   - the notifications of a room, and of its threads, once that room has been before the person's eyes for half a second
     without a break, with nothing over it and no way to another room begun, and shows what the server has: the list of
     the rooms has caught up, the first page is the server's and not saved rows, and the reading is not catching up. Again
     when that comes true again;
+  - the notifications of a room that was read on another device, all of them or none, by the newest list of the rooms
+    when it is `caught_up` and has no filter: the room is read, nothing in it but the person's own is later than the
+    reading, and no push was made after it (`PushNote.sent_ms`, by the server's clock as the reading is; the phone's
+    clock counts for nothing). A call, an id-only push or a reply whose thread is not known keeps them all, as does a
+    push without its time: from an older gateway, a server that sends to Apple itself, or one with no room for it. A
+    thread's own stays. So they stay although the room was read there while a thread of it is unread, and after a call
+    until the room is opened here. The list from before the background does not count at the return: the core says with
+    the suspension that it is not caught up. The rule is Android's (`mobile/rules/read-elsewhere.json`,
+    `ReadElsewhereTableTests`);
+  - known: a message that waited here and goes out by itself marks its room read on the server. The core has the server
+    mark it unread again; when that request fails or is cut off, the list says that the room is read, and the
+    notifications of what nobody has seen go with it (`docs/mobile.md`, `rustket_core::unseen`);
   - what is of nobody here: it has an `ejson`, the core reads nothing in it, and its `userId` is that of no account
     here. The core also reads nothing for a workspace that was added under another address than its server names, so
     such a notification stays while its user is signed in. All of them stay while an account is restored, waits for the
@@ -714,7 +726,8 @@ the room of its notification. In the background the system shows what comes with
     payload made for it (`PushOrigin.asking`), or by `push_expected` where no user is named (`PushShelfFlowTests`).
   - One without an `ejson` (the administrator's test) goes only with the switch.
   - It is looked at after the start, at each return, when an account comes, goes or changes its phase or its user, when
-    the switch goes off and for a room as above. One look at a time.
+    the switch goes off, for a room as above, and when a list says that a room was read until later than the list
+    before did, not with every list. Nothing is looked at while the app is suspended. One look at a time.
 - **The number on the icon** (`BadgeModel`, `BadgeRules`) is the sum of `unread_total` over the accounts that are signed
   in, at most 9,999; 0 with the switch off or with nobody signed in; without the permission it is never set.
   - An account counts while its list is `caught_up`. That does not depend on the search. It is false from the moment the

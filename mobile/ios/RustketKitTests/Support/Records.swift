@@ -101,7 +101,7 @@ enum Records {
     static func row(
         _ rid: String, name: String? = nil, roomName: String? = nil, kind: RoomKind = .channel,
         indicator: Indicator = Records.quiet, marks: Set<RowMark> = [], status: PresenceStatus? = nil,
-        preview: String? = nil
+        preview: String? = nil, lastSeen: Int64? = nil, lastMessage: Int64? = nil, isOwn: Bool = false
     ) -> RoomRow {
         RoomRow(
             rid: rid, kind: kind, name: name ?? rid, roomName: roomName ?? name ?? rid,
@@ -110,7 +110,7 @@ enum Records {
             encrypted: marks.contains(.encrypted), invited: marks.contains(.invited), hasDraft: marks.contains(.draft),
             dmStatus: status, lastActivityMs: 1000,
             preview: preview.map { RoomPreview(kind: .text, text: L10n.mobile_text(text: $0), tsMs: 1000) },
-            read: !indicator.marked,
+            read: !indicator.marked, lastSeenMs: lastSeen, lastMessageMs: lastMessage, lastMessageOwn: isOwn,
             unsent: marks.contains(.notSent) ? .failed : marks.contains(.waiting) ? .waiting : nil)
     }
 
@@ -120,18 +120,20 @@ enum Records {
 
     /// What the core reads in a notification.
     static func note(
-        _ account: String? = "a", _ room: String? = nil, thread: String? = nil, kind: PushNoteKind = .message
+        _ account: String? = "a", _ room: String? = nil, thread: String? = nil, kind: PushNoteKind = .message,
+        isCall: Bool = false, isInThread: Bool = false, sent: Int64? = nil
     ) -> PushNote {
         PushNote(
             accountId: account, accountName: account, kind: kind, roomId: room, roomKind: nil, roomName: nil,
             threadId: thread, messageId: "m1", senderName: nil, senderUsername: nil, encrypted: false, title: "title",
-            text: "text", group: 0, call: false, inThread: thread != nil, userId: account.map { "user-\($0)" })
+            text: "text", group: 0, call: isCall, inThread: isInThread || thread != nil,
+            userId: account.map { "user-\($0)" }, sentMs: sent)
     }
 
     /// What the rules of notifications ask of an account.
     static func account(
         _ id: String, phase: AccountPhase, user: String?, connection: Connection = .online, revision: UInt64 = 1,
-        list: PushAccount.List = .init(revision: 1, isLoaded: true, isCaughtUp: true, unread: 0)
+        list: PushAccount.List = .init(revision: 1, isLoaded: true, isCaughtUp: true, unread: 0, readUpTo: [:])
     ) -> PushAccount {
         PushAccount(
             id: id, url: "https://\(id).example.com", phase: phase, user: user, connection: connection,

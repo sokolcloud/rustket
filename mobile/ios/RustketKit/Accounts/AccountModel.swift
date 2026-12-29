@@ -45,7 +45,8 @@ public final class AccountModel: Identifiable {
 
     /// `onShow` runs after each state shown, `onSignedIn` before it when the account became signed in,
     /// `onLeft` when whoever was signed in no longer is, `onReachable` when somebody has signed in or the
-    /// connection is back, `onList` after each list of rooms, `onSearch` when the person opens the search;
+    /// connection is back, `onList` after each list of rooms, with whether a room was read until later than the
+    /// list before said; `onSearch` when the person opens the search;
     /// `onNotice` gets the notices once the state from before each is shown; `onLink` the address that the
     /// account's browser window gave back, with the window's number; `tell` posts a message; `onUnsaved`: the
     /// disk refuses, and something typed here goes with the process, or that is over; `isOpen`: a page has this
@@ -58,7 +59,8 @@ public final class AccountModel: Identifiable {
         isOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
         named: @escaping @MainActor (String) -> String = { $0 },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
-        onReachable: @escaping @MainActor () -> Void = {}, onList: @escaping @MainActor () -> Void = {},
+        onReachable: @escaping @MainActor () -> Void = {},
+        onList: @escaping @MainActor (Bool) -> Void = { _ in },
         onSearch: @escaping @MainActor () -> Void = {},
         onSignedIn: @escaping @MainActor () -> Void,
         onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
@@ -107,9 +109,9 @@ public final class AccountModel: Identifiable {
             calls: calls,
             onState: { [weak self] in self?.show($0) },
             onRoomList: {
-                rooms.take($0)
+                let isReadFurther = rooms.take($0)
                 composers.take($0)
-                onList()
+                onList(isReadFurther)
             },
             onNotice: onNotice)
         self.feed = feed

@@ -196,8 +196,12 @@ public final class PushModel {
         askIfDue()
     }
 
-    /// After every list of rooms of an account.
-    func listChanged() { badge?.update() }
+    /// After every list of rooms of an account. `isReadFurther`: it says that a room was read until later than the one
+    /// before did; a busy workspace has many lists that do not.
+    func listChanged(isReadFurther: Bool) {
+        if isReadFurther { shelf?.look() }
+        badge?.update()
+    }
 
     /// The room before the person's eyes, with every change; nil: none.
     func sees(_ room: SeenRoom?) { shelf?.sees(room) }

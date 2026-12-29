@@ -10,7 +10,8 @@ struct SeenRoom: Equatable, Sendable, Unprinted {
 }
 
 /// What goes from the Notification Center by itself: everything while the switch is off, what belongs to nobody here, and
-/// what the person has read. The rules are in `PushRules`. One look at a time; one asked for meanwhile comes after it.
+/// what the person has read, here or on another device. The rules are in `PushRules` and `ReadElsewhere`. One look at a
+/// time; one asked for meanwhile comes after it.
 @MainActor
 final class PushShelf {
     /// How long a room is before the person's eyes, without a break, until it counts as seen.
@@ -103,8 +104,13 @@ final class PushShelf {
         // As it is now: a wait can last as long as the app is away.
         let accounts = accounts()
         let room = stay == self.stay ? seen : nil
+        // Also with a list from before the wait: what came after the reading has a later time.
+        let elsewhere = ReadElsewhere.rooms(of: read.compactMap(\.note), accounts: accounts)
         let gone = read.filter { one in
-            if let note = one.note { return room.map { PushRules.isSeen(note, in: $0) } ?? false }
+            if let note = one.note {
+                if let room, PushRules.isSeen(note, in: room) { return true }
+                return ReadElsewhere.room(of: note).map(elsewhere.contains) ?? false
+            }
             return PushRules.isNobodys(one.origin, accounts: accounts, isKept: one.isKept)
         }
         if !gone.isEmpty { platform.remove(gone.map(\.id)) }

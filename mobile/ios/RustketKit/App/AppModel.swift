@@ -447,10 +447,10 @@ public final class AppModel {
             },
             onLeft: { [weak self] in self?.left(id) },
             onReachable: { [weak self] in self?.pictures?.retry(id) },
-            onList: { [weak self] in
+            onList: { [weak self] isReadFurther in
                 self?.closeGoneRoom(of: id)
                 self?.followRequest()
-                self?.push.listChanged()
+                self?.push.listChanged(isReadFurther: isReadFurther)
             },
             // The link has closed its own: this one is the person's.
             onSearch: { [weak self] in self?.dropRequest { $0 == id } },

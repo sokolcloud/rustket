@@ -13,11 +13,13 @@ struct PushAccount: Sendable, Unprinted {
     let list: List
 
     /// Of the newest list of the rooms, whatever is searched for.
-    struct List: Sendable {
+    struct List: Sendable, Unprinted {
         let revision: UInt64
         let isLoaded: Bool
         let isCaughtUp: Bool
         let unread: UInt64
+        /// By the rooms' ids (`ReadElsewhere`).
+        let readUpTo: [String: Int64]
     }
 }
 
@@ -29,6 +31,7 @@ extension PushAccount {
             id: account.id, url: account.info.url, phase: state.phase, user: state.me?.userId,
             connection: state.connection, revision: state.revision,
             list: List(
-                revision: list.revision, isLoaded: list.loaded, isCaughtUp: list.caughtUp, unread: list.unreadTotal))
+                revision: list.revision, isLoaded: list.loaded, isCaughtUp: list.caughtUp, unread: list.unreadTotal,
+                readUpTo: account.rooms.readUpTo))
     }
 }

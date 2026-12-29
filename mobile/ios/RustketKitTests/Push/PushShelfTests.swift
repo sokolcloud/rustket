@@ -3,7 +3,8 @@ import XCTest
 
 @testable import RustketKit
 
-/// The looks at the Notification Center. The core reads "<account> <room>" as a note, and nothing in what is JSON.
+/// The looks at the Notification Center. The core reads "<account> <room> <sent> <thread>" as a note, the last two only
+/// where they are, and nothing in what is JSON.
 @MainActor
 final class PushShelfTests: XCTestCase {
     private let push = FakePush()
@@ -18,7 +19,9 @@ final class PushShelfTests: XCTestCase {
         core.onNote { info in
             guard !info.hasPrefix("{") else { return nil }
             let words = info.split(separator: " ").map(String.init)
-            return Records.note(words[0], words[1])
+            return Records.note(
+                words[0], words[1], thread: words.count > 3 ? words[3] : nil,
+                sent: words.count > 2 ? Int64(words[2]) : nil)
         }
         shelf = PushShelf(
             platform: push, clock: clock.model, calls: core, tracker: tracker, isOn: { [unowned self] in isOn },
@@ -202,6 +205,75 @@ final class PushShelfTests: XCTestCase {
         gate.open()
         try await waitUntil("looked") { !push.removals.isEmpty }
         XCTAssertEqual(push.removals, [["3"]])
+    }
+
+    // Read elsewhere
+
+    private func reads(_ readUpTo: [String: Int64], of id: String = "a") -> PushAccount {
+        Records.account(
+            id, phase: .signedIn, user: "user-\(id)",
+            list: .init(revision: 1, isLoaded: true, isCaughtUp: true, unread: 0, readUpTo: readUpTo))
+    }
+
+    func testAReadingTakesOnlyItsRooms() async throws {
+        accounts = [reads(["general": 20]), reads(["random": 20], of: "b")]
+        put("a general 10", "a random 10", "b general 10", "a general 10 thread", "a general 20", "b random 20")
+        shelf.look()
+        try await waitUntil("gone") { !push.removals.isEmpty }
+        XCTAssertEqual(push.removals, [["0", "4", "5"]])
+    }
+
+    func testTheNewerOfTwoHoldsBoth() async throws {
+        accounts = [reads(["general": 20])]
+        put("a general 10", "a general 30", "a general 40 thread")
+        shelf.look()
+        try await waitUntil("looked") { push.shelfLooks == 1 }
+        try await quietWindow(0.03)
+        XCTAssertEqual(left, ["0", "1", "2"])
+        accounts = [reads(["general": 30])]
+        shelf.look()
+        try await waitUntil("gone") { !push.removals.isEmpty }
+        XCTAssertEqual(left, ["2"])
+    }
+
+    func testAPushWithoutItsTimeHoldsTheRooms() async throws {
+        accounts = [reads(["general": 20, "random": 20])]
+        put("a general 10", "a general", "a random 10")
+        shelf.look()
+        try await waitUntil("gone") { !push.removals.isEmpty }
+        XCTAssertEqual(left, ["0", "1"])
+    }
+
+    /// The decision is made with what is known after the notes were read.
+    func testAReadingDuringALookCounts() async throws {
+        let busy = Busy()
+        core.onNote { _ in
+            busy.enter()
+            return Records.note("a", "general", sent: 10)
+        }
+        put("a general 10")
+        shelf.look()
+        try await waitUntil("being read") { busy.entered == 1 }
+        accounts = [reads(["general": 20])]
+        busy.open()
+        try await waitUntil("gone") { left.isEmpty }
+        XCTAssertEqual(push.shelfLooks, 1)
+    }
+
+    func testAReadingTakesNothingAfterTheEnd() async throws {
+        let busy = Busy()
+        core.onNote { _ in
+            busy.enter()
+            return Records.note("a", "general", sent: 10)
+        }
+        accounts = [reads(["general": 20])]
+        shelf.look()
+        try await waitUntil("being read") { busy.entered == 1 }
+        shelf.close()
+        busy.open()
+        try await FakeLife.returns("the reading") { await self.tracker.idle() }
+        try await quietWindow(0.03)
+        XCTAssertEqual(push.removals, [])
     }
 
     // One at a time

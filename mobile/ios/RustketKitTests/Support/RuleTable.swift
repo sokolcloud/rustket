@@ -182,17 +182,9 @@ struct TimeCase: Decodable {
 
     init(from decoder: Decoder) throws {
         let members = try decoder.members(Member.self)
-        func moment(_ member: Member) throws -> Date {
-            let text = try members.decode(String.self, forKey: member)
-            let pattern = #"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$"#
-            guard text.range(of: pattern, options: .regularExpression) != nil,
-                let date = ISO8601DateFormatter().date(from: text)
-            else { throw Unknown(what: "time") }
-            return date
-        }
         name = try members.decode(String.self, forKey: .name)
-        at = try moment(.at)
-        now = try moment(.now)
+        at = try moment(members.decode(String.self, forKey: .at))
+        now = try moment(members.decode(String.self, forKey: .now))
         guard let zone = TimeZone(identifier: try members.decode(String.self, forKey: .zone)) else {
             throw Unknown(what: "zone")
         }
@@ -296,6 +288,15 @@ struct TypedCase: Decodable {
 }
 
 struct Unknown: Error { let what: String }
+
+/// A time as the tables write it.
+func moment(_ text: String) throws -> Date {
+    let pattern = #"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$"#
+    guard text.range(of: pattern, options: .regularExpression) != nil,
+        let date = ISO8601DateFormatter().date(from: text)
+    else { throw Unknown(what: "time") }
+    return date
+}
 
 private struct AnyMember: CodingKey {
     let stringValue: String

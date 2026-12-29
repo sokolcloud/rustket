@@ -66,6 +66,62 @@ final class PushShelfFlowTests: FlowTestCase {
         return (mocks[0], [first, second])
     }
 
+    /// The room is not open here; the list tells of the reading.
+    func testARoomThatIsReadElsewhereTakesItsNotifications() async throws {
+        try await phone.start()
+        try await phone.acceptTerms()
+        let mock = try await MockServer.start(scene: "rooms")
+        let account = try await phone.add(mock.url)
+        try await phone.signIn(account, user: "maya", password: "any")
+        try await registered(account)
+        let room = "demo-design"
+        let thread = try await mock.push(.thread, in: room, from: "leo", "In the thread")
+        put(
+            try await mock.push(.message, in: room, from: "leo", "Leaves on the path"),
+            try await mock.push(.message, in: room, from: "leo", "Still wet"), thread)
+        let notes = push.shelf.compactMap { phone.core.pushNoteApple($0.userInfo) }
+        XCTAssertEqual(notes.compactMap(\.sentMs).count, 3)
+        XCTAssertNotNil(notes.last?.threadId)
+        try await stays("0", "1", "2")
+        try await mock.read(room)
+        try await waitUntil("gone", timeout: 30) { left == ["2"] }
+        // One that comes after the reading.
+        let next = try await mock.push(.message, in: room, from: "leo", "Dry again")
+        push.shelf.append(DeliveredPush(id: "3", date: .now, userInfo: next))
+        try await stays("2", "3")
+        try await mock.read(room)
+        try await waitUntil("gone", timeout: 30) { left == ["2"] }
+        XCTAssertEqual(push.clearings, 0)
+    }
+
+    /// Read elsewhere, then marked unread there while the app is away; its notification came late. The list from before
+    /// says that the room is read, and must not count at the return.
+    func testARoomMarkedUnreadWhileTheAppWasAwayKeepsItsNotification() async throws {
+        try await phone.start()
+        try await phone.acceptTerms()
+        let mock = try await MockServer.start(scene: "rooms")
+        let account = try await phone.add(mock.url)
+        try await phone.signIn(account, user: "maya", password: "any")
+        try await registered(account)
+        let room = "demo-design"
+        let payload = try await mock.push(.message, in: room, from: "leo", "Leaves on the path")
+        let note = try XCTUnwrap(phone.core.pushNoteApple(payload))
+        let (id, sent) = (try XCTUnwrap(note.messageId), try XCTUnwrap(note.sentMs))
+        try await mock.read(room)
+        try await waitUntil("read here", timeout: 30) { (account.rooms.readUpTo[room] ?? 0) >= sent }
+        await app.scene(.background)?.value
+        XCTAssertEqual(account.rooms.readUpTo, [:])
+        try await mock.markUnread(from: id, in: room)
+        put(payload)
+        app.scene(.active)
+        try await waitUntil("caught up", timeout: 30) { !account.rooms.readUpTo.isEmpty }
+        XCTAssertNil(account.rooms.readUpTo[room])
+        try await stays("0")
+        // Read once more, it goes.
+        try await mock.read(room)
+        try await waitUntil("gone", timeout: 30) { left.isEmpty }
+    }
+
     /// Another process on what this one left.
     private func again() {
         push = FakePush(.granted, answer: .token(FakePush.bytes()))

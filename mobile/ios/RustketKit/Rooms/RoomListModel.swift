@@ -18,6 +18,8 @@ public final class RoomListModel {
     public private(set) var shown = RoomListView.empty
     /// The newest list, held back or not; without a session none.
     private(set) var latest = RoomListSnapshot.none
+    /// Until when each room was read, by the newest list (`ReadElsewhere`).
+    @ObservationIgnored private(set) var readUpTo: [String: Int64] = [:]
     /// What is typed into the search; nil: it is closed.
     public private(set) var searchText: String?
     /// Said once per text, after the answer to it is there. Nil: nothing to say.
@@ -191,14 +193,18 @@ public final class RoomListModel {
         return isIn ? (isOther ? .replaced : .same) : .left
     }
 
-    /// The lists come in their order.
-    func take(_ list: RoomListSnapshot) {
-        guard isOpen else { return }
+    /// The lists come in their order. Whether a room was read until later than the list before said.
+    @discardableResult
+    func take(_ list: RoomListSnapshot) -> Bool {
+        guard isOpen else { return false }
         latest = list
+        let known = readUpTo
+        readUpTo = ReadElsewhere.readUpTo(list)
         if !isSearched(list) { whole = list }
         if let openRow, let row = list.sections.row(openRow.rid) { self.openRow = row }
         // One for an older text is no answer.
         if SpokenRules.said(list.filter) == wanted, hold.offer(list) { draw() }
+        return ReadElsewhere.isFurther(readUpTo, than: known)
     }
 
     func close() {
@@ -211,6 +217,7 @@ public final class RoomListModel {
         letGo()
         hold = ListHold(.none)
         latest = .none
+        readUpTo = [:]
         whole = .none
         openRow = nil
         closeSearch()
