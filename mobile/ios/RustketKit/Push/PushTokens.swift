@@ -58,8 +58,6 @@ final class PushTokens {
         Task { [weak self] in
             for await event in stream { await self?.handle(event) }
         }
-        platform.connect(
-            token: { [weak self] in self?.send(.token($0)) }, failed: { [weak self] in self?.send(.failed) })
     }
 
     deinit { events.finish() }

@@ -31,6 +31,7 @@ public final class AccountModel: Identifiable {
     @ObservationIgnored private let onReachable: @MainActor () -> Void
     @ObservationIgnored private let onSignedIn: @MainActor () -> Void
     @ObservationIgnored private let tell: @MainActor (LocalizedText) -> Void
+    @ObservationIgnored private let notifies: @MainActor () -> Bool
     @ObservationIgnored private let log: @Sendable (String) -> Void
     /// Nil once closed: the core ends only with its last reference.
     @ObservationIgnored private var calls: (any AccountCalls)?
@@ -49,7 +50,7 @@ public final class AccountModel: Identifiable {
     /// account's browser window gave back, with the window's number; `tell` posts a message; `onUnsaved`: the
     /// disk refuses, and something typed here goes with the process, or that is over; `isOpen`: a page has this
     /// room open; `isOnTop`: and nothing lies over it; `named`: a room's name for a sentence that can stand over
-    /// another workspace.
+    /// another workspace; `notifies`: the phone shows the notifications that servers send.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
@@ -63,6 +64,7 @@ public final class AccountModel: Identifiable {
         onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
         tell: @escaping @MainActor (LocalizedText) -> Void,
         onUnsaved: @escaping @MainActor (Bool) -> Void = { _ in },
+        notifies: @escaping @MainActor () -> Bool = { false },
         log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
@@ -82,6 +84,7 @@ public final class AccountModel: Identifiable {
         self.onReachable = onReachable
         self.onSignedIn = onSignedIn
         self.tell = tell
+        self.notifies = notifies
         self.log = log
         id = calls.serverId()
         info = calls.info()
@@ -118,6 +121,10 @@ public final class AccountModel: Identifiable {
     /// of the message says that it did not confirm.
     public func signOut() async {
         guard let calls, !signingOut else { return }
+        // Of the session that ends now.
+        let mayStillCome = notificationsMayStillCome
+        let isConfirmed = First<Bool>()
+        underWay = (isConfirmed, mayStillCome)
         signingOut = true
         end(.signedOut)
         signOuts += 1
@@ -130,19 +137,69 @@ public final class AccountModel: Identifiable {
             }
         } catch {
             log("sign-out not confirmed: \(ErrorName.of(error))")
-            failure = Sentences.afterSignOut(error)
+            failure = Sentences.afterSignOut(error).map { mayStillCome ? L10n.mobile_push_may_still_come : $0 }
         }
+        isConfirmed.come(failure == nil)
         guard self.calls != nil else { return }
         // Signed out before this call returned: the flag may be a later one's.
-        if number == signOuts { signingOut = false }
+        if number == signOuts {
+            signingOut = false
+            underWay = nil
+        }
         readState()
         // It was refused, and somebody is signed in still: what they type from now on is kept again.
         if number == signOuts, Self.isIn(state) {
             composers.entered()
             if let user = state.me?.userId { composers.signedIn(user) }
         }
-        if let failure { tell(failure) }
+        if let failure {
+            isUnsaid = false
+            tell(failure)
+        }
     }
+
+    /// How long a removal waits for the server's word on the sign-out.
+    static let patience = Duration.seconds(10)
+
+    /// A sign-out that the server has not answered yet: the sign-in is there before that, with "Remove workspace". A
+    /// removal waits for the same answer. Ends with the next sign-in.
+    private var underWay: (isConfirmed: First<Bool>, mayStillCome: Bool)?
+    /// What the last removal would have said. It failed and said only that, so the next one says it.
+    private var isUnsaid = false
+
+    /// Between `removalBegins()` and the removal, which does not say whether the server has heard of the sign-out. What
+    /// was typed stays as it is held. True: the server did not confirm in time, and its notifications may still come.
+    func signOutToBeRemoved() async -> Bool {
+        guard calls != nil else { return false }
+        guard underWay != nil || Self.isIn(state) else { return isUnsaid }
+        let (isConfirmed, mayStillCome) = underWay ?? (First<Bool>(), notificationsMayStillCome)
+        let until = clock.now() + Self.patience
+        if underWay == nil { Task { isConfirmed.come(await isSignedOut()) } }
+        let limit = Task { [clock, log] in
+            do { try await clock.wait(until) } catch { return }
+            guard !Task.isCancelled else { return }
+            log("sign-out not confirmed in time")
+            isConfirmed.come(false)
+        }
+        defer { limit.cancel() }
+        isUnsaid = await !isConfirmed.came() && mayStillCome
+        return isUnsaid
+    }
+
+    /// Also true when there was nobody to sign out any more.
+    private func isSignedOut() async -> Bool {
+        guard let calls else { return true }
+        do {
+            try await tracker.run { try await calls.logout(everywhere: false) }
+        } catch {
+            log("sign-out not confirmed: \(ErrorName.of(error))")
+            return Sentences.afterSignOut(error) == nil
+        }
+        return true
+    }
+
+    /// The server may hold the phone's address, and the phone shows what it sends.
+    private var notificationsMayStillCome: Bool { notifies() && PushRules.mayBeHeld(state.push.status) }
 
     public func reconnect() {
         calls?.reconnect()
@@ -299,7 +356,11 @@ public final class AccountModel: Identifiable {
             end(.sessionEnded)
             onLeft()
         }
-        if session == .entered || session == .replaced { composers.entered() }
+        if session == .entered || session == .replaced {
+            composers.entered()
+            underWay = nil
+            isUnsaid = false
+        }
         if Self.isIn(state), let user = state.me?.userId {
             composers.signedIn(user)
         } else {

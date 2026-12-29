@@ -33,18 +33,24 @@ public final class AppModel {
     }
     let openRooms = OpenRooms()
     let way = RoomWay()
-    /// The room a link names, until it is found, not found or given up. Never shown, never logged.
-    @ObservationIgnored var roomRequest: RoomRequest? {
-        didSet { endCalm() }
+    /// The room that a link or a notification names, until it is found, not found or given up. Never shown, never logged.
+    var roomRequest: RoomRequest? {
+        didSet {
+            endCalm()
+            endPatience()
+        }
     }
     /// Counts how long the request's account has been up to date.
     @ObservationIgnored var calm: Task<Void, Never>?
     @ObservationIgnored var isCalm = false
-    /// The links from outside, and the newest one that the core has answered.
-    @ObservationIgnored private(set) var links = 0
-    @ObservationIgnored private(set) var answered = 0
-    /// The newest link that has led somewhere.
-    @ObservationIgnored private var led = 0
+    /// Counts how long the room of a notification is waited for.
+    @ObservationIgnored var patience: Task<Void, Never>?
+    @ObservationIgnored var isPatienceOver = false
+    /// The links from outside and the tapped notifications, and the newest one that the core has answered.
+    @ObservationIgnored var links = 0
+    @ObservationIgnored var answered = 0
+    /// The newest one that has led somewhere.
+    @ObservationIgnored var led = 0
     /// Of the workspaces with something that the disk has refused: the message that says so.
     @ObservationIgnored private var unsavedTold: [String: Int] = [:]
     /// The ids of the servers being removed.
@@ -121,8 +127,8 @@ public final class AppModel {
         self.push = PushModel(
             platform: push, name: pushName, calls: core, tracker: tracker,
             termsAccepted: { owner.app?.terms.state.pending == false },
-            phases: { owner.app?.accounts.map(\.state.phase) ?? [] },
-            mayAsk: { owner.app?.mayAskForNotifications ?? false }, log: log)
+            accounts: { owner.app?.accounts.map(PushAccount.init) ?? [] },
+            mayAsk: { owner.app?.mayAskForNotifications ?? false }, clock: clock, log: log)
         lastSettings = core.appSettings()
         lifecycle = LifecycleDriver(
             calls: core, tracker: tracker,
@@ -169,6 +175,8 @@ public final class AppModel {
         owner.app = self
         openRooms.follow { owner.app?.roomInFront }
         followAsking()
+        followSeen()
+        self.push.connect { owner.app?.tapped($0) }
         pictures?.connect { server, address in
             guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
             return try await account.fetchAsset(address)
@@ -217,6 +225,7 @@ public final class AppModel {
         if phase == .background { leaveWays() }
         // Hidden before the core is suspended: the lifecycle makes its calls later, in a loop of its own.
         openRooms.scene(isActive: phase == .active)
+        push.sees(roomSeen)
         // Also under a sheet of the system, from which the app can be ended.
         let saved = phase == .active ? [] : accounts.map { $0.saveTexts() }
         if phase == .active { for account in accounts { account.readTexts() } }
@@ -233,13 +242,15 @@ public final class AppModel {
         switch move {
         case .foreground:
             lifecycle.foreground()
-            push.check()
+            push.scene(inFront: true)
             return nil
         case .background:
+            push.scene(inFront: false)
             let move = lifecycle.moveToBackground()
-            return Task {
+            return Task { [push] in
                 await move.finished()
                 for texts in saved { await texts.value }
+                await push.badgeIsSet()
             }
         }
     }
@@ -274,7 +285,7 @@ public final class AppModel {
     func handleLink(_ address: String, from source: LinkSource) {
         switch source {
         case .outside:
-            guard takesLink() else { return }
+            guard takes("link") else { return }
             links += 1
             Task { [links] in await follow(address, number: links) }
         case .window(let id, let number):
@@ -384,9 +395,12 @@ public final class AppModel {
     /// Runs to its end whatever the screen does.
     private func remove(_ id: String) async {
         // Closed before this task ran.
-        guard !closed, let core else { return }
+        guard !closed else { return }
         await account(id)?.removalBegins()
         guard !closed else { return }
+        let mayStillCome = await account(id)?.signOutToBeRemoved() ?? false
+        // Only now: nothing may hold the core during a wait that the tracker does not count.
+        guard !closed, let core else { return }
         var failure: LocalizedText?
         do {
             try await tracker.run { try await core.removeServer(id) }
@@ -404,7 +418,11 @@ public final class AppModel {
         // Without a workspace "add server" shows by itself: what a former visit left there goes.
         // Not when it showed already, after another removal: the person may be typing there.
         if accounts.isEmpty, !wasEmpty, !navigator.addServer { addServer.clear() }
-        if let failure { messages.post(failure) }
+        if let failure {
+            messages.post(failure)
+        } else if mayStillCome {
+            messages.post(L10n.mobile_push_may_still_come)
+        }
         settle()
     }
 
@@ -432,6 +450,7 @@ public final class AppModel {
             onList: { [weak self] in
                 self?.closeGoneRoom(of: id)
                 self?.followRequest()
+                self?.push.listChanged()
             },
             // The link has closed its own: this one is the person's.
             onSearch: { [weak self] in self?.dropRequest { $0 == id } },
@@ -441,6 +460,7 @@ public final class AppModel {
             // What a workspace says while it is being removed is of no use any more.
             tell: { [weak self] in if self?.removing.contains(id) == false { self?.messages.post($0) } },
             onUnsaved: { [weak self] in self?.unsaved($0, in: id) },
+            notifies: { [weak self] in self?.push.isShowing ?? false },
             log: log)
         account.scene(inFront: scenes.inFront)
         return account
@@ -517,14 +537,15 @@ public final class AppModel {
         browser.isBusy || accounts.contains { $0.login.choice != nil || $0.login.returning }
     }
 
-    private func takesLink() -> Bool {
-        guard fromOutside("link") else { return false }
+    /// `fromOutside`, and no sign-in is in the browser.
+    func takes(_ what: String) -> Bool {
+        guard fromOutside(what) else { return false }
         guard isInBrowser else { return true }
-        logDroppedLink()
+        logDropped(what)
         return false
     }
 
-    private func logDroppedLink() { log("link dropped: a sign-in is in the browser") }
+    private func logDropped(_ what: String) { log("\(what) dropped: a sign-in is in the browser") }
 
     /// A link from outside. Whichever is answered first: no older one's room takes the place of what a newer one
     /// has led to, and one that leads nowhere takes nothing away.
@@ -534,7 +555,7 @@ public final class AppModel {
             followRequest()
         }
         // Both may have changed before the start.
-        guard await lifecycle.untilStarted(), takesLink(), let core else { return }
+        guard await lifecycle.untilStarted(), takes("link"), let core else { return }
         browser.linksUnderWay += 1
         defer { browser.linksUnderWay -= 1 }
         let before = pendingInBrowser
@@ -607,7 +628,7 @@ public final class AppModel {
     private func apply(_ route: LinkRoute) {
         // A browser sign-in began while the link was looked at: the person's own tap wins.
         if isInBrowser {
-            if route.leadsAway { logDroppedLink() }
+            if route.leadsAway { logDropped("link") }
             if let message = route.message { messages.post(message) }
             return
         }

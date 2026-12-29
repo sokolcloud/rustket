@@ -596,6 +596,43 @@ final class TextEndsTests: KeptTextsTestCase {
         _ = log.taken()
     }
 
+    /// The sign-out before the removal shows in the middle of it: what was typed is neither written nor deleted for that.
+    func testTheSignOutOfARemovalTouchesNothing() async throws {
+        type("Walnuts", try await open().model.writing.composer)
+        try await pause()
+        let (a, answer) = (a!, Gate())
+        core.onRemove {
+            await answer.pass()
+            throw FfiError.Timeout
+        }
+        a.onLogout {
+            a.move(to: .signedOut(reason: nil))
+            try a.publish()
+        }
+        app.leave.ask(.remove, serverId: "a")
+        try await waitUntil("the question") { app.leave.ask?.step == .confirm }
+        app.leave.confirmed()
+        try await waitUntil("asked") { core.removals.count == 1 && account.state.me == nil }
+        let (writes, deletions) = (disk.count(.write), disk.count(.delete))
+        try await pause()
+        XCTAssertEqual([disk.count(.write), disk.count(.delete)], [writes, deletions])
+        has("Walnuts")
+        answer.open()
+        try await waitUntil("refused") { app.removing.isEmpty }
+        XCTAssertEqual(app.screen, .login(id: "a"))
+        XCTAssertEqual(app.messages.current?.text, Sentences.told(FfiError.Timeout))
+        _ = app.messages.current.map { app.messages.close($0.id) }
+        XCTAssertNil(app.messages.current)
+        XCTAssertEqual(log.taken().count, 1)
+        try await written()
+        has("Walnuts")
+        XCTAssertEqual(disk.count(.delete), deletions)
+        core.onRemove {}
+        try await remove()
+        try await waitUntil("removed") { app.accounts.count == 1 && disk.names.isEmpty }
+        XCTAssertEqual(disk.count(.delete), deletions + 1)
+    }
+
     /// The process ended before the file was gone.
     func testAStartDeletesWhatNobodyKnows() async throws {
         let (model, _) = try await open()

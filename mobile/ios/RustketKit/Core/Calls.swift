@@ -136,4 +136,10 @@ protocol CoreCalls: LifeCalls, TermsCalls, AddServerCalls {
     /// server, nor does the clear. Only `PushTokens` calls them.
     func setPushToken(_ token: PushToken, appName: String) async throws
     func clearPushToken() async throws
+    /// What a notification says: its `userInfo` as JSON. Nil: it is of nobody here, or no news. Untrusted also when it
+    /// names an account. Only `PushModel` calls it.
+    func pushNoteApple(_ userInfo: String) -> PushNote?
+    /// Whether anybody is here whom a notification can be for, also one who has to sign in again. Only `PushModel` calls
+    /// it.
+    func pushExpected() -> Bool
 }

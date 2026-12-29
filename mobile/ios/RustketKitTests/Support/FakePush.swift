@@ -26,6 +26,21 @@ final class FakePush: PushPlatform {
     private var questionGate: Gate?
     private var token: @MainActor (PushToken) -> Void = { _ in }
     private var failed: @MainActor () -> Void = {}
+    private var arrived: @MainActor (String) async -> Bool = { _ in false }
+    private let taps = PushInbox()
+    /// What stands in the Notification Center.
+    var shelf: [DeliveredPush] = []
+    /// The calls that took something from it: their ids.
+    private(set) var removals: [[String]] = []
+    private(set) var clearings = 0
+    /// How often it was looked at.
+    private(set) var shelfLooks = 0
+    private var shelfGate: Gate?
+    /// The numbers set on the icon, in order, each once it is there.
+    private(set) var badges: [Int] = []
+    /// Also those that are not there yet.
+    private(set) var settings = 0
+    private var badgeGate: Gate?
 
     init(_ permitted: PushPermission = .granted, answer: Answer? = nil) {
         self.permitted = permitted
@@ -47,8 +62,24 @@ final class FakePush: PushPlatform {
 
     func fail() { failed() }
 
-    func connect(token: @escaping @MainActor (PushToken) -> Void, failed: @escaping @MainActor () -> Void) {
-        (self.token, self.failed) = (token, failed)
+    /// The looks at the Notification Center from now on end once the gate is open, with what stands there then.
+    func holdShelf(at gate: Gate?) { shelfGate = gate }
+
+    /// The numbers from now on are there once the gate is open.
+    func holdBadges(at gate: Gate?) { badgeGate = gate }
+
+    /// A notification comes while the app is in front; whether it is shown.
+    func arrive(_ userInfo: String) async -> Bool { await arrived(userInfo) }
+
+    /// The person opens one, as the system reports it.
+    func tap(_ push: DeliveredPush) { taps.take(push) }
+
+    func connect(
+        token: @escaping @MainActor (PushToken) -> Void, failed: @escaping @MainActor () -> Void,
+        arrived: @escaping @MainActor (String) async -> Bool, tapped: @escaping @MainActor (DeliveredPush) -> Void
+    ) {
+        (self.token, self.failed, self.arrived) = (token, failed, arrived)
+        taps.connect(tapped)
     }
 
     func permission() async -> PushPermission {
@@ -76,5 +107,28 @@ final class FakePush: PushPlatform {
     func unregister() {
         unregistered += 1
         onUnregister()
+    }
+
+    func delivered() async -> [DeliveredPush] {
+        shelfLooks += 1
+        let gate = shelfGate
+        await gate?.pass()
+        return shelf
+    }
+
+    func remove(_ ids: [String]) {
+        removals.append(ids)
+        shelf.removeAll { ids.contains($0.id) }
+    }
+
+    func removeAll() async {
+        clearings += 1
+        shelf = []
+    }
+
+    func setBadge(_ number: Int) async {
+        settings += 1
+        await badgeGate?.pass()
+        badges.append(number)
     }
 }

@@ -283,6 +283,21 @@ final class MockServer: Sendable {
         let _: Nothing = try await ask("POST", "pushServer", "&state=\(state.rawValue)")
     }
 
+    enum Push: String { case message, thread, encrypted, idOnly, call, test }
+
+    /// Something happens in a room, and this is the notification that the phone gets of it: its `userInfo` as JSON.
+    func push(
+        _ kind: Push, in rid: String? = nil, from user: String? = nil, _ text: String? = nil, byGateway: Bool = false
+    ) async throws -> String {
+        let values = [
+            "kind": kind.rawValue, "room": rid, "from": user, "text": text, "by": byGateway ? "gateway" : nil,
+        ]
+        let url = try XCTUnwrap(URL(string: "\(control)/__mock/push?id=\(id)\(Self.query(values))"))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        return String(decoding: try await Self.data(request), as: UTF8.self)
+    }
+
     /// Each value escaped whole: a text may hold "&", "+" and "#".
     private static func query(_ values: [String: String?]) -> String {
         values.compactMap { name, value in

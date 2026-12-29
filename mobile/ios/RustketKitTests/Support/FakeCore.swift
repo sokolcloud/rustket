@@ -32,6 +32,8 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     private var givenTokens: [(token: String, name: String)] = []
     private var clears = 0
     private var pushFailure: (any Error)?
+    private var noteAnswer: (@Sendable (_ userInfo: String) -> PushNote?)?
+    private var keepsUser = false
     private var linkAnswer: (@Sendable (_ link: String) async throws -> LinkOutcome)?
 
     init(_ accounts: [FakeAccount] = [], pending: Bool = false) {
@@ -87,6 +89,14 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
     var pushTokens: [String] { lock.withLock { givenTokens.map(\.token) } }
     var pushNames: [String] { lock.withLock { givenTokens.map(\.name) } }
     var pushClears: Int { lock.withLock { clears } }
+
+    /// Runs in the call that reads a notification, off the main actor. Without an answer it is of nobody here.
+    func onNote(_ answer: @escaping @Sendable (_ userInfo: String) -> PushNote?) {
+        lock.withLock { noteAnswer = answer }
+    }
+
+    /// Of an account that is signed out only for want of its token.
+    func keepUser() { lock.withLock { keepsUser = true } }
 
     /// Until it is nil the calls about a push token throw this and do nothing.
     func failPush(with error: (any Error)?) { lock.withLock { pushFailure = error } }
@@ -218,6 +228,15 @@ final class FakeCore: CoreCalls, @unchecked Sendable {
         try lock.withLock {
             if let pushFailure { throw pushFailure }
             clears += 1
+        }
+    }
+
+    func pushNoteApple(_ userInfo: String) -> PushNote? { lock.withLock { noteAnswer }?(userInfo) }
+
+    func pushExpected() -> Bool {
+        accounts().contains { info in
+            guard case .signedOut? = fake(info.serverId)?.state().phase else { return true }
+            return lock.withLock { keepsUser }
         }
     }
 }

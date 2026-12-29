@@ -649,8 +649,8 @@ rows by `room.` does so on the page of the rooms.
 ### Notifications
 
 `RustketKit/Push`, and in the app `PushCenter`, the only file that knows `UserNotifications`, and `AppDelegate`, to
-which the system answers. So far the phone is registered with the servers and "My account" says how things stand;
-nothing reads a notification that arrives, and a tap only opens the app.
+which the system answers. The phone is registered with the servers, "My account" says how things stand, and a tap opens
+the room of its notification. In the background the system shows what comes without asking the app.
 
 - The system's question comes once in a process: after the first sign-in, over the rooms alone (`PushAskTests`). Not
   over the terms, a sign-in in the browser, a question or a warning of ours or the page "Select text…", nor while the app
@@ -681,6 +681,62 @@ nothing reads a notification that arrives, and a tap only opens the app.
 - **For a phone `APS_ENVIRONMENT` is empty**, in both, until the App ID has Push Notifications and the app has the
   entitlement. Such a build asks nothing and registers nothing, "My account" says that it cannot receive notifications,
   and the log has one line, "notifications: not in this build".
+- A notification that comes while the app is in front is shown only when it names no room, as the administrator's test,
+  and the switch is on: the rooms themselves show what is new. Nothing is shown before the core has started, under the
+  terms, or when the core reads nothing in it (`PushModel.arrived`).
+- A tap waits in `PushInbox` until there is an app model: the system tells of the tap that starts the app, once, before
+  the scene is active, and the core may not have been made then. The newest wins. The same identifier and date are the
+  same tap; a push that the server repeats has the same identifier and a later date.
+- From there a tap goes the way of a link from outside (`AppModel.tapped`): dropped under the terms and while a sign-in
+  is in the browser, with a line in the log, and of links and taps the last one that leads somewhere wins. The core
+  reads the notification and finds the account (`push_note_apple`); `PushRules.target` checks the ids. When it is of
+  nobody here the app is only opened and nothing moves.
+- Its room is looked for **in the list alone**. The server is never asked for it, unlike for a link's: whoever holds the
+  phone's token can write a notification. A new conversation comes only with what the server tells after the return, so
+  the room counts as not found only after 15 seconds. They begin when the core goes on and no question of ours stands,
+  and anew after the background. Then the list stays, with a sentence; where nobody is signed in its sign-in stays,
+  without one. Whatever the person does meanwhile ends the wait, as for a link.
+- A room that is on top already stays. A thread's notification opens its room; the message is not gone to. One that
+  names no room, or one that cannot be (an id of more than 255 bytes or with a control character), opens the list of its
+  workspace.
+- What goes from the Notification Center by itself (`PushShelf`, `PushRules.isSeen` and `isNobodys`):
+  - everything, once the switch is off;
+  - the notifications of a room, and of its threads, once that room has been before the person's eyes for half a second
+    without a break, with nothing over it and no way to another room begun, and shows what the server has: the list of
+    the rooms has caught up, the first page is the server's and not saved rows, and the reading is not catching up. Again
+    when that comes true again;
+  - what is of nobody here: it has an `ejson`, the core reads nothing in it, and its `userId` is that of no account
+    here. The core also reads nothing for a workspace that was added under another address than its server names, so
+    such a notification stays while its user is signed in. All of them stay while an account is restored, waits for the
+    keychain or has failed. Without a `userId` it goes only when nobody is signed in.
+  - An account that waits for a new sign-in, as after the keychain has lost its token, looks like one that was signed
+    out: `AccountInfo.username` stays with both. Only the core still has the user of the first, and is asked by a
+    payload made for it (`PushOrigin.asking`), or by `push_expected` where no user is named (`PushShelfFlowTests`).
+  - One without an `ejson` (the administrator's test) goes only with the switch.
+  - It is looked at after the start, at each return, when an account comes, goes or changes its phase or its user, when
+    the switch goes off and for a room as above. One look at a time.
+- **The number on the icon** (`BadgeModel`, `BadgeRules`) is the sum of `unread_total` over the accounts that are signed
+  in, at most 9,999; 0 with the switch off or with nobody signed in; without the permission it is never set.
+  - An account counts while its list is `caught_up`. That does not depend on the search. It is false from the moment the
+    connection is lost or the core is suspended until what was missed is in the list, so also for an account that is
+    away or offline. Until then the icon keeps what it shows, which the last notification may have brought.
+  - A server that does not answer holds the number back only until a try to connect has failed, at most 15 seconds from
+    the return, the start or the loss of its connection. From then on its last list counts, or nothing when there was
+    none. The loss itself is told as the first `reconnecting`, before any try, and is no failure.
+  - An account that is still restored or waits for the keychain holds it back without a limit.
+  - It is set when it changes, and once after each return, since the system sets it with every notification. What the
+    icon shows is never read. The time in the background lasts until a number under way is set.
+  - **There are two ways of counting.** The server writes into a push the unread of every room that is not archived. The
+    app leaves out rooms that are closed, those whose unread status is hidden and service rooms. So the number can jump
+    when the app is opened.
+- **A sign-out that no server confirmed**: the server may go on sending to this phone. Where it may hold the phone's
+  address (it was registered, on its way or refused) and the phone shows notifications, that is said in place of the
+  sentence that the sign-out was not confirmed (`PushLeavingTests`). "Remove workspace" signs out first and waits for
+  the server for at most 10 seconds, then removes whatever came of it, and says the same sentence once. After "Sign out"
+  the sign-in is there before the server has answered: a removal from there waits for that same answer. A removal that
+  fails says only that, and the next one says the sentence. Known: an app that ends within those 10 seconds still has the
+  workspace, signed out, and what was typed in it.
+- No line of the log holds anything of a notification (`PushTapFlowTests`).
 - `RUSTKET_UI_PUSH_TOKEN` and `RUSTKET_UI_PUSH_FAIL` (The walks) stand for Apple's answer. A walk without them has no
   notifications at all, and "My account" says what it says on a phone.
 - `check-push.sh`, the app's last build step, compares the entitlement and that word in a build for a phone: both
@@ -1237,6 +1293,10 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
   after it; the permission, its question and everything else are the system's. `RUSTKET_UI_PUSH_FAIL=1`: the answer is a
   failure, as it is for digits that are none. With `RUSTKET_UI_STATE` and neither of them the app has no notifications:
   no question comes over a walk, and no simulator is registered with Apple.
+- `RUSTKET_UI_PUSH_LOG=<file>`: writes a line for each notification once it has happened: `arrived shown` and
+  `arrived silent` (while the app was in front) and `tapped`; `removed <n>` when the app has taken so many from the
+  Notification Center, and `badge <n>` when the icon has got that number; nothing of their content and no identifier. A
+  walk that says that nothing was shown looks there whether the notification has come at all.
 - `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
   changes.
 

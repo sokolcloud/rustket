@@ -1,7 +1,9 @@
 import Observation
 import RustketCore
 
-/// Notifications: the person's switch, the system's permission and the question for it.
+/// Notifications: the person's switch, the system's permission and the question for it. It owns what follows from them:
+/// the phone's address (`PushTokens`), what goes from the Notification Center (`PushShelf`) and the number on the icon
+/// (`BadgeModel`).
 @MainActor
 @Observable
 public final class PushModel {
@@ -19,8 +21,10 @@ public final class PushModel {
     /// Nil once closed: the core ends only with its last reference.
     @ObservationIgnored private var calls: (any CoreCalls)?
     @ObservationIgnored private var tokens: PushTokens?
+    @ObservationIgnored private var shelf: PushShelf?
+    @ObservationIgnored private var badge: BadgeModel?
     @ObservationIgnored private let termsAccepted: @MainActor () -> Bool
-    @ObservationIgnored private let phases: @MainActor () -> [AccountPhase]
+    @ObservationIgnored private let accounts: @MainActor () -> [PushAccount]
     @ObservationIgnored private let mayAsk: @MainActor () -> Bool
 
     /// Changed and not handed over yet: of a burst the last.
@@ -38,27 +42,50 @@ public final class PushModel {
     @ObservationIgnored private var signedIn: Bool?
     /// How many accounts were signed in at the last change.
     @ObservationIgnored private var signedInCount = 0
+    /// Who was where when the shelf was looked at for it last.
+    @ObservationIgnored private var known: [Known] = []
+
+    private struct Known: Equatable, Unprinted {
+        let id: String
+        let phase: AccountPhase
+        let user: String?
+    }
 
     /// Without a platform or a `name` (`PushEnvironment`) this build cannot receive notifications. `mayAsk`: the rooms
     /// are in front and nothing of ours lies over them. The closures are kept after `close()`, so they must not hold the
     /// core.
     init(
         platform: (any PushPlatform)?, name: String?, calls: any CoreCalls, tracker: CallTracker,
-        termsAccepted: @escaping @MainActor () -> Bool, phases: @escaping @MainActor () -> [AccountPhase],
-        mayAsk: @escaping @MainActor () -> Bool, log: @escaping @Sendable (String) -> Void
+        termsAccepted: @escaping @MainActor () -> Bool, accounts: @escaping @MainActor () -> [PushAccount],
+        mayAsk: @escaping @MainActor () -> Bool, clock: ModelClock, log: @escaping @Sendable (String) -> Void
     ) {
         self.platform = name == nil ? nil : platform
         self.calls = calls
         self.tracker = tracker
         self.termsAccepted = termsAccepted
-        self.phases = phases
+        self.accounts = accounts
         self.mayAsk = mayAsk
         isInBuild = platform != nil && name != nil
         guard let platform, let name else { return }
         tokens = PushTokens(
             platform: platform, name: name, calls: calls, tracker: tracker,
-            isOn: { [weak self] in self?.isOn ?? false }, phases: phases,
+            isOn: { [weak self] in self?.isOn ?? false }, phases: { accounts().map(\.phase) },
             onFailed: { [weak self] in self?.failed($0) }, log: log)
+        let isOn: @MainActor () -> Bool? = { [weak self] in self.flatMap { $0.isStarted ? $0.isOn : nil } }
+        shelf = PushShelf(
+            platform: platform, clock: clock, calls: calls, tracker: tracker, isOn: isOn, accounts: accounts)
+        badge = BadgeModel(
+            platform: platform, clock: clock, isOn: isOn,
+            isAllowed: { [weak self] in self?.permission == .granted }, accounts: accounts)
+    }
+
+    /// Once whoever opens a tap is whole: one that waited comes before this returns. `tapped` is kept after `close()`,
+    /// so it must not hold the core.
+    func connect(tapped: @escaping @MainActor (DeliveredPush) -> Void) {
+        platform?.connect(
+            token: { [weak self] in self?.tokens?.send(.token($0)) },
+            failed: { [weak self] in self?.tokens?.send(.failed) },
+            arrived: { [weak self] in await self?.arrived($0) ?? false }, tapped: tapped)
     }
 
     /// Does nothing before the switch is read, nor in a build that cannot receive.
@@ -67,7 +94,8 @@ public final class PushModel {
         self.isOn = on
         unsaved = on
         // The person has asked for it: the question comes, also once more.
-        if on { hasAsked = false }
+        if on { hasAsked = false } else { shelf?.look() }
+        badge?.update()
         askIfDue()
         guard !isSaving else { return }
         isSaving = true
@@ -97,6 +125,9 @@ public final class PushModel {
         PushRules.lines(of: account.state.push, hasFailed: hasFailed)
     }
 
+    /// The phone shows what the servers send.
+    var isShowing: Bool { isInBuild && isOn == true && permission == .granted }
+
     /// Once the core has started: before that it answers with the default.
     func read() {
         Task {
@@ -115,8 +146,15 @@ public final class PushModel {
         askIfDue()
     }
 
-    /// The app came to the front.
+    /// The app came to the front or went to the background.
+    func scene(inFront: Bool) {
+        badge?.scene(inFront: inFront)
+        if inFront { check() }
+    }
+
+    /// What may have changed while the app was away.
     func check() {
+        shelf?.look()
         Task {
             await look()
             tokens?.send(.check)
@@ -140,9 +178,15 @@ public final class PushModel {
 
     /// After every change of the accounts or of a state of theirs.
     func accountsChanged() {
-        let phases = phases()
-        let next = PushRules.wanted(isOn: true, isAllowed: true, phases: phases)
-        let count = phases.count(where: PushRules.isIn)
+        let accounts = accounts()
+        let known = accounts.map { Known(id: $0.id, phase: $0.phase, user: $0.user) }
+        if known != self.known {
+            self.known = known
+            shelf?.look()
+        }
+        badge?.update()
+        let next = PushRules.wanted(isOn: true, isAllowed: true, phases: accounts.map(\.phase))
+        let count = accounts.count { PushRules.isIn($0.phase) }
         // One more is a reason to ask the system again when it gave no address.
         if next != signedIn || hasFailed && count > signedInCount {
             signedIn = next
@@ -151,6 +195,15 @@ public final class PushModel {
         signedInCount = count
         askIfDue()
     }
+
+    /// After every list of rooms of an account.
+    func listChanged() { badge?.update() }
+
+    /// The room before the person's eyes, with every change; nil: none.
+    func sees(_ room: SeenRoom?) { shelf?.sees(room) }
+
+    /// Ends when the last number is on the icon.
+    func badgeIsSet() async { await badge?.isSet() }
 
     /// Puts the system's question when it is due and nothing holds it back. Called again when that may have changed.
     func askIfDue() {
@@ -177,11 +230,29 @@ public final class PushModel {
             isOn: isOn, permission: permission, hasAsked: hasAsked, termsAccepted: termsAccepted()) && mayAsk()
     }
 
+    /// What a notification says; nil: it is of nobody here, or no news. Also before the core has started.
+    func note(_ userInfo: String) async -> PushNote? {
+        guard let calls else { return nil }
+        return try? await tracker.run { calls.pushNoteApple(userInfo) }
+    }
+
+    /// Whether a notification that came while the app is in front is shown.
+    private func arrived(_ userInfo: String) async -> Bool {
+        guard isStarted, termsAccepted(), let note = await note(userInfo) else { return false }
+        // After the wait: any of them may be another by now.
+        guard calls != nil, termsAccepted(), let isOn else { return false }
+        return PushRules.shows(kind: note.kind, inForeground: true, isOn: isOn)
+    }
+
     func close() {
         calls = nil
         unsaved = nil
         tokens?.close()
         tokens = nil
+        shelf?.close()
+        shelf = nil
+        badge?.close()
+        badge = nil
     }
 
     /// Apart, so that nothing holds the core during the look that follows.
@@ -194,6 +265,8 @@ public final class PushModel {
         guard hasBegun, isOn != nil, !isStarted else { return }
         isStarted = true
         tokens?.send(.started)
+        shelf?.look()
+        badge?.update()
     }
 
     private func look() async {
@@ -204,6 +277,7 @@ public final class PushModel {
         guard calls != nil, look > shownLook else { return }
         shownLook = look
         if permission != next { permission = next }
+        badge?.update()
     }
 
     private func failed(_ on: Bool) {

@@ -7,7 +7,7 @@ final class RoomWay {
     /// The server is asked for the room.
     private(set) var isOpening = false
     /// Of the way that runs; nil: none does.
-    @ObservationIgnored private(set) var server: String?
+    private(set) var server: String?
     /// Of the last way that began.
     @ObservationIgnored private(set) var number = 0
 

@@ -634,34 +634,17 @@ final class TextStore {
 
     private func wait(for work: Task<Void, Never>) async {
         let until = clock.now() + Self.patience
-        let first = First()
+        let first = First<Void>()
         let limit = Task { [clock] in
             try? await clock.wait(until)
-            first.come()
+            first.come(())
         }
         Task {
             await work.value
-            first.come()
+            first.come(())
         }
         await first.came()
         limit.cancel()
-    }
-}
-
-/// The first of several to come.
-@MainActor
-private final class First {
-    private var isHere = false
-    private var waiting: CheckedContinuation<Void, Never>?
-
-    func come() {
-        isHere = true
-        waiting?.resume()
-        waiting = nil
-    }
-
-    func came() async {
-        if !isHere { await withCheckedContinuation { waiting = $0 } }
     }
 }
 

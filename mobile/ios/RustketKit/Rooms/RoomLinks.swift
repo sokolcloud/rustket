@@ -1,6 +1,6 @@
 import RustketCore
 
-/// The room that a link names, on one workspace. Its values come from outside: never shown, never logged.
+/// The room that a link or a notification names, on one workspace. Its values come from outside: never shown, never logged.
 struct RoomRequest: Equatable, Sendable, Unprinted {
     let server: String
     let rid: String?
@@ -12,6 +12,9 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
     let message: String?
     /// What the server is asked for when the list lacks the room; nil: nothing can be asked.
     let asked: AskedRoom?
+    /// Of a notification: whoever has the phone's address for them can write one, so the server is never asked for its
+    /// room, and it is waited for in the list alone.
+    let isFromList: Bool
 
     init(server: String, rid: String?, path: String?, message: String? = nil) {
         self.server = server
@@ -21,6 +24,15 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
         name = room?.name
         kind = path.flatMap(PathKind.init(path:))
         asked = rid.flatMap { $0.isEmpty ? nil : .id($0) } ?? room?.target.flatMap(AskedRoom.init)
+        isFromList = false
+    }
+
+    /// The room of a notification.
+    init(server: String, room: String) {
+        self.server = server
+        rid = room
+        (name, kind, message, asked) = (nil, nil, nil, nil)
+        isFromList = true
     }
 }
 

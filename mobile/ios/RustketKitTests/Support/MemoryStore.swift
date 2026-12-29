@@ -30,6 +30,9 @@ final class MemoryStore: HostSecretStore, @unchecked Sendable {
     /// From now on a read of anything but the trial throws, as a keychain's does before the first unlock.
     func failReads() { locked { readsFail = true } }
 
+    /// The keychain keeps nothing of what was in it.
+    func loseAll() { locked { entries = [:] } }
+
     /// Reads work again.
     func releaseReads() {
         locked {

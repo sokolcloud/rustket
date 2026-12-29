@@ -104,6 +104,8 @@ extension AppModel {
     func leaveWays() {
         if way.server != nil, let request = way.request { roomRequest = request }
         way.end()
+        // What came meanwhile is known only once the core has gone on again.
+        endPatience()
         guard case .room(let rid)? = places.last, let reading = openRooms.model(rid)?.reading else { return }
         if reading.seeks, let request = way.request {
             // The room is there already: only its message is gone to.
@@ -149,10 +151,11 @@ extension AppModel {
         else { return }
         if stays(for: request) { return }
         let (state, list) = (account.state, account.rooms.latest)
+        let isIn = PushRules.isIn(state.phase)
+        if request.isFromList { return look(for: request, in: list, of: account, isIn: isIn) }
         watchCalm(state.phase == .signedIn && state.connection == .online && state.sync == .idle)
         // The list stays loaded while the account is away, and does not know yet what came meanwhile.
         let isComplete = list.loaded && isCalm
-        let isIn = [.signedIn, .suspended].contains(state.phase)
         switch RoomLinks.decide(request, list: list, loaded: isComplete, signedIn: isIn) {
         case .wait: return
         case .open(let row):
@@ -168,6 +171,36 @@ extension AppModel {
             let number = way.begin(on: account.id, for: request)
             Task { await go(to: asked, message: request.message, of: account, number, isOver: false) }
         }
+    }
+
+    /// The room of a notification. A new conversation comes only with what the server tells after the return, so until
+    /// some time has passed the list's lack of it says nothing; then it is given up.
+    private func look(for request: RoomRequest, in list: RoomListSnapshot, of account: AccountModel, isIn: Bool) {
+        if case .open(let row) = RoomLinks.decide(request, list: list, loaded: list.loaded, signedIn: isIn) {
+            roomRequest = nil
+            way.passes(on: account.id, for: request)
+            return arrive(row.rid, message: nil, of: account, isOver: false)
+        }
+        guard isPatienceOver else { return beginPatience() }
+        roomRequest = nil
+        // Else the account's sign-in is on screen.
+        if isIn { messages.post(L10n.mobile_link_room_not_found) }
+    }
+
+    private func beginPatience() {
+        guard patience == nil else { return }
+        patience = Task { [weak self, clock] in
+            do { try await clock.wait(clock.now() + .seconds(15)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            isPatienceOver = true
+            followRequest()
+        }
+    }
+
+    func endPatience() {
+        patience?.cancel()
+        patience = nil
+        isPatienceOver = false
     }
 
     /// The state comes before the list of the same change: it must last a moment.

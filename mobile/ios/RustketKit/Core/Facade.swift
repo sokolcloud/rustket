@@ -68,6 +68,10 @@ final class FacadeCore: CoreCalls {
     }
 
     func clearPushToken() async throws { await rustket.clearPushToken() }
+
+    func pushNoteApple(_ userInfo: String) -> PushNote? { rustket.pushNoteApple(userInfo: userInfo) }
+
+    func pushExpected() -> Bool { rustket.pushExpected() }
 }
 
 final class FacadeCandidate: CandidateCalls {

@@ -37,6 +37,8 @@
         /// `RUSTKET_UI_PUSH_TOKEN`, hex digits, or `RUSTKET_UI_PUSH_FAIL`: the answer to a registration for
         /// notifications, in place of Apple's.
         let pushAnswer: MadePushCenter.Answer?
+        /// `RUSTKET_UI_PUSH_LOG`: a file that gets what became of each notification, by `PushFile`.
+        let pushLog: URL?
 
         init(_ environment: [String: String]) {
             let name = environment["RUSTKET_UI_STATE"].map { $0.filter { $0.isLetter || $0.isNumber || $0 == "-" } }
@@ -58,6 +60,7 @@
             writing = environment["RUSTKET_UI_WRITING"].flatMap(WritingTrial.Host.init)
             onlyLetters = environment["RUSTKET_UI_LETTERS"] == "1"
             roomLeft = environment["RUSTKET_UI_ROOM_LEFT"].flatMap { Int($0) }
+            pushLog = environment["RUSTKET_UI_PUSH_LOG"].map { URL(fileURLWithPath: $0) }
             let token = environment["RUSTKET_UI_PUSH_TOKEN"]
             // Digits that are none are a failure too: never a real registration in their place.
             pushAnswer =
@@ -113,9 +116,13 @@
             self.answer = answer
         }
 
-        func connect(token: @escaping @MainActor (PushToken) -> Void, failed: @escaping @MainActor () -> Void) {
+        func connect(
+            token: @escaping @MainActor (PushToken) -> Void, failed: @escaping @MainActor () -> Void,
+            arrived: @escaping @MainActor (String) async -> Bool, tapped: @escaping @MainActor (DeliveredPush) -> Void
+        ) {
             self.token = token
             self.failed = failed
+            real.connect(token: { _ in }, failed: {}, arrived: arrived, tapped: tapped)
         }
 
         func permission() async -> PushPermission { await real.permission() }
@@ -134,5 +141,13 @@
         }
 
         func unregister() { real.unregister() }
+
+        func delivered() async -> [DeliveredPush] { await real.delivered() }
+
+        func remove(_ ids: [String]) { real.remove(ids) }
+
+        func removeAll() async { await real.removeAll() }
+
+        func setBadge(_ number: Int) async { await real.setBadge(number) }
     }
 #endif

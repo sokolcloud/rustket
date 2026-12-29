@@ -117,6 +117,10 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     func clearPushToken() async throws { try await real.clearPushToken() }
 
+    func pushNoteApple(_ userInfo: String) -> PushNote? { real.pushNoteApple(userInfo) }
+
+    func pushExpected() -> Bool { real.pushExpected() }
+
     private func recording(_ account: any AccountCalls) -> any AccountCalls {
         RecordingAccount(
             account, keep: { self.keep($0) }, see: { list in self.lock.withLock { self.seenLists.append(list) } },

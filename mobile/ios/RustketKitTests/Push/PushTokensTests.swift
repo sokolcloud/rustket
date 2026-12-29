@@ -22,6 +22,9 @@ final class PushTokensTests: XCTestCase {
             isOn: { [unowned self] in isOn }, phases: { [unowned self] in phases },
             onFailed: { [unowned self] in if failures.last ?? false != $0 { failures.append($0) } },
             log: { log.write($0) })
+        push.connect(
+            token: { [unowned self] in tokens?.send(.token($0)) }, failed: { [unowned self] in tokens?.send(.failed) },
+            arrived: { _ in false }, tapped: { _ in })
     }
 
     override func tearDown() async throws {

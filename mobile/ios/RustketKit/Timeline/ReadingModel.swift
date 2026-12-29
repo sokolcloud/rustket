@@ -21,6 +21,8 @@ public final class ReadingModel {
     public private(set) var below = 0
     /// Nil: no timeline has come.
     private var facts: UnreadBarRules.Facts?
+    /// The room is before the person's eyes with what the server has, as far as the room can tell.
+    private(set) var showsAll = false
 
     @ObservationIgnored private let around: RoomSurroundings
     @ObservationIgnored private let tracker: CallTracker
@@ -92,6 +94,9 @@ public final class ReadingModel {
         self.page = page
         self.jumpChanged = jumpChanged
     }
+
+    /// The room is before the person's eyes, whatever of it is there. Not before its first timeline.
+    var isSeen: Bool { facts?.isVisible == true }
 
     // For the screen
 
@@ -310,6 +315,7 @@ public final class ReadingModel {
         first = nil
         isOnScreen = false
         hasPage = false
+        seeAll()
         facts = nil
         isAway = false
         said = nil
@@ -406,6 +412,7 @@ public final class ReadingModel {
 
     /// Nothing else tells the core that the room is shown.
     private func tellVisible() {
+        seeAll()
         let isVisible = isOnScreen && hasPage
         guard isVisible != reporter.isVisible else { return }
         reporter.show(isVisible)
@@ -413,8 +420,14 @@ public final class ReadingModel {
         if isVisible, movement != nil { reporter.pause(.movement) }
     }
 
+    private func seeAll() {
+        let next = isOnScreen && hasPage && newest.map { $0.reading != .catchingUp } ?? false
+        if showsAll != next { showsAll = next }
+    }
+
     /// Brings what the screen reads up to date.
     private func settle() {
+        seeAll()
         var next: UnreadBarRules.Facts?
         if let newest {
             // It may not be drawn yet.

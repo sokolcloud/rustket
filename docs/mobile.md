@@ -7898,8 +7898,10 @@ server that can deliver to this app (not one that sends through Rocket.Chat's
 own gateway) and reads an incoming push for display: the host hands in the
 token and the push's data map, on iOS the notification's `userInfo`. The
 Android app's side is below (Android). The iPhone app asks for the permission,
-gives the token and shows each account's state (`mobile/ios/README.md`,
-Notifications); it does not read an arriving push yet.
+gives the token, shows each account's state, opens the room of a tapped
+notification, takes away the notifications that were read or are of nobody here
+and sets the number on its icon (`mobile/ios/README.md`, Notifications). Answering
+from a notification is not built.
 
 - **`Rustket.set_push_token(kind, value, app_name)`**: `kind` is `Fcm` or
   `Apns`; `app_name` is the name the push gateway routes by (the APNs topic,

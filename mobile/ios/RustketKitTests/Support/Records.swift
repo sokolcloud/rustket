@@ -63,7 +63,7 @@ enum Records {
     static func state(
         _ revision: UInt64 = 1, id: String = "a", phase: AccountPhase = .signedOut(reason: nil),
         connection: Connection = .offline, sync: SyncStatus = .idle, user: String? = nil, saved: SavedData? = nil,
-        login: LoginScreen? = Records.login()
+        login: LoginScreen? = Records.login(), push: PushStatus = .noToken
     ) -> AccountSnapshot {
         let shown: LoginScreen?
         switch phase {
@@ -76,7 +76,7 @@ enum Records {
             abilities: Abilities(
                 createChannel: false, createPrivate: false, createDirect: false, directoryRooms: false,
                 directoryPeople: false),
-            savedData: saved, encryption: .off, push: PushState(status: .noToken, officialGateway: nil))
+            savedData: saved, encryption: .off, push: PushState(status: push, officialGateway: nil))
     }
 
     static func me(_ id: String, status: PresenceStatus = .online) -> Me {
@@ -84,9 +84,12 @@ enum Records {
     }
 
     static func list(
-        _ revision: UInt64 = 1, loaded: Bool = false, filter: String = "", _ sections: RoomSection...
+        _ revision: UInt64 = 1, loaded: Bool = false, filter: String = "", unread: UInt64 = 0, caughtUp: Bool = false,
+        _ sections: RoomSection...
     ) -> RoomListSnapshot {
-        RoomListSnapshot(revision: revision, filter: filter, loaded: loaded, sections: sections)
+        RoomListSnapshot(
+            revision: revision, filter: filter, loaded: loaded, sections: sections, unreadTotal: unread,
+            caughtUp: caughtUp)
     }
 
     static func section(_ id: String, _ rooms: RoomRow..., folded: FoldedMark? = nil) -> RoomSection {
@@ -113,6 +116,26 @@ enum Records {
 
     static func asset(_ text: String = "", type: String? = "image/png", letter: LetterAvatar? = nil) -> Asset {
         Asset(bytes: Data(text.utf8), contentType: type, letter: letter)
+    }
+
+    /// What the core reads in a notification.
+    static func note(
+        _ account: String? = "a", _ room: String? = nil, thread: String? = nil, kind: PushNoteKind = .message
+    ) -> PushNote {
+        PushNote(
+            accountId: account, accountName: account, kind: kind, roomId: room, roomKind: nil, roomName: nil,
+            threadId: thread, messageId: "m1", senderName: nil, senderUsername: nil, encrypted: false, title: "title",
+            text: "text", group: 0, call: false, inThread: thread != nil, userId: account.map { "user-\($0)" })
+    }
+
+    /// What the rules of notifications ask of an account.
+    static func account(
+        _ id: String, phase: AccountPhase, user: String?, connection: Connection = .online, revision: UInt64 = 1,
+        list: PushAccount.List = .init(revision: 1, isLoaded: true, isCaughtUp: true, unread: 0)
+    ) -> PushAccount {
+        PushAccount(
+            id: id, url: "https://\(id).example.com", phase: phase, user: user, connection: connection,
+            revision: revision, list: list)
     }
 
     static func notice(_ number: Int) -> AccountNotice {

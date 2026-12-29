@@ -36,6 +36,39 @@ enum PushRules {
         return PushTarget(account: account, room: room, thread: room == nil ? nil : id(thread))
     }
 
+    /// Whether a server may have the phone's address after a sign-out that it did not confirm; `status`: before it.
+    static func mayBeHeld(_ status: PushStatus) -> Bool {
+        switch status {
+        case .registered, .waiting, .failed: return true
+        case .noToken, .serverOff, .officialGateway: return false
+        }
+    }
+
+    // What goes from the Notification Center
+
+    /// Whether the person has read it: it is of the room before their eyes, or of a thread there.
+    static func isSeen(_ note: PushNote, in room: SeenRoom) -> Bool {
+        note.accountId == room.server && note.roomId == room.rid
+    }
+
+    /// Whether a notification in which the core reads nothing belongs to nobody here. That it reads nothing proves
+    /// nothing by itself: a workspace may have been added under another address than its server names. `isKept`: the core
+    /// still has its user, or without one anybody, though the app shows them as signed out.
+    static func isNobodys(_ origin: PushOrigin, accounts: [PushAccount], isKept: Bool) -> Bool {
+        guard origin.isOfRoom, !isKept else { return false }
+        guard let user = origin.user else {
+            return accounts.allSatisfy { isSignedOut($0) }
+        }
+        return accounts.allSatisfy { $0.user != user && !isUndecided($0) }
+    }
+
+    /// Nobody has signed out there, and it is not known who it is.
+    private static func isUndecided(_ account: PushAccount) -> Bool { !isSignedOut(account) && account.user == nil }
+
+    static func isSignedOut(_ account: PushAccount) -> Bool {
+        if case .signedOut = account.phase { true } else { false }
+    }
+
     /// The core's longest id, in bytes of UTF-8.
     private static let longestId = 255
 
