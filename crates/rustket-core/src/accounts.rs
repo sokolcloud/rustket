@@ -79,6 +79,7 @@ pub fn purge_secrets(store: &dyn SecretStore, keys: &[String], durable: bool) ->
 }
 
 /// What the store says about a saved token. No `Debug`: it carries the token.
+#[derive(Clone)]
 pub enum SavedToken {
     Found(String),
     Missing,

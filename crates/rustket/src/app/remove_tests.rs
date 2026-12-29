@@ -9,9 +9,10 @@ use std::sync::atomic::Ordering::SeqCst;
 use iced::keyboard::key::Named;
 use rustket_core::accounts::account_e2e_pending_key;
 use rustket_core::policy::{Policy, RawValue, Snapshot, SourceId, Trust, resolve};
+use rustket_core::secrets::secret_key;
 
 use super::*;
-use crate::app::keyring::tests::{Home, Run};
+use crate::app::keyring::tests::{FILE, Home, Run};
 use crate::e2e::{self, Modal as Question, SignOut};
 use crate::tree_probe;
 use crate::workspace::status_menu;
@@ -154,7 +155,10 @@ async fn a_suspended_workspace_is_removed_after_the_question() {
     assert!(run.app.servers.is_empty() && run.app.config.servers.is_empty());
     run.settle().await;
     run.a_while().await;
-    assert!(home.ring.map.lock().unwrap().is_empty(), "nothing stays");
+    // The server may not be told while the policy suspends it: the sign-out
+    // waits in the keyring, and nothing else stays.
+    assert_eq!(home.ring.map.lock().unwrap().len(), 1);
+    assert_eq!(owed(&home, &run).0, 1);
 }
 
 /// The same with the keys alone: the Enter that asks does not answer too.
@@ -223,8 +227,11 @@ async fn a_suspended_workspace_without_a_password_goes_at_once() {
     run.a_while().await;
     assert_eq!(run.app.servers.keys().collect::<Vec<_>>(), [&other]);
     assert!(home.ring.asked.load(SeqCst) > asked);
+    // The other one's token, and the sign-out that is owed: the server may not
+    // be told yet.
     let left = home.ring.map.lock().unwrap().len();
-    assert_eq!(left, 1, "only the other one's token");
+    assert_eq!((left, owed(&home, &run).0), (2, 1));
+    assert!(home.ring.has(&secret_key(&other, "U2")).is_some());
 }
 
 /// The keyring is locked: the person is asked, and what lies there goes once it
@@ -503,4 +510,225 @@ async fn a_question_goes_when_the_session_starts() {
     run.send_e2e(&sid, e2e::Message::ConfirmSignOut);
     run.a_while().await;
     assert!(run.app.servers.contains_key(&sid));
+}
+
+/// The tokens of the keyring's records of sign-outs still to be told.
+fn owed(home: &Home, run: &Run) -> (usize, Vec<String>) {
+    let map = home.ring.map.lock().unwrap();
+    let kept = map.iter().filter(|(_, v)| v.contains("T1"));
+    (
+        run.app.config.owed_revocations.len(),
+        kept.map(|(k, _)| k.clone()).collect(),
+    )
+}
+
+/// The sign-in of a workspace removed while the policy suspends it stays owed to
+/// its server.
+#[tokio::test]
+async fn a_removed_suspended_workspace_still_owes_its_sign_out() {
+    owes_after_the_removal(false, https_only()).await;
+}
+
+/// ... also one whose session ran until the policy came.
+#[tokio::test]
+async fn a_workspace_suspended_in_its_session_owes_its_sign_out() {
+    owes_after_the_removal(false, Policy::default()).await;
+}
+
+/// ... also when the keyring opens only after it.
+#[tokio::test]
+async fn a_workspace_removed_over_a_locked_keyring_owes_its_sign_out() {
+    owes_after_the_removal(true, https_only()).await;
+}
+
+async fn owes_after_the_removal(locked: bool, at_start: Policy) {
+    let mut home = Home::new();
+    home.ring.locked.store(locked, SeqCst);
+    let sid = home.saved(1, "U1", "T1");
+    let mut run = home.start(at_start).await;
+    run.settle().await;
+    let task = run.app.set_policy(Arc::new(https_only()));
+    run.tasks.add(task);
+    run.settle().await;
+    assert!(run.app.is_suspended(&sid) && run.token(&sid).is_none());
+    assert_eq!(owed(&home, &run).1.len(), 1, "the saved sign-in");
+    run.app.toasts.clear();
+    remove(&mut run);
+    if locked {
+        // What is not saved cannot be looked up.
+        run.tasks.until(&mut run.app, asked(&sid)).await;
+        click(&mut run, &t!("e2e.remove_anyway"));
+    }
+    run.tasks.until(&mut run.app, gone(&sid)).await;
+    run.settle().await;
+    if locked {
+        assert_eq!(owed(&home, &run).1.len(), 1, "locked");
+        home.unlock(&run);
+        run.focus();
+        run.settle().await;
+    }
+    run.a_while().await;
+    let (records, tokens) = owed(&home, &run);
+    let told: Vec<_> = run.app.toasts.iter().map(|t| t.title.clone()).collect();
+    assert!(
+        records == 1 && tokens.len() == 1,
+        "records {records}, tokens in the keyring {tokens:?}, told {told:?}"
+    );
+}
+
+/// ... to the end: the server hears of it once the policy allows it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_of_a_removed_suspended_workspace_is_told() {
+    for suspended in [false, true] {
+        let mut server = crate::login_mock::LoginMock::start().await;
+        let port = server.url.as_str().trim_end_matches('/');
+        let port = port.rsplit(':').next().unwrap().parse().unwrap();
+        let mut home = Home::new();
+        home.ring.locked.store(false, SeqCst);
+        let sid = home.saved(port, "U1", "T1");
+        let policy = if suspended {
+            https_only()
+        } else {
+            Policy::default()
+        };
+        let mut run = home.start(policy).await;
+        run.settle().await;
+        assert_eq!(run.app.is_suspended(&sid), suspended);
+        let task = run.app.remove_server(&sid);
+        run.tasks.add(task);
+        run.tasks.until(&mut run.app, gone(&sid)).await;
+        run.settle().await;
+        let task = run.app.set_policy(Arc::default());
+        run.tasks.add(task);
+        let heard = async {
+            let limit = std::time::Duration::from_secs(5);
+            tokio::time::timeout(limit, server.next()).await.ok()
+        };
+        let heard = run.tasks.during(&mut run.app, heard).await;
+        let seen = ("logout".to_owned(), "U1".to_owned(), "T1".to_owned());
+        assert_eq!(heard, Some(seen), "suspended {suspended}");
+    }
+}
+
+/// ... also where the secrets lie in a file. One token leaves one record there,
+/// and none after the server was told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_in_the_file_is_owed_too() {
+    if !FILE {
+        return;
+    }
+    for at_start in [true, false] {
+        let mut server = crate::login_mock::LoginMock::start().await;
+        let port = server.url.as_str().trim_end_matches('/');
+        let port = port.rsplit(':').next().unwrap().parse().unwrap();
+        let mut home = Home::new();
+        let sid = home.saved(port, "U1", "T1");
+        home.ring.map.lock().unwrap().clear();
+        let store = rustket_core::secrets::FileStore::new(&home.data());
+        store.set(&secret_key(&sid, "U1"), "T1").unwrap();
+        let policy = if at_start {
+            https_only()
+        } else {
+            Policy::default()
+        };
+        let mut run = home.start(policy).await;
+        run.settle().await;
+        let task = run.app.set_policy(Arc::new(https_only()));
+        run.tasks.add(task);
+        run.settle().await;
+        assert!(run.app.is_suspended(&sid) && run.token(&sid).is_none());
+        let task = run.app.remove_server(&sid);
+        run.tasks.add(task);
+        run.tasks.until(&mut run.app, gone(&sid)).await;
+        run.settle().await;
+        run.a_while().await;
+        let file = home.data().join(rustket_core::secrets::SECRETS_FILE);
+        let holds = || std::fs::read_to_string(&file).unwrap_or_default();
+        assert_eq!(run.app.config.owed_revocations.len(), 1);
+        assert_eq!(holds().matches("T1").count(), 1, "one record");
+        assert!(store.get(&secret_key(&sid, "U1")).unwrap().is_none());
+        server.nothing_more().await;
+        let task = run.app.set_policy(Arc::default());
+        run.tasks.add(task);
+        run.owed_pause_ends();
+        let limit = std::time::Duration::from_secs(5);
+        let heard = tokio::time::timeout(limit, server.next());
+        let heard = run.tasks.during(&mut run.app, heard).await.ok();
+        let seen = ("logout".to_owned(), "U1".to_owned(), "T1".to_owned());
+        assert_eq!(heard, Some(seen), "suspended at the start: {at_start}");
+        run.tasks
+            .until(&mut run.app, |a| a.config.owed_revocations.is_empty())
+            .await;
+        run.settle().await;
+        assert!(!holds().contains("T1"));
+    }
+}
+
+/// With secrets in memory alone nothing waits, there as everywhere: the person
+/// is told at once that the server was not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_in_memory_alone_is_told() {
+    let mut server = crate::login_mock::LoginMock::start().await;
+    let port = server.url.as_str().trim_end_matches('/');
+    let port = port.rsplit(':').next().unwrap().parse().unwrap();
+    let mut home = Home::new();
+    let sid = home.saved(port, "U1", "T1");
+    home.cfg.ui.secrets_memory_only = true;
+    let mut run = home.start(Policy::default()).await;
+    run.settle().await;
+    assert!(run.app.secret_backend.unwrap().is_memory());
+    run.send(crate::app::keyring::Msg::SignIn(sid.clone()));
+    run.sign_in(&sid, "U1", "T2");
+    run.settle().await;
+    assert_eq!(run.token(&sid), Some("T2"));
+    let task = run.app.set_policy(Arc::new(https_only()));
+    run.tasks.add(task);
+    run.settle().await;
+    assert!(run.app.is_suspended(&sid));
+    run.app.toasts.clear();
+    let task = run.app.remove_server(&sid);
+    run.tasks.add(task);
+    let title = t!("app.revoke_failed").into_owned();
+    let told = move |a: &App| a.toasts.iter().any(|t| t.title == title);
+    run.tasks.until(&mut run.app, told).await;
+    run.settle().await;
+    assert!(run.app.config.owed_revocations.is_empty());
+    let kept = run
+        .app
+        .secrets
+        .as_ref()
+        .unwrap()
+        .get(&secret_key(&sid, "U1"));
+    assert!(kept.unwrap().is_none(), "it signs nobody in");
+    server.nothing_more().await;
+}
+
+/// The token that is read while its workspace is removed is ended too.
+#[tokio::test]
+async fn a_token_read_during_the_removal_is_ended() {
+    let mut home = Home::new();
+    home.ring.locked.store(false, SeqCst);
+    let sid = home.saved(1, "U1", "T1");
+    let mut run = home.start(https_only()).await;
+    run.settle().await;
+    let late = first_message(run.app.set_policy(Arc::default())).await;
+    assert!(matches!(&late, Message::ServerTokenRead(_, _, Some(_))));
+    let task = run.app.remove_server(&sid);
+    run.tasks.add(task);
+    let task = run.app.update(late);
+    run.tasks.add(task);
+    run.settle().await;
+    run.a_while().await;
+    let (records, tokens) = owed(&home, &run);
+    assert_eq!((records, tokens.len()), (1, 1), "records, tokens");
+    // Found again by another read of the store: the same record.
+    for task in [
+        run.app.owe_saved(&sid, "U1", "T1"),
+        run.app.end_left(&sid, "U1", "T1"),
+    ] {
+        run.tasks.add(task);
+    }
+    run.a_while().await;
+    let (records, tokens) = owed(&home, &run);
+    assert_eq!((records, tokens.len()), (1, 1), "records, tokens");
 }

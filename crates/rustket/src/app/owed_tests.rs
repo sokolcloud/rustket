@@ -143,7 +143,7 @@ impl Run {
         self.tasks.until(&mut self.app, done).await;
     }
 
-    fn owed_pause_ends(&mut self) {
+    pub(in crate::app) fn owed_pause_ends(&mut self) {
         let stamp = self.app.owed.due.expect("a pause runs");
         let task = self.app.update(Message::Owed(Msg::Due(stamp)));
         self.tasks.add(task);

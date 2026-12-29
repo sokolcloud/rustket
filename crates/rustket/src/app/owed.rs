@@ -23,7 +23,9 @@
 //!   drops it without a word; the person is told only if none can until it is
 //!   given up.
 //! - A saved token found for an account that signed out, or that was replaced
-//!   while it could not be read, comes here too ([`App::owe_saved`]).
+//!   while it could not be read, comes here too ([`App::owe_saved`]). So does
+//!   that of a workspace the policy suspends, which is read only when the
+//!   person signs out of it ([`App::end_left`]).
 //! - The settings may be shared by several computers. A key names the
 //!   installation that wrote it (`rustket_core::installation`), and only that
 //!   one reads it, tells its server and drops it.
@@ -362,8 +364,43 @@ impl App {
     /// The saved `token` of an account that signed out or was replaced: it
     /// signs nobody in, and is ended like any other.
     pub(super) fn owe_saved(&mut self, sid: &ServerId, uid: &str, token: &str) -> Task<Message> {
+        if self.is_owed(token) {
+            return Task::none();
+        }
         match self.owe(sid, &Credentials::new(uid, token)) {
             Some(record) => keep(record),
+            None => Task::none(),
+        }
+    }
+
+    /// Another read of the store found it before.
+    fn is_owed(&self, token: &str) -> bool {
+        self.owed.entries.values().any(|e| e.token == token)
+    }
+
+    /// [`Self::owe_saved`] for a token that was read because its account just
+    /// signed out ([`App::read_token_left`]). Where nothing may be kept the
+    /// server is told now, and the person if it cannot be.
+    pub(super) fn end_left(&mut self, sid: &ServerId, uid: &str, token: &str) -> Task<Message> {
+        if self.is_owed(token) {
+            return Task::none();
+        }
+        let credentials = Credentials::new(uid, token);
+        if let Some(record) = self.owe(sid, &credentials) {
+            return keep(record);
+        }
+        let Some((url, pins)) = self.owed_place(sid) else {
+            return Task::none();
+        };
+        let Ok(url) = ServerUrl::parse(&url) else {
+            return Task::none();
+        };
+        if let Some(why) = servers::refusal(&self.policy, &url) {
+            let title = t!("app.revoke_failed");
+            return self.toast(BannerKind::Warning, title, Self::refusal_text(why));
+        }
+        match self.owed_tls(&url, &pins) {
+            Some(tls) => self.end_token(sid, None, true, tell(url, tls, credentials)),
             None => Task::none(),
         }
     }
@@ -612,7 +649,7 @@ impl App {
             return Task::batch([kept, self.owed_ends(&key, false)]);
         }
         // The account's own copy of the token was found at this start too.
-        if self.owed.entries.values().any(|e| e.token == entry.token) {
+        if self.is_owed(&entry.token) {
             return self.owed_ends(&key, false);
         }
         self.owed.entries.insert(key.clone(), entry);

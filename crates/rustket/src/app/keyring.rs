@@ -15,8 +15,9 @@
 //! A saved token that nobody waits for any more, because the person signed in
 //! anew, signed out or removed the workspace meanwhile, is read all the same
 //! and ended on its server (`app::owed`). So is one of an account that had
-//! signed out before the start. A keyring that refuses to give such a token out
-//! at every start keeps it: it has no end of its own.
+//! signed out before the start, and one that was never read because the policy
+//! suspends its server ([`App::read_token_left`]). A keyring that refuses to
+//! give such a token out at every start keeps it: it has no end of its own.
 //!
 //! A deletion counts as done only when the keyring was open before it and after
 //! it. One that was not is waited for here too (`App::purge_task`), and its
@@ -34,7 +35,8 @@ use iced::Task;
 use rocketchat::Credentials;
 use rustket_core::ServerId;
 use rustket_core::accounts::{
-    SavedTokens, account_secret_keys, has_saved_sign_in, is_signed_out, read_tokens,
+    SavedToken, SavedTokens, account_secret_keys, has_saved_sign_in, is_signed_out, read_token,
+    read_tokens,
 };
 use rustket_core::config::TokenKind;
 use rustket_core::secrets::{Returned, SecretBackend, SecretError, secret_key};
@@ -69,6 +71,9 @@ pub enum Msg {
     Unread(ServerId, String),
     /// The open keyring had no token of these users at the start.
     Missing(Vec<(ServerId, String)>),
+    /// The saved token of this user, whose workspace was signed out of while
+    /// it was not read ([`App::read_token_left`]).
+    LeftRead(ServerId, String, SavedToken),
 }
 
 /// Never what was read.
@@ -82,6 +87,7 @@ impl std::fmt::Debug for Msg {
             Self::Tried(_, r) => write!(f, "Tried(ok: {})", r.is_ok()),
             Self::Unread(sid, _) => write!(f, "Unread({sid})"),
             Self::Missing(of) => write!(f, "Missing({})", of.len()),
+            Self::LeftRead(sid, ..) => write!(f, "LeftRead({sid})"),
         }
     }
 }
@@ -119,6 +125,8 @@ pub(crate) struct Wait {
     /// Those of them that signed out, signed in anew or were removed: only
     /// their servers are still to be told.
     left: Vec<(ServerId, String)>,
+    /// The same, while the store in use is asked for them, whatever it is.
+    reading: Vec<(ServerId, String)>,
     /// `None` without a system keyring (tests, snapshots).
     pub(crate) access: Option<Arc<dyn Access>>,
     /// The proxy's password could not be read.
@@ -158,6 +166,7 @@ impl Wait {
             },
             unread: BTreeMap::new(),
             left: Vec::new(),
+            reading: Vec::new(),
             proxy_waits: false,
             missed: Vec::new(),
             pause: FIRST_PAUSE,
@@ -201,6 +210,16 @@ impl Wait {
     /// The keys of the tokens whose servers are still to be told.
     pub(super) fn left_keys(&self) -> impl Iterator<Item = String> + '_ {
         self.left.iter().map(|(sid, uid)| secret_key(sid, uid))
+    }
+
+    /// The keys of the tokens just being read: no store deletes them before.
+    pub(super) fn reading_keys(&self) -> impl Iterator<Item = String> + '_ {
+        self.reading.iter().map(|(sid, uid)| secret_key(sid, uid))
+    }
+
+    /// Whether the saved token of `sid` waits for the keyring.
+    pub(super) fn has_unread(&self, sid: &ServerId) -> bool {
+        self.unread.contains_key(sid)
     }
 
     fn looks(&self) -> bool {
@@ -251,6 +270,50 @@ impl App {
             }
             None => Task::none(),
         }
+    }
+
+    /// `uid` signs out of `sid`, whose saved token nobody has read: the policy
+    /// suspends the workspace, or it is just being read. It is read now, or
+    /// once the keyring opens, and its server is told.
+    pub(super) fn read_token_left(&mut self, sid: &ServerId, uid: String) -> Task<Message> {
+        let of = (sid.clone(), uid);
+        // One in `left` is another: that of an earlier sign-in.
+        let known = self.keyring.reading.contains(&of);
+        let Some(store) = self.secrets.clone().filter(|_| !known) else {
+            return Task::none();
+        };
+        self.keyring.reading.push(of.clone());
+        let may_ask = self.may_ask_store(true);
+        Task::perform(
+            async move {
+                let (sid, uid) = of;
+                if !may_ask.await {
+                    return (sid, uid, SavedToken::Unreadable { timed_out: false });
+                }
+                let (server, user) = (sid.clone(), uid.clone());
+                let read = move || read_token(store.as_ref(), &server, &user);
+                let read = tokio::task::spawn_blocking(read).await;
+                let failed = SavedToken::Unreadable { timed_out: false };
+                (sid, uid, read.unwrap_or(failed))
+            },
+            |(sid, uid, token)| Message::Keyring(Msg::LeftRead(sid, uid, token)),
+        )
+    }
+
+    fn on_left_read(&mut self, sid: ServerId, uid: String, token: SavedToken) -> Task<Message> {
+        let of = (sid, uid);
+        self.keyring.reading.retain(|r| *r != of);
+        let ended = match token {
+            SavedToken::Found(token) => self.end_left(&of.0, &of.1, &token),
+            SavedToken::Missing => Task::none(),
+            SavedToken::Unreadable { .. } => {
+                if !self.keyring.left.contains(&of) {
+                    self.keyring.left.push(of);
+                }
+                Task::none()
+            }
+        };
+        Task::batch([ended, self.purge_pending_secrets()])
     }
 
     /// The start's reads of the store: `tokens`, without those it could not
@@ -380,6 +443,7 @@ impl App {
                 self.on_keyring_tried(*r)
             }
             Msg::Unread(sid, uid) => self.on_token_unread(&sid, &uid),
+            Msg::LeftRead(sid, uid, token) => self.on_left_read(sid, uid, token),
             Msg::Missing(of) => {
                 let mut noted = Vec::new();
                 for (sid, uid) in of {

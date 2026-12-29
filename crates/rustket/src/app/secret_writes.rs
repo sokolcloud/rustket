@@ -170,6 +170,8 @@ impl App {
             let unread: Vec<_> = self.keyring.left_keys().collect();
             keys.retain(|key| !unread.contains(key));
         }
+        let reading: Vec<_> = self.keyring.reading_keys().collect();
+        keys.retain(|key| !reading.contains(key));
         // In memory is the new password; the old one is where only the keyring can delete it.
         if self.secret_backend.is_some_and(SecretBackend::is_memory)
             && self.proxy.saved.secret().is_some()

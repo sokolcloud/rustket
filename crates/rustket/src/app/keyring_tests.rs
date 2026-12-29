@@ -374,6 +374,7 @@ impl Run {
     pub(in crate::app) async fn settle(&mut self) {
         let quiet = |a: &App| {
             !a.keyring.looking
+                && a.keyring.reading.is_empty()
                 && !a.keyring.trying
                 && a.secret_writes.idle()
                 && !a.secrets_switching

@@ -9,7 +9,7 @@ use rocketchat::models::User;
 use rocketchat::rest::{LoginRequest, LoginResult};
 use rocketchat::{Credentials, ServerUrl, TlsContext};
 use rustket_core::ServerId;
-use rustket_core::accounts::{account_e2e_pending_key, account_secret_keys};
+use rustket_core::accounts::{account_e2e_pending_key, account_secret_keys, has_saved_sign_in};
 use rustket_core::config::{PinnedCertificate, ServerEntry, TokenKind};
 use rustket_core::secrets::secret_key;
 use rustket_core::workspace::ConnectionState;
@@ -683,6 +683,17 @@ impl App {
             .as_ref()
             .filter(|_| revoke)
             .and_then(|c| self.owe(sid, c));
+        // Of a workspace the policy suspends, or whose token is just being read.
+        let unread = self
+            .config
+            .server(sid)
+            .and_then(|e| e.user_id.clone())
+            .filter(|uid| {
+                revoke
+                    && credentials.is_none()
+                    && !self.keyring.has_unread(sid)
+                    && has_saved_sign_in(&self.config, sid, uid)
+            });
         // Stop-typing calls of the open rooms; not chained before the
         // logout, which must not wait for a DDP call while the socket is down
         // (the server drops the activity with the connection anyway).
@@ -731,6 +742,8 @@ impl App {
             ),
             _ => Task::none(),
         };
+        // Before the token is deleted.
+        let read = unread.map_or_else(Task::none, |uid| self.read_token_left(sid, uid));
         let delete = self.delete_token(sid);
         let purge = self.purge_images(sid);
         let purge = Task::batch([purge, crate::cache::purge(self, sid)]);
@@ -738,6 +751,7 @@ impl App {
         Task::batch([
             typing,
             call,
+            read,
             delete,
             purge,
             page,
@@ -770,7 +784,8 @@ impl App {
         if self.servers.is_empty() {
             self.screen = self.fallback_screen();
         }
-        // No later start can end its token: nothing of it is kept for one.
+        // No later start can end the account's own token: only what is owed
+        // (`app::owed`) is kept for one.
         let purge = self.purge_pending_secrets();
         Task::batch([t, self.save_config(), purge])
     }
