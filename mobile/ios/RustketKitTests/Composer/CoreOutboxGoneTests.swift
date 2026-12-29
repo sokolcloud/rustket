@@ -170,7 +170,11 @@ final class CoreOutboxGoneTests: CoreOutboxTestCase {
             if isArchived { try a.publish() } else { try room.end(.gone) }
             try await waitUntil("told") { app.messages.current != nil }
             XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
-            XCTAssertEqual(isArchived, disk.holds("Walnuts"))
+            if isArchived {
+                XCTAssertTrue(disk.holds("Walnuts"))
+            } else {
+                try await waitUntil("it is not kept") { !disk.holds("Walnuts") }
+            }
             try await restart { try? FileManager.default.removeItem(at: files!.file("a.json")) }
             try await ready()
         }
