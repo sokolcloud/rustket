@@ -79,6 +79,14 @@ enum Records {
             savedData: saved, encryption: .off, push: PushState(status: push, officialGateway: nil))
     }
 
+    /// The next one, with this number of the core's messages.
+    static func state(_ now: AccountSnapshot, kept: UInt64) -> AccountSnapshot {
+        AccountSnapshot(
+            revision: now.revision + 1, serverId: now.serverId, phase: now.phase, connection: now.connection,
+            sync: now.sync, me: now.me, login: now.login, abilities: now.abilities, savedData: now.savedData,
+            encryption: now.encryption, push: now.push, keptRevision: kept)
+    }
+
     static func me(_ id: String, status: PresenceStatus = .online) -> Me {
         Me(userId: id, username: id, name: nil, status: status, avatarUrl: nil)
     }

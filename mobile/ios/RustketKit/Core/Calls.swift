@@ -60,6 +60,11 @@ protocol AccountCalls: AnyObject, Sendable {
     /// As `openRoom`, also of a room that is not in the list: one the user is no member of opens as a preview,
     /// a hidden one is in the list again.
     func openTarget(_ room: AskedRoom, observer: any RoomObserver) async throws -> any RoomCalls
+    /// The messages that the core has taken and not sent yet, once it has read what it keeps. Empty also when the session
+    /// has ended: `state()` says that by then. `AccountSnapshot.keptRevision` tells when to ask again.
+    func keptMessages() async throws -> [CoreMessage]
+    /// For `RoomCalls.send`, which makes one message of two calls with the same id.
+    func newMessageId() -> String
 }
 
 /// A room that a link names. Never a person: the core would begin a direct message with them on the server.
@@ -100,8 +105,8 @@ protocol RoomCalls: AnyObject, Sendable {
     /// Of a quote in the message. Nil: what it quotes is in this room, if anywhere.
     func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget?
     /// The id of the row, which is there before this returns; the network comes after it. A refusal leaves no row.
-    /// Only `SendCall` calls it. `quoting`: ids of messages of the room.
-    func send(_ text: String, quoting: [String]) async throws -> String
+    /// Only `SendCall` calls it. `quoting`: ids of messages of the room; `id`: from `newMessageId`.
+    func send(_ text: String, quoting: [String], id: String?) async throws -> String
     /// The same message once more, by the same id. Nothing for one that is on its way. Only `SendCall` calls it.
     func retrySend(_ id: String) async throws
     /// The person agreed to write readable text into a room that was encrypted, for the reason they were shown. The

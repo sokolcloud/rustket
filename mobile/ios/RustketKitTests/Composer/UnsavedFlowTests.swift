@@ -176,7 +176,7 @@ final class UnsavedFlowTests: KeptTextsTestCase {
         XCTAssertEqual(messages(), [])
         try await restart()
         try await waitUntil("marked") { isMarked() }
-        let after = try await enter("general").model.writing.composer
+        let after = try await open(lacks: true).model.writing.composer
         try await waitUntil("in the field") { after.text == "Hazelnuts" }
         _ = log.taken()
     }

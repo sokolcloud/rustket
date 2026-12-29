@@ -240,11 +240,13 @@ final class TextEndsTests: KeptTextsTestCase {
         for isNewStart in [false, true] {
             if isNewStart { try await restart() } else { try await signIn("alice", 20) }
             try await waitUntil("marked") { isMarked() }
-            let (after, next) = try await open()
+            let (after, next) = try await open(lacks: true)
             try await waitUntil("settled") { after.writing.composer.error != nil }
-            // The message was never known to the core by its id here, so nobody can ask for it.
+            // One of an older file has no id, so nobody can ask for it.
             XCTAssertTrue(after.writing.composer.text == "Hazelnuts\nWalnuts")
-            XCTAssertEqual(after.writing.composer.error, L10n.mobile_composer_came_back_unsure)
+            XCTAssertEqual(
+                after.writing.composer.error,
+                isNewStart ? L10n.mobile_composer_came_back_unsure : L10n.mobile_composer_came_back)
             XCTAssertEqual(next.count("send"), 0)
             if !isNewStart {
                 // As it was before, for the new start.
@@ -298,9 +300,9 @@ final class TextEndsTests: KeptTextsTestCase {
         try await written()
         has("Walnuts")
         try await restart()
-        let after = try await open().model.writing.composer
+        let after = try await open(lacks: true).model.writing.composer
         try await waitUntil("back") { after.text == "Walnuts" }
-        XCTAssertEqual(after.error, L10n.mobile_composer_came_back_unsure)
+        XCTAssertEqual(after.error, L10n.mobile_composer_came_back)
     }
 
     func testAnotherPersonFindsNothing() async throws {

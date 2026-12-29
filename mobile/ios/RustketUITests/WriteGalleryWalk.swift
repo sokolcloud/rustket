@@ -166,8 +166,7 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.shootWriting("\(name)-agreed", holds: text ?? "")
     }
 
-    /// After a new start: a text that came back with its line, the mark in the list, and the questions before one leaves,
-    /// at their longest.
+    /// After a new start: a message that waits still, with its mark in the list.
     @MainActor
     func testKept() async throws {
         let walk = try Walk(self)
@@ -177,23 +176,22 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.mock.answer(server, on: .send, how: .cut)
         try await walk.openField()
         try await walk.write(said.one)
-        try await walk.needWaiting(try await walk.send(said.one), "cache.waiting_retry")
+        let id = try await walk.send(said.one)
+        try await walk.needWaiting(id, "cache.waiting_retry")
         walk.app.terminate()
-        try await walk.mock.answer(server, on: .send, how: .ok)
         walk.launch(state: state)
         try await walk.needRoomsTitle()
         try await walk.needLiveRooms()
-        try await walk.needDraft(in: Self.quiet, true)
-        try await walk.openRoom(Self.quiet, "quiet-corner")
-        try await walk.needLine(try walk.words("mobile.composer.came_back"))
-        try await walk.shootWriting("kept-01-back", holds: said.one)
-        try await walk.goBack()
         try await walk.reachRow("room.\(Self.quiet)")
-        try await walk.needDraft(in: Self.quiet, true)
-        try await walk.shoot("kept-02-mark")
+        try await walk.needMark("mobile.room.waiting", in: Self.quiet, true)
+        try await walk.shoot("kept-01-mark")
+        try await walk.openRoom(Self.quiet, "quiet-corner")
+        try await walk.needWaiting(id, "cache.waiting_retry")
+        try await walk.shootWriting("kept-02-waits", holds: "")
         try await walk.expectServer(server, Self.quiet, [(said.one, false)])
     }
 
+    /// The questions before one leaves, at their longest.
     @MainActor
     func testLeaving() async throws {
         let walk = try Walk(self)

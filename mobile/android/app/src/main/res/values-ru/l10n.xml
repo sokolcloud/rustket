@@ -766,6 +766,7 @@
     <string name="mobile_room_image_failed">Изображение не загрузилось. Нажмите, чтобы повторить.</string>
     <string name="mobile_room_in_thread_later">Это сообщение в треде. Открывать треды здесь пока нельзя.</string>
     <string name="mobile_room_left_gone">Комната %1$s больше недоступна. Возможно, ваше сообщение не отправлено.</string>
+    <string name="mobile_room_left_gone_unnamed">Одна из комнат больше недоступна. Возможно, ваше сообщение не отправлено.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: возможно, ваше сообщение отправлено. Откройте комнату, чтобы проверить.</string>
     <string name="mobile_room_left_not_sent">%1$s: ваше сообщение не отправлено. Откройте комнату, чтобы повторить.</string>
     <string name="mobile_room_link_action">Ссылка: %1$s</string>

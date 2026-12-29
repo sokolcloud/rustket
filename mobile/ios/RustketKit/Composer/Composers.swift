@@ -17,6 +17,8 @@ final class Composers {
     private let clock: ModelClock
     private let time: (any SendingTime)?
     private let log: @Sendable (String) -> Void
+    /// Nil: nobody tells what the core has, or the account has closed.
+    private var outbox: CoreOutbox?
     private var marked: Set<String> = []
     /// Since the disk refuses: the rooms whose field has said it, and whether `onUnsaved` was told.
     private var said: Set<String> = []
@@ -25,11 +27,16 @@ final class Composers {
     private var isLeaving = false
     /// The rooms that the server's whole list had the last time, and what came since; nil: it is not known.
     private var listed: Set<String>?
+    /// The rooms of whose end the person was told.
+    private var toldGone: Set<String> = []
+    private var coreWord: TextStore.CoreWord
 
     /// The rooms in which a text of the person's waits are others.
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
     /// True: the disk refuses, and something would go with the process of which no field tells. False: that is over.
     var onUnsaved: @MainActor (Bool) -> Void = { _ in }
+    /// A message went with its room, and nothing has told of the room's end. Nil: its name is not known.
+    var onRoomGone: @MainActor (String?) -> Void = { _ in }
     /// The room is on top of all pages.
     var isOnTop: @MainActor (String) -> Bool = { _ in true }
 
@@ -42,9 +49,25 @@ final class Composers {
         self.log = log
         let store = store ?? TextStore(clock: clock, log: log)
         self.store = store
+        coreWord = store.coreWord
         store.opened = { [weak self] in self?.opened() }
         store.changed = { [weak self] in self?.changed() }
         store.refused = { [weak self] in self?.lookForUnsaved() }
+        store.isHeard = { [weak self] in self?.desks[$0]?.texts.isWatched == true }
+        store.wentWithRoom = { [weak self] message in
+            guard let self, toldGone.insert(message.rid).inserted else { return }
+            onRoomGone(message.roomName)
+        }
+    }
+
+    /// Makes an id for a new message; nil: the account has closed.
+    func makeIds(_ newId: @escaping @MainActor () -> String?) { store.newId = newId }
+
+    /// For a store that was made with `asksCore`.
+    func ask(_ core: @escaping CoreOutbox.Ask) {
+        let outbox = CoreOutbox(core, store: store, clock: clock, log: log)
+        self.outbox = outbox
+        store.unwatched = { [weak outbox] in outbox?.look() }
     }
 
     /// The same one until the texts are taken away.
@@ -62,10 +85,17 @@ final class Composers {
 
     func of(_ rid: String) -> ComposerModel { desk(rid).composer }
 
-    private func opened() { for desk in desks.values { desk.texts.opened() } }
+    private func opened() {
+        for desk in desks.values { desk.texts.opened() }
+    }
 
     private func changed() {
-        for desk in desks.values { desk.texts.storeChanged() }
+        let isOtherWord = coreWord != store.coreWord
+        coreWord = store.coreWord
+        for desk in desks.values {
+            desk.texts.storeChanged()
+            if isOtherWord { desk.texts.coreWordChanged() }
+        }
         if isTold || !said.isEmpty, isAllSaved { isSaved() }
         let rooms = store.rooms
         guard rooms != marked else { return }
@@ -77,6 +107,8 @@ final class Composers {
     /// the page belongs to the sign-in: whoever comes back is told, with the next try.
     private func lookForUnsaved() {
         guard store.owners.isKnown, !isLeaving else { return }
+        // The store tries again after the answer.
+        if store.hasToAsk { outbox?.look() }
         let (drafts, messages) = unsaved()
         said.formUnion(drafts.filter(saysSo))
         guard !isTold, !messages.isEmpty || !drafts.isSubset(of: said) else { return }
@@ -116,8 +148,11 @@ final class Composers {
 
     /// The app came to the front or went to the background.
     func scene(inFront: Bool) {
+        let isBack = inFront && !isInFront
         isInFront = inFront
         for desk in desks.values { desk.line.scene(inFront: inFront) }
+        // Whether a message is on the core's disk by now has no number, and the last answer may be an error.
+        if isBack { outbox?.look() }
     }
 
     func online(_ on: Bool) {
@@ -130,6 +165,8 @@ final class Composers {
         let rows = list.sections.flatMap(\.rooms)
         for row in rows { store.saw(row.rid, rowIsEncrypted: row.encrypted) }
         let rids = Set(rows.map(\.rid))
+        // One that came back can end again.
+        toldGone.subtract(rids.subtracting(listed ?? []))
         guard list.loaded, list.revision > 0, SpokenRules.said(list.filter) == nil else {
             listed?.formUnion(rids)
             return
@@ -138,9 +175,21 @@ final class Composers {
         store.forgetMissing(in: rids) { desks[$0]?.texts.isOpen == true }
     }
 
+    /// A page, or whoever waited for a message there, has told that the room is gone.
+    func saidGone(_ rid: String) { toldGone.insert(rid) }
+
+    /// The room is about to be said to be gone, and a message goes with it.
+    func hasUnsent(_ rid: String) -> Bool { store.hasUnsent(rid) }
+
+    /// `AccountSnapshot.keptRevision` of the newest state. To be told before `signedIn`, which asks by itself.
+    func coreKeeps(_ number: UInt64) { outbox?.take(number) }
+
     func entered() { store.entered() }
 
-    func signedIn(_ user: String) { store.signedIn(user) }
+    func signedIn(_ user: String) {
+        store.signedIn(user)
+        outbox?.begin()
+    }
 
     /// The core says that nobody is signed in, or not yet who.
     func nobodyKnown() { store.nobodyKnown() }
@@ -156,14 +205,15 @@ final class Composers {
     }
 
     /// What of the person's would go with a sign-out or a removal: drafts, and messages that failed, wait or are from
-    /// before, also of a session that has ended. In doubt both.
+    /// before, also of a session that has ended; and whatever the core would send, also in a room that is hidden or
+    /// with no copy here. In doubt both.
     func lostTexts() -> Set<LeaveLoss> {
         if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.
         let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole.text) }.keys
         var lost: Set<LeaveLoss> = []
         if store.draftRooms.union(typed).contains(where: isThere) { lost.insert(.drafts) }
-        if store.messageRooms.contains(where: isThere) { lost.insert(.messages) }
+        if store.coreHasUnsent || store.messageRooms.contains(where: isThere) { lost.insert(.messages) }
         return lost
     }
 
@@ -172,18 +222,20 @@ final class Composers {
     /// The server has ended the session, or somebody else is here now: the store has everything before the composers
     /// are emptied, for the same person only.
     func sessionEnded() {
+        outbox?.ended()
         store.sessionEnded(desks.mapValues(\.composer.whole))
         drop()
         // The next list may be somebody else's.
-        listed = nil
+        (listed, toldGone) = (nil, [])
     }
 
     /// The person has signed out: nothing stays, and nothing is written until somebody signs in.
     func signedOut() {
+        outbox?.ended()
         store.signedOut()
         isSaved()
         drop()
-        (isLeaving, listed) = (false, nil)
+        (isLeaving, listed, toldGone) = (false, nil, [])
     }
 
     /// Of `signedOut()`; not for long.
@@ -198,11 +250,16 @@ final class Composers {
     func release() {
         isLeaving = false
         store.release()
+        outbox?.look()
     }
 
     /// The app's model ends; `idle()` ends when all is written.
     func close() {
         save()
+        outbox?.ended()
+        outbox = nil
+        // A question under way holds the outbox still.
+        store.unwatched = {}
         drop()
     }
 

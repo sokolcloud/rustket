@@ -768,6 +768,12 @@ mobile.room.left_gone:
   es: "%{room} ya no está disponible. Es posible que tu mensaje no se haya enviado."
   th: "%{room} ใช้งานไม่ได้อีกต่อไป ข้อความของคุณอาจยังไม่ถูกส่ง"
   zh: "%{room} 已不可用。你的消息可能未发送。"
+mobile.room.left_gone_unnamed:
+  en: "A room is not available any more. Your message there may not have been sent."
+  ru: "Одна из комнат больше недоступна. Возможно, ваше сообщение не отправлено."
+  es: "Una sala ya no está disponible. Es posible que tu mensaje no se haya enviado."
+  th: "ห้องหนึ่งใช้งานไม่ได้อีกต่อไป ข้อความของคุณอาจยังไม่ถูกส่ง"
+  zh: "有一个聊天室已不可用。你的消息可能未发送。"
 mobile.room.marked_read:
   en: "Marked as read"
   ru: "Отмечено прочитанным"

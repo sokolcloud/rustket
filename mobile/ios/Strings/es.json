@@ -712,6 +712,7 @@
     "mobile.room.image_failed": "La imagen no se cargó. Toca para volver a intentarlo.",
     "mobile.room.in_thread_later": "Este mensaje está en un hilo. Esta versión de prueba todavía no puede abrir hilos.",
     "mobile.room.left_gone": "%{room} ya no está disponible. Es posible que tu mensaje no se haya enviado.",
+    "mobile.room.left_gone_unnamed": "Una sala ya no está disponible. Es posible que tu mensaje no se haya enviado.",
     "mobile.room.left_maybe_sent": "%{room}: puede que tu mensaje se haya enviado. Abre la sala para comprobarlo.",
     "mobile.room.left_not_sent": "%{room}: tu mensaje no se envió. Abre la sala para volver a intentarlo.",
     "mobile.room.link_action": "Enlace: %{text}",

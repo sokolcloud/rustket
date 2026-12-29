@@ -60,7 +60,7 @@ final class UnsentTests: KeptTextsTestCase {
         try await waitUntil("told") { app.messages.current?.text == L10n.mobile_composer_unsaved }
     }
 
-    /// The file has the message before the call is made, and its id after it.
+    /// With its id: whoever starts after the end of this process knows it by that.
     func testTheMessageIsOnTheDiskBeforeItsCall() async throws {
         let (model, room) = try await open()
         let write = disk.hold(.write)
@@ -71,9 +71,9 @@ final class UnsentTests: KeptTextsTestCase {
         write.open()
         try await waitUntil("called") { room.count("send") == 1 }
         has("Walnuts")
-        has("\"id\"", false)
+        has("own-1")
         send.open()
-        try await waitUntil("noted") { disk.holds("own-1") }
+        try await waitUntil("noted") { model.writing.composer.state != .taking }
         XCTAssertFalse(isMarked() || account.hasTexts(), "it is on its way")
         try room.settle("own-1")
         try await waitUntil("settled") { disk.names.isEmpty }
@@ -89,7 +89,7 @@ final class UnsentTests: KeptTextsTestCase {
         clock.advance(by: TextStore.patience)
         try await waitUntil("called") { room.count("send") == 1 }
         write.open()
-        try await waitUntil("noted") { disk.holds("own-1") }
+        try await waitUntil("noted") { model.writing.composer.state != .taking }
         try room.settle("own-1")
         try await waitUntil("settled") { disk.names.isEmpty && model.writing.composer.state == .ready }
         disk.refuseWrites(CocoaError(.fileWriteOutOfSpace))
@@ -245,13 +245,13 @@ final class UnsentTests: KeptTextsTestCase {
     func testAMessageThatIsNotWaitedForAnyLongerHasItsMark() async throws {
         let (model, room) = try await open()
         tap("Walnuts", model.writing.composer)
-        try await waitUntil("noted") { disk.holds("own-1") }
+        try await waitUntil("noted") { model.writing.composer.state != .taking }
         XCTAssertFalse(isMarked())
         leave()
         clock.advance(by: OutLine.longest)
         try await waitUntil("let go of") { room.count("detach") == 1 }
         _ = try said()
-        XCTAssertTrue(isMarked())
+        try await waitUntil("marked") { isMarked() }
         XCTAssertTrue(account.hasTexts())
         // The server has it by now.
         let next = try await open().model.writing.composer
@@ -271,8 +271,8 @@ final class UnsentTests: KeptTextsTestCase {
         try await waitUntil("let go of") { room.count("detach") == 1 }
         _ = try said()
         gate.open()
-        try await waitUntil("noted") { disk.holds("own-1") }
-        XCTAssertTrue(isMarked())
+        try await waitUntil("noted") { model.writing.composer.state != .taking }
+        try await waitUntil("marked") { isMarked() }
         XCTAssertTrue(account.hasTexts())
     }
 
@@ -296,7 +296,7 @@ final class UnsentTests: KeptTextsTestCase {
             // The rows are seen before the id is known.
             try await quietWindow(0.05)
             gate.open()
-            try await waitUntil("noted") { disk.holds("own-1") || disk.names.isEmpty }
+            try await waitUntil("noted") { model.writing.composer.state != .taking }
             try await written()
             if delivery == .sent {
                 XCTAssertEqual(disk.names, [], "the server has it")

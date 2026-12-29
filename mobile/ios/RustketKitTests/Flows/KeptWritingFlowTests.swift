@@ -100,12 +100,8 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
 
     func testAMessageThatTheServerDoesNotHaveComesBackOnce() async throws {
         try await enterRoom()
-        try await mock.answer(.send, .cut)
-        write("Did the parcel leave")
-        try await row("Did the parcel leave", .waits(.nextTry))
-        try await onDisk("\"id\"")
-        try await end()
-        let before = try await mock.sent().count
+        // Nor does the core have it.
+        try await end(put([("nosuch1", "Did the parcel leave")]))
         try await startAgain()
         try await openRoom()
         try await waitUntil("back", timeout: 30) { shown == "Did the parcel leave" }
@@ -115,8 +111,7 @@ final class KeptWritingFlowTests: WritingFlowTestCase {
         try await quietWindow(0.3)
         XCTAssertTrue(shown == "Did the parcel leave")
         let sent = try await mock.sent().count
-        XCTAssertEqual(sent, before, "it does not go out by itself")
-        try await mock.answer(.send, .ok)
+        XCTAssertEqual(sent, 0, "it does not go out by itself")
     }
 
     func testAStartWithoutAConnectionWaitsWithTheQuestion() async throws {

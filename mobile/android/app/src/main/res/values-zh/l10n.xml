@@ -739,6 +739,7 @@
     <string name="mobile_room_image_failed">图片未能加载。轻触重试。</string>
     <string name="mobile_room_in_thread_later">此消息在讨论串中。此处暂时无法打开讨论串。</string>
     <string name="mobile_room_left_gone">%1$s 已不可用。你的消息可能未发送。</string>
+    <string name="mobile_room_left_gone_unnamed">有一个聊天室已不可用。你的消息可能未发送。</string>
     <string name="mobile_room_left_maybe_sent">%1$s：你的消息可能已发送。请打开聊天室查看。</string>
     <string name="mobile_room_left_not_sent">%1$s：你的消息未发送。请打开聊天室重试。</string>
     <string name="mobile_room_link_action">链接：%1$s</string>

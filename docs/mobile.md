@@ -2656,7 +2656,8 @@ a person has not sent yet outlives the process
 (`crates/rustket-ffi/src/account/cache/unsent.rs`). `KeepUnsent { messages,
 drafts, uploads, while_suspended }`, all false by default. What is false is not
 written, and what an earlier process kept of it is deleted at the open.
-Android sets all four; the iPhone app sets none yet.
+Android sets all four; the iPhone app `messages` only (`mobile/ios/README.md`,
+What was typed survives).
 
 - `messages` without `drafts`: a message's text is written, the draft it came
   from is not, and the host ends that draft itself. With both, `send` ends it
@@ -5100,7 +5101,7 @@ without `readable`: that question names them. Send those without it: that yes
 ends when encryption is back, and a file still waiting then is asked about anew.
 `readable` never makes a file go out readable that can go encrypted.
 
-The iPhone app has no composer yet. The one it gets shows the warning and its
+The iPhone app sends no files yet. Once it does, it shows the warning and its
 own button by this table, with the time the question's button takes, and sends
 with `readable` from there only; until then such a file ends with the sentence
 of `EncryptionChanged`.

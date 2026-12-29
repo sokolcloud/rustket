@@ -757,6 +757,7 @@
     <string name="mobile_room_image_failed">La imagen no se cargó. Toca para volver a intentarlo.</string>
     <string name="mobile_room_in_thread_later">Este mensaje está en un hilo. Aquí todavía no se pueden abrir hilos.</string>
     <string name="mobile_room_left_gone">%1$s ya no está disponible. Es posible que tu mensaje no se haya enviado.</string>
+    <string name="mobile_room_left_gone_unnamed">Una sala ya no está disponible. Es posible que tu mensaje no se haya enviado.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: puede que tu mensaje se haya enviado. Abre la sala para comprobarlo.</string>
     <string name="mobile_room_left_not_sent">%1$s: tu mensaje no se envió. Abre la sala para volver a intentarlo.</string>
     <string name="mobile_room_link_action">Enlace: %1$s</string>

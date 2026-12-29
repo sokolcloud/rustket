@@ -29,6 +29,8 @@ final class Phone {
     var passingLog: Set<String> = []
     /// The files with what was typed, of the running app.
     private(set) var texts: HeldFiles
+    /// Before the next app that starts touches them.
+    var preparesTexts: (HeldFiles) -> Void = { _ in }
     /// The system's notifications for the next app that starts; without them its build can receive none.
     var push: FakePush?
     private weak var rustket: Rustket?
@@ -47,6 +49,7 @@ final class Phone {
         window = FakeWindow()
         pictures = PictureLoader(clock: pictureClock.model) { asset, _ in asset.bytes }
         texts = HeldFiles(dirs.texts)
+        preparesTexts(texts)
         app = AppModel(
             core: core, window: window, pictures: pictures, sendingTime: sendingTime, texts: texts, push: push,
             pushName: PushEnvironment.name(bundle: "io.github.sokolcloud.rustket", word: "development"),

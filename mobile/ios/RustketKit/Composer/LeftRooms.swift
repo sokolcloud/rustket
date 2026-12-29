@@ -18,16 +18,19 @@ final class LeftRooms {
     private let openRoom: @MainActor (String) -> RoomModel?
     private let named: @MainActor (String) -> String
     private let tell: @MainActor (LocalizedText) -> Void
+    private let onSaidGone: @MainActor (String) -> Void
 
     /// `openRoom`: the room when it has a page again on which it is open, which says it itself. `named`: a room's name
-    /// for a sentence that can stand over another workspace.
+    /// for a sentence that can stand over another workspace. `onSaidGone`: it was told that this room is gone.
     init(
         openRoom: @escaping @MainActor (String) -> RoomModel?,
-        named: @escaping @MainActor (String) -> String = { $0 }, tell: @escaping @MainActor (LocalizedText) -> Void
+        named: @escaping @MainActor (String) -> String = { $0 }, tell: @escaping @MainActor (LocalizedText) -> Void,
+        onSaidGone: @escaping @MainActor (String) -> Void = { _ in }
     ) {
         self.openRoom = openRoom
         self.named = named
         self.tell = tell
+        self.onSaidGone = onSaidGone
     }
 
     var count: Int { rooms.count }
@@ -76,6 +79,7 @@ final class LeftRooms {
             one.opened.close()
         }
         guard isLost, openRoom(rid) == nil else { return }
+        onSaidGone(rid)
         tell(L10n.mobile_room_left_gone(room: named(name)))
     }
 

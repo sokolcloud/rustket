@@ -15,8 +15,19 @@ final class TextStore {
         case going
         /// Its row says that it failed, or that it is sent later: it may stay so for hours.
         case stays
+        /// The core has it, and no page shows its room: `CoreOutbox` hears of its end.
+        case kept
         /// Nobody here waits for its end: `Unsent` finds it out.
         case left
+    }
+
+    /// Whether it is known what the core has: what was left behind may be about to go out.
+    enum CoreWord {
+        /// It was not asked yet, or has not answered yet.
+        case waits
+        /// It has not answered in time, or with an error.
+        case silent
+        case known
     }
 
     /// From a change until it is written.
@@ -29,11 +40,21 @@ final class TextStore {
     private var drafts: [String: KeptTexts.Draft] = [:]
     private var messages: [Message] = []
     private var states: [Int: State] = [:]
+    /// The ids of all that the core has named in this session, also of those that are not here, or not yet; and what it
+    /// named last as not sent, without those that have ended here since.
+    private var known: Set<String> = []
+    private var named: [String: CoreMessage] = [:]
+    /// Those of a room that is gone which `wentWithRoom` was told of: the core names them on.
+    private var lost: Set<String> = []
+    /// Those about which the core was asked in this session, whether it has answered or not.
+    private var answered: Set<Int> = []
+    private(set) var coreWord: CoreWord
     private var numbers = 0
     private var secrecy: [String: RoomSecrecy] = [:]
 
     private(set) var owners: TextOwners
     private let server: String
+    private let asksCore: Bool
     /// Nil: the texts live as long as the process.
     private let files: (any TextFiles)?
     private let clock: ModelClock
@@ -65,11 +86,22 @@ final class TextStore {
     var changed: @MainActor () -> Void = {}
     /// The disk has refused just now, or refuses still when somebody has asked for another try.
     var refused: @MainActor () -> Void = {}
+    /// An id for a new message. Nil: nobody gives one any more, and the core would make it.
+    var newId: @MainActor () -> String? = { nil }
+    /// Nobody here waits any more for messages that the core may have.
+    var unwatched: @MainActor () -> Void = {}
+    /// Somebody has a handle of the room, and will hear of its end.
+    var isHeard: @MainActor (String) -> Bool = { _ in false }
+    /// A message for which nobody here waited went with its room.
+    var wentWithRoom: @MainActor (CoreMessage) -> Void = { _ in }
 
+    /// `asksCore`: somebody tells what the core has (`CoreOutbox`).
     init(
-        server: String = "", files: (any TextFiles)? = nil, clock: ModelClock = .system,
+        server: String = "", files: (any TextFiles)? = nil, asksCore: Bool = false, clock: ModelClock = .system,
         today: @escaping @Sendable () -> Date = { Date() }, log: @escaping @Sendable (String) -> Void
     ) {
+        self.asksCore = asksCore
+        coreWord = asksCore ? .waits : .known
         self.server = server
         self.files = files
         self.clock = clock
@@ -101,7 +133,8 @@ final class TextStore {
     func took(_ rid: String, _ message: Written, rest: Written) -> Int? {
         guard owners.isKnown else { return nil }
         numbers += 1
-        messages.append(Message(number: numbers, rid: rid, text: message.text, quotes: message.kept, at: now))
+        messages.append(
+            Message(number: numbers, rid: rid, newId: newId(), text: message.text, quotes: message.kept, at: now))
         states[numbers] = .going
         if owners.isOpen {
             move(.took(rid: rid, number: numbers))
@@ -111,6 +144,10 @@ final class TextStore {
         return numbers
     }
 
+    /// The id with which the message goes out: on the disk before its call, so that whoever starts after the end of the
+    /// process knows it from one that the core sends.
+    func newId(_ number: Int) -> String? { messages.first { $0.number == number }?.newId }
+
     /// The core has made a row of the message.
     func noted(_ number: Int, _ id: String, isWatched: Bool) {
         guard let index = messages.firstIndex(where: { $0.number == number }) else { return }
@@ -118,6 +155,7 @@ final class TextStore {
         if !isWatched { states[number] = .left }
         change()
         save()
+        if !isWatched { unwatched() }
     }
 
     /// The message is in the composer again, which has `written` now.
@@ -136,7 +174,10 @@ final class TextStore {
         save()
     }
 
-    func number(_ rid: String, id: String) -> Int? { messages.first { $0.rid == rid && $0.id == id }?.number }
+    /// Also of one whose call has not returned yet.
+    func number(_ rid: String, id: String) -> Int? {
+        messages.first { $0.rid == rid && ($0.id == id || $0.newId == id) }?.number
+    }
 
     /// The rows of the room as they are now.
     func saw(_ rid: String, _ rows: [MessageRow]) {
@@ -161,13 +202,92 @@ final class TextStore {
 
     /// Nobody hears of the room's rows any more.
     func unwatched(_ rid: String) {
-        var isOther = false
-        for message in messages where message.rid == rid && message.id != nil && states[message.number] != .left {
-            (states[message.number], isOther) = (.left, true)
+        var (isThere, isOther) = (false, false)
+        for message in messages where message.rid == rid && message.id != nil {
+            isThere = true
+            let state = message.id.map(known.contains) == true ? State.kept : .left
+            if states[message.number] != state { (states[message.number], isOther) = (state, true) }
         }
-        guard isOther else { return }
-        changed()
-        tryAgain()
+        if isOther {
+            changed()
+            tryAgain()
+        }
+        // What the core said of them meanwhile was left to whoever heard of the rows, and it does not say it again.
+        if isThere { unwatched() }
+    }
+
+    // What the core has
+
+    /// The core's answer would count, also before our file was read.
+    var isAskable: Bool { asksCore && owners.isKnown && !owners.isHeld }
+
+    /// Those that the core can name.
+    var numbered: Set<Int> { Set(messages.lazy.filter { $0.id != nil }.map(\.number)) }
+
+    /// The core has these. It was asked when `asked` were here. While the workspace is being removed its messages may
+    /// go before the removal fails.
+    func coreHas(_ kept: [CoreMessage], of asked: Set<Int>) {
+        guard isAskable else { return }
+        named = Dictionary(
+            kept.lazy.filter { !$0.isSettled }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        known.formUnion(kept.lazy.map(\.id))
+        coreWord = .known
+        let (isOver, gone) = settle()
+        let isNew = covers(asked)
+        change()
+        if isOver { save() }
+        if isNew { tryAgain() }
+        for message in gone { wentWithRoom(message) }
+    }
+
+    /// What the core's last answer says of the messages here. One that it had and has no more was sent, or thrown away;
+    /// one that it never named may be newer than the question. One whose room is gone nobody could find here again, but
+    /// while somebody can still hear of that end it stays: they tell of it first. `gone`: nobody has told of these.
+    private func settle() -> (isOver: Bool, gone: [CoreMessage]) {
+        var isOver = false
+        var gone = named.filter { $1.isRoomGone && !lost.contains($0) && !isHeard($1.rid) }
+        for message in messages {
+            guard let id = message.id, known.contains(id), let state = states[message.number] else { continue }
+            if let now = named[id] {
+                guard state == .left || state == .kept else {
+                    gone[id] = nil
+                    continue
+                }
+                states[message.number] = .kept
+                guard now.isRoomGone, !isHeard(message.rid) else { continue }
+            }
+            isOver = remove(message.number) || isOver
+        }
+        lost.formUnion(gone.keys)
+        return (isOver, Array(gone.values))
+    }
+
+    /// The core still sends one of these, or lets it fail, whether it is here or not. Not of one that is on its way.
+    var coreHasUnsent: Bool {
+        let going = messages.filter { states[$0.number] == .going }.compactMap { $0.id ?? $0.newId }
+        return named.contains { !$1.isRoomGone && !going.contains($0) }
+    }
+
+    /// A message of the room is here that the server does not have, as far as is known.
+    func hasUnsent(_ rid: String) -> Bool { messages.contains { $0.rid == rid } }
+
+    /// No answer yet, or an error: what was left behind is marked, since a text that nobody sees is the worse fault.
+    /// The same of one that has come since the question.
+    func coreIsSilent() {
+        guard isAskable else { return }
+        let isNew = covers(numbered)
+        if coreWord == .waits {
+            coreWord = .silent
+            changed()
+        }
+        if isNew { tryAgain() }
+    }
+
+    /// False: nothing of it is new.
+    private func covers(_ asked: Set<Int>) -> Bool {
+        let before = answered.count
+        answered.formUnion(asked.intersection(numbered))
+        return answered.count > before
     }
 
     /// Those that nobody waits for, the newest first: each comes back in front of the one before.
@@ -176,29 +296,47 @@ final class TextStore {
         return messages.reversed().filter { $0.rid == rid && states[$0.number] == .left }
     }
 
-    /// The rooms in which a text of the person's waits. Quotes alone are none.
-    var rooms: Set<String> { draftRooms.union(messageRooms) }
+    /// The rooms in which a text of the person's waits here. Quotes alone are none. The core marks the rooms of its
+    /// messages itself: until it has said which these are, what was left behind has no mark, or it would come and go at
+    /// each start.
+    var rooms: Set<String> {
+        draftRooms.union(messageRooms { $0 == .stays || $0 == .left && coreWord != .waits })
+    }
 
     var draftRooms: Set<String> { owners.isOpen ? Set(drafts.filter { !$0.value.text.isEmpty }.keys) : [] }
 
     /// Of the messages that failed, wait or were left behind, never of one that is on its way.
-    var messageRooms: Set<String> {
-        owners.isOpen ? Set(messages.filter { states[$0.number] != .going }.map(\.rid)) : []
+    var messageRooms: Set<String> { messageRooms { $0 != .going } }
+
+    private func messageRooms(_ counts: (State?) -> Bool) -> Set<String> {
+        owners.isOpen ? Set(messages.filter { counts(states[$0.number]) }.map(\.rid)) : []
     }
 
     /// The rooms with something that goes with the process, since the disk refuses: a draft, or a message that failed,
     /// waits or was left behind; with `goingToo` also one that is on its way, which can still come back. `typed`: what
     /// stands in the composers, which is not here before the file was read. What an encrypted room has is in memory only
-    /// anyway.
+    /// anyway. A message that the core may have on its disk does not count before it was asked, but with `goingToo`.
     func unsaved(_ typed: [String: String], goingToo: Bool = false) -> (drafts: Set<String>, messages: Set<String>) {
         guard isRefused else { return ([], []) }
         let texts = drafts.mapValues(\.text).merging(typed) { $1 }.filter { rid, text in
             !FieldRules.isBlank(text) && secrecy(rid) == .plain && !isOnDisk(rid, text)
         }
-        let waiting = messages.filter {
-            (goingToo || states[$0.number] != .going) && secrecy($0.rid) == .plain && !isOnDisk($0)
-        }
+        let waiting = atRisk(goingToo: goingToo).filter { goingToo || !isToBeAsked($0) }
         return (Set(texts.keys), Set(waiting.map(\.rid)))
+    }
+
+    /// The disk refuses a message, and the core was not asked about it yet.
+    var hasToAsk: Bool { isRefused && atRisk().contains(where: isToBeAsked) }
+
+    private func isToBeAsked(_ message: Message) -> Bool {
+        isAskable && message.id != nil && !answered.contains(message.number)
+    }
+
+    private func atRisk(goingToo: Bool = false) -> [Message] {
+        messages.filter {
+            (goingToo || states[$0.number] != .going) && secrecy($0.rid) == .plain && !isOnDisk($0)
+                && $0.id.flatMap { named[$0] }?.isOnDisk != true
+        }
     }
 
     /// The file has this text of the room, as far as is known: as its draft, or as the message that has come back. It is
@@ -249,12 +387,16 @@ final class TextStore {
         save()
     }
 
-    /// The whole list as the server has it, without a filter. `isOpen`: a page shows the room.
+    /// The whole list as the server has it, without a filter. `isOpen`: a page shows the room. Of a message that the core
+    /// has, or may have before it has answered, the core tells.
     func forgetMissing(in rids: Set<String>, isOpen: (String) -> Bool) {
         guard owners.isOpen else { return }
         let oldest = now - Self.keepsMissing
         func isOver(_ rid: String, _ at: Int64) -> Bool { at < oldest && !rids.contains(rid) && !isOpen(rid) }
-        let (old, over) = (drafts, messages.filter { isOver($0.rid, $0.at) })
+        func isTheCores(_ message: Message) -> Bool {
+            coreWord != .known || message.id.map(known.contains) == true
+        }
+        let (old, over) = (drafts, messages.filter { !isTheCores($0) && isOver($0.rid, $0.at) })
         drafts = drafts.filter { !isOver($0, $1.at) }
         for message in over { _ = remove(message.number) }
         for rid in old.keys where drafts[rid] == nil { move(.emptied(rid: rid, text: true, keeps: [])) }
@@ -301,6 +443,10 @@ final class TextStore {
             }
         }
         for number in states.keys { states[number] = .left }
+        // One whose call was under way may have gone out: the server knows it by the id it went with.
+        for index in messages.indices where messages[index].id == nil { messages[index].id = messages[index].newId }
+        // What the core had went with the session, and was not sent.
+        forgetCore()
         owners.sessionEnded()
         change()
         save()
@@ -323,6 +469,9 @@ final class TextStore {
     func release() {
         guard owners.isHeld else { return }
         owners.isHeld = false
+        // The core may have emptied itself for the removal: what it had and has no more was not sent.
+        for (number, state) in states where state == .kept { states[number] = .left }
+        forgetCore()
         change()
         save()
     }
@@ -363,16 +512,24 @@ final class TextStore {
 
     private func remove(_ number: Int) -> Bool {
         guard let index = messages.firstIndex(where: { $0.number == number }) else { return false }
-        messages.remove(at: index)
+        let message = messages.remove(at: index)
         states[number] = nil
+        if let id = message.id ?? message.newId { named[id] = nil }
+        answered.remove(number)
         move(.ended(number: number))
         return true
+    }
+
+    private func forgetCore() {
+        (known, named, lost, answered) = ([], [:], [], [])
+        coreWord = asksCore ? .waits : .known
     }
 
     private func move(_ move: WrittenTexts.Move) { stays.move(move, after: revision) }
 
     private func forget() {
         (drafts, messages, states, onDisk) = ([:], [], [:], nil)
+        forgetCore()
         move(.forgotten)
         timer?.cancel()
         timer = nil
@@ -406,6 +563,7 @@ final class TextStore {
             case .unsure:
                 var kept = stays.messages[message.number]
                 kept?.id = message.id
+                kept?.newId = message.newId
                 return kept
             case .secret: return nil
             }
@@ -611,7 +769,10 @@ final class TextStore {
         } else if texts != nil {
             delete()
         }
+        // The core may have answered before.
+        let gone = settle().gone
         open()
+        for message in gone { wentWithRoom(message) }
     }
 
     /// One after the other.

@@ -24,6 +24,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var retriedAnswer: (@Sendable () async -> Void)?
     private var agreeAnswer: (@Sendable () async throws -> Void)?
     private var given: [String] = []
+    private var givenIds: [String] = []
     private var quoted: [[String]] = []
     private var givenDrafts: [String] = []
     private var most = 5000
@@ -108,6 +109,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     /// The texts of the sends, also of those that were refused.
     var texts: [String] { lock.withLock { given } }
+
+    /// The ids that they were to have.
+    var ids: [String] { lock.withLock { givenIds } }
 
     /// What each of them quoted.
     var quotes: [[String]] { lock.withLock { quoted } }
@@ -222,10 +226,11 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     }
 
     /// Refuses what the core refuses, in its order, and then leaves no row.
-    func send(_ text: String, quoting: [String]) async throws -> String {
+    func send(_ text: String, quoting: [String], id given: String?) async throws -> String {
         let answer = lock.withLock {
             made.append("send")
-            given.append(text)
+            self.given.append(text)
+            if let given { givenIds.append(given) }
             quoted.append(quoting)
             return sendAnswer
         }
@@ -243,7 +248,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         let most = lock.withLock { self.most }
         guard words.utf16.count <= most else { throw FfiError.MessageTooLong(max: UInt32(most)) }
         let now = snapshot()
-        let id = "own-\(texts.count)"
+        let id = given ?? "own-\(texts.count)"
         let row = Records.message(id, body: RowRecords.plain(words), mine: true, delivery: .sending)
         try publish(Records.changed(now, rows: now.rows + [row]))
         await lock.withLock { sentAnswer }?()

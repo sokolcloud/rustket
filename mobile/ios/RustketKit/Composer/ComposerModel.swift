@@ -27,7 +27,8 @@ protocol RoomOut: AnyObject {
     func load(_ quotes: [Quote]) async -> QuotePages.End
     func stopLoading()
     /// Through `SendCall`, once it is this one's turn, also when the room is left meanwhile.
-    func send(_ message: Written, at place: Int) async throws -> String
+    /// `newId`: the message's id; nil: the core makes it.
+    func send(_ message: Written, as newId: String?, at place: Int) async throws -> String
     /// Once for each `takePlace`, when the text is where it belongs.
     func leave(_ place: Int, _ end: OutEnd)
 }
@@ -40,6 +41,8 @@ protocol ComposerKeeper: AnyObject {
     func changed()
     /// A message has taken text and quotes. Its number for what follows; nil: it is not kept.
     func took(_ message: Written) -> Int?
+    /// The id with which it goes out; nil: the core makes it.
+    func newId(_ number: Int) -> String?
     /// The core has made a row of it. `room`: as it is now.
     func noted(_ number: Int, _ id: String, in room: TimelineSnapshot)
     /// The text of the message stands in the composer again.
@@ -348,7 +351,7 @@ public final class ComposerModel {
         // Dropped meanwhile: nothing of it goes out.
         guard number == self.number else { return .gone() }
         do {
-            let id = try await out.send(message, at: place)
+            let id = try await out.send(message, as: kept.flatMap { keeper?.newId($0) }, at: place)
             // Also when the text was dropped meanwhile: the store has it.
             if let kept { keeper?.noted(kept, id, in: out.snapshot()) }
             guard number == self.number else { return .gone() }
@@ -384,6 +387,7 @@ public final class ComposerModel {
         }
         log("message not taken: \(ErrorName.of(error))")
         let isCertain = SendFailure.isCertain(error)
+        let newId = kept.flatMap { keeper?.newId($0) }
         if isCertain, Self.isSaidByLine(error, room.header) {
             forgetError()
         } else if isCertain {
@@ -394,7 +398,9 @@ public final class ComposerModel {
             if self.error == L10n.mobile_composer_quote_unavailable {
                 gone = Set(message.quotes.filter { QuoteRules.place($0, in: room) == .gone }.map(\.id))
             }
-        } else if let row = room.rows.first(where: { !known.contains($0.id) && Self.isMade($0, of: message.text) }) {
+        } else if let row = room.rows.first(where: {
+            $0.id == newId || newId == nil && (!known.contains($0.id) && Self.isMade($0, of: message.text))
+        }) {
             sent += 1
             if let kept { keeper?.noted(kept, row.id, in: room) }
             return .gone(row: row.id)

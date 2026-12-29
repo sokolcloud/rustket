@@ -97,7 +97,8 @@ final class DraftWalk: WalkCase {
         try await walk.expectServer(server, Self.quiet, [(Self.text, true)])
     }
 
-    /// The server never got it: after a new start the text is in the field, once, and goes out by a tap.
+    /// The server never got it: it waits over a new start as well, and goes out by itself after the next one, once, in a
+    /// room that nobody opens.
     @MainActor
     func testEndedAfterACut() async throws {
         let place = try await enter()
@@ -108,23 +109,25 @@ final class DraftWalk: WalkCase {
         let id = try await walk.send(Self.text)
         try await walk.needWaiting(id, "cache.waiting_retry")
         walk.app.terminate()
+        try await place.start()
+        try await walk.needMark("mobile.room.waiting", in: Self.quiet, true)
+        try await walk.needDraft(in: Self.quiet, false)
+        try await walk.shoot("cut-01-mark")
+        try await place.open()
+        try await walk.needWaiting(id, "cache.waiting_retry")
+        try await walk.expectNothingBack()
+        try await walk.shoot("cut-02-waits")
+
+        walk.app.terminate()
         try await walk.mock.answer(server, on: .send, how: .ok)
         try await place.start()
-        // For a message that did not go out as for a draft.
-        try await walk.needDraft(in: Self.quiet, true)
+        try await walk.needStored(server, 1)
+        try await walk.needMark("mobile.room.waiting", in: Self.quiet, false)
+        try await walk.needDraft(in: Self.quiet, false)
         try await place.open()
-        try await walk.needLine(try walk.words("mobile.composer.came_back"))
-        XCTAssertTrue(walk.typed == Self.text, "the text is not back in the field")
-        XCTAssertFalse(walk.element("row.\(id)").exists, "a row of a text that is in the field")
-        try await walk.expectNoKeyboard(after: "a text came back")
-        try await walk.shoot("cut-01-back")
-        try await walk.goBack()
-        try await walk.needDraft(in: Self.quiet, true)
-        try await walk.shoot("cut-02-mark")
-        try await place.open()
-        XCTAssertTrue(walk.typed == Self.text, "the text came back twice, or went")
-        try await walk.openField()
-        try await walk.needSent(try await walk.send(Self.text))
+        try await walk.needSent(id)
+        try await walk.expectNothingBack()
+        try await walk.shoot("cut-03-sent")
         try await walk.goBack()
         try await walk.needDraft(in: Self.quiet, false)
         try await walk.expectServer(server, Self.quiet, [(Self.text, false), (Self.text, true)])

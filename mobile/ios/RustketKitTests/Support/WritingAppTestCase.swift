@@ -14,6 +14,8 @@ class WritingAppTestCase: XCTestCase {
     var app: AppModel!
     /// Nil: what is typed lives as long as the app.
     var files: HeldFiles?
+    /// Before the app of a new process has asked the first workspace anything.
+    var prepares: (FakeAccount) -> Void = { _ in }
 
     override func setUp() async throws { try await start() }
 
@@ -25,6 +27,7 @@ class WritingAppTestCase: XCTestCase {
             account.set(Records.state(2, id: account.id, phase: .signedIn, connection: .online, user: user))
             account.set(list(2, "general", "random"))
         }
+        prepares(a)
         core = FakeCore([a, b])
         app = AppModel(
             core: core, clock: clock.model, sendingTime: time, texts: files, log: { [log] in log.write($0) })
@@ -48,13 +51,17 @@ class WritingAppTestCase: XCTestCase {
             ])
     }
 
-    /// `version`: every handle of a room shows the same timeline.
-    func open(_ rows: MessageRow..., version: UInt64? = nil) async throws -> (model: RoomModel, room: FakeRoom) {
+    /// `version`: every handle of a room shows the same timeline. `lacks`: the server has none of the messages that it is
+    /// asked for.
+    func open(
+        _ rows: MessageRow..., version: UInt64? = nil, lacks: Bool = false
+    ) async throws -> (model: RoomModel, room: FakeRoom) {
         let before = a.opened.count
         app.open(.room(rid: "general"))
         let model = try XCTUnwrap(app.room("general"))
         try await waitUntil("open") { model.phase == .open && a.opened.count == before + 1 }
         let room = try XCTUnwrap(a.opened.last)
+        if lacks { room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
         try room.publish(Records.timeline(rows, version: version ?? 2 + UInt64(before) * 100))
         // Else a text from before is at its call.
         if model.writing.composer.state != .taking {

@@ -109,10 +109,10 @@ extension AppModel {
         guard !closed, let path = navigator.path, path.server == id, path.places.contains(.room(rid: rid)) else {
             return
         }
+        let header = openRooms.model(rid)?.writing.headerNow()
         let places = path.places.filter { $0 != .room(rid: rid) }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
-        account(id)?.saidGone(rid)
-        messages.post(L10n.mobile_room_closed_gone)
+        messages.post(account(id)?.saysGone(rid, header) ?? L10n.mobile_room_closed_gone)
     }
 
     /// False when there is nothing to close.

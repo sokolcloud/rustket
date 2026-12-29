@@ -48,7 +48,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
 
     /// Two rooms are left; only one ends.
     func testTheEndOfOneRoomLeavesTheOther() async throws {
-        for isShown in [false, true] {
+        for isShown in [true, false] {
             let (model, room) = try await open()
             let composer = model.writing.composer
             composer.send("hello", base: composer.version)
@@ -103,7 +103,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
         a.set(list(3, "random"))
         try a.publish()
         try await waitUntil("back at the list") { app.places.isEmpty }
-        XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))
         detached(room, 0)
         a.set(list(4, "general", "random"))
         try a.publish()

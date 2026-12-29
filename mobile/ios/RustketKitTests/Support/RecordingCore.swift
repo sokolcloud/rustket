@@ -235,9 +235,9 @@ private final class RecordingRoom: RoomCalls {
         try await real.quoteTarget(messageId, quoted: quoted)
     }
 
-    func send(_ text: String, quoting: [String]) async throws -> String {
+    func send(_ text: String, quoting: [String], id: String?) async throws -> String {
         record("send")
-        return try await real.send(text, quoting: quoting)
+        return try await real.send(text, quoting: quoting, id: id)
     }
 
     func retrySend(_ id: String) async throws {
@@ -340,6 +340,10 @@ private final class RecordingAccount: AccountCalls {
     func reloadLoginOptions() async throws -> LoginOptions { try await real.reloadLoginOptions() }
 
     func logout(everywhere: Bool) async throws { try await real.logout(everywhere: everywhere) }
+
+    func keptMessages() async throws -> [CoreMessage] { try await real.keptMessages() }
+
+    func newMessageId() -> String { real.newMessageId() }
 
     func reconnect() { real.reconnect() }
 

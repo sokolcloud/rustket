@@ -60,6 +60,11 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var targetAnswer: (@Sendable (_ room: AskedRoom) async throws -> TimelineSnapshot)?
     private var askedLinks: [String] = []
     private var linkAnswer: (@Sendable (_ link: String) async -> LinkTarget?)?
+    private var keptAnswer: (@Sendable () async throws -> [CoreMessage])?
+    private var keptCount = 0
+    private var hasAnswered = false
+    private var takenCount = 0
+    private var newIds = 0
 
     init(_ id: String = "a", state: AccountSnapshot? = nil) {
         self.id = id
@@ -197,7 +202,12 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
 
     func info() -> AccountInfo { read { shownInfo } }
 
-    func state() -> AccountSnapshot { read { shownState } }
+    func state() -> AccountSnapshot {
+        read {
+            if hasAnswered { (hasAnswered, takenCount) = (false, takenCount + 1) }
+            return shownState
+        }
+    }
 
     func roomList() -> RoomListSnapshot { read { shownList } }
 
@@ -332,6 +342,41 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
             return linkAnswer
         }
         return await answer?(url)
+    }
+
+    /// How often it was asked for its messages.
+    var askedForKept: Int { read { keptCount } }
+
+    /// How many answers the account has taken in, errors aside: after each it reads the state, and goes on with the answer
+    /// within the same step.
+    var takenKept: Int { read { takenCount } }
+
+    /// Without an answer the core has none.
+    func answerKept(_ answer: @escaping @Sendable () async throws -> [CoreMessage]) {
+        lock.withLock { keptAnswer = answer }
+    }
+
+    /// The next revision of the state, with this number of the core's messages.
+    func set(kept number: UInt64) {
+        lock.withLock { shownState = Records.state(shownState, kept: number) }
+    }
+
+    /// The ids "own-1", "own-2" and so on.
+    func newMessageId() -> String {
+        lock.withLock {
+            newIds += 1
+            return "own-\(newIds)"
+        }
+    }
+
+    func keptMessages() async throws -> [CoreMessage] {
+        let answer = lock.withLock {
+            keptCount += 1
+            return keptAnswer
+        }
+        let kept = try await answer?() ?? []
+        lock.withLock { hasAnswered = true }
+        return kept
     }
 
     func openTarget(_ room: AskedRoom, observer: any RoomObserver) async throws -> any RoomCalls {

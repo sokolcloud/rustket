@@ -87,8 +87,8 @@ final class RoomExit: RoomOut {
 
     func stopLoading() { page?.older?.stop() }
 
-    func send(_ message: Written, at place: Int) async throws -> String {
-        let (id, after) = try await inTurn(place) { try await SendCall.send(message, on: $0) }
+    func send(_ message: Written, as newId: String?, at place: Int) async throws -> String {
+        let (id, after) = try await inTurn(place) { try await SendCall.send(message, as: newId, on: $0) }
         saw(after, with: id)
         page?.sent()
         return id

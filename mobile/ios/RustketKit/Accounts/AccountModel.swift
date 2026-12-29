@@ -76,9 +76,25 @@ public final class AccountModel: Identifiable {
         self.clock = clock
         let composers = Composers(
             clock: clock, time: sendingTime,
-            store: TextStore(server: calls.serverId(), files: texts, clock: clock, log: log), log: log)
+            store: TextStore(server: calls.serverId(), files: texts, asksCore: true, clock: clock, log: log), log: log)
         self.composers = composers
-        leftRooms = LeftRooms(openRoom: openRoom, named: named, tell: tell)
+        composers.makeIds { [weak calls] in calls?.newMessageId() }
+        composers.ask { [weak calls] in
+            guard let calls, let user = Self.user(calls.state()) else { throw CancellationError() }
+            let kept: [CoreMessage]
+            do {
+                kept = try await tracker.run { try await calls.keptMessages() }
+            } catch {
+                // At rest the core may not have opened what it saves, which is no fault.
+                throw calls.state().phase == .suspended ? CancellationError() : error
+            }
+            // The state says that a session has ended before its messages are gone.
+            guard Self.user(calls.state()) == user else { throw CancellationError() }
+            return kept
+        }
+        composers.onRoomGone = { tell(Self.goneWithMessage($0.map(named))) }
+        leftRooms = LeftRooms(
+            openRoom: openRoom, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) })
         self.isOnTop = isOnTop
         self.named = named
         self.onShow = onShow
@@ -268,8 +284,18 @@ public final class AccountModel: Identifiable {
     /// Closes the model of a room whose page is gone. The room itself stays while something of it is on its way.
     func leave(_ room: RoomModel) { leftRooms.take(room) }
 
-    /// The page of the room has said that it is not there any more.
-    func saidGone(_ rid: String) { leftRooms.saidGone(rid) }
+    /// The page of the room says that it is not there any more: the sentence for that. The messages of an archived
+    /// room, which is only out of the list, stay.
+    func saysGone(_ rid: String, _ header: RoomHeader?) -> LocalizedText {
+        leftRooms.saidGone(rid)
+        composers.saidGone(rid)
+        guard composers.hasUnsent(rid), header?.send != .archived else { return L10n.mobile_room_closed_gone }
+        return Self.goneWithMessage((header?.name).map(named))
+    }
+
+    private static func goneWithMessage(_ room: String?) -> LocalizedText {
+        room.map { L10n.mobile_room_left_gone(room: $0) } ?? L10n.mobile_room_left_gone_unnamed
+    }
 
     /// How it ends for what was typed here. In each case the memory is emptied and no room is waited for.
     private enum End {
@@ -363,6 +389,7 @@ public final class AccountModel: Identifiable {
             underWay = nil
             isUnsaid = false
         }
+        composers.coreKeeps(state.keptRevision)
         if Self.isIn(state), let user = state.me?.userId {
             composers.signedIn(user)
         } else {
@@ -379,6 +406,9 @@ public final class AccountModel: Identifiable {
     }
 
     private static func isIn(_ state: AccountSnapshot) -> Bool { [.signedIn, .suspended].contains(state.phase) }
+
+    /// Nil: nobody is signed in, or it is not known who.
+    private static func user(_ state: AccountSnapshot) -> String? { isIn(state) ? state.me?.userId : nil }
 
     private static func isOnline(_ state: AccountSnapshot) -> Bool {
         state.phase == .signedIn && state.connection == .online

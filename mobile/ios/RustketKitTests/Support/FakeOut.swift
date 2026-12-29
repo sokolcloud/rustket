@@ -57,9 +57,9 @@ final class FakeOut: RoomOut {
 
     func leave(_ place: Int, _ end: OutEnd) { ends.append(end) }
 
-    func send(_ message: Written, at place: Int) async throws -> String {
+    func send(_ message: Written, as newId: String?, at place: Int) async throws -> String {
         let room = room
-        return try await tracker.run { try await SendCall.send(message, on: room).id }
+        return try await tracker.run { try await SendCall.send(message, as: newId, on: room).id }
     }
 
     func become(_ header: RoomHeader) throws { try room.publish(Records.changed(room.snapshot(), header: header)) }

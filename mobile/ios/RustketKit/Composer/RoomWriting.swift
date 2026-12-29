@@ -24,6 +24,8 @@ public final class RoomWriting {
     /// Nil until the room is open and once it is not.
     @ObservationIgnored private var exit: RoomExit?
     @ObservationIgnored private var newest: TimelineSnapshot?
+    /// Of the room when the core ended it.
+    @ObservationIgnored private var lastHeader: RoomHeader?
     @ObservationIgnored private var failures = FailedSaid()
     @ObservationIgnored private var sayings = 0
     /// The rows are looked at also while nobody sees them; what is to be told of that then.
@@ -127,8 +129,14 @@ public final class RoomWriting {
         tellMissed()
     }
 
-    /// The core has ended the room.
-    func ended(isGone: Bool) { exit?.ended(isGone: isGone) }
+    /// The core has ended the room. A message that has arrived by its last timeline does not go with it.
+    func ended(isGone: Bool) {
+        if isGone { lastHeader = exit?.snapshot().header }
+        exit?.ended(isGone: isGone)
+    }
+
+    /// As the core has it now, or had it when it ended the room; nil: the room was not open.
+    func headerNow() -> RoomHeader? { exit?.snapshot().header ?? lastHeader }
 
     /// Or something is to be told still.
     func isWaitedFor() -> Bool { untold != nil || exit?.isWaitedFor() ?? false }

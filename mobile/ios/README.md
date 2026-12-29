@@ -872,10 +872,11 @@ Also in `RustketKit/Composer/`. A draft, and a message between the tap on "Send"
 process: `TextStore`, one for each account, keeps them in `<data>/composer/<server id>.json`.
 
 - **The file** holds `{ v, user, drafts, unsent }` (`KeptTexts`): for each room its draft, and the messages with their
-  room and their id (none until the core has given one). Each has its text and the messages that it quotes, by id and
-  time: their words are somebody else's and are never written. After a start a bar names the time until its message is
-  loaded. The file is out of the backup, readable once the phone was unlocked after its start, and replaced in one step
-  (`TextFolder`). Only the app writes there. It exists for a quote alone too, and without a text or a quote there is none.
+  room and their id, which each has before its call (`new_message_id`). Each has its text and the messages that it
+  quotes, by id and time: their words are somebody else's and are never written. After a start a bar names the time
+  until its message is loaded. The file is out of the backup, readable once the phone was unlocked after its start, and
+  replaced in one step (`TextFolder`). Only the app writes there. It exists for a quote alone too, and without a text or
+  a quote there is none.
 - **It is written** at most half a second after a change, when the app is not in front any more (`.inactive`, and
   `.background`, whose time lasts until it is written), and around each send. A write takes the texts at its last moment
   (`LatestTexts`), so what may not be on the disk any more is not in a write that has waited.
@@ -884,21 +885,44 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   (`ComposerModel.keptNote`), but for a text that the file has as it is. A failed deletion is no reason for that.
   When the app comes to the front a read and a write are tried again, a write also with the next change.
 - **Around a send** the message is written before its call, for which the call waits at most a second: a full or slow disk
-  stops no message. A message that the store knows is in one of three states: on its way; failed or waiting; or left
-  behind by a process or a session that ended. The app does not use the core's own keeping of unsent messages
-  (`set_keep_unsent`): one that waited when the process ended comes back into the field.
+  stops no message. A message that the store knows is in one of four states (`TextStore.State`): on its way; failed or
+  waiting, in a room whose rows are heard; the core's, in a room that nobody has open; or left behind, for which nobody
+  waits.
+- **What the core has.** The core keeps the messages that it has taken over the end of the process (`set_keep_unsent`,
+  messages only: the drafts are the app's), and sends them after the next start or lets them fail. The app's own copy
+  stays until the core's end of it is known: the core keeps none of an encrypted room, nor beyond a limit, and a disk
+  can refuse it. `CoreOutbox` asks which it has (`kept_messages`), of all rooms at once: with the first state of a
+  session that says who is signed in, before our file is read and also when nothing is here, for the core sends at once
+  what it has; and whenever a state has a higher `kept_revision` than the one before the last question. Besides it asks
+  where no number tells: when nobody waits for a message any more, whose call may have returned after the question; when
+  our disk refuses a message of which it was not asked; when the app comes back to the front, for the core may have
+  written one by now; and after a removal that failed, which has forgotten the answers. `TextStore` remembers the ids of
+  all that the core has named in the session. One that it named and names no more was sent or thrown away, and its copy
+  goes, also when the file with it is read only later. So does the copy of one that it had at its start and names as over
+  (`CoreMessage.isSettled`): it may have been sent before the first question. One that it never named was left behind, or
+  is newer than the question. Before the first answer of a session nothing left behind comes back or is looked up, for
+  the core may be about to send it; after 5 seconds without one, or an error, its room gets its mark all the same, and an
+  error is asked again in 30 seconds, or with a higher number. An answer that comes after the end of its session, or
+  during a removal, counts for nothing. The state read after the answer tells the end, and `CoreOutbox.session` the same
+  person's next session: nobody can sign in here before the app has shown the end.
+- **A room that is gone** takes its messages with it. Whoever hears of it first tells it once: the page, the handle of a
+  room that was left (`LeftRooms`), or the core's answer, which names the room (`CoreMessage.isRoomGone`,
+  `Composers.onRoomGone`), also for a message of which there is no copy here. The page's sentence names the message when
+  one goes with the room (`AccountModel.saysGone`), but not for an archived room, whose messages stay. A room that is
+  only missing from the list may be hidden: nothing is told, and the copy stays.
 - **Whose it is.** `TextOwners` decides: the texts belong to a user id. Nothing of them is shown, marked or
   written over before the core has said who is signed in; only the question before leaving counts them. Another user
   id deletes the file. What was typed before the file was read stands behind what it holds. A deletion that the disk
   refuses is made up for when the app is in front and when somebody signs in, whoever it is. After every deletion what
   is theirs is written again.
-- **After a start** a draft is in its field and has its mark in the room list. A message comes back only when somebody
-  opens the room, has a connection and sees the first page (`Unsent`): if its row is there, that says what became of it;
-  else the server is asked, once for each message and visit. If it has the message, nothing is said. If not, the text is
-  in front of the draft with `mobile.composer.came_back`, and with `came_back_unsure` when the message has no id, for then
-  nobody can ask. While there is no connection, and from the first question without an answer until there is one, the line
-  says `unsent_waiting`; after an error of the server it is asked again in 30 seconds, after a limit when the server says,
-  else with the next connection. Nothing is sent by itself.
+- **After a start** a draft is in its field and has its mark in the room list. What the core has it sends by itself. A
+  message that was left behind comes back only when somebody opens the room, has a connection and sees the first page
+  (`Unsent`): if its row is there, that says what became of it; else the server is asked, once for each message and
+  visit. If it has the message, nothing is said. If not, the text is in front of the draft with
+  `mobile.composer.came_back`, and with `came_back_unsure` when the message has no id, for then nobody can ask. While
+  there is no connection, and from the first question without an answer until there is one, the line says
+  `unsent_waiting`; after an error of the server it is asked again in 30 seconds, after a limit when the server says,
+  else with the next connection. The app sends none of these by itself.
 - **The four ends.** Signing out deletes the file before the server is told, and nothing is written until somebody signs
   in. When the server ends the session, the file keeps everything for the same person. A removal writes, stops writing,
   and deletes once the core has removed the workspace; one that fails goes on as before. The end of the app writes and
@@ -935,19 +959,21 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   text has the place and look of the field before the core has said whether one may write there, so nothing moves when it
   does. A text that the disk gives later than the page is there comes in one frame with its height.
 - **Before one leaves** the question names what there is: drafts, unsent messages or both; both in doubt
-  (`Composers.lostTexts`). A sign-out warns, with the sentence about the encryption password when that waits too. A
-  removal says it in its own question, or in the warning about the password if there is one. Nothing is deleted that was
-  not named: after the yes `LeaveGuard` looks again, at the texts always and at the password until it was named, and what
-  came meanwhile has a warning of its own. What was told is not told again. One thing goes unnamed: a message that is still
-  on its way at the last yes, which is not unsent yet. Each alert keeps its words while it goes
-  (`LeaveDialogs`).
+  (`Composers.lostTexts`). What the core named last counts also when its room is hidden or no copy is here, for the core
+  would send it; other texts of a room that is not in the list do not. A sign-out warns, with the sentence about the
+  encryption password when that waits too. A removal says it in its own question, or in the warning about the password
+  if there is one. Nothing is deleted that was not named: after the yes `LeaveGuard` looks again, at the texts always
+  and at the password until it was named, and what came meanwhile has a warning of its own. What was told is not told
+  again. One thing goes unnamed: a message that is still on its way at the last yes, which is not unsent yet. Each alert
+  keeps its words while it goes (`LeaveDialogs`).
 - **The mark** of a draft is in the room list where the core says so or the store has a draft, a message that failed or
-  waits, or one that was left behind; never for a message on its way. What the core says of a message goes before it
-  (`RowRules.typedMark`): "Not sent", then that it waits. `CoreDraft` gives the core the field's text and never reads it.
-- **How long.** The texts of a room that is missing from the whole list go 30 days after their last change. A file that is
-  not understood is deleted, and the log says why; one that cannot be read stays, is not written over, and is read again
-  when the app is in front. At a start the files of workspaces that the core does not know are deleted, unless it knows
-  none.
+  waits, or one that was left behind; never for a message on its way, nor for one that the core has and marks itself.
+  What the core says of a message goes before it (`RowRules.typedMark`): "Not sent", then that it waits. `CoreDraft`
+  gives the core the field's text and never reads it.
+- **How long.** The texts of a room that is missing from the whole list go 30 days after their last change, but for a
+  message that the core has; before the core has answered no message goes. A file that is not understood is deleted, and
+  the log says why; one that cannot be read stays, is not written over, and is read again when the app is in front. At a
+  start the files of workspaces that the core does not know are deleted, unless it knows none.
 - Known: when the file of a removed workspace cannot be deleted, it is tried again only at a start at which the core knows
   another workspace (`TextFolder.sweep`). The file of the only workspace stays until one is added, and goes at the start
   after that.
@@ -958,14 +984,19 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - Known: when the system kills the app with the field open, the last half second of typing may be gone.
 - Known: a text in a room that is encrypted lives only until the app is closed, as does one of more than 1 MiB.
 - **What no field tells of** when the disk refuses, a message that failed or waits and a draft of a room that is not on
-  top, has a short message over any page (`Composers.onUnsaved`): after a try that has failed, once, until the disk takes
-  something again, which also takes the message back. A draft whose field has said it is not told of again when the room
-  is left; an error over the field says nothing of that.
+  top, has a short message over any page (`Composers.onUnsaved`), unless the core has the message on its disk: after a
+  try that has failed, once, until the disk takes something again, which also takes the message back. A draft whose
+  field has said it is not told of again when the room is left; an error over the field says nothing of that.
 - Known: a disk that refuses only when the app goes to the background is told of at the return. When the system ends the
   app before, what was not saved is lost without a word.
 - Known: a draft that is in the file when the disk begins to refuse, and is sent then, stays in the file when something
   else is still to be kept. When the system ends the app before the disk takes anything, that draft is in its field again,
-  and nothing says that it was sent.
+  and nothing says that it was sent, or that the core sends it by itself at the next start: a tap on "Send" sends it
+  twice.
+- Known: when the core cannot open its saved data at the start, as on a full disk, it tries again only when the app comes
+  back to the front. Until then a message left behind stays out of reach. The room has its mark, the line over the field
+  says that the server is waited for, which is wrong then, and the question every 30 seconds does not help.
+- Known: while a search is on, a room that ends, comes back and ends again is told of once.
 - Known: with unsaved texts on two workspaces the same short message comes twice.
 
 ## Build
@@ -1068,9 +1099,9 @@ last is `stuck-<test>`.
 | `16-blocks-largest-th` | light, Thai, the largest text: every kind of message, the bar over unread ones, the button to the newest, the taps on quotes of pass 15 |
 | `17-reading-light-en` | light, English: what marks a room as read and what does not: opening it, the way to the first unread message, flings, flicks and a finger, messages that come at the end, further up, after leaving, under Notification Center, Control Center, an alert, the menu of a message (the line over the unread ones stays) and the page of its text, over a lost connection; rooms with nothing to see; a server that refuses |
 | `18-write-light-en` | light, English: writing in a room: the keyboard comes and goes by a finger and by its button, five lines, an answer meanwhile; the phone turned with the keyboard open, and back; in the middle of the messages; two messages one after the other; lost answers, refusals, messages that wait for a network and go out by themselves, "Send now" and "Discard"; the home screen and the way back right after "Send"; the first message of a room; a room that is closed for writing or loses its encryption while a text stands in the field |
-| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, messages that wait and that failed, a text that came back after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock, one quote over the field, three with one whose message is gone, the menu of a message |
+| `19-write-dark-ru` | dark, Russian: every state of the lower end of a room: the field empty, with one line, five and three scripts, "Send" waiting, messages that wait and that failed, a message that waits still after a new start and its mark in the list, the questions before one leaves, the error, each sentence in place of the field, the question, who is typing, the button to the newest, the open lock, one quote over the field, three with one whose message is gone, the menu of a message |
 | `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
-| `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, whose text comes back; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |
+| `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, which waits over a new start and goes out by itself after the next; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |
 | `22-quote-light-en` | light, English: the menu of a message and quotes: one with the keyboard open in the middle of the messages, no line moves; several, removed by one tap and by two quick ones, one whose message is deleted; a quote over a new start whose message has to be loaded, with "Cancel"; a long press on a link, a quote's card, a spoiler and "Discard", which opens the menu and does nothing else; "Copy text", the page of "Select text…" and a word chosen there; the menu goes with its room; a talk of two with a quote in it |
 | `23-push-light-en` | light, English: notifications, from the system's question to the sign-out (below) |
 | `24-push-dark-ru` | dark, Russian: every state of "Notifications" in "My account" (below) |

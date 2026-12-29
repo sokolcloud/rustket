@@ -14,7 +14,9 @@ final class ComposerNoteTests: XCTestCase {
         func takePlace() -> Int { 1 }
         func load(_ quotes: [Quote]) async -> QuotePages.End { .stopped }
         func stopLoading() {}
-        func send(_ message: Written, at place: Int) async throws -> String { throw FfiError.MessageTooLong(max: 5) }
+        func send(_ message: Written, as newId: String?, at place: Int) async throws -> String {
+            throw FfiError.MessageTooLong(max: 5)
+        }
         func leave(_ place: Int, _ end: OutEnd) {}
     }
 

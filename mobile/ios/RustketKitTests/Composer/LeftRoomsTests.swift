@@ -24,7 +24,7 @@ final class LeftRoomsTests: WritingAppTestCase {
             try await quietWindow(0.05)
             detached(room, 0)
             XCTAssertEqual(time.ended.count, number)
-            try room.settle("own-1", end, maybeSent: isMaybe)
+            try room.settle("own-\(number + 1)", end, maybeSent: isMaybe)
             try await waitUntil("let go of") { room.count("detach") == 1 }
             XCTAssertEqual(time.ended.count, number + 1)
             XCTAssertEqual(try message.map { _ in try said() }, message)
@@ -340,7 +340,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         try await waitUntil("back at the list") { app.places.isEmpty }
         try room.end(.gone)
         try await waitUntil("let go of") { room.count("detach") == 1 }
-        XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))
     }
 
     // The time
@@ -481,7 +481,7 @@ final class LeftRoomsTests: WritingAppTestCase {
     func testARowThatTheCallDidNotNameIsWaitedForToo() async throws {
         let (model, room) = try await open()
         let gate = Gate()
-        let row = sending("own-x", "hello")
+        let row = sending("own-1", "hello")
         room.onSend { [weak room] _ in
             await gate.pass()
             guard let room else { return }
@@ -495,7 +495,7 @@ final class LeftRoomsTests: WritingAppTestCase {
         XCTAssertTrue(model.writing.composer.text.isEmpty, "the row has it")
         try await quietWindow(0.05)
         detached(room, 0)
-        try room.settle("own-x", Self.failure)
+        try room.settle("own-1", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
         XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
         detached(room)
@@ -618,7 +618,7 @@ final class LeftRoomsTests: WritingAppTestCase {
                 try await waitUntil("let go of") { room.count("detach") == 1 }
             }
             try await waitUntil("told") { app.messages.current != nil }
-            XCTAssertEqual(try said(), L10n.mobile_room_closed_gone)
+            XCTAssertEqual(try said(), Self.gone)
             try await quietWindow(0.05)
             XCTAssertNil(app.messages.current)
         }

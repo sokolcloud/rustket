@@ -14,7 +14,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     private var unsent: Unsent?
     /// Of that page: a message from before stands in the field again.
     private var cameBack: @MainActor (LeftEnd) -> Void = { _ in }
-    private var isWatched = false
+    /// A page has the room, or whoever waits for a message there after it was left.
+    private(set) var isWatched = false
     /// Whoever typed here is not signed in any more.
     private var isDropped = false
     /// The account is online.
@@ -63,6 +64,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         return store.took(rid, message, rest: composer.whole)
     }
 
+    func newId(_ number: Int) -> String? { store.newId(number) }
+
     func noted(_ number: Int, _ id: String, in room: TimelineSnapshot) {
         store.noted(number, id, isWatched: isWatched)
         // Its end may have come before its id. The handle of the call may be closed, and `room` the last it had: the
@@ -102,6 +105,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         followed()
     }
 
+    /// Whether it is known what the core has is another way.
+    func coreWordChanged() { unsent?.go() }
+
     // The page
 
     func open(
@@ -137,6 +143,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     // For `Unsent`
 
     var left: [TextStore.Message] { isDropped ? [] : store.left(rid) }
+
+    /// Once it is known what the core has, that is not to be asked for, nor does it come back.
+    var coreWord: TextStore.CoreWord { store.coreWord }
 
     func isUnconfirmed(_ on: Bool) { if !isDropped, composer.isUnconfirmed != on { composer.isUnconfirmed = on } }
 

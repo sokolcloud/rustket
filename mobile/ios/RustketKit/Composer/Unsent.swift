@@ -63,7 +63,7 @@ final class Unsent {
     func go() {
         guard calls != nil else { return }
         defer { tell() }
-        guard hasPage, isOnline, running == nil, next != nil else { return }
+        guard hasPage, isOnline, texts.coreWord == .known, running == nil, next != nil else { return }
         running = Task {
             await run()
             running = nil
@@ -77,12 +77,13 @@ final class Unsent {
     private func tell() {
         guard calls != nil else { return }
         let left = Set(texts.left.map(\.number))
-        unsure = !isOnline || isResting ? left : unsure.union(waiting).intersection(left)
+        // The core's first answer is as a rule there at once: the note would only flash.
+        unsure = !isOnline || isResting || texts.coreWord == .silent ? left : unsure.union(waiting).intersection(left)
         texts.isUnconfirmed(!unsure.isEmpty)
     }
 
     private func run() async {
-        while hasPage, isOnline, let calls, let message = next {
+        while hasPage, isOnline, texts.coreWord == .known, let calls, let message = next {
             tell()
             guard let id = message.id else {
                 texts.comesBack(message, isCertain: false)

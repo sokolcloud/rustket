@@ -2390,6 +2390,9 @@ public enum L10n {
         LocalizedText(key: "mobile.room.left_gone", args: [TextArg(name: "room", value: room.textValue)])
     }
 
+    /// A room is not available any more. Your message there may not have been sent.
+    public static let mobile_room_left_gone_unnamed = LocalizedText(key: "mobile.room.left_gone_unnamed", args: [])
+
     /// %{room}: your message may have been sent. Open the room to look.
     public static func mobile_room_left_maybe_sent(room: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.room.left_maybe_sent", args: [TextArg(name: "room", value: room.textValue)])

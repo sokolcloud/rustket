@@ -37,7 +37,7 @@ extension FieldLink {
 
 extension SendCall {
     static func send(_ text: String, on room: any RoomCalls) async throws -> (id: String, after: TimelineSnapshot) {
-        try await send(Written(text), on: room)
+        try await send(Written(text), as: nil, on: room)
     }
 }
 

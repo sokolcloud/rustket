@@ -9,7 +9,12 @@ final class FacadeCore: CoreCalls {
 
     init(_ rustket: Rustket) {
         self.rustket = rustket
+        rustket.setKeepUnsent(keep: Self.keeps)
     }
+
+    /// What the core saves of the unsent. The drafts are ours (`TextStore`), and iOS ends an app that touches a file
+    /// while it is suspended.
+    static let keeps = KeepUnsent(messages: true, drafts: false, uploads: false, whileSuspended: false)
 
     func beginSuspended() { rustket.beginSuspended() }
 
@@ -147,6 +152,16 @@ final class FacadeAccount: AccountCalls {
             }
         return FacadeRoom(try await account.openTarget(target: target, observer: observer))
     }
+
+    func keptMessages() async throws -> [CoreMessage] {
+        try await account.keptMessages().map {
+            CoreMessage(
+                rid: $0.rid, id: $0.id, isOnDisk: $0.onDisk, isRoomGone: $0.roomGone, roomName: $0.roomName,
+                isSettled: $0.settled)
+        }
+    }
+
+    func newMessageId() -> String { RustketCore.newMessageId() }
 }
 
 final class FacadeRoom: RoomCalls {
@@ -182,8 +197,8 @@ final class FacadeRoom: RoomCalls {
         try await room.quoteTarget(messageId: messageId, quotedMessageId: quoted)
     }
 
-    func send(_ text: String, quoting: [String]) async throws -> String {
-        try await room.send(text: text, options: SendOptions(quoting: quoting))
+    func send(_ text: String, quoting: [String], id: String?) async throws -> String {
+        try await room.send(text: text, options: SendOptions(quoting: quoting, id: id))
     }
 
     func retrySend(_ id: String) async throws { try await room.retrySend(messageId: id) }

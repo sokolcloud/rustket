@@ -180,10 +180,10 @@ final class KeptQuotesTests: KeptTextsTestCase {
         disk.die()
         gate.open()
         try await restart()
-        let after = try await open().model.writing.composer
+        let after = try await open(lacks: true).model.writing.composer
         try await waitUntil("back") { after.text == "Walnuts" }
         XCTAssertEqual(ids(after), ["quoted1"])
-        XCTAssertEqual(after.note, L10n.mobile_composer_came_back_unsure)
+        XCTAssertEqual(after.note, L10n.mobile_composer_came_back)
     }
 
     /// It has a row and an id, and the core has lost it with the process: nobody has it but the file.
@@ -194,16 +194,11 @@ final class KeptQuotesTests: KeptTextsTestCase {
         tap("Walnuts", model.writing.composer)
         try await waitUntil("a row") { room.snapshot().rows.count == 2 }
         try room.settle("own-1", .waiting(reason: .connection))
-        try await waitUntil("noted") { disk.holds("own-1") }
+        try await waitUntil("noted") { model.writing.composer.state != .taking }
         XCTAssertTrue(model.writing.composer.text == "")
         XCTAssertEqual(ids(model.writing.composer), [])
         try await restart()
-        app.open(.room(rid: "general"))
-        let next = try XCTUnwrap(app.room("general"))
-        try await waitUntil("open") { next.phase == .open && a.opened.count == 1 }
-        let after = a.opened[0]
-        after.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
-        try after.publish(Records.timeline([quoted], version: 200))
+        let (next, after) = try await open(quoted, version: 200, lacks: true)
         let composer = next.writing.composer
         try await waitUntil("back") { composer.text == "Walnuts" }
         XCTAssertEqual(ids(composer), ["quoted1"])

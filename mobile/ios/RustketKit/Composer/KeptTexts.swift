@@ -22,8 +22,10 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
         /// Of this process; not in the file.
         var number = 0
         let rid: String
-        /// Nil: the call has not returned yet. In a file: the process ended within it.
+        /// Nil: the call has not returned yet. In a file: of an app that gave none.
         var id: String?
+        /// The id with which it goes out, made before its call; in the file it is the message's id. Nil: the core makes it.
+        var newId: String?
         let text: String
         let quotes: [Quote]
         let at: Int64
@@ -131,7 +133,7 @@ extension KeptTexts {
                 File.Draft(text: $0.text, quotes: Quotes($0.quotes), at: $0.at)
             },
             unsent: messages.filter { Self.fits($0.text) }.map {
-                File.Message(rid: $0.rid, id: $0.id, text: $0.text, quotes: Quotes($0.quotes), at: $0.at)
+                File.Message(rid: $0.rid, id: $0.id ?? $0.newId, text: $0.text, quotes: Quotes($0.quotes), at: $0.at)
             })
         return file.drafts.isEmpty && file.unsent.isEmpty ? nil : try JSONEncoder().encode(file)
     }

@@ -18,6 +18,7 @@ final class QuotedMessageTests: XCTestCase {
             took.append(message)
             return nil
         }
+        func newId(_ number: Int) -> String? { nil }
         func noted(_ number: Int, _ id: String, in room: TimelineSnapshot) {}
         func returned(_ number: Int) {}
     }

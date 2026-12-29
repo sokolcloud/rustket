@@ -41,6 +41,7 @@ final class SentencesTests: XCTestCase {
         (.AccountStopped, "mobile.error.account_stopped"),
         (.CleartextNotAllowed(reason: "r"), "mobile.add_server.https_only"),
         (.Refused(refusal: .notAllowed), "admin.not_allowed"),
+        (.Refused(refusal: .messageIdRefused), "mobile.refusal.message_id_refused"),
         (.Storage(failure: .full), "room_timeline.dl_error_disk_full"),
     ]
 
