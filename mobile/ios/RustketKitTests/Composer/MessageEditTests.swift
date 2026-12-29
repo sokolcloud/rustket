@@ -188,6 +188,10 @@ final class MessageEditTests: EditTestCase {
             ),
             (FfiError.Timeout, unsure, true, "old"), (NoFfiError(), unsure, true, "old"),
             (refused, Texts.english.resolve(ChangeFailure.why(refused, send: .allowed)), false, "old"),
+            (
+                FfiError.Refused(refusal: .catchingUp),
+                Texts.english.resolve(L10n.mobile_composer_edit_catching_up), false, "old"
+            ),
         ]
         for (index, end) in ends.enumerated() {
             try await begin()
