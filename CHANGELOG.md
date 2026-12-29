@@ -281,6 +281,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   yours there still waits or was not sent, the app says so and names the room.
 - Desktop app: pressing Enter twice on the cross of a quote, of a poll's option or of a
   conversation's tag removes only that one.
+- Android app: when the server's answer to a reaction, an edit, a deletion, a pin, a
+  star, following a thread or "Mark unread" is lost, the app says that it may have been
+  done all the same, instead of that it failed. Deleting a message that is already gone
+  closes the question.
 
 ## [0.6.0] - 2026-12-25
 

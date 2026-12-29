@@ -346,6 +346,8 @@
     "mobile.account.sign_out": "Cerrar sesión",
     "mobile.account.signing_out": "Cerrando sesión…",
     "mobile.account.waiting_secrets": "Ahora no se puede leer la sesión guardada. La aplicación lo intentará de nuevo cuando vuelvas a ella; también puedes reintentarlo ahora.",
+    "mobile.action.maybe_done": "El servidor no lo confirmó. Es posible que se haya realizado de todos modos.",
+    "mobile.action.maybe_unread": "El servidor no confirmó que se marcara como no leído. Es posible que se haya realizado de todos modos.",
     "mobile.add_server.https_only": "Solo HTTPS: la aplicación no se conecta a servidores http://.",
     "mobile.add_server.link_notice": "Un enlace apunta a %{server}, que aún no está añadido.",
     "mobile.add_server.open_existing": "Abrirlo",

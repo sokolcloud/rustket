@@ -159,6 +159,47 @@ impl FfiError {
     pub fn info(&self) -> ErrorInfo {
         self.into()
     }
+
+    /// Whether a write that failed with this error may have been carried out
+    /// all the same: the server did not confirm it. `false`: the server
+    /// refused it, or it never left. `AccountStopped` is `true` also for a
+    /// call that was not begun. Holds for the calls on a message alone:
+    /// `Room.react`, `Room.edit`, `Room.delete_message`, `Room.pin_message`,
+    /// `Room.star_message`, `Room.follow_thread`, `ThreadList.follow_thread`
+    /// and `Room.mark_unread`; the other writes have their own rules
+    /// (`docs/mobile.md`). An answer below 500 that is not Rocket.Chat's (a
+    /// proxy's page) counts as a refusal.
+    pub fn may_have_happened(&self) -> bool {
+        match self {
+            FfiError::Internal { .. }
+            | FfiError::Network { .. }
+            | FfiError::Timeout
+            | FfiError::Tls { .. }
+            | FfiError::Server { .. }
+            | FfiError::Cancelled
+            | FfiError::AccountStopped => true,
+            FfiError::InvalidArgument { .. }
+            | FfiError::Unsupported { .. }
+            | FfiError::NotInitialized { .. }
+            | FfiError::InvalidUrl { .. }
+            | FfiError::Certificate { .. }
+            | FfiError::NotRocketChat
+            | FfiError::RateLimited { .. }
+            | FfiError::Unauthorized { .. }
+            | FfiError::TwoFactorInvalid
+            | FfiError::NoLoginInProgress
+            | FfiError::NotSignedIn
+            | FfiError::NotConnected
+            | FfiError::UnknownServer
+            | FfiError::UnknownRoom
+            | FfiError::ServerExists { .. }
+            | FfiError::EncryptionRequired
+            | FfiError::MessageTooLong { .. }
+            | FfiError::CleartextNotAllowed { .. }
+            | FfiError::Refused { .. }
+            | FfiError::Storage { .. } => false,
+        }
+    }
 }
 
 #[uniffi::export]

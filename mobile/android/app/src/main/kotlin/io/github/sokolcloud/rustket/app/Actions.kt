@@ -284,7 +284,10 @@ object ClipboardRules {
     private const val TIRAMISU = 33
 }
 
-/** The sentence of a failed message action (a refusal by its kind, [send]: the room's header now). */
+/**
+ * The sentence of a failed message action (a refusal by its kind, [send]: the room's header now):
+ * [of] for what only reads, [ofWrite] for what changes something.
+ */
 object ActionText {
     fun of(e: FfiException, send: SendAvailability?): LocalizedText {
         val info = ErrorText.info(e)
@@ -297,7 +300,14 @@ object ActionText {
         }
     }
 
-    fun gone(e: FfiException): Boolean = e is FfiException.Refused && e.refusal == Refusal.MESSAGE_GONE
+    /** Of a write: whether it may have happened comes first ([WriteRules]). */
+    fun ofWrite(e: Throwable, send: SendAvailability?): LocalizedText = when {
+        e !is FfiException || WriteRules.mayHaveHappened(e) -> text("mobile.action.maybe_done")
+        e is FfiException.NotConnected -> text("mobile.admin.not_connected")
+        else -> of(e, send)
+    }
+
+    fun gone(e: Throwable): Boolean = e is FfiException.Refused && e.refusal == Refusal.MESSAGE_GONE
 }
 
 /**
@@ -476,15 +486,18 @@ class MessageActions(
                 h.react(id, reaction, on)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: FfiException) {
-                log("react refused: ${e.javaClass.simpleName}")
-                post(ActionText.of(e, send()))
             } catch (e: Exception) {
                 log("react failed: ${e.javaClass.simpleName}")
+                sayFailed(e, ActionText.ofWrite(e, send()))
             } finally {
                 busyFlow.update { it - mark }
             }
         }
+    }
+
+    /** Says that a write failed ([why]); an exception of a handle already released (the room was left) says nothing. */
+    private fun sayFailed(e: Exception, why: LocalizedText) {
+        if (e is FfiException || handle() != null) post(why)
     }
 
     /** Who reacted to message [id]: the sheet opens at once and fills with the facade's answer. */
@@ -558,7 +571,8 @@ class MessageActions(
     /**
      * The send button while a message is edited: saves the field with `edit`. Saved (or
      * unchanged): the draft comes back. An emptied text asks to delete the message instead.
-     * Anything else keeps the text and the edit, with why. Runs on [appScope]: the facade
+     * Anything else keeps the text and the edit, with why (also that it may have been saved: the
+     * same text again is no second change). Runs on [appScope]: the facade
      * finishes a save when the room is left meanwhile, and its answer still ends the edit.
      */
     fun save() {
@@ -571,17 +585,14 @@ class MessageActions(
             } catch (e: CancellationException) {
                 composer.editRefused(out, null)
                 throw e
-            } catch (e: FfiException) {
-                log("edit refused: ${e.javaClass.simpleName}")
+            } catch (e: Exception) {
+                log("edit failed: ${e.javaClass.simpleName}")
                 if (e is FfiException.InvalidArgument && out.text.isBlank()) {
                     composer.editRefused(out, null)
                     deleteFlow.value = DeleteState(out.id, fromEdit = true)
                 } else {
-                    composer.editRefused(out, ActionText.of(e, send()))
+                    composer.editRefused(out, ActionText.ofWrite(e, send()))
                 }
-            } catch (e: Exception) {
-                log("edit failed: ${e.javaClass.simpleName}")
-                composer.editRefused(out, text("room_composer.edit_failed"))
             }
         }
     }
@@ -592,7 +603,7 @@ class MessageActions(
     /**
      * Follows ([on]) or unfollows thread [thread] through message [id] (the thread's own id or
      * one of its messages): no change before the snapshots show it, one call per thread at a
-     * time ([following]); a failure says "Couldn't change thread following".
+     * time ([following]); a failure is said ([ThreadRules.followFailed]).
      */
     fun follow(thread: String, id: String, on: Boolean) {
         val h = handle() ?: return
@@ -606,15 +617,14 @@ class MessageActions(
                 throw e
             } catch (e: Exception) {
                 log("follow failed: ${e.javaClass.simpleName}")
-                // A released handle (the room left meanwhile) has nothing to say.
-                if (e is FfiException) post(ThreadRules.followFailed())
+                sayFailed(e, ThreadRules.followFailed(e))
             } finally {
                 followingFlow.update { it - thread }
             }
         }
     }
 
-    /** Pins or stars a message ([call]), or takes that back: nothing shows before the server took it; a refusal is said. */
+    /** Pins or stars a message ([call]), or takes that back: nothing shows before the server took it; a failure is said. */
     private fun flag(call: suspend (RoomHandle) -> Unit) {
         val h = handle() ?: return
         scope.launch {
@@ -622,11 +632,9 @@ class MessageActions(
                 call(h)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: FfiException) {
-                log("mark refused: ${e.javaClass.simpleName}")
-                post(ActionText.of(e, send()))
             } catch (e: Exception) {
                 log("mark failed: ${e.javaClass.simpleName}")
+                sayFailed(e, ActionText.ofWrite(e, send()))
             }
         }
     }
@@ -634,7 +642,7 @@ class MessageActions(
     /**
      * Marks the room unread from message [id] on and leaves it ([leave]). The call starts here,
      * before the room's handle ends, and goes on without the room; a failure is said on
-     * whatever screen shows by then.
+     * whatever screen shows by then, so its sentence names the action.
      */
     private fun markUnread(id: String) {
         val h = handle() ?: return
@@ -645,7 +653,7 @@ class MessageActions(
                 throw e
             } catch (e: Exception) {
                 log("mark unread failed: ${e.javaClass.simpleName}")
-                tell(text("app.mark_unread_failed"))
+                tell(WriteRules.said(e, text("app.mark_unread_failed"), text("mobile.action.maybe_unread")))
             }
         }
         leave()
@@ -674,7 +682,11 @@ class MessageActions(
         deleteFlow.value = DeleteState(id, fromEdit = false)
     }
 
-    /** The user confirmed the delete: busy until the facade answers; refused, its sentence in place. */
+    /**
+     * The user confirmed the delete: busy until the facade answers; failed, its sentence in place.
+     * A message that is gone (an earlier try happened after all, or someone else deleted it) ends
+     * the question like a delete.
+     */
     fun confirmDelete() {
         val h = handle() ?: return
         var asked: DeleteState? = null
@@ -687,13 +699,15 @@ class MessageActions(
                 deleteFlow.update { if (it?.id == d.id) null else it }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: FfiException) {
-                log("delete refused: ${e.javaClass.simpleName}")
-                val why = ActionText.of(e, send())
-                deleteFlow.update { if (it?.id == d.id) it.copy(busy = false, error = why) else it }
             } catch (e: Exception) {
                 log("delete failed: ${e.javaClass.simpleName}")
-                val why = text("room_timeline.delete_failed")
+                val why = ActionText.ofWrite(e, send())
+                if (ActionText.gone(e)) {
+                    composer.messageDeleted(d.id)
+                    deleteFlow.update { if (it?.id == d.id) null else it }
+                    post(why)
+                    return@launch
+                }
                 deleteFlow.update { if (it?.id == d.id) it.copy(busy = false, error = why) else it }
             }
         }

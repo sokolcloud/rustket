@@ -2171,6 +2171,20 @@ mobile.details.unknown_outcome:
   es: "No se sabe si se realizó. Revisa la lista de salas."
   th: "ไม่ทราบว่าดำเนินการสำเร็จหรือไม่ โปรดดูที่รายการห้อง"
   zh: "不确定操作是否已完成。请查看聊天室列表。"
+# A change of a message or its thread whose answer was lost.
+mobile.action.maybe_done:
+  en: "The server did not confirm this. It may have been done all the same."
+  ru: "Сервер этого не подтвердил. Возможно, действие всё же выполнено."
+  es: "El servidor no lo confirmó. Es posible que se haya realizado de todos modos."
+  th: "เซิร์ฟเวอร์ไม่ได้ยืนยัน แต่อาจดำเนินการสำเร็จแล้ว"
+  zh: "服务器未确认。此操作可能已完成。"
+# The same of "Mark as unread": said after the room was left, so it names the action.
+mobile.action.maybe_unread:
+  en: "The server did not confirm marking as unread. It may have been done all the same."
+  ru: "Сервер не подтвердил отметку «непрочитанное». Возможно, она всё же поставлена."
+  es: "El servidor no confirmó que se marcara como no leído. Es posible que se haya realizado de todos modos."
+  th: "เซิร์ฟเวอร์ไม่ได้ยืนยันการทำเครื่องหมายว่ายังไม่ได้อ่าน แต่อาจดำเนินการสำเร็จแล้ว"
+  zh: "服务器未确认标记为未读。此操作可能已完成。"
 mobile.details.nothing:
   en: "Nothing here yet"
   ru: "Здесь пока ничего нет"

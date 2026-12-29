@@ -24,6 +24,7 @@ import io.github.sokolcloud.rustket.ffi.UserRow
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -419,6 +420,31 @@ class PickRoomTest {
         val calls = room("A").calls
         assertTrue("$calls", calls.indexOf("unread:m1") in 0 until calls.indexOf("detach"))
         assertTrue("never marked read on the way", calls.none { it.startsWith("read:") })
+    }
+
+    /** The answer is lost after the room was left: the sentence names the action and, on the room list, the room. */
+    @Test
+    fun aFailureAfterTheRoomWasLeftNamesTheRoom() = runBlocking<Unit> {
+        val id = signedIn()
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        val s = onScreen(id, "A")
+        // The row the list shows it with.
+        core.accounts.value.single().openRowFlow.value = row("A", name = "general")
+        val row = message("m1", 5)
+        val fake = room("A")
+        fake.publish(timeline(row))
+        s.timeline.await("rows") { it?.rows?.size == 1 }
+        fake.actionsAnswer = { listOf(MessageAction.MARK_UNREAD) }
+        val answer = CompletableDeferred<Unit>()
+        fake.markAnswer = { answer.await(); throw FfiException.Network("cut") }
+        s.actions.openMenu(row, MessageModels.of(row, null), hasText = false)
+        s.actions.menu.await("filled") { (it as? MenuState.Open)?.entries != null }
+        waitUntil("taken") { s.actions.choose(MenuItem.MARK_UNREAD) != null }
+        assertEquals(Screen.Home(id), screen())
+        core.session.await("the room closed") { it == null }
+        answer.complete(Unit)
+        val said = core.messages.await("said") { it.isNotEmpty() }.single().text
+        assertEquals(text("mobile.notice.in_room", "room" to "general", "text" to text("mobile.action.maybe_unread")), said)
     }
 
     @Test

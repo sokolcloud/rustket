@@ -346,6 +346,8 @@
     "mobile.account.sign_out": "ออกจากระบบ",
     "mobile.account.signing_out": "กำลังออกจากระบบ…",
     "mobile.account.waiting_secrets": "ขณะนี้ไม่สามารถอ่านการลงชื่อเข้าใช้ที่บันทึกไว้ได้ แอปจะลองอีกครั้งเมื่อคุณกลับมา หรือจะลองอีกครั้งตอนนี้ก็ได้",
+    "mobile.action.maybe_done": "เซิร์ฟเวอร์ไม่ได้ยืนยัน แต่อาจดำเนินการสำเร็จแล้ว",
+    "mobile.action.maybe_unread": "เซิร์ฟเวอร์ไม่ได้ยืนยันการทำเครื่องหมายว่ายังไม่ได้อ่าน แต่อาจดำเนินการสำเร็จแล้ว",
     "mobile.add_server.https_only": "HTTPS เท่านั้น: แอปไม่เชื่อมต่อกับเซิร์ฟเวอร์ http://",
     "mobile.add_server.link_notice": "ลิงก์ชี้ไปที่ %{server} ซึ่งยังไม่ได้เพิ่มไว้",
     "mobile.add_server.open_existing": "เปิดเวิร์กสเปซนี้",

@@ -1655,6 +1655,21 @@ the notice.
     message, whose row shows no reactions and whose list has no
     `Reactions`, still answers with any the server stored for it;
     `NotSent`/`MessageGone` as above.
+  A failure of `react`, `edit`, `delete_message`, `pin_message`,
+  `star_message`, `follow_thread` (of a room, a thread and the thread list)
+  or `mark_unread` says whether the change may have been made all the same:
+  `FfiError.may_have_happened()` (`FfiError::of_write`). `false` means that
+  the server refused it, or that it never left (`NotConnected` when no
+  request reached the server). `true` means that the server did not confirm
+  it (`Network`, `Timeout`, `Tls`, `Server`, `Internal`, `Cancelled`,
+  `AccountStopped`, the last also for a call that was not begun): nothing
+  shown changes by the failure, and the stream brings the change if it was
+  made. Two exceptions: a failed `mark_unread` puts back the room it had
+  shown unread at once, and the server tells of a pin that was made only by
+  the room's "pinned a message" row, so `message_actions` lists `Pin` until
+  the message is read again (a second `pin_message` ends well). A page below
+  500 that is not Rocket.Chat's (a proxy's) counts as a refusal. The other
+  writes have rules of their own, given with each.
   `Quote` is `send` with `SendOptions.quoting` (above). Copying the text is
   the host's (the row's text is in the snapshot). `Report` and
   `ReportUser` are `Room.report_message` and `Room.report_author`
@@ -5436,6 +5451,12 @@ What a host adapts to after the slice that added the message actions:
    longer than 255 bytes is `InvalidArgument` as before.
 8. A message whose id or sender's id is longer than 255 bytes stays out of
    `rows` and takes no action from the phone (Open items).
+9. When a change of a message fails, ask `FfiError.may_have_happened()` first
+   and then say `mobile.action.maybe_done`, never "couldn't"; the edit keeps
+   its text and the delete its question. After `mark_unread` the room is left
+   already: say `mobile.action.maybe_unread`, with the room's name. A delete
+   tried again may answer `MessageGone`: the message is gone, so the question
+   closes.
 
 #### Changes for hosts in the threads slice (F4)
 

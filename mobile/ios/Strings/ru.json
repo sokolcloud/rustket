@@ -346,6 +346,8 @@
     "mobile.account.sign_out": "Выйти",
     "mobile.account.signing_out": "Выход из аккаунта…",
     "mobile.account.waiting_secrets": "Сохранённый вход сейчас не удаётся прочитать. Приложение попробует ещё раз, когда вы к нему вернётесь; можно повторить и сейчас.",
+    "mobile.action.maybe_done": "Сервер этого не подтвердил. Возможно, действие всё же выполнено.",
+    "mobile.action.maybe_unread": "Сервер не подтвердил отметку «непрочитанное». Возможно, она всё же поставлена.",
     "mobile.add_server.https_only": "Только HTTPS: приложение не подключается к серверам по http://.",
     "mobile.add_server.link_notice": "Ссылка ведёт на %{server}, которого ещё нет в списке.",
     "mobile.add_server.open_existing": "Открыть",

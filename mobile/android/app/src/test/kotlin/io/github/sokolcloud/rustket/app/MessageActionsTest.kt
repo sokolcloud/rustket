@@ -179,6 +179,15 @@ class MessageActionsTest {
         for (item in MenuItem.entries - listOf(MenuItem.REPORT, MenuItem.REPORT_USER)) assertNull("$item", ReportRules.ofMenu(item, key, null, row))
     }
 
+    /** A write that may have happened, one that did not leave the device, one refused: with the sentence of each. */
+    private val failures = listOf(
+        FfiException.Network("cut") to "mobile.action.maybe_done",
+        FfiException.Server("the server failed (HTTP 502)") to "mobile.action.maybe_done",
+        IllegalStateException("x") to "mobile.action.maybe_done",
+        FfiException.NotConnected() to "mobile.admin.not_connected",
+        FfiException.Refused(Refusal.NOT_ALLOWED) to "admin.not_allowed",
+    )
+
     /** Opens the menu of message "m" with [action] alone and taps [item]. */
     private suspend fun tap(a: MessageActions, action: MessageAction, item: MenuItem) {
         room.actionsAnswer = { listOf(action) }
@@ -203,10 +212,29 @@ class MessageActionsTest {
             waitUntil(call) { room.calls.last() == call }
         }
         assertTrue("nothing is said of one taken", posted.isEmpty())
-        room.markAnswer = { throw FfiException.Refused(Refusal.NOT_ALLOWED) }
-        tap(a, MessageAction.PIN, MenuItem.PIN)
-        waitUntil("said") { posted.isNotEmpty() }
-        assertEquals(listOf(text("admin.not_allowed")), posted.toList())
+        for ((action, item) in listOf(MessageAction.PIN to MenuItem.PIN, MessageAction.STAR to MenuItem.STAR)) {
+            for ((e, sentence) in failures) {
+                posted.clear()
+                room.markAnswer = { throw e }
+                tap(a, action, item)
+                waitUntil("said") { posted.isNotEmpty() }
+                assertEquals("$item $e", listOf(text(sentence)), posted.toList())
+            }
+        }
+    }
+
+    @Test
+    fun aHandleReleasedWithTheRoomSaysNothing() = runBlocking<Unit> {
+        var left = false
+        val a = actions(handle = { room.takeUnless { left } })
+        val gate = CompletableDeferred<Unit>()
+        room.reactAnswer = { _, _, _ -> gate.await(); throw IllegalStateException("released") }
+        a.tapChip("m", chip(":x:", "❌"))
+        a.busy.await("asked") { it.isNotEmpty() }
+        left = true
+        gate.complete(Unit)
+        a.busy.await("answered") { it.isEmpty() }
+        assertTrue(posted.isEmpty())
     }
 
     @Test
@@ -214,7 +242,8 @@ class MessageActionsTest {
         val order = CopyOnWriteArrayList<String>()
         val said = CopyOnWriteArrayList<LocalizedText>()
         val answer = CompletableDeferred<Unit>()
-        room.markAnswer = { order += it; answer.await(); throw FfiException.Network("down") }
+        var failure: Exception = FfiException.Network("cut")
+        room.markAnswer = { order += it; answer.await(); throw failure }
         var left = false
         val a = MessageActions(
             scope, appScope, { room.takeUnless { left } }, composer, { if (!left) posted += it }, {}, { SendAvailability.Allowed },
@@ -227,7 +256,20 @@ class MessageActionsTest {
         assertEquals(listOf("unread:m", "left"), order.toList())
         answer.complete(Unit)
         waitUntil("said") { said.isNotEmpty() }
-        assertEquals(listOf(text("app.mark_unread_failed")), said.toList())
+        assertEquals(listOf(text("mobile.action.maybe_unread")), said.toList())
+        for ((e, sentence) in listOf(
+            FfiException.NotConnected() to "app.mark_unread_failed",
+            FfiException.Refused(Refusal.NOT_ALLOWED) to "app.mark_unread_failed",
+            IllegalStateException("x") to "mobile.action.maybe_unread",
+        )) {
+            left = false
+            said.clear()
+            failure = e
+            tap(a, MessageAction.MARK_UNREAD, MenuItem.MARK_UNREAD)
+            assertTrue("the room is left whatever the answer", left)
+            waitUntil("said") { said.isNotEmpty() }
+            assertEquals("$e", listOf(text(sentence)), said.toList())
+        }
     }
 
     @Test
@@ -280,6 +322,11 @@ class MessageActionsTest {
         a.menu.await("closed") { it == MenuState.Closed }
         waitUntil("said") { posted.isNotEmpty() }
         assertEquals(listOf(text("mobile.refusal.message_gone")), posted.toList())
+        posted.clear()
+        room.actionsAnswer = { throw FfiException.Network("cut") }
+        a.openMenu(row, model(row), hasText = true)
+        waitUntil("no answer said") { posted.isNotEmpty() }
+        assertEquals(listOf(text("errors.network")), posted.toList())
         // A released handle (the room left): closed without a word.
         posted.clear()
         room.actionsAnswer = { throw IllegalStateException("released") }
@@ -374,13 +421,14 @@ class MessageActionsTest {
         waitUntil("said") { posted.isNotEmpty() }
         assertEquals(text("mobile.refusal.unknown_emoji"), posted.single())
         a.busy.await("not busy") { it.isEmpty() }
-        // A transport error: its sentence; a released handle: nothing.
-        posted.clear()
-        room.reactAnswer = { _, _, _ -> throw FfiException.Network("down") }
-        a.tapChip("m", chip(":x:", "❌"))
-        waitUntil("said") { posted.isNotEmpty() }
-        assertEquals(text("errors.network"), posted.single())
-        a.busy.await("not busy") { it.isEmpty() }
+        for ((e, sentence) in failures) {
+            posted.clear()
+            room.reactAnswer = { _, _, _ -> throw e }
+            a.tapChip("m", chip(":x:", "❌"))
+            waitUntil("said") { posted.isNotEmpty() }
+            assertEquals("$e", text(sentence), posted.single())
+            a.busy.await("not busy") { it.isEmpty() }
+        }
     }
 
     @Test
@@ -495,6 +543,9 @@ class MessageActionsTest {
         room.whoAnswer = { throw FfiException.Refused(Refusal.NOT_SENT) }
         a.openWho("m")
         assertEquals(WhoState.Failed("m", text("mobile.refusal.not_sent")), a.who.await("failed") { it is WhoState.Failed })
+        room.whoAnswer = { throw FfiException.Network("cut") }
+        a.openWho("m")
+        assertEquals(WhoState.Failed("m", text("errors.network")), a.who.await("no answer") { it is WhoState.Failed })
         // Closed before the answer: it stays closed.
         val late = CompletableDeferred<Unit>()
         room.whoAnswer = { late.await(); who }
@@ -587,6 +638,7 @@ class MessageActionsTest {
             FfiException.Refused(Refusal.ROOM_NOT_WRITABLE) to text("room_composer.block.read_only"),
             FfiException.MessageTooLong(5000u) to text("room_composer.too_long", "count" to 5000L),
             FfiException.EncryptionRequired() to text("e2e.composer_unavailable"),
+            FfiException.Network("cut") to text("errors.network"),
         )) {
             posted.clear()
             room.sourceAnswer = { throw e }
@@ -626,10 +678,16 @@ class MessageActionsTest {
         a.save()
         composer.state.await("refused") { it.error == text("room_composer.too_long", "count" to 10L) }
         assertNotNull(composer.state.value.editing)
-        room.editAnswer = { _, _ -> throw FfiException.Network("down") }
-        a.save()
-        composer.state.await("refused") { it.error == text("errors.network") }
-        assertEquals("/shrug", composer.state.value.text)
+        for ((e, sentence) in failures) {
+            composer.type("before $e")
+            composer.type("/shrug")
+            assertNull(composer.state.value.error)
+            room.editAnswer = { _, _ -> throw e }
+            a.save()
+            composer.state.await("$e") { it.error == text(sentence) }
+            assertFalse(composer.state.value.editing!!.saving)
+            assertEquals("/shrug", composer.state.value.text)
+        }
         // The message gone meanwhile: its sentence, the text stays to be copied.
         room.editAnswer = { _, _ -> throw FfiException.Refused(Refusal.MESSAGE_GONE) }
         a.save()
@@ -799,6 +857,59 @@ class MessageActionsTest {
         assertNull(a.delete.value)
     }
 
+    @Test
+    fun aDeleteThatFailedKeepsTheQuestionWithWhatIsKnown() = runBlocking<Unit> {
+        val a = actions()
+        a.askDelete("m")
+        for ((e, sentence) in failures) {
+            room.deleteAnswer = { throw e }
+            a.confirmDelete()
+            assertEquals("$e", DeleteState("m", false, error = text(sentence)), a.delete.await("answered") { it?.busy == false })
+        }
+        assertTrue(posted.isEmpty())
+    }
+
+    /** The first try happened after all: "Retry" ends the question and an edit of the message. */
+    @Test
+    fun aDeleteOfAMessageThatIsGoneEndsTheQuestion() = runBlocking<Unit> {
+        val a = actions()
+        composer.type("draft")
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        a.askDelete("m")
+        room.deleteAnswer = { throw FfiException.Timeout() }
+        a.confirmDelete()
+        a.delete.await("not known") { it?.error == text("mobile.action.maybe_done") }
+        assertNotNull(composer.state.value.editing)
+        room.deleteAnswer = { throw FfiException.Refused(Refusal.MESSAGE_GONE) }
+        a.confirmDelete()
+        a.delete.await("done") { it == null }
+        waitUntil("said") { posted.isNotEmpty() }
+        assertEquals(listOf(text("mobile.refusal.message_gone")), posted.toList())
+        assertNull(composer.state.value.editing)
+        assertEquals("draft", composer.state.value.text)
+    }
+
+    /** The first try happened after all: the same text again is taken, and the edit ends. */
+    @Test
+    fun anEditSavedAgainAfterALostAnswerEnds() = runBlocking<Unit> {
+        val a = actions()
+        composer.type("draft")
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("new text")
+        room.editAnswer = { _, _ -> throw FfiException.Network("cut") }
+        a.save()
+        composer.state.await("not known") { it.error == text("mobile.action.maybe_done") }
+        assertTrue(composer.state.value.canSend)
+        room.editAnswer = { _, _ -> }
+        a.save()
+        composer.state.await("left") { it.editing == null }
+        assertEquals(2, room.calls.count { it == "edit:m|new text" })
+        assertEquals("draft", composer.state.value.text)
+        assertNull(composer.state.value.error)
+    }
+
     // The link and the clipboard
 
     @Test
@@ -808,6 +919,11 @@ class MessageActionsTest {
         room.linkAnswer = { throw FfiException.Refused(Refusal.ENCRYPTED) }
         assertNull(a.link("m"))
         assertEquals(text("mobile.refusal.encrypted"), posted.single())
+        // A read changes nothing: a lost answer says only what failed.
+        posted.clear()
+        room.linkAnswer = { throw FfiException.Network("cut") }
+        assertNull(a.link("m"))
+        assertEquals(text("errors.network"), posted.single())
         // A link at the facade's 8 KiB bound comes whole.
         val long = "https://chat.example.com/channel/room?msg=" + "a".repeat(8 * 1024)
         room.linkAnswer = { long }
@@ -865,6 +981,12 @@ class MessageActionsTest {
         assertFalse(ActionText.gone(FfiException.Refused(Refusal.NOT_SENT)))
         assertEquals(text("mobile.room.closed_gone"), ActionText.of(FfiException.UnknownRoom(), null))
         assertEquals(text("mobile.error.server_generic"), ActionText.of(FfiException.Server("the server failed (HTTP 502)"), null))
+        // What only reads says what failed; "nothing was changed" is of a write.
+        assertEquals(text("errors.network"), ActionText.of(FfiException.Network("cut"), null))
+        assertEquals(text("mobile.invite.not_connected"), ActionText.of(FfiException.NotConnected(), null))
+        assertResolvable(text("mobile.action.maybe_done"))
+        assertResolvable(text("mobile.action.maybe_unread"))
+        assertResolvable(text("mobile.admin.not_connected"))
         for (key in listOf(
             "room_timeline.act_react", "room_timeline.act_reactions", "room_timeline.delete_title",
             "room_timeline.delete_body", "room_timeline.delete_confirm", "room_timeline.cancel",
@@ -931,7 +1053,7 @@ class MessageActionsTest {
         assertNotNull("the late answer does not end the new edit", composer.state.value.editing)
         // A refusal of the old save does not land on the new edit either; its own does.
         a.save()
-        composer.state.await("refused") { it.error == text("errors.network") }
+        composer.state.await("refused") { it.error == text("mobile.action.maybe_done") }
         assertEquals("second", composer.state.value.text)
     }
 

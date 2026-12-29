@@ -1090,6 +1090,12 @@ public enum L10n {
     /// The saved sign-in cannot be read right now. The app tries again when you return to it; you can also retry now.
     public static let mobile_account_waiting_secrets = LocalizedText(key: "mobile.account.waiting_secrets", args: [])
 
+    /// The server did not confirm this. It may have been done all the same.
+    public static let mobile_action_maybe_done = LocalizedText(key: "mobile.action.maybe_done", args: [])
+
+    /// The server did not confirm marking as unread. It may have been done all the same.
+    public static let mobile_action_maybe_unread = LocalizedText(key: "mobile.action.maybe_unread", args: [])
+
     /// HTTPS only: the app does not connect to http:// servers.
     public static let mobile_add_server_https_only = LocalizedText(key: "mobile.add_server.https_only", args: [])
 

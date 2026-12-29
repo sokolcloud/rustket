@@ -19,6 +19,7 @@ import io.github.sokolcloud.rustket.ffi.linkRoom
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -96,6 +97,12 @@ class RuleParityTest {
     @Test
     fun aThrownErrorBecomesTheSameValue() {
         for (e in thrown) assertEquals(ErrorText.info(e), e.info())
+    }
+
+    @Test
+    fun bothSayWhetherAWriteMayHaveHappened() {
+        for (e in thrown) assertEquals("$e", e.mayHaveHappened(), WriteRules.mayHaveHappened(e))
+        assertTrue("not the facade's: not known", WriteRules.mayHaveHappened(IllegalStateException("x")))
     }
 
     /** A text with its arguments by name, nested ones too: the app passes them in an order of its own. */

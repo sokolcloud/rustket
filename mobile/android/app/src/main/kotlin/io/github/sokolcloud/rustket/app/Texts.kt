@@ -39,6 +39,31 @@ fun text(key: String, vararg args: Pair<String, Any>): LocalizedText = Localized
     },
 )
 
+/** What a failed write on a message (react, edit, delete, pin, star, follow, mark unread) leaves behind. */
+object WriteRules {
+    /**
+     * Whether the write may have been carried out all the same (the facade's
+     * `FfiError.may_have_happened`); an exception that is not the facade's says nothing about it.
+     */
+    fun mayHaveHappened(e: Throwable): Boolean = e !is FfiException || when (e) {
+        is FfiException.Internal, is FfiException.Network, is FfiException.Timeout, is FfiException.Tls,
+        is FfiException.Server, is FfiException.Cancelled, is FfiException.AccountStopped,
+        -> true
+        is FfiException.InvalidArgument, is FfiException.Unsupported, is FfiException.NotInitialized,
+        is FfiException.InvalidUrl, is FfiException.Certificate, is FfiException.NotRocketChat,
+        is FfiException.RateLimited, is FfiException.Unauthorized, is FfiException.TwoFactorInvalid,
+        is FfiException.NoLoginInProgress, is FfiException.NotSignedIn, is FfiException.NotConnected,
+        is FfiException.UnknownServer, is FfiException.UnknownRoom, is FfiException.ServerExists,
+        is FfiException.EncryptionRequired, is FfiException.MessageTooLong, is FfiException.CleartextNotAllowed,
+        is FfiException.Refused, is FfiException.Storage,
+        -> false
+    }
+
+    /** [maybe], that the server did not confirm the write [e] ended, or [failed] when it was refused or never left. */
+    fun said(e: Throwable, failed: LocalizedText, maybe: LocalizedText = text("mobile.action.maybe_done")): LocalizedText =
+        if (mayHaveHappened(e)) maybe else failed
+}
+
 /** The sentence for each error of the facade ([of]; in a signed-in workspace [room]); never quotes user input. */
 object ErrorText {
     /** The kind and reason of a thrown [FfiException], as `ErrorInfo` carries them in records. */

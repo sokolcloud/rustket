@@ -346,6 +346,8 @@
     <string name="mobile_account_sign_out">退出登录</string>
     <string name="mobile_account_signing_out">正在退出登录…</string>
     <string name="mobile_account_waiting_secrets">目前无法读取已保存的登录。你返回应用时会再次尝试，也可以现在重试。</string>
+    <string name="mobile_action_maybe_done">服务器未确认。此操作可能已完成。</string>
+    <string name="mobile_action_maybe_unread">服务器未确认标记为未读。此操作可能已完成。</string>
     <string name="mobile_add_server_https_only">仅限 HTTPS：应用不连接 http:// 服务器。</string>
     <string name="mobile_add_server_link_notice">链接指向尚未添加的 %1$s。</string>
     <string name="mobile_add_server_open_existing">打开该工作区</string>

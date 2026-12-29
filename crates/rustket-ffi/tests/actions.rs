@@ -463,6 +463,47 @@ fn edits_follow_the_send_rules() {
     assert_eq!(refused(edit(&w.room, &id, "again")), Refusal::MessageGone);
 }
 
+/// An answer lost after the request arrived leaves the outcome open, a
+/// connection never made is `NotConnected`; neither changes what is shown.
+/// Seen red with `of_action` in place of `of_write` (the second).
+#[test]
+fn a_write_without_an_answer_says_whether_it_may_have_happened() {
+    let w = world("actions-outcome");
+    let id = own(1);
+    type Write = Box<dyn Fn(&World) -> Result<(), FfiError>>;
+    let writes: [(&str, Write); 3] = [
+        ("chat.react", {
+            let id = id.clone();
+            Box::new(move |w| react(&w.room, &id, "👍", true))
+        }),
+        ("chat.update", {
+            let id = id.clone();
+            Box::new(move |w| edit(&w.room, &id, "changed"))
+        }),
+        ("chat.delete", {
+            let id = id.clone();
+            Box::new(move |w| delete(&w.room, &id))
+        }),
+    ];
+    let before = row(&w.room.snapshot(), &id).unwrap().clone();
+    let shown = || row(&w.room.snapshot(), &id).cloned();
+    let asked = |path: &str| w.s.mock.requests_to("POST", path).len();
+    for (name, write) in &writes {
+        let path = format!("/api/v1/{name}");
+        w.s.mock.route("POST", &path, Reply::cut());
+        let e = write(&w).unwrap_err();
+        assert!(e.may_have_happened(), "{name}: {e:?}");
+        assert_eq!(asked(&path), 1, "{name}");
+        assert_eq!(shown().as_ref(), Some(&before), "{name}");
+    }
+    w.s.mock.close();
+    for (name, write) in &writes {
+        assert_eq!(write(&w), Err(FfiError::NotConnected), "{name}");
+        assert_eq!(asked(&format!("/api/v1/{name}")), 1, "{name}");
+        assert_eq!(shown().as_ref(), Some(&before), "{name}");
+    }
+}
+
 /// An edit past 1 MiB of UTF-8 is refused as a send is, where the server
 /// allows more characters: nothing is sent.
 #[test]

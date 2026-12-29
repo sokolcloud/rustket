@@ -2759,7 +2759,8 @@ helpers are in `ui/Common.kt`:
   dialog. "Pin", "Star" and their opposites call `pin_message` and `star_message`: nothing shows
   before the server took it (the rows have no such mark: the menu's entry turns), a refusal is said.
   "Mark unread" sends `mark_unread` and goes back to the room list at once (beside the list, the room
-  closes: `ScreenRules.markedUnread`); a failure is said on the screen shown by then. "Forward" opens a
+  closes: `ScreenRules.markedUnread`); a failure is said on the screen shown by then, with the action's
+  and the room's name. "Forward" opens a
   page over the room or thread (`Screen.Pick`, `app/PickRoom`, `ui/PickRoom`) once `forward_message`
   took the message: the search field on top with the keyboard open, the user's rooms before anything is
   typed, then those that match and the people under their title (`Account.forward_targets`; without a

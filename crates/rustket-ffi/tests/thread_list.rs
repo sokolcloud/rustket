@@ -608,6 +608,50 @@ fn thread_list_follow() {
     assert_eq!(fetches(&s, "p1"), 0);
 }
 
+/// A follow from a room, a thread and a list: an answer that was lost leaves
+/// the outcome open, a connection never made is `NotConnected`; no bell
+/// changes. Seen red with `of_action` in place of `of_write` (the second).
+#[test]
+fn a_follow_without_an_answer_says_whether_it_may_have_happened() {
+    let (s, _t) = thread_setup("tl-follow-outcome");
+    add_thread(&s, "p1", 1, T0 + 200_000, &[BOB]);
+    let room_obs = RoomRec::new();
+    let room = open(&s.account, THREADS, &room_obs).unwrap();
+    room_obs.wait_timeline("the room's page", |t| row(t, "p1").is_some());
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    obs.wait_timeline("the thread's page", loaded_thread);
+    let list_obs = ListRec::new();
+    let list = thread_list(&room, ThreadFilter::All, "", &list_obs).unwrap();
+    list_obs.wait_list("the list", |l| l.rows.iter().any(|r| r.id == "p1"));
+    let follow_all = || {
+        [
+            follow(&room, "p1", true),
+            follow(&th, "p1", true),
+            follow_listed(&list, "p1", true),
+        ]
+    };
+    s.mock
+        .route("POST", "/api/v1/chat.followMessage", Reply::cut());
+    for r in follow_all() {
+        let e = r.unwrap_err();
+        assert!(e.may_have_happened(), "{e:?}");
+    }
+    s.mock.close();
+    for r in follow_all() {
+        assert_eq!(r, Err(FfiError::NotConnected));
+    }
+    assert_eq!(follows(&s).len(), 3);
+    assert_eq!(
+        summary_following(&room.snapshot(), "p1"),
+        Some(FollowState::NotFollowing)
+    );
+    assert_eq!(
+        list_row(&list.snapshot().unwrap(), "p1").following,
+        FollowState::NotFollowing
+    );
+}
+
 /// Catches (O14): a listed thread whose parent the room does not hold that
 /// waits for a `chat.getMessage` before the open answers.
 #[test]

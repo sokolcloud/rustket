@@ -346,6 +346,8 @@
     "mobile.account.sign_out": "Sign out",
     "mobile.account.signing_out": "Signing out…",
     "mobile.account.waiting_secrets": "The saved sign-in cannot be read right now. The app tries again when you return to it; you can also retry now.",
+    "mobile.action.maybe_done": "The server did not confirm this. It may have been done all the same.",
+    "mobile.action.maybe_unread": "The server did not confirm marking as unread. It may have been done all the same.",
     "mobile.add_server.https_only": "HTTPS only: the app does not connect to http:// servers.",
     "mobile.add_server.link_notice": "A link points to %{server}, which is not added yet.",
     "mobile.add_server.open_existing": "Open it",

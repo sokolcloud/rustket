@@ -353,6 +353,8 @@ object L10nTable {
         "mobile.account.sign_out" to L10nEntry(R.string.mobile_account_sign_out, false, listOf()),
         "mobile.account.signing_out" to L10nEntry(R.string.mobile_account_signing_out, false, listOf()),
         "mobile.account.waiting_secrets" to L10nEntry(R.string.mobile_account_waiting_secrets, false, listOf()),
+        "mobile.action.maybe_done" to L10nEntry(R.string.mobile_action_maybe_done, false, listOf()),
+        "mobile.action.maybe_unread" to L10nEntry(R.string.mobile_action_maybe_unread, false, listOf()),
         "mobile.add_server.https_only" to L10nEntry(R.string.mobile_add_server_https_only, false, listOf()),
         "mobile.add_server.link_notice" to L10nEntry(R.string.mobile_add_server_link_notice, false, listOf("server")),
         "mobile.add_server.open_existing" to L10nEntry(R.string.mobile_add_server_open_existing, false, listOf()),

@@ -209,7 +209,7 @@ pub(super) fn done(actor: &mut Actor, done: UnreadDone) {
         after,
         reply,
     } = done;
-    let result = result.map_err(|e| FfiError::of_action(&e));
+    let result = result.map_err(|e| FfiError::of_write(&e));
     if epoch == actor.epoch {
         match (&result, after.map(|a| *a)) {
             (Ok(()), Some(Ok(Some(sub)))) if sub.rid == rid => {

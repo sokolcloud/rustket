@@ -856,6 +856,31 @@ impl FfiError {
         }
     }
 
+    /// The error of a write on a message: react, edit, delete, pin, star,
+    /// follow, mark unread. As [`Self::of_action`], except that a request
+    /// that is known not to have been carried out never ends in a kind for
+    /// which [`Self::may_have_happened`] is `true`: it is `NotConnected`
+    /// when it did not reach the server (also a connection that timed out or
+    /// failed in TLS while it was made), and `Refused { Other }` when the
+    /// server answered with a two-factor challenge.
+    ///
+    /// So `may_have_happened` of the error is the core's
+    /// `Error::may_have_arrived`, but for an answer below 500 that is not
+    /// Rocket.Chat's (a proxy's page): `Refused { Other }`, as for every
+    /// action.
+    pub(crate) fn of_write(e: &rocketchat::Error) -> Self {
+        let error = Self::of_action(e);
+        if e.may_have_arrived() || !error.may_have_happened() {
+            return error;
+        }
+        match e {
+            rocketchat::Error::TwoFactorRequired(_) => Self::Refused {
+                refusal: Refusal::Other,
+            },
+            _ => Self::NotConnected,
+        }
+    }
+
     /// Whether the server answered a change of the own e-mail address or
     /// password that carried the factor of method `sent` by asking for
     /// another one: a challenge, or a wrong-code answer that names another
@@ -1044,10 +1069,9 @@ mod tests {
         })
     }
 
-    /// Every kind of error: only the server's own answer and a request that
-    /// never left say that a message was not stored.
-    #[tokio::test]
-    async fn which_errors_leave_a_send_open() {
+    /// Every kind of error, with whether a write that ended in it may have
+    /// been carried out.
+    async fn every_error() -> Vec<(E, bool)> {
         use std::io::{Read as _, Write as _};
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -1111,7 +1135,7 @@ mod tests {
             error_type: None,
             details: None,
         };
-        let table = [
+        let mut table = vec![
             (refused, false),
             (connecting, false),
             (handshake, false),
@@ -1166,9 +1190,46 @@ mod tests {
             (E::Refused, true),
             (E::ServiceDataUnreadable, true),
             (E::BodyTooLarge, true),
+            (E::Destination, false),
         ];
-        for (e, open) in table {
+        use rocketchat::proxy::ProxyFailure as F;
+        for failure in [F::Unreachable, F::Timeout, F::Refused] {
+            table.push((E::Proxy(failure), false));
+        }
+        table
+    }
+
+    /// Only the server's own answer and a request that never left say that a
+    /// message was not stored.
+    #[tokio::test]
+    async fn which_errors_leave_a_send_open() {
+        for (e, open) in every_error().await {
             assert_eq!(e.may_have_arrived(), open, "{e:?}");
+        }
+    }
+
+    /// The error of a write on a message says whether it may have happened,
+    /// as the core knows it. The one difference: a page below 500 that is
+    /// not Rocket.Chat's is a refusal.
+    #[tokio::test]
+    async fn a_write_says_whether_it_may_have_happened() {
+        let other = FfiError::Refused {
+            refusal: Refusal::Other,
+        };
+        for (e, open) in every_error().await {
+            let error = FfiError::of_write(&e);
+            if matches!(e, E::Status { status, .. } if status < 500) {
+                assert_eq!(error, other, "{e:?}");
+                continue;
+            }
+            assert_eq!(error.may_have_happened(), open, "{e:?}: {error:?}");
+            match e {
+                E::TwoFactorRequired(_) => assert_eq!(error, other),
+                E::Http(_) | E::Tls(_) | E::Proxy(_) | E::Destination if !open => {
+                    assert_eq!(error, FfiError::NotConnected, "{e:?}");
+                }
+                _ => assert_eq!(error, FfiError::of_action(&e), "{e:?}"),
+            }
         }
     }
 

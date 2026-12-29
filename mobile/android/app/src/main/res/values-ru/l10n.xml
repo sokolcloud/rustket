@@ -346,6 +346,8 @@
     <string name="mobile_account_sign_out">Выйти</string>
     <string name="mobile_account_signing_out">Выход из аккаунта…</string>
     <string name="mobile_account_waiting_secrets">Сохранённый вход сейчас не удаётся прочитать. Приложение попробует ещё раз, когда вы к нему вернётесь; можно повторить и сейчас.</string>
+    <string name="mobile_action_maybe_done">Сервер этого не подтвердил. Возможно, действие всё же выполнено.</string>
+    <string name="mobile_action_maybe_unread">Сервер не подтвердил отметку «непрочитанное». Возможно, она всё же поставлена.</string>
     <string name="mobile_add_server_https_only">Только HTTPS: приложение не подключается к серверам по http://.</string>
     <string name="mobile_add_server_link_notice">Ссылка ведёт на %1$s, которого ещё нет в списке.</string>
     <string name="mobile_add_server_open_existing">Открыть</string>

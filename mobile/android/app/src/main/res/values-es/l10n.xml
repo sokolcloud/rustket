@@ -346,6 +346,8 @@
     <string name="mobile_account_sign_out">Cerrar sesión</string>
     <string name="mobile_account_signing_out">Cerrando sesión…</string>
     <string name="mobile_account_waiting_secrets">Ahora no se puede leer la sesión guardada. La aplicación lo intentará de nuevo cuando vuelvas a ella; también puedes reintentarlo ahora.</string>
+    <string name="mobile_action_maybe_done">El servidor no lo confirmó. Es posible que se haya realizado de todos modos.</string>
+    <string name="mobile_action_maybe_unread">El servidor no confirmó que se marcara como no leído. Es posible que se haya realizado de todos modos.</string>
     <string name="mobile_add_server_https_only">Solo HTTPS: la aplicación no se conecta a servidores http://.</string>
     <string name="mobile_add_server_link_notice">Un enlace apunta a %1$s, que aún no está añadido.</string>
     <string name="mobile_add_server_open_existing">Abrirlo</string>

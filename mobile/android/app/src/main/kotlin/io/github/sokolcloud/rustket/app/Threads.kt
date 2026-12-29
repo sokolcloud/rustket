@@ -145,8 +145,8 @@ object ThreadRules {
     /** "Follow thread" ([on]) or "Unfollow thread": the menu's words, also of the bell's menu. */
     fun followAction(on: Boolean): LocalizedText = text(if (on) "room_timeline.act_follow" else "room_timeline.act_unfollow")
 
-    /** "Couldn't change thread following". */
-    fun followFailed(): LocalizedText = text("room_panel.thread_follow_failed")
+    /** "Couldn't change thread following", unless [e] leaves open whether it was changed. */
+    fun followFailed(e: Throwable): LocalizedText = WriteRules.said(e, text("room_panel.thread_follow_failed"))
 
     /** The bell's name for a screen reader ("Thread following"); its state goes with it. */
     fun bellName(): LocalizedText = text("mobile.thread.follow_bell")

@@ -2640,6 +2640,7 @@ class AppCore(
             appClosed = uploads::closed,
             suspension = suspension(room.serverId),
             onMarkedUnread = { updateNav { ScreenRules.markedUnread(it, room) } },
+            postLeft = { postFor(room, it) },
         )
         // A room opened anew: its account's "signed out" may be said again.
         synchronized(signedOutSaid) { signedOutSaid.remove(room.serverId) }

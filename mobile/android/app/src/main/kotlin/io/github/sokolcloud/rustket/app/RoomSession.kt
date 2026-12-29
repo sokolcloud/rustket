@@ -491,6 +491,8 @@ class RoomSession(
     private val suspension: Suspension = Suspension.NONE,
     /** The person marked the room unread: its screen goes back to the room list. */
     private val onMarkedUnread: () -> Unit = {},
+    /** Says a sentence of this room also after it was left: on another screen it names the room. */
+    postLeft: (LocalizedText) -> Unit = post,
 ) {
     private val flows = opened?.flows ?: RoomFlows()
     private val lock = Any()
@@ -651,7 +653,7 @@ class RoomSession(
         post = { t -> if (!synchronized(lock) { closed }) post(t) },
         log = log,
         send = { flows.timeline.value?.header?.send },
-        tell = post,
+        tell = postLeft,
         leave = { onMarkedUnread() },
         clock = clock,
     )

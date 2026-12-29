@@ -783,6 +783,8 @@ impl Room {
     /// where the room takes no reactions from the user. The server refuses
     /// a key it does not know as an emoji, also to remove it (a deleted
     /// custom emoji): `NotAllowed`.
+    /// `FfiError.may_have_happened` says whether a failed call may have changed
+    /// something.
     pub async fn react(
         &self,
         message_id: String,
@@ -827,6 +829,8 @@ impl Room {
     /// `send`, also above 1 MiB of UTF-8), and the refusals of `edit_source`,
     /// checked again now. `NotConnected`, with nothing sent, before the first
     /// load is in: saved rooms do not say whether a room was encrypted since.
+    /// `FfiError.may_have_happened` says whether a failed call may have changed
+    /// something.
     pub async fn edit(&self, message_id: String, text: String) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Edit { id, text, reply }).await
@@ -839,6 +843,8 @@ impl Room {
     /// without the permission, `MessageLocked` past the delete time limit,
     /// `RoomNotWritable` in a read-only room, and the kinds of
     /// `message_actions`. Ask the user before calling it.
+    /// `FfiError.may_have_happened` says whether a failed call may have changed
+    /// something.
     pub async fn delete_message(&self, message_id: String) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Delete { id, reply }).await
@@ -945,6 +951,8 @@ impl Room {
     /// other actions (`Refused { NotAllowed }` when it refuses access or
     /// has threads off itself, `RateLimited`: 5 calls per 5 s). A caller
     /// that stops waiting does not stop it.
+    /// `FfiError.may_have_happened` says whether a failed call may have changed
+    /// something.
     pub async fn follow_thread(&self, message_id: String, follow: bool) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Follow { id, follow, reply }).await
@@ -959,6 +967,8 @@ impl Room {
     /// Refused with the kinds of `message_actions` and `Refused { NotAllowed }`
     /// when they do not offer it now; the server's refusals as for the other
     /// actions. A caller that stops waiting does not stop it.
+    /// `FfiError.may_have_happened` says whether a failed call may have changed
+    /// something.
     pub async fn pin_message(&self, message_id: String, pin: bool) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Flag {
@@ -973,6 +983,8 @@ impl Room {
     /// Stars (`star`) message `message_id` for the user alone, or takes the
     /// star away; otherwise as `pin_message`. When both are listed (more
     /// people starred it than a client keeps) what was asked is sent.
+    /// `FfiError.may_have_happened` says whether a failed call may have changed
+    /// something.
     pub async fn star_message(&self, message_id: String, star: bool) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::Flag {
@@ -995,6 +1007,8 @@ impl Room {
     /// `message_actions`, `Refused { NotAllowed }` when they do not offer it
     /// now (always on a thread handle), `NotConnected` without a client. A
     /// caller that stops waiting, or `detach`, does not stop it.
+    /// `FfiError.may_have_happened` says whether a failed call may have changed
+    /// something.
     pub async fn mark_unread(&self, message_id: String) -> Result<(), FfiError> {
         let id = message_id;
         self.act(|reply| ActCmd::MarkUnread { id, reply }).await

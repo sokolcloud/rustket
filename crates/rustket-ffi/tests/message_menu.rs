@@ -219,6 +219,43 @@ fn a_refused_mark_changes_nothing() {
     assert_eq!(marks(&room, &id), [Pin, Star]);
 }
 
+/// The connection of a pin and a star never made: `NotConnected`, and an
+/// answer that was lost leaves the outcome open. Seen red with `of_action`
+/// in place of `of_write` (the first). The menu offers the pin again, and a
+/// second one ends well.
+#[test]
+fn a_mark_without_an_answer_says_whether_it_may_have_happened() {
+    use MessageAction::*;
+    let s = setup_with("menu-outcome", allow_marks);
+    let (room, _obs) = opened(&s, MAIN);
+    let id = mid(MAIN, 119);
+    for path in [PIN, STAR] {
+        s.mock.route("POST", path, Reply::cut());
+    }
+    for r in [pin(&room, &id, true), star(&room, &id, true)] {
+        let e = r.unwrap_err();
+        assert!(e.may_have_happened(), "{e:?}");
+    }
+    assert_eq!(marks(&room, &id), [Pin, Star]);
+    // The server has the pin already: it answers with the message.
+    let pinned = json!({"pinned": true, "pinnedBy": {"_id": UID, "username": "alice"}});
+    let pinned = record(119, T0 + 300_000, pinned);
+    s.mock.route(
+        "POST",
+        PIN,
+        Reply::json(200, json!({"message": pinned, "success": true})),
+    );
+    read_back(&s.mock, pinned);
+    pin(&room, &id, true).unwrap();
+    assert_eq!(marks(&room, &id), [Unpin, Star]);
+    s.mock.close();
+    for r in [pin(&room, &id, false), star(&room, &id, true)] {
+        assert_eq!(r, Err(FfiError::NotConnected));
+    }
+    assert_eq!((count(&s.mock, PIN), count(&s.mock, STAR)), (2, 1));
+    assert_eq!(marks(&room, &id), [Unpin, Star]);
+}
+
 /// The server's own change comes before the answer: the newer record stays.
 /// A mark that is there already (another device's) asks the server nothing.
 /// Seen to catch: `set_flag` without the check of the state.
@@ -472,6 +509,26 @@ fn a_refused_mark_unread_is_put_back() {
     push_message(&s.mock, live_message(MAIN, "m-new", ts, "new"));
     obs.wait_timeline("the new message", |t| row(t, "m-new").is_some());
     wait_until("the mark", || count(&s.mock, READ) == 1);
+}
+
+/// A "mark unread" whose answer was lost may have happened, one whose
+/// connection was never made is `NotConnected`; the room is put back after
+/// both. Seen red with `of_action` in place of `of_write` (the second).
+#[test]
+fn a_mark_unread_without_an_answer_says_whether_it_may_have_happened() {
+    let s = setup_read("menu-unread-outcome", false);
+    let (room, _obs) = opened(&s, MAIN);
+    s.mock.route("POST", UNREAD, Reply::cut());
+    let e = mark_unread(&room, &mid(MAIN, 110)).unwrap_err();
+    assert!(e.may_have_happened(), "{e:?}");
+    assert!(!main_marked(&s.account.room_list()));
+    s.mock.close();
+    assert_eq!(
+        mark_unread(&room, &mid(MAIN, 110)),
+        Err(FfiError::NotConnected)
+    );
+    assert!(!main_marked(&s.account.room_list()));
+    assert_eq!(count(&s.mock, UNREAD), 1);
 }
 
 /// A read mark on its way when the person marks the room unread is answered

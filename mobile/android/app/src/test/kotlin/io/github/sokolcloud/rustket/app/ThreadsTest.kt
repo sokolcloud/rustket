@@ -469,11 +469,22 @@ class ThreadsTest {
         assertEquals(1, handle.calls.count { it.startsWith("follow:") })
         assertTrue(posted.isEmpty())
         // A failure says so, and the bell takes taps again.
-        handle.followAnswer = { _, _ -> throw FfiException.RateLimited(1_000u) }
-        s.followThread(false)
-        waitUntil("said") { ThreadRules.followFailed() in posted }
-        s.actions.following.await("answered") { it.isEmpty() }
-        assertEquals("follow:P|false", handle.calls.last { it.startsWith("follow:") })
+        for ((e, sentence) in listOf(
+            FfiException.RateLimited(1_000u) to "room_panel.thread_follow_failed",
+            FfiException.NotConnected() to "room_panel.thread_follow_failed",
+            FfiException.Refused(Refusal.NOT_ALLOWED) to "room_panel.thread_follow_failed",
+            // It may have been changed: no "couldn't".
+            FfiException.Timeout() to "mobile.action.maybe_done",
+            IllegalStateException("x") to "mobile.action.maybe_done",
+        )) {
+            posted.clear()
+            handle.followAnswer = { _, _ -> throw e }
+            s.followThread(false)
+            waitUntil("said") { posted.isNotEmpty() }
+            assertEquals(text(sentence), posted.single())
+            s.actions.following.await("answered") { it.isEmpty() }
+            assertEquals("follow:P|false", handle.calls.last { it.startsWith("follow:") })
+        }
         s.close()
     }
 
@@ -507,7 +518,7 @@ class ThreadsTest {
         assertEquals(text("room_timeline.new_messages", "count" to "3"), ThreadRules.newBelow(3, thread = false))
         assertEquals(text("room_timeline.act_follow"), ThreadRules.followAction(true))
         assertEquals(text("room_timeline.act_unfollow"), ThreadRules.followAction(false))
-        assertEquals(text("room_panel.thread_follow_failed"), ThreadRules.followFailed())
+        assertEquals(text("room_panel.thread_follow_failed"), ThreadRules.followFailed(FfiException.NotConnected()))
         assertEquals(text("mobile.thread.follow_bell"), ThreadRules.bellName())
         assertEquals("room_timeline.act_follow", MenuItem.FOLLOW.key)
         assertEquals("room_timeline.act_unfollow", MenuItem.UNFOLLOW.key)

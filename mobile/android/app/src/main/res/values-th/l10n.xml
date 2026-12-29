@@ -346,6 +346,8 @@
     <string name="mobile_account_sign_out">ออกจากระบบ</string>
     <string name="mobile_account_signing_out">กำลังออกจากระบบ…</string>
     <string name="mobile_account_waiting_secrets">ขณะนี้ไม่สามารถอ่านการลงชื่อเข้าใช้ที่บันทึกไว้ได้ แอปจะลองอีกครั้งเมื่อคุณกลับมา หรือจะลองอีกครั้งตอนนี้ก็ได้</string>
+    <string name="mobile_action_maybe_done">เซิร์ฟเวอร์ไม่ได้ยืนยัน แต่อาจดำเนินการสำเร็จแล้ว</string>
+    <string name="mobile_action_maybe_unread">เซิร์ฟเวอร์ไม่ได้ยืนยันการทำเครื่องหมายว่ายังไม่ได้อ่าน แต่อาจดำเนินการสำเร็จแล้ว</string>
     <string name="mobile_add_server_https_only">HTTPS เท่านั้น: แอปไม่เชื่อมต่อกับเซิร์ฟเวอร์ http://</string>
     <string name="mobile_add_server_link_notice">ลิงก์ชี้ไปที่ %1$s ซึ่งยังไม่ได้เพิ่มไว้</string>
     <string name="mobile_add_server_open_existing">เปิดเวิร์กสเปซนี้</string>

@@ -346,6 +346,8 @@
     <string name="mobile_account_sign_out">Sign out</string>
     <string name="mobile_account_signing_out">Signing out…</string>
     <string name="mobile_account_waiting_secrets">The saved sign-in cannot be read right now. The app tries again when you return to it; you can also retry now.</string>
+    <string name="mobile_action_maybe_done">The server did not confirm this. It may have been done all the same.</string>
+    <string name="mobile_action_maybe_unread">The server did not confirm marking as unread. It may have been done all the same.</string>
     <string name="mobile_add_server_https_only">HTTPS only: the app does not connect to http:// servers.</string>
     <string name="mobile_add_server_link_notice">A link points to %1$s, which is not added yet.</string>
     <string name="mobile_add_server_open_existing">Open it</string>

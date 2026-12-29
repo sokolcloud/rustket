@@ -395,10 +395,19 @@ class ThreadListTest {
         assertEquals(listOf("follow:t1|true"), list.calls.toList())
         assertTrue(posted.isEmpty())
         // A failure is said, the bell keeps what the snapshot says.
-        list.followAnswer = { _, _ -> throw FfiException.Network("down") }
-        s.follow("t1", false)
-        waitUntil("said") { posted.size == 1 }
-        assertEquals(ThreadRules.followFailed(), posted[0])
+        for ((e, sentence) in listOf(
+            FfiException.Refused(Refusal.NOT_ALLOWED) to "room_panel.thread_follow_failed",
+            FfiException.NotConnected() to "room_panel.thread_follow_failed",
+            FfiException.Network("cut") to "mobile.action.maybe_done",
+            IllegalStateException("x") to "mobile.action.maybe_done",
+        )) {
+            posted.clear()
+            list.followAnswer = { _, _ -> throw e }
+            s.follow("t1", false)
+            waitUntil("said") { posted.size == 1 }
+            assertEquals(text(sentence), posted[0])
+            s.following.await("done") { it.isEmpty() }
+        }
         // A failure of a list the user already left is not.
         val slow = CompletableDeferred<Unit>()
         list.followAnswer = { _, _ -> slow.await() }

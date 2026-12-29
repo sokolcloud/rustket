@@ -391,8 +391,8 @@ class ThreadListSession(
 
     /**
      * The bell of row [tmid]: follows ([on]) or unfollows it through the list shown, no change
-     * before the snapshot shows it, one call per thread at a time ([following]); a failure says
-     * "Couldn't change thread following" while that list is still the one shown.
+     * before the snapshot shows it, one call per thread at a time ([following]); a failure is said
+     * ([ThreadRules.followFailed]) while that list is still the one shown.
      */
     fun follow(tmid: String, on: Boolean) {
         val (h, generation) = synchronized(lock) {
@@ -410,7 +410,7 @@ class ThreadListSession(
             } catch (e: Exception) {
                 log("follow failed: ${e.javaClass.simpleName}")
                 val current = synchronized(lock) { !closed && stateFlow.value.generation == generation }
-                if (e is FfiException && current) post(ThreadRules.followFailed())
+                if (current) post(ThreadRules.followFailed(e))
             } finally {
                 followingFlow.update { it - tmid }
             }

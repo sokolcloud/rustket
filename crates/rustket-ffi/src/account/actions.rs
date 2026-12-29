@@ -326,7 +326,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
                     _ => patch_reaction(&mut actor.ws, &rid, tmid.as_deref(), &id, &key, on),
                 }
             }
-            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_write(&e)));
         }
         ActDone::Edited {
             epoch,
@@ -340,7 +340,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
                     }
                     Ok(())
                 }
-                Err(e) => Err(FfiError::of_action(&e)),
+                Err(e) => Err(FfiError::of_write(&e)),
             };
             rooms::answer(actor, reply, r);
         }
@@ -373,7 +373,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
                     _ => actor.ws.apply_message_deleted(&rid, &id),
                 }
             }
-            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_write(&e)));
         }
         ActDone::Followed {
             epoch,
@@ -386,7 +386,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
             if result.is_ok() && epoch == actor.epoch {
                 patch_follow(actor, &rid, &tmid, follow);
             }
-            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_write(&e)));
         }
         ActDone::Flagged {
             epoch,
@@ -405,7 +405,7 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
                     _ => patch_flag(&mut actor.ws, &rid, tmid.as_deref(), &id, flag, on),
                 }
             }
-            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_action(&e)));
+            rooms::answer(actor, reply, result.map_err(|e| FfiError::of_write(&e)));
         }
     }
 }
