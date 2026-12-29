@@ -62,10 +62,16 @@ final class OpenRooms {
 
     func listHas(_ rid: String) { unlisted.remove(rid) }
 
-    /// What was looked for in a room under another page is not any more.
+    /// What was looked for in a room under another page is not any more, and nothing of it lies over that page.
     func covered(by top: HomePlace?) {
-        for (rid, model) in models where top != .room(rid: rid) { model.reading.stopSeek() }
+        for (rid, model) in models where top != .room(rid: rid) {
+            model.reading.stopSeek()
+            model.closeOver()
+        }
     }
+
+    /// A question of the app comes.
+    func closeOvers() { for model in models.values { model.closeOver() } }
 
     func close() {
         watch += 1

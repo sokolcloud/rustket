@@ -1,0 +1,264 @@
+import RustketCore
+import RustketKit
+import SwiftUI
+import UIKit
+
+/// Shows what the model says lies over the messages of its room, with the room's page as its owner: one at a time, the
+/// next one once the last has left the screen.
+@MainActor
+final class RoomOver {
+    /// So long one is waited for that is on its way while the room goes.
+    private static let mostWait = Duration.seconds(2)
+    private static let pause = Duration.milliseconds(100)
+
+    private struct Shown {
+        let number: Int
+        let line: String
+        let page: UIViewController
+        /// It was presented.
+        var hasCome = false
+        /// Since when it is not there though nothing holds it back.
+        var isMissed: ContinuousClock.Instant?
+    }
+
+    private weak var page: WritingController?
+    private weak var model: RoomModel?
+    private var shown: Shown?
+    /// What was chosen in a sheet, for when that has gone.
+    private var chosen: (() -> Void)?
+    private var watch: Task<Void, Never>?
+    /// Of the question that is there.
+    private var gate: QuestionGate?
+    /// "Mark unread" ends the page, which is the app's matter.
+    var markUnread: @MainActor (String) -> Void = { _ in }
+
+    init(_ page: WritingController, _ model: RoomModel) { (self.page, self.model) = (page, model) }
+
+    // What is asked for
+
+    /// Not while something is there: it would go under the person's eyes.
+    private func open(_ lay: (RoomModel) -> Void) {
+        guard let model, model.over == nil else { return }
+        lay(model)
+        follow()
+    }
+
+    func text(_ id: String, _ atMs: Int64) { open { $0.selectText(id, atMs: atMs) } }
+    func entries(_ id: String, _ atMs: Int64, _ opening: MenuOpening?) {
+        open { $0.showMenu(id, atMs: atMs, with: opening) }
+    }
+    func picker(_ id: String, _ atMs: Int64) { open { $0.showPicker(id, atMs: atMs) } }
+    func who(_ id: String) { open { $0.showWho(id) } }
+    func tap(_ chip: ReactionChip, _ id: String) { open { $0.tap(chip, of: id) } }
+
+    func react(_ reaction: QuickReaction, _ id: String, _ atMs: Int64) {
+        guard let model, !model.saysGone(id, atMs: atMs) else { return }
+        model.react(reaction, to: id)
+    }
+
+    /// What the row does not do by itself.
+    func does(_ entry: MenuEntry, _ id: String, _ atMs: Int64) {
+        guard let model, !model.saysGone(id, atMs: atMs) else { return }
+        switch entry {
+        case .reactions: who(id)
+        case .copyLink: model.copyLink(id) { Clipboard.put($0, staysHere: false) }
+        case .pin: model.change(id, .pin(true))
+        case .unpin: model.change(id, .pin(false))
+        case .star: model.change(id, .star(true))
+        case .unstar: model.change(id, .star(false))
+        case .markUnread: markUnread(id)
+        case .delete: open { $0.askDelete(id, atMs: atMs) }
+        case .quote, .copyText, .selectText: break
+        }
+    }
+
+    // What is there
+
+    func follow() {
+        guard let page else { return }
+        if var now = shown {
+            let isThere = now.page.presentingViewController != nil
+            now.hasCome = now.hasCome || isThere
+            if now.hasCome || page.isPresentedOver { now.isMissed = nil } else { now.isMissed = now.isMissed ?? .now }
+            shown = now
+            let isWanted = model?.over?.number == now.number
+            if isThere {
+                if !isWanted { Self.leave(now.page) }
+                return
+            }
+            if !now.hasCome {
+                // The system holds it back until the menu has gone, or has refused it.
+                guard let missed = now.isMissed, missed.duration(to: .now) >= Self.pause * 2 else { return }
+                if isWanted {
+                    present(now.page, over: page)
+                    return
+                }
+            }
+            hasGone(now, page)
+        }
+        guard shown == nil, let model, let over = model.over else { return }
+        guard let drawing = page.timeline?.drawing else { return model.closeOver() }
+        let next = made(over, model, drawing)
+        shown = Shown(number: over.number, line: over.line, page: next)
+        // By ear no menu has done so.
+        page.keepCovered()
+        present(next, over: page)
+        look()
+    }
+
+    private func present(_ next: UIViewController, over page: UIViewController) {
+        if let next = next as? SheetPage { next.show(over: page) } else { page.present(next, animated: true) }
+    }
+
+    private func hasGone(_ old: Shown, _ page: WritingController) {
+        shown = nil
+        gate?.asks(false)
+        gate = nil
+        model?.closeOver(old.number)
+        let chosen = chosen
+        self.chosen = nil
+        // The question about a link may have taken it away.
+        guard !page.isPresentedOver else { return }
+        chosen?()
+        guard model?.over == nil, let cell = page.timeline?.cell(old.line) else { return }
+        Say.changed(cell)
+    }
+
+    /// The system tells of the end of a sheet in more than one way, and of that of an alert in none.
+    private func look() {
+        watch?.cancel()
+        watch = Task { [weak self] in
+            while !Task.isCancelled, self?.shown != nil {
+                do { try await Task.sleep(for: Self.pause) } catch { return }
+                self?.follow()
+            }
+        }
+    }
+
+    /// The room's page goes for good.
+    func goes() {
+        chosen = nil
+        watch?.cancel()
+        model?.closeOver()
+        if let shown { Self.leave(shown.page, keepsAsking: true) }
+        shown = nil
+        gate = nil
+    }
+
+    private static func leave(_ page: UIViewController, keepsAsking: Bool = false) {
+        if let page = page as? SheetPage { return page.goes() }
+        // On its way it takes no word to go.
+        if page.presentingViewController != nil, !page.isBeingPresented {
+            if !page.isBeingDismissed { page.presentingViewController?.dismiss(animated: true) }
+        } else if keepsAsking {
+            Task {
+                let end = ContinuousClock.now + mostWait
+                while page.presentingViewController == nil || page.isBeingPresented, .now < end {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                }
+                leave(page)
+            }
+        }
+    }
+
+    private func made(_ over: OverRoom, _ model: RoomModel, _ drawing: TimelineDrawing) -> UIViewController {
+        let number = over.number
+        let isWanted = { [weak model] in model?.over?.number == number }
+        let closed: () -> Void = { [weak model] in model?.closeOver(number) }
+        let id = over.message
+        switch over.kind {
+        case .text(let text): return TextPage(text, in: drawing.texts, isWanted: isWanted, closed: closed)
+        case .entries(let opening):
+            let (list, atMs) = (MenuList(opening), over.atMs ?? 0)
+            let sheet = MenuSheet(list: list) { [weak self] choice in
+                self?.choose(number) {
+                    guard let self, let acts = self.page?.timeline?.drawing.acts else { return }
+                    switch choice {
+                    case .entry(let entry): acts.choose(entry, id, atMs: atMs)
+                    case .quick(let reaction): self.react(reaction, id, atMs)
+                    case .picker: self.picker(id, atMs)
+                    }
+                }
+            } close: { [weak self] in
+                self?.close(number)
+            }
+            let next = hosted(sheet, "sheet.menu", drawing, isWanted, closed)
+            next.hasCome = { list.seen() }
+            return next
+        case .picker:
+            let sheet = PickerSheet(
+                groups: PickerRules.groups.map { ($0.title, model.picks($0.emoji, for: id)) }
+            ) { [weak self] reaction in
+                self?.close(number) { self?.react(reaction, id, over.atMs ?? 0) }
+            } close: { [weak self] in
+                self?.close(number)
+            }
+            return hosted(sheet, "sheet.picker", drawing, isWanted, closed)
+        case .reacted(let who):
+            let sheet = ReactedSheet(model: who, state: model.state(of: id)) { [weak model] in
+                model?.canReact == true
+            } tap: { [weak model] in
+                model?.tap($0, of: id)
+            } close: { [weak self] in
+                self?.close(number)
+            }
+            return hosted(sheet, "sheet.reacted", drawing, isWanted, closed)
+        case .delete: return question(number, drawing.texts)
+        }
+    }
+
+    private func hosted(
+        _ view: some View, _ id: String, _ drawing: TimelineDrawing, _ isWanted: @escaping () -> Bool,
+        _ closed: @escaping () -> Void
+    ) -> HostedPage {
+        HostedPage(
+            view.environment(\.texts, drawing.texts).environment(\.avatars, drawing.avatars), id: id,
+            isWanted: isWanted, closed: closed)
+    }
+
+    /// Once: a second tap finds the number gone.
+    private func close(_ number: Int, now: () -> Void = {}) {
+        guard let model, model.over?.number == number else { return }
+        now()
+        model.closeOver(number)
+        follow()
+    }
+
+    private func choose(_ number: Int, _ act: @escaping () -> Void) { close(number) { chosen = act } }
+
+    /// Its yes works once it was before the person's eyes for a while: a second tap on "Delete" is not the yes.
+    private func question(_ number: Int, _ texts: Texts) -> UIAlertController {
+        let alert = UIAlertController(
+            title: texts.resolve(L10n.room_timeline_delete_title),
+            message: texts.resolve(L10n.room_timeline_delete_body), preferredStyle: .alert)
+        let gate = QuestionGate { [weak alert] in
+            guard let alert, let window = alert.viewIfLoaded?.window else { return false }
+            return !alert.isBeingPresented && !alert.isBeingDismissed && alert.presentedViewController == nil
+                && window.windowScene?.activationState == .foregroundActive
+        }
+        let yes = UIAlertAction(title: texts.resolve(L10n.room_timeline_delete_confirm), style: .destructive) {
+            [weak self] _ in self?.model?.confirmDelete(number)
+        }
+        yes.isEnabled = false
+        let no = UIAlertAction(title: texts.resolve(L10n.room_timeline_cancel), style: .cancel) { [weak self] _ in
+            self?.model?.closeOver(number)
+        }
+        alert.addAction(no)
+        alert.addAction(yes)
+        gate.asks(true)
+        self.gate = gate
+        Task { [weak gate, weak yes] in
+            while let gate, let yes {
+                let accepts = gate.accepts()
+                if yes.isEnabled != accepts { yes.isEnabled = accepts }
+                do { try await Task.sleep(for: Self.pause) } catch { return }
+            }
+        }
+        return alert
+    }
+}
+
+extension RoomOver: CustomReflectable {
+    /// `dump` would print a message's id.
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

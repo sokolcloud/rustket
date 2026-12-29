@@ -229,6 +229,9 @@ public struct RowChoices: Equatable, Sendable {
     /// "More": the server may take a change of the message.
     public let more: Bool
 
+    /// There is a menu.
+    public var any: Bool { quote || copy || more }
+
     static let none = RowChoices(quote: false, copy: false, more: false)
 }
 

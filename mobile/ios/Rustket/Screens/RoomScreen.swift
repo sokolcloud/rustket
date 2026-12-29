@@ -255,7 +255,7 @@ struct RoomPage: View, Unprinted {
             model: model, list: list,
             drawing: TimelineDrawing(texts: texts, formats: formats, avatars: avatars, acts: acts),
             value: ComposerValue(model, isLarge: isLarge, hasList: list != nil, in: texts),
-            tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long), isSelecting: model.selecting != nil,
+            tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long), over: model.over?.number,
             top: top, bottom: bottom
         ) { [place = $composer] in
             place.wrappedValue = $0
@@ -274,6 +274,8 @@ struct RoomPage: View, Unprinted {
         } goToQuoted: { [app, weak model] quoted, message in
             guard let model else { return }
             Task { await app.follow(quote: quoted, of: message, in: model) }
+        } markUnread: { [app, rid = model.rid] in
+            app.markUnread($0, in: rid)
         }
     }
 

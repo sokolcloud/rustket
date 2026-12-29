@@ -30,6 +30,7 @@ enum Ear {
             let texts = Texts(directory: KitFiles.strings, language: language) { _ in }
             return [
                 L10n.room_timeline_act_quote, L10n.room_timeline_act_copy_text, L10n.mobile_room_select_text,
+                L10n.room_timeline_more,
             ].map(texts.resolve)
         })
 

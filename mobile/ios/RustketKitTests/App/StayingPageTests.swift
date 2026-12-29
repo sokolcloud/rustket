@@ -234,7 +234,7 @@ final class StayingPageTests: WritingAppTestCase {
                     model.draw(in: Records.setting())
                     try await waitUntil("drawn") { model.view.lines.contains { $0.id == "m:m1" } }
                     model.selectText("m1")
-                    XCTAssertTrue(self.app.isSelectingText)
+                    XCTAssertTrue(self.app.isRoomCovered)
                 }
             ),
             (

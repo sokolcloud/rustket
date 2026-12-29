@@ -72,19 +72,11 @@ extension RoomModel {
     /// "Select text…": the page of the message, in place of another one.
     public func selectText(_ id: String, atMs: Int64? = nil) {
         around.goesOn()
-        selecting = copy(id, atMs: atMs)
-    }
-
-    /// The person has closed the page.
-    public func endSelecting() { selecting = nil }
-
-    /// The page stays as it was opened, whatever comes, but not longer than its message.
-    func dropDeletedText() {
-        if let selecting, isDeleted(selecting.id, atMs: selecting.atMs) { self.selecting = nil }
+        if let text = copy(id, atMs: atMs) { lay(.text(text), id, atMs: text.atMs) } else { over = nil }
     }
 
     /// The message was deleted since it was drawn, and that is said.
-    private func saysGone(_ id: String, atMs: Int64?) -> Bool {
+    public func saysGone(_ id: String, atMs: Int64?) -> Bool {
         guard isDeleted(id, atMs: atMs) else { return false }
         around.tell(L10n.mobile_refusal_message_gone)
         return true

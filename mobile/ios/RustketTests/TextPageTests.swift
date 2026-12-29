@@ -338,11 +338,11 @@ final class TextPageTests: RoomReadingTestCase {
         try menu.choose(2)
         try await menu.fades()
         try await waitUntil("the page") { self.sheet != nil }
-        try await waitUntil("hidden") { self.room.calls.last == "hidden" }
-        let calls = room.calls.count
+        try await waitUntil("hidden") { self.asked.last == "hidden" }
+        let calls = asked.count
         menu.ends()
         try await Task.sleep(for: .milliseconds(700))
-        XCTAssertEqual(room.calls.count, calls)
+        XCTAssertEqual(asked.count, calls)
         XCTAssertNotNil(sheet)
         try close(try XCTUnwrap(sheet?.viewControllers.first as? TextPage))
         try await waitUntil("read again") { self.told.contains("29") }

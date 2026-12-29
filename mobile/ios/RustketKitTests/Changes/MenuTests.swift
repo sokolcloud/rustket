@@ -84,7 +84,7 @@ final class MenuTests: WritingAppTestCase {
         XCTAssertTrue(hidden.face(startsGroup: true, showsAnyway: true).spoken.actions.contains { $0.kind == .more })
 
         let (model, room) = try await drawn(failed("m"))
-        let menu = model.menu(for: "m")
+        let menu = model.openMenu("m")
         XCTAssertTrue(menu.isWhole)
         XCTAssertEqual(menu.menu.groups, [[.copyText, .selectText]])
         XCTAssertFalse(room.calls.contains("actions m"))
@@ -97,7 +97,7 @@ final class MenuTests: WritingAppTestCase {
             await gate.pass()
             return [.react, .quote, .pin, .delete]
         }
-        let opening = model.menu(for: "m")
+        let opening = model.openMenu("m")
         XCTAssertEqual(opening.menu.groups, [[.quote], [.copyText, .selectText]])
         XCTAssertFalse(opening.isWhole)
         var got: [MessageMenu] = []
@@ -118,8 +118,8 @@ final class MenuTests: WritingAppTestCase {
             await gates[id]?.pass()
             return id == "m" ? [.pin] : [.star]
         }
-        let first = model.menu(for: "m")
-        let second = model.menu(for: "n")
+        let first = model.openMenu("m")
+        let second = model.openMenu("n")
         XCTAssertTrue(first.isWhole, "nothing comes for it any more")
         gates["n"]?.open()
         try await waitUntil("the second") { second.isWhole }
@@ -135,9 +135,9 @@ final class MenuTests: WritingAppTestCase {
             await again[number].pass()
             return number == 0 ? [.pin] : [.unpin]
         }
-        let old = model.menu(for: "m")
+        let old = model.openMenu("m")
         try await waitUntil("asked") { count.value == 1 }
-        let new = model.menu(for: "m")
+        let new = model.openMenu("m")
         try await waitUntil("asked again") { count.value == 2 }
         again[1].open()
         try await waitUntil("the newer") { new.isWhole }
@@ -150,7 +150,7 @@ final class MenuTests: WritingAppTestCase {
     func testAMenuThatIsRefusedKeepsTheRowsOwnEntriesAndSaysNothing() async throws {
         let (model, room) = try await drawn(words)
         room.onActions { _ in throw FfiError.Refused(refusal: .messageGone) }
-        let opening = model.menu(for: "m")
+        let opening = model.openMenu("m")
         try await waitUntil("answered") { opening.isWhole }
         XCTAssertEqual(opening.menu.groups, [[.quote], [.copyText, .selectText]])
         XCTAssertNil(app.messages.current)
@@ -164,7 +164,7 @@ final class MenuTests: WritingAppTestCase {
             await gate.pass()
             return [.pin]
         }
-        let opening = model.menu(for: "m")
+        let opening = model.openMenu("m")
         leave()
         XCTAssertTrue(opening.isWhole)
         gate.open()
@@ -250,7 +250,7 @@ final class MenuTests: WritingAppTestCase {
         try room.publish(reacted(stubs[0]))
         try await waitUntil("drawn") { chips(model) != nil }
         room.onActions { _ in [.react] }
-        let opening = model.menu(for: "m")
+        let opening = model.openMenu("m")
         try await waitUntil("filled") { opening.isWhole }
         XCTAssertEqual(opening.menu.quick.filter(\.isGiven).map(\.emoji), ["👍"])
         model.pick("👍", for: "m")
@@ -315,7 +315,7 @@ final class MenuTests: WritingAppTestCase {
         // One that the server lists twice is there twice.
         XCTAssertEqual(groups[0].people.map(\.name), ["b", "b"])
         XCTAssertEqual([groups[0].morePeople, more], [1, 2])
-        model.closeWho()
+        model.closeOver()
         XCTAssertNil(model.who)
     }
 
@@ -390,7 +390,7 @@ final class MenuTests: WritingAppTestCase {
             model.draw(in: Records.setting())
             try await waitUntil("drawn") { model.view.lines.contains(where: \.isMessage) }
             model.showWho("m")
-            (who, opening, calls) = (model.who, model.menu(for: "m"), room)
+            (who, opening, calls) = (model.who, model.openMenu("m"), room)
             room.onLink { _ in
                 await gate.pass()
                 return ""

@@ -5,8 +5,9 @@ built as a static library, wrapped in an XCFramework and called through generate
 bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
 second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
 live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
-messages can be written and quoted, and the menu of a message has "Quote", "Copy text" and "Select text…". The rest of
-what the facade offers for one (`MessageAction`: pin, star, "mark unread", forward and others) is shown nowhere yet.
+messages can be written and quoted. The menu of a message quotes it, copies its text or its link, pins and stars it, marks
+it unread and deletes it, and one can react to it and see who did. The rest of what the facade offers for a message
+(`MessageAction`: threads, edit, forward, report and others) is shown nowhere yet.
 
 ## Prerequisites
 
@@ -390,14 +391,14 @@ there are and what stays in place, the views only draw.
 - **The menu of a message** (`RowMenu`) is a pause and no end: nothing counts as read under it, the room stays shown, and
   the divider stays (`ReadingModel.menu`). It ends every way of the list, as a finger does. The system takes the keyboard
   away for it and brings it back. A list at its end goes along with that; any other keeps what was covered of it
-  (`WritingController.kept`) until neither the menu nor the page of "Select text…" is there, or until it goes to its
-  end: near that it would else be moved to it and stay there. That page keeps it also when it was opened by ear, without
+  (`WritingController.kept`) until neither the menu nor what a choice in it opens (`RoomOver`) is there, or until it goes
+  to its end: near that it would else be moved to it and stay there. That is kept also when it was opened by ear, without
   the menu. Below the last message it is empty meanwhile, as high as the keyboard at most. Known: when the phone is
   turned meanwhile, the place is kept no longer.
 - The menu holds its message's id and time. When the message is deleted under it, it stays, and a choice says that the
   message no longer exists; that is said of no other (`RoomModel.isDeleted`). When the message is only not loaded any
   more, as after a gap in the connection, the menu closes (`RowMenu.linesChanged`); a "Quote" that still comes takes it by
-  id and time, as after a new start, and the other two do nothing. A link from outside to the room on screen opens that
+  id and time, as after a new start; "Copy text" and "Select text…" do nothing. A link from outside to the room on screen opens that
   room anew under a menu, as under a sheet: a list under a menu goes nowhere.
 - A room of which the server says that it has no message has no list: `EmptyRoomWitness` tells that it is open, and
   nothing as seen. Without that a new group would stay unread for good.
@@ -652,6 +653,13 @@ What the walks find on the pages by its identifier:
 | `timeline.top`, `timeline.older` | its first line, and "Load older messages" in it |
 | `day.<yyyy-MM-dd>`, `divider`, `row.<message id>` | its other lines |
 | `row.<message id>.retry`, `row.<message id>.discard` | the buttons of a message that did not go out, within its row; a UI test still finds them under the ring: the end of the row's label tells |
+| `row.<message id>.reaction.<n>`, `row.<message id>.reaction.more` | its reactions, from 0, and "+3" behind them, within its row |
+| `row.<message id>.busy` | the ring of a change that takes long, within its row |
+| `sheet.menu`, `sheet.picker`, `sheet.reacted` | what lies over the messages: the menu of a message, the emoji, who reacted; each with `sheet.close` |
+| `menu.<entry>` | an entry of the sheet, by its name in `MenuEntry` |
+| `quick.<n>`, `quick.more` | the quick reactions in it, from 0, and the way to all emoji |
+| `emoji.<group>.<n>` | an emoji to react with, both from 0 |
+| `reacted.<n>`, `reacted.retry` | the head of a reaction in "who reacted", from 0, and "Retry" |
 | `bar.unread` | the bar over unread messages, its words `bar.jump`, or `bar.words` where nothing can be jumped to, and its ticks `bar.read` |
 | `way` | the thin line while a link or a quote is followed, or a room is waited for under the page |
 | `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |
@@ -902,7 +910,30 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 - Whether a failed change may have been made is asked only of `ChangeFailure.mayHaveHappened`.
 - What is on its way of a message is a small object of its own, `MessageState`. The row holds it: all who ask for the same
   message get the same one, and only what reads it is drawn anew. The account keeps no strong reference but for a change.
-- A menu has the row's own entries at once. Each opening gets its own answer or none, and `MenuOpening.whole` is always run.
+- **The menu** (`RowMenu`). A long press asks the core once (`RoomModel.openMenu`); the system asks for the menu about
+  half a second later and gets what has come by then. Nothing is added to an open menu: an entry could come under a finger
+  on its way to another. Without the core's answer, or after an error, the row's own entries stand there with "More…" as
+  the last one, which opens all of it as a sheet. Each opening gets its own answer or none, and `MenuOpening.whole` is
+  always run. An answer that comes too late serves the sheet, and the next opening as long as the message is the same.
+- The six quick reactions and "Add reaction" stand in two inline menus of small elements: in one the system draws only
+  four beside each other, and a palette hides its end.
+- **One thing lies over the messages at a time** (`RoomModel.over`): the sheet of the menu, the emoji, "who reacted", the
+  question before a message is deleted, or the page of "Select text…". `RoomOver` shows it with the room's page as its
+  owner, and shows the next one once the last has left the screen: an entry of the sheet closes that first. All go with
+  their message, their room, another page over the room and the question about a link. The list under them counts as
+  covered (`TimelineWitness`). Afterwards VoiceOver stands on the message's row.
+- What stands in the sheet of the menu stays where it is: what comes once the sheet has arrived stands below
+  (`MenuList`). "Who reacted" keeps the line at its upper edge when another answer comes.
+- **Reactions** are drawn at least 32 points high. Each takes the finger 6 points further up and down, and never beyond its
+  row: the row has that much room under them. The one whose change is on its way is dimmed and takes no tap, and for half a
+  second after a tap no reaction of the message does: a double tap is one change, however quick the server is
+  (`TimelineActs.tap`).
+- **The ring** of a change that takes longer than half a second (`MessageState.isSlow`) takes no room and moves nothing: at
+  the lower corner of the picture; without one in the empty column at the first line; in the largest text, where there is
+  no such column, in the row's right margin. A line of the system has none, for nothing can be done with it. VoiceOver
+  hears it as the row's value.
+- The end of a change that worked is only said (`ChangeDone.said`, once, in `HomeStack`); one that failed is a short
+  message. "Delete" in the question works once that was in sight for 0.8 s, as the question before a message is sent.
 - "Mark unread" goes through `AppModel.markUnread`: nothing of the room counts as seen before the call is begun, so none of
   its notifications is taken away.
 - A link goes from the core to the pasteboard and nowhere else.
@@ -1431,6 +1462,8 @@ For VoiceOver, large text and a keyboard. What is said and where VoiceOver goes 
 the Kit (`SpokenRules`, `SpokenRulesTests`); `ViewSourcesTests` reads the views' sources and holds
 the rules below that can be read there.
 
+- A message is one element. All that its menu offers is reached by its action "More…", and its reactions by "Who reacted" and
+  "Add reaction" there.
 - `App/Say.swift` is the only file that posts a notification. It gives a sentence the voice of the
   language the app shows; a phone in another language would read it with its own. Nothing spoken is
   logged.
@@ -1506,6 +1539,8 @@ the rules below that can be read there.
 - The search field stands at the lower edge, with the system's button to cancel. On a turned phone the bar goes
   while it is open.
 - "Room list display" is a sheet, not a menu.
+- The menu of a message is the system's and fills no more once it is open; its "More…" opens the whole of it as a sheet.
+- A reaction does not count as tapped again for half a second.
 - A picture that failed for its server's certificate or TLS is asked for again soon: it may have been the login
   page of a hotel's network.
 - The keychain's sentence stands above the rooms, whatever the list shows.

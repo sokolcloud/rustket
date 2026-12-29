@@ -1,0 +1,210 @@
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+private typealias R = RowRecords
+
+/// What lies over the messages of a room: one thing at a time, of one message, and no longer than that.
+@MainActor
+final class OverRoomTests: WritingAppTestCase {
+    private func drawn(more: Bool = false) async throws -> (model: RoomModel, room: FakeRoom) {
+        let (model, room) = try await open(Records.message("m", at: 1000, body: R.plain("words")))
+        model.draw(in: Records.setting())
+        try await waitUntil("drawn") { model.view.lines.contains(where: \.isMessage) }
+        return (model, room)
+    }
+
+    private let all: [(String, (RoomModel) -> Void)] = [
+        ("the text", { $0.selectText("m") }), ("the menu", { $0.showMenu("m") }),
+        ("the picker", { $0.showPicker("m") }),
+        ("who reacted", { $0.showWho("m") }), ("the question", { $0.askDelete("m") }),
+    ]
+
+    func testEachIsClosedAndGoesWithItsMessageAndItsRoom() async throws {
+        let (model, room) = try await drawn()
+        var last = 0
+        for (index, (what, show)) in all.enumerated() {
+            show(model)
+            let number = try XCTUnwrap(model.over?.number, what)
+            XCTAssertGreaterThan(number, last, "\(what): another number each time")
+            last = number
+            XCTAssertTrue(app.isRoomCovered, what)
+            model.closeOver(number - 1)
+            XCTAssertNotNil(model.over, "\(what): the end of an earlier one")
+            model.closeOver(number)
+            XCTAssertNil(model.over, what)
+            show(model)
+            // Another revision takes nothing away.
+            let version = UInt64(100 + index * 10)
+            let row = Records.message("m", at: 1000, revision: version, body: R.plain("words"))
+            try room.publish(Records.timeline([row], version: version))
+            try await waitUntil("\(what): taken") { model.newest?.version == version }
+            XCTAssertNotNil(model.over, what)
+            let removed = Records.message("m", at: 1000, revision: version + 1, body: .removed)
+            try room.publish(Records.timeline([removed], version: version + 1))
+            try await waitUntil("\(what): deleted") { model.over == nil }
+            try room.publish(Records.timeline([row], version: version + 2))
+            try await waitUntil("\(what): back") { model.newest?.version == version + 2 }
+        }
+        for (what, show) in all.dropLast() {
+            show(model)
+            all.last?.1(model)
+            guard case .delete? = model.over?.kind else { return XCTFail("\(what): the later one takes its place") }
+        }
+        leave()
+        XCTAssertNil(model.over)
+        for (what, show) in all {
+            show(model)
+            XCTAssertNil(model.over, "\(what): in a room that is gone")
+        }
+    }
+
+    func testTheYesIsTakenOnceAndOnlyForItsOwnQuestion() async throws {
+        let (model, room) = try await drawn()
+        let gate = Gate()
+        room.onChange { _ in await gate.pass() }
+        model.askDelete("m")
+        let first = try XCTUnwrap(model.over?.number)
+        model.closeOver()
+        model.confirmDelete(first)
+        XCTAssertEqual(model.state(of: "m").changes, [], "a question that is gone")
+        model.askDelete("m")
+        let second = try XCTUnwrap(model.over?.number)
+        model.confirmDelete(first)
+        XCTAssertNotNil(model.over)
+        model.confirmDelete(second)
+        model.confirmDelete(second)
+        XCTAssertNil(model.over)
+        XCTAssertTrue(model.state(of: "m").isUnderWay(.delete))
+        model.showPicker("m")
+        model.confirmDelete(try XCTUnwrap(model.over?.number))
+        XCTAssertNotNil(model.over, "the number of something else is no yes")
+        gate.open()
+        try await waitUntil("done") { model.state(of: "m").changes.isEmpty }
+        XCTAssertEqual(room.calls.filter { $0.contains("delete") }.count, 1)
+    }
+
+    func testTheEndOfWhoReactedEndsItsModel() async throws {
+        let (model, room) = try await drawn()
+        room.onWho { _ in WhoReacted(reactions: [], moreReactions: 0) }
+        model.showWho("m")
+        let who = try XCTUnwrap(model.who)
+        try await waitUntil("there") { who.phase != .loading }
+        model.showPicker("m")
+        who.take(revision: 1234)
+        try await quietWindow(0.05)
+        XCTAssertEqual(room.count("who m"), 1, "nobody sees it any more")
+    }
+
+    func testNothingOfItIsPrinted() async throws {
+        let (model, _) = try await drawn()
+        model.selectText("m")
+        var text = "\(try XCTUnwrap(model.over))"
+        dump(model.over, to: &text)
+        XCTAssertFalse(text.contains("words"))
+        XCTAssertFalse(text.contains("\"m\""))
+    }
+
+    // The answer about the menu
+
+    func testALateAnswerIsForTheNextOpeningAndTheSheet() async throws {
+        let (model, room) = try await drawn()
+        let gate = Gate()
+        room.onActions { _ in
+            await gate.pass()
+            return [.pin]
+        }
+        let first = model.openMenu("m")
+        XCTAssertFalse(first.isAnswered)
+        model.showMenu("m", with: first)
+        guard case .entries(let shown)? = model.over?.kind else { return XCTFail("no sheet") }
+        XCTAssertTrue(shown === first, "asked once more")
+        gate.open()
+        try await waitUntil("answered") { first.isAnswered }
+        XCTAssertEqual(room.count("actions m"), 1)
+        let hold = Gate()
+        room.onActions { _ in
+            await hold.pass()
+            return [.unpin]
+        }
+        let next = model.openMenu("m")
+        XCTAssertEqual(next.menu.groups.last, [.pin], "as it was answered last")
+        XCTAssertFalse(next.isAnswered, "it is asked all the same")
+        hold.open()
+        try await waitUntil("anew") { next.isAnswered }
+        XCTAssertEqual(next.menu.groups.last, [.unpin])
+        // A change makes it another message.
+        model.change("m", .pin(false))
+        XCTAssertEqual(model.openMenu("m").menu.groups, [[.quote], [.copyText, .selectText]])
+    }
+
+    func testTheSheetAsksAgainAfterAnError() async throws {
+        let (model, room) = try await drawn()
+        room.onActions { _ in throw FfiError.NotConnected }
+        let first = model.openMenu("m")
+        try await waitUntil("refused") { first.isWhole }
+        XCTAssertFalse(first.isAnswered)
+        XCTAssertNotNil(first.failure)
+        room.onActions { _ in [.pin] }
+        model.showMenu("m", with: first)
+        guard case .entries(let shown)? = model.over?.kind else { return XCTFail("no sheet") }
+        try await waitUntil("answered") { shown.isAnswered }
+        XCTAssertNil(shown.failure)
+        XCTAssertEqual(room.count("actions m"), 2)
+    }
+
+    // The list of the sheet
+
+    private func opening() -> MenuOpening {
+        MenuOpening("m", MenuRules.menu([], own: RowChoices(quote: true, copy: true, more: true)))
+    }
+
+    private let whole = MenuRules.menu(
+        [.react, .quote, .reactions, .copyLink, .pin, .delete], own: RowChoices(quote: true, copy: true, more: true))
+
+    func testBeforeTheSheetHasComeItsListIsInOrder() async {
+        let opening = opening()
+        let list = MenuList(opening)
+        XCTAssertTrue(list.isWaiting)
+        opening.end(whole)
+        XCTAssertFalse(list.isWaiting)
+        XCTAssertEqual(list.sections, [.quick(whole.quick)] + whole.groups.map(MenuList.Section.entries))
+    }
+
+    func testWhatComesLaterStandsBelow() async {
+        let opening = opening()
+        let list = MenuList(opening)
+        let before = list.sections
+        list.seen()
+        opening.end(whole)
+        XCTAssertEqual(Array(list.sections.prefix(before.count)), before)
+        XCTAssertEqual(
+            Array(list.sections.dropFirst(before.count)),
+            [.quick(whole.quick), .entries([.reactions]), .entries([.copyLink]), .entries([.pin]), .entries([.delete])])
+    }
+
+    func testAnErrorStandsInTheSheet() async {
+        let opening = opening()
+        let list = MenuList(opening)
+        let before = list.sections
+        list.seen()
+        opening.end(failure: L10n.room_timeline_retry)
+        XCTAssertEqual(list.failure, L10n.room_timeline_retry)
+        XCTAssertEqual(list.sections, before)
+        XCTAssertFalse(list.isWaiting)
+    }
+
+    // What is said of a change
+
+    func testWhatIsSaidOfAChange() async {
+        func said(_ change: MessageChange) -> String {
+            Texts.english.resolve(ChangeDone(number: 1, rid: "r", change: change).said)
+        }
+        XCTAssertEqual(said(.pin(true)), Texts.english.resolve(L10n.room_timeline_act_pin))
+        XCTAssertEqual(said(.delete), Texts.english.resolve(L10n.room_timeline_act_delete))
+        XCTAssertNotEqual(
+            said(.react(key: "x", emoji: "👍", on: true)), said(.react(key: "x", emoji: "👍", on: false)))
+        XCTAssertTrue(said(.react(key: "x", emoji: "👍", on: true)).contains("👍"))
+    }
+}

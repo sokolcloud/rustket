@@ -59,7 +59,7 @@ final class RoomEarTests: RoomReadingTestCase {
         let ear = try await open(last: R.row(body, attachments: within, collapsed: .ignoredAuthor))
         XCTAssertEqual(ear.actions.map(\.name), ["Show message"])
         XCTAssertFalse(ear.label.contains("secret"))
-        XCTAssertNil(ear.object.accessibilityValue)
+        XCTAssertEqual(ear.object.accessibilityValue ?? "", "")
         try XCTUnwrap(ear.own.first).act()
         try await waitUntil("the words") { (try? self.row().label.contains("secret")) ?? false }
         // Its links, and what shows the spoiler.

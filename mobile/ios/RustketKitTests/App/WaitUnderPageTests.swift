@@ -133,7 +133,7 @@ final class WaitUnderPageTests: WritingAppTestCase {
         ("Select text", { $0.selectText("m1") }),
         ("a reaction", { $0.change("m1", .react(key: "👍", emoji: "👍", on: true)) }),
         ("who reacted", { $0.showWho("m1") }),
-        ("the menu's sheet", { _ = $0.menu(for: "m1") }),
+        ("the menu's sheet", { _ = $0.openMenu("m1") }),
     ]
 
     func testWhoeverGoesOnInTheRoomEndsIt() async throws {

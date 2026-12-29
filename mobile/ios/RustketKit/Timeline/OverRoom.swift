@@ -1,0 +1,83 @@
+import RustketCore
+
+/// What lies over the messages of a room: never more than one, always of one message, and no longer than that.
+public struct OverRoom: Sendable, Unprinted {
+    public enum Kind: Sendable, Unprinted {
+        /// The page "Select text…".
+        case text(MessageText)
+        /// All that can be done with the message.
+        case entries(MenuOpening)
+        case picker
+        case reacted(ReactedModel)
+        /// The question before it is deleted.
+        case delete
+    }
+
+    /// Another one each time, also for the same message.
+    public let number: Int
+    public let message: String
+    public let atMs: Int64?
+    public let kind: Kind
+
+    /// Of the message.
+    public var line: String { TimelineLines.id(ofMessage: message) }
+}
+
+extension RoomModel {
+    /// The message whose text has a page of its own, "Select text…". Nil: there is no page.
+    public var selecting: MessageText? { if case .text(let text)? = over?.kind { text } else { nil } }
+
+    /// "Who reacted" over the room. Nil: it is not open.
+    public var who: ReactedModel? { if case .reacted(let who)? = over?.kind { who } else { nil } }
+
+    /// In place of what was there.
+    func lay(_ kind: OverRoom.Kind, _ id: String, atMs: Int64?) {
+        overs += 1
+        over = OverRoom(number: overs, message: id, atMs: atMs, kind: kind)
+    }
+
+    /// The person has closed it, or something else has taken it away. `number`: only this one.
+    public func closeOver(_ number: Int? = nil) {
+        if let over, number == nil || over.number == number { self.over = nil }
+    }
+
+    /// It stays as it was opened, whatever comes, but not longer than its message.
+    func dropDeletedOver() {
+        if let over, isDeleted(over.message, atMs: over.atMs) { self.over = nil }
+    }
+
+    /// The menu of a message as a sheet. `opening`: the one that its system's menu was opened with, whose answer may
+    /// have come late, or is still to come.
+    public func showMenu(_ id: String, atMs: Int64? = nil, with opening: MenuOpening? = nil) {
+        guard isThere, !saysGone(id, atMs: atMs) else { return }
+        let old = opening.flatMap { $0.message == id && $0.mayFill ? $0 : nil }
+        lay(.entries(old ?? openMenu(id)), id, atMs: atMs ?? self.atMs(id))
+    }
+
+    /// All emoji to react with.
+    public func showPicker(_ id: String, atMs: Int64? = nil) {
+        guard isThere, !saysGone(id, atMs: atMs) else { return }
+        around.goesOn()
+        lay(.picker, id, atMs: atMs ?? self.atMs(id))
+    }
+
+    /// The question before a message is deleted.
+    public func askDelete(_ id: String, atMs: Int64? = nil) {
+        guard isThere, !saysGone(id, atMs: atMs) else { return }
+        around.goesOn()
+        lay(.delete, id, atMs: atMs ?? self.atMs(id))
+    }
+
+    /// The yes to the question of this number, once.
+    public func confirmDelete(_ number: Int) {
+        guard let over, over.number == number, case .delete = over.kind else { return }
+        self.over = nil
+        change(over.message, .delete)
+    }
+
+    /// A page that is left keeps its phase.
+    private var isThere: Bool { calls != nil && phase == .open }
+
+    /// Of the row that the core has now.
+    func atMs(_ id: String) -> Int64? { newest?.rows.first { $0.id == id }?.tsMs }
+}

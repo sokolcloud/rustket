@@ -7,19 +7,30 @@ struct RowView: View, Unprinted {
     let face: RowFace
     let startsGroup: Bool
     let acts: TimelineActs
+    /// What is on its way of it. Only what reads this is drawn anew with it.
+    var state: MessageState?
 
     @Environment(\.dynamicTypeSize) private var textSize
     /// Between two rows of a group there are two of it, one of each: what the marks above and below the letters of
     /// some scripts need.
     @ScaledMetric(relativeTo: .body) private var air: CGFloat = 2
 
+    #if DEBUG
+        /// For a test: which message is drawn, or its reactions.
+        static var heard: ((String) -> Void)?
+    #endif
+
     var body: some View {
+        #if DEBUG
+            let _ = Self.heard?(row.id)
+        #endif
         let spoken = face.spoken(isRetrying: isRetrying)
         let actions = spoken.actions
         drawn
             .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: spoken.label))
+            .modifier(BusyValue(state: state))
             // Without it a double tap would be a finger's tap in the middle of the row, on whatever quote or link is
             // there.
             .accessibilityAction { if let shows = spoken.shows { act(shows) } }
@@ -87,7 +98,10 @@ struct RowView: View, Unprinted {
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)
-        case .quote, .copy, .selectText, .more: acts.choose(kind, row.id, atMs: row.atMs)
+        case .quote: acts.choose(.quote, row.id, atMs: row.atMs)
+        case .copy: acts.choose(.copyText, row.id, atMs: row.atMs)
+        case .selectText: acts.choose(.selectText, row.id, atMs: row.atMs)
+        case .more: acts.more(row.id, row.atMs, nil)
         }
     }
 
@@ -98,31 +112,62 @@ struct RowView: View, Unprinted {
         if textSize.isAccessibilitySize {
             // Beside the avatar large words would have no room: only the name stands there.
             VStack(alignment: .leading, spacing: 4) { parts(face.parts[...], avatar: true) }
+                // Without a name nothing is free but the margin.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay(alignment: .topTrailing) {
+                    if header == nil { ring(side: 12, isFramed: false).offset(x: 12, y: 4) }
+                }
         } else {
             HStack(alignment: .top, spacing: 12) {
                 if let header {
-                    AuthorAvatar(author: header.author, isPending: row.isPending).comesAtOnce()
+                    avatar(header.author).comesAtOnce()
                 } else {
-                    Color.clear.frame(width: AuthorAvatar.side, height: 1).comesAtOnce()
+                    Color.clear.frame(width: AuthorAvatar.side, height: 1)
+                        .overlay(alignment: .top) { ring(side: 16, isFramed: false).offset(y: 3) }
+                        .comesAtOnce()
                 }
                 VStack(alignment: .leading, spacing: 4) { parts(face.parts[...]) }.whole()
             }
         }
     }
 
+    /// With the ring over its corner, clear of the letter.
+    private func avatar(_ author: RowAuthor) -> some View {
+        AuthorAvatar(author: author, isPending: row.isPending)
+            .overlay(alignment: .bottomTrailing) { ring(side: 16, isFramed: true).offset(x: 5, y: 5) }
+    }
+
+    /// Where nothing stands, and it takes no room: no line moves for it.
+    private func ring(side: CGFloat, isFramed: Bool) -> some View {
+        BusyRing(state: state, id: row.id, side: side, isFramed: isFramed)
+    }
+
     private func parts(_ parts: ArraySlice<RowPart>, avatar: Bool = false) -> some View {
         ForEach(parts.indices, id: \.self) { index in
             if avatar, case .header(let header) = parts[index] {
                 HStack(alignment: .top, spacing: 12) {
-                    AuthorAvatar(author: header.author, isPending: row.isPending)
+                    self.avatar(header.author)
                     part(parts[index]).whole()
                 }
+            } else if case .reactions(let reactions) = parts[index] {
+                // Room for the finger: at the row's ends all of it, else what the parts' distance leaves.
+                self.reactions(reactions)
+                    .padding(.top, index == parts.startIndex ? ReactionsView.reach : 0)
+                    .padding(.bottom, index == parts.endIndex - 1 ? ReactionsView.reach : ReactionsView.reach - 4)
             } else {
                 part(parts[index])
             }
         }
         // A part that comes later: "Retry" under a message that was on its way, reactions, a preview.
         .comesAtOnce()
+    }
+
+    private func reactions(_ reactions: RowReactions) -> some View {
+        ReactionsView(reactions: reactions, id: row.id, state: state) {
+            acts.tap($0, of: row.id)
+        } showWho: {
+            acts.showWho(row.id)
+        }
     }
 
     @ViewBuilder private func part(_ part: RowPart) -> some View {
@@ -143,5 +188,46 @@ private struct AuthorAvatar: View, Unprinted {
     var body: some View {
         Avatar(name: author.name, kind: .direct, address: author.avatarUrl ?? "", side: Self.side)
             .opacity(isPending ? 0.55 : 1)
+    }
+}
+
+/// A change of the message is on its way.
+private struct BusyRing: View, Unprinted {
+    let state: MessageState?
+    let id: String
+    let side: CGFloat
+    /// It lies over a picture.
+    let isFramed: Bool
+
+    /// As the system draws it: it grows with the text, and its place does not.
+    @State private var drawn: CGFloat = 20
+
+    var body: some View {
+        if state?.isSlow == true {
+            ProgressView()
+                .tint(Color(.secondaryText))
+                .fixedSize()
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    drawn = max($0, 1)
+                }
+                .scaleEffect((isFramed ? side - 2 : side) / drawn)
+                .frame(width: side, height: side)
+                .background { if isFramed { Circle().fill(Color(.systemBackground)) } }
+                .accessibilityIdentifier("row.\(id).busy")
+                .comesAtOnce()
+        }
+    }
+}
+
+private struct BusyValue: ViewModifier {
+    let state: MessageState?
+
+    @Environment(\.texts) private var texts
+
+    func body(content: Content) -> some View {
+        content.accessibilityValue(
+            Text(verbatim: state?.isSlow == true ? texts.resolve(L10n.mobile_details_busy) : String()))
     }
 }

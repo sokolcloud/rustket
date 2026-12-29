@@ -3,30 +3,20 @@ import RustketKit
 import UIKit
 
 /// The page of "Select text…": the text of one message, in which a part can be selected. It stays as it was opened.
-final class TextPage: UIViewController, UIAdaptivePresentationControllerDelegate {
+final class TextPage: SheetPage {
     private let words: SelectableText
     /// The room's line about a text whose end is not shown.
     private let note: String?
     private let closeTitle: String
-    /// Whether its message is still there, and nobody has closed it.
-    private let isWanted: () -> Bool
-    /// It has gone, or the person has closed it.
-    private let closed: () -> Void
-    /// It is to go once nobody pulls at it.
-    private var waiting: Task<Void, Never>?
 
     init(_ text: MessageText, in texts: Texts, isWanted: @escaping () -> Bool, closed: @escaping () -> Void) {
         words = SelectableText(staysHere: text.staysHere)
         words.text = text.words
         note = text.isCut ? texts.resolve(L10n.room_render_text_cut) : nil
         closeTitle = texts.resolve(L10n.app_close)
-        (self.isWanted, self.closed) = (isWanted, closed)
-        super.init(nibName: nil, bundle: nil)
+        super.init(isWanted: isWanted, closed: closed)
         title = text.author.isEmpty ? texts.resolve(L10n.mobile_room_select_text_title) : text.author.name()
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -52,55 +42,11 @@ final class TextPage: UIViewController, UIAdaptivePresentationControllerDelegate
         navigationItem.rightBarButtonItem = close
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        // Asked for its presentation before, a sheet that the system does not show would never be let go of.
-        navigationController?.presentationController?.delegate = self
+    /// In a navigation of its own.
+    override func show(over page: UIViewController) {
+        let navigation = UINavigationController(rootViewController: self)
+        page.present(navigation, animated: true)
     }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        // The system shows it only once the menu has gone, and the message may have gone meanwhile.
-        if !isWanted() { goes() }
-    }
-
-    /// Also when something else has taken it away, as the question about a link does.
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        if navigationController?.isBeingDismissed ?? true || !isShown { closed() }
-    }
-
-    /// Over `page`, on a sheet of its own.
-    func show(over page: UIViewController) {
-        page.present(UINavigationController(rootViewController: self), animated: true)
-    }
-
-    var isShown: Bool { navigationController?.presentingViewController != nil }
-
-    private func close() {
-        closed()
-        goes()
-    }
-
-    /// With all that lies over it. While a finger pulls at the sheet it cannot be told to go, and the finger may let it
-    /// stay: no call of the system's says so for certain, so it is asked again.
-    func goes() {
-        guard let sheet = navigationController else { return }
-        guard sheet.isBeingDismissed else {
-            sheet.presentingViewController?.dismiss(animated: true)
-            return
-        }
-        guard waiting == nil else { return }
-        waiting = Task { [weak self] in
-            while self?.navigationController?.isBeingDismissed == true {
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            }
-            self?.waiting = nil
-            self?.goes()
-        }
-    }
-
-    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { closed() }
 }
 
 extension TextPage: CustomReflectable {

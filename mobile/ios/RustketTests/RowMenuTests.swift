@@ -37,14 +37,14 @@ final class RowMenuTests: RoomReadingTestCase {
             try await openRoom()
             let menu = try menu(59)
             try await menu.open(over: isPresented ? stage.page : nil)
-            let calls = room.calls.count
+            let calls = asked.count
             try await publish(0..<61)
             XCTAssertTrue(try seen().contains("60"), "it does not stand there")
             try await wait()
-            XCTAssertEqual(room.calls.count, calls, "told under the menu")
+            XCTAssertEqual(asked.count, calls, "told under the menu")
             try await menu.close()
             try await waitUntil("told again") { self.told.contains("60") }
-            XCTAssertEqual(room.calls[calls], "renewed")
+            XCTAssertEqual(asked[calls], "renewed")
             XCTAssertEqual(hidden, 0)
             try await expectTold("after the menu")
             try await stage.close()
@@ -62,12 +62,12 @@ final class RowMenuTests: RoomReadingTestCase {
         try await menu.fades()
         let sheet = UIViewController()
         try XCTUnwrap(stage.page).present(sheet, animated: false)
-        try await waitUntil("hidden") { self.room.calls.last == "hidden" }
-        let calls = room.calls.count
+        try await waitUntil("hidden") { self.asked.last == "hidden" }
+        let calls = asked.count
         menu.ends()
         try await publish(0..<61)
         try await wait()
-        XCTAssertEqual(room.calls.count, calls, "told under a sheet")
+        XCTAssertEqual(asked.count, calls, "told under a sheet")
         sheet.dismiss(animated: false)
         try await waitUntil("shown again") { self.told.contains("60") }
         try await expectTold("after the sheet")
@@ -79,11 +79,11 @@ final class RowMenuTests: RoomReadingTestCase {
         let menu = try menu(59)
         try await menu.open()
         try await menu.fades()
-        let calls = room.calls.count
+        let calls = asked.count
         let sheet = UIViewController()
         try XCTUnwrap(stage.page).present(sheet, animated: false)
         menu.ends()
-        XCTAssertEqual(Array(room.calls[calls...]), ["hidden"])
+        XCTAssertEqual(Array(asked[calls...]), ["hidden"])
         sheet.dismiss(animated: false)
         try await waitUntil("shown again") { self.told.contains("59") }
     }
@@ -97,10 +97,10 @@ final class RowMenuTests: RoomReadingTestCase {
             try await one.fades()
             let other = try menu(second)
             try await other.open(over: stage.page)
-            let calls = room.calls.count
+            let calls = asked.count
             one.ends()
             try await wait()
-            XCTAssertEqual(room.calls.count, calls, "the end of the first one was taken for the second one's")
+            XCTAssertEqual(asked.count, calls, "the end of the first one was taken for the second one's")
             try await other.close()
             try await waitUntil("told again") { self.told.contains("59") }
         }
@@ -112,11 +112,11 @@ final class RowMenuTests: RoomReadingTestCase {
         XCTAssertTrue(controller.scrollViewShouldScrollToTop(list))
         let menu = try menu(59)
         try await menu.open()
-        let calls = room.calls.count
+        let calls = asked.count
         controller.scrollViewDidScrollToTop(list)
         try await publish(0..<61)
         try await wait()
-        XCTAssertEqual(room.calls.count, calls)
+        XCTAssertEqual(asked.count, calls)
         try await menu.close()
         try await waitUntil("told again") { self.told.contains("60") }
     }
@@ -134,10 +134,10 @@ final class RowMenuTests: RoomReadingTestCase {
         try await publish(0..<61)
         try await waitUntil("told again") { self.told.contains("60") }
         try await expectTold("a new list")
-        let calls = room.calls.count
+        let calls = asked.count
         menu.ends()
         try await wait()
-        XCTAssertEqual(room.calls.count, calls, "a late end changes something")
+        XCTAssertEqual(asked.count, calls, "a late end changes something")
     }
 
     func testThePageGoesUnderAnotherWithTheMenuOpen() async throws {
@@ -146,7 +146,7 @@ final class RowMenuTests: RoomReadingTestCase {
         let over = UIViewController()
         over.modalPresentationStyle = .fullScreen
         try XCTUnwrap(stage.window.rootViewController).present(over, animated: false)
-        try await waitUntil("hidden") { self.room.calls.last == "hidden" }
+        try await waitUntil("hidden") { self.asked.last == "hidden" }
         over.dismiss(animated: false)
         try await waitUntil("told again") { self.told.contains("59") }
         try await expectTold("back again")
@@ -167,9 +167,9 @@ final class RowMenuTests: RoomReadingTestCase {
         let menu = try menu(59)
         try await menu.open(over: stage.page)
         try await menu.fades()
-        let calls = room.calls.count
-        try await waitUntil("told again") { self.told.contains("59") && self.room.calls.count > calls }
-        XCTAssertEqual(room.calls[calls], "renewed")
+        let calls = asked.count
+        try await waitUntil("told again") { self.told.contains("59") && self.asked.count > calls }
+        XCTAssertEqual(asked[calls], "renewed")
     }
 
     /// Nothing was presented for it, or nobody told that it had come. No finger moves a list under a menu.
@@ -178,11 +178,11 @@ final class RowMenuTests: RoomReadingTestCase {
         for comes in [true, false] {
             try await menu(59).open(comes: comes)
             try await waitUntil("it lies over nothing") { !self.controller.witness.isMenuUp }
-            let calls = room.calls.count
+            let calls = asked.count
             controller.scrollViewWillBeginDragging(list)
             letGo()
-            try await waitUntil("told again") { self.told.contains("59") && self.room.calls.count > calls }
-            XCTAssertEqual(room.calls[calls], "renewed")
+            try await waitUntil("told again") { self.told.contains("59") && self.asked.count > calls }
+            XCTAssertEqual(asked[calls], "renewed")
         }
         XCTAssertEqual(hidden, 0)
     }
@@ -292,21 +292,29 @@ final class RowMenuTests: RoomReadingTestCase {
         XCTAssertNil(try MadeMenu(controller, on: "m:61"), "one of an ignored author")
         XCTAssertNotNil(try MadeMenu(controller, on: "m:62"))
         XCTAssertNil(try MadeMenu(controller, at: CGPoint(x: 100, y: list.contentSize.height + 50)), "no line")
-        XCTAssertEqual(try entries("62"), ["Quote"], "it has no text")
-        XCTAssertEqual(try entries("59"), ["Quote", "Copy text", "Select text…"])
+        expect(try await entries("62"), ["Quote"], "it has no text")
+        expect(try await entries("59"), ["Quote", "Copy text", "Select text…"])
         try await stage.publish(
             Records.timeline(rows(0..<20), version: 9, send: .readOnly, encrypted: false), in: room)
         try await rest()
-        XCTAssertEqual(try entries("19"), ["Copy text", "Select text…"], "nobody can write")
+        expect(try await entries("19"), ["Copy text", "Select text…"], "nobody can write")
         for line in stage.model?.view.lines ?? [] where !line.isMessage {
             guard controller.cell(line.id) != nil else { continue }
             XCTAssertNil(try MadeMenu(controller, on: line.id), "a line that is no message")
         }
     }
 
-    private func entries(_ id: String) throws -> [String] {
-        let entries = RowMenu.entries(try XCTUnwrap(controller.message("m:\(id)")).face)
-        for entry in entries { XCTAssertNotNil(UIImage(systemName: entry.symbol), "a picture that iOS has not") }
+    private func expect(_ entries: [String], _ expected: [String], _ why: String = "", line: UInt = #line) {
+        XCTAssertEqual(entries, expected, why, line: line)
+    }
+
+    /// Once the core has said that it has nothing more.
+    private func entries(_ id: String) async throws -> [String] {
+        let menu = try XCTUnwrap(MadeMenu(controller, on: "m:\(id)"))
+        let opening = try XCTUnwrap(menu.configuration.identifier as? RowMenu.Opening)
+        try await waitUntil("answered") { opening.core.isAnswered }
+        let entries = try menu.actions()
+        for entry in entries { XCTAssertNotNil(entry.image, "a picture that iOS has not") }
         return entries.map(\.title)
     }
 
@@ -494,7 +502,7 @@ final class RowMenuTests: RoomReadingTestCase {
         try await wait()
         XCTAssertEqual(list.contentInset.bottom, covered)
         try expectStill(before, "under the page")
-        stage.model?.endSelecting()
+        stage.model?.closeOver()
         try await waitUntil("the page is gone") { page.presentedOver.isEmpty }
         try await keyboard(true)
         try await expectTold("the page is gone")

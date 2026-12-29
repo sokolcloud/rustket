@@ -62,10 +62,10 @@ extension AppModel {
             places, isActive: openRooms.isActive, isCovered: browser.isUp || leave.ask != nil || warning != nil)
     }
 
-    /// The page "Select text…" lies over the app.
-    public var isSelectingText: Bool {
+    /// A page, a sheet or a question of the room on top lies over the app.
+    public var isRoomCovered: Bool {
         guard case .room(let rid)? = places.last else { return false }
-        return openRooms.model(rid)?.selecting != nil
+        return openRooms.model(rid)?.over != nil
     }
 
     /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.

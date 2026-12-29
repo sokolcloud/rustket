@@ -9,6 +9,10 @@ public final class MenuOpening {
     public private(set) var menu: MessageMenu
     /// False: the core's answer may still add something.
     public private(set) var isWhole = false
+    /// The core has answered, so nothing is missing.
+    public private(set) var isAnswered = false
+    /// Why it has not.
+    public private(set) var failure: LocalizedText?
 
     @ObservationIgnored private var waiting: [@MainActor (MessageMenu) -> Void] = []
 
@@ -22,10 +26,15 @@ public final class MenuOpening {
         if isWhole { then(menu) } else { waiting.append(then) }
     }
 
+    /// All of it is there or on its way.
+    var mayFill: Bool { isAnswered || !isWhole }
+
     /// Nil: no answer comes, and the menu stays as it is. Only the first one counts.
-    func end(_ next: MessageMenu? = nil) {
+    func end(_ next: MessageMenu? = nil, failure: LocalizedText? = nil) {
         guard !isWhole else { return }
         if let next, next != menu { menu = next }
+        isAnswered = next != nil
+        self.failure = failure
         isWhole = true
         let ready = waiting
         waiting = []

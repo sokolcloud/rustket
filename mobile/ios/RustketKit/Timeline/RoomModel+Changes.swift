@@ -2,6 +2,13 @@ import RustketCore
 
 /// What the person does with a message on the server, and what its menu has.
 extension RoomModel {
+    /// What the core has listed for a message as it was then.
+    struct KnownActions: Unprinted {
+        let message: String
+        let revision: UInt64?
+        let actions: [MessageAction]
+    }
+
     /// What is on its way of the message. Its row holds it.
     public func state(of id: String) -> MessageState { changes.state(rid, id) }
 
@@ -10,12 +17,15 @@ extension RoomModel {
     public func change(_ id: String, _ change: MessageChange) -> Bool {
         guard let calls, let newest else { return false }
         around.goesOn()
+        known = nil
         return changes.begin(change, of: id, in: calls, named: newest.header.name)
     }
 
+    public var canReact: Bool { newest?.header.canReact == true }
+
     /// A tap on a chip: sets or takes back the person's own, or shows who where nobody can react.
     public func tap(_ chip: ReactionChip, of id: String) {
-        guard newest?.header.canReact == true else { return showWho(id) }
+        guard canReact else { return showWho(id) }
         change(id, chip.change)
     }
 
@@ -55,24 +65,29 @@ extension RoomModel {
     }
 
     /// The menu of a message as it is drawn, asked for with each opening. The one before gets no answer any more.
-    public func menu(for id: String) -> MenuOpening {
+    public func openMenu(_ id: String) -> MenuOpening {
         around.goesOn()
         opening?.end()
         let own = drawnFace(id)?.choices ?? .none
-        let next = MenuOpening(id, MenuRules.menu([], own: own))
+        let revision = newest?.rows.first { $0.id == id }?.revision
+        if known?.message != id || known?.revision != revision { known = nil }
+        let next = MenuOpening(id, MenuRules.menu(known?.actions ?? [], own: own, reactions: reactions(id)))
         opening = next
         guard let calls, own.more else {
-            next.end()
+            next.end(next.menu)
             return next
         }
         Task { [weak self, weak next, tracker, log] in
             do {
                 let actions = try await tracker.run { try await calls.messageActions(id) }
                 guard let self else { return }
+                if let next, next === opening {
+                    known = KnownActions(message: id, revision: revision, actions: actions)
+                }
                 next?.end(MenuRules.menu(actions, own: own, reactions: reactions(id)))
             } catch {
                 log("menu not filled: \(ErrorName.of(error))")
-                next?.end()
+                next?.end(failure: ChangeFailure.why(error, send: calls.snapshot().header.send))
             }
         }
         return next
@@ -82,21 +97,23 @@ extension RoomModel {
     public func showWho(_ id: String) {
         guard let calls else { return }
         around.goesOn()
-        who?.close()
-        let revision = newest?.rows.first { $0.id == id }?.revision
-        who = ReactedModel((id, revision), calls: calls, tracker: tracker, log: log)
-    }
-
-    public func closeWho() {
-        who?.close()
-        who = nil
+        let row = newest?.rows.first { $0.id == id }
+        lay(
+            .reacted(ReactedModel((id, row?.revision), calls: calls, tracker: tracker, log: log)), id,
+            atMs: row?.tsMs)
     }
 
     /// With each timeline that has rows.
     func followWho() {
         guard let who, let row = newest?.rows.first(where: { $0.id == who.message }) else { return }
-        if row.body == .removed { closeWho() } else { who.take(revision: row.revision) }
+        who.take(revision: row.revision)
     }
+
+    /// The emoji of the picker, with those marked that the person has given.
+    public func picks(_ emoji: [String], for id: String) -> [QuickReaction] { QuickRules.row(reactions(id), of: emoji) }
+
+    /// A tap on one of the menu or the picker.
+    public func react(_ reaction: QuickReaction, to id: String) { change(id, reaction.change) }
 
     private func reactions(_ id: String) -> [ReactionStub] { newest?.rows.first { $0.id == id }?.reactions ?? [] }
 }

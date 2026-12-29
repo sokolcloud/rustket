@@ -209,12 +209,12 @@ final class PushAskTests: XCTestCase {
         app.room("r")?.draw(in: Records.setting())
         try await waitUntil("drawn") { app.room("r")?.view.lines.contains { $0.id == "m:m1" } ?? false }
         app.room("r")?.selectText("m1")
-        XCTAssertTrue(app.isSelectingText)
+        XCTAssertTrue(app.isRoomCovered)
         push.permitted = .never
         app.push.check()
         try await waitUntil("read") { app.push.permission == .never }
         try await notAsked()
-        app.room("r")?.endSelecting()
+        app.room("r")?.closeOver()
         app.openAddServer()
         try await notAsked()
         app.back()

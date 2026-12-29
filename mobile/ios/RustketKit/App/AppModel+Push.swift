@@ -10,7 +10,7 @@ extension AppModel {
     /// The rooms are in front and nothing of ours lies over them.
     var mayAskForNotifications: Bool {
         guard !closed, openRooms.isActive, case .home = screen else { return false }
-        return leave.ask == nil && warning == nil && !isSelectingText && !isInBrowser
+        return leave.ask == nil && warning == nil && !isRoomCovered && !isInBrowser
     }
 
     /// What holds the question back ends in many places, some of which know nothing of it: a question of ours, a page

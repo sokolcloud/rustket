@@ -89,7 +89,7 @@ private struct ScreenView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             pictures.emptyCache()
         }
-        .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp || app.isSelectingText))
+        .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp || app.isRoomCovered))
         .modifier(LeaveDialogs(app: app))
         .modifier(LinkWarningDialog(app: app))
     }

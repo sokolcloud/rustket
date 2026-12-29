@@ -664,6 +664,7 @@ public final class AppModel {
 
     private func warn(_ next: LinkRoute.Warning) {
         warnings += 1
+        openRooms.closeOvers()
         warning = LinkWarning(id: warnings, title: next.title, body: next.body)
     }
 

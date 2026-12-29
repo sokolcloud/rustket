@@ -25,8 +25,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let value: ComposerValue
     /// The line over the field when not all of what was put in had room.
     let tooLong: String
-    /// The model has a text to select from. Another answer brings the page up to date.
-    let isSelecting: Bool
+    /// Of what lies over the messages. Another answer brings the page up to date.
+    let over: Int?
     /// What lies over the page's upper end and over the composer.
     let top: CGFloat
     let bottom: CGFloat
@@ -35,6 +35,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let say: @MainActor (LocalizedText) -> Void
     let open: @MainActor (URL) -> Void
     let goToQuoted: @MainActor (_ quoted: String, _ message: String) -> Void
+    let markUnread: @MainActor (_ message: String) -> Void
 
     func makeCoordinator() -> RoomKeeper { RoomKeeper(model) }
 
@@ -47,7 +48,16 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.discard = { [weak model] in model?.writing.discard($0) }
         acts.quote = { [weak model] in model?.quote($0, atMs: $1) }
         acts.copy = { [weak keeper = context.coordinator] in keeper?.copy($0, $1) }
-        acts.selectText = { [weak keeper = context.coordinator] in keeper?.selectText($0, $1) }
+        let over = context.coordinator.over
+        acts.selectText = { [weak over] in over?.text($0, $1) }
+        acts.does = { [weak over] in over?.does($0, $1, $2) }
+        acts.react = { [weak over] in over?.react($0, $1, $2) }
+        acts.pick = { [weak over] in over?.picker($0, $1) }
+        acts.more = { [weak over] in over?.entries($0, $1, $2) }
+        acts.chip = { [weak over] in over?.tap($0, $1) }
+        acts.showWho = { [weak over] in over?.who($0) }
+        acts.offers = { [weak model] in model?.openMenu($0) }
+        acts.state = { [weak model] in model?.state(of: $0) }
         acts.isDeleted = { [weak model] in model?.isDeleted($0, atMs: $1) ?? true }
         acts.isRetrying = { [weak model] in model?.writing.isRetrying($0) ?? false }
         acts.open = open
@@ -78,8 +88,8 @@ final class RoomKeeper {
     private var say: @MainActor (LocalizedText) -> Void = { _ in }
     private var texts: Texts?
     private var cut: Cut?
-    /// The page of "Select text…". There is never more than one.
-    private weak var textPage: TextPage?
+    /// What lies over the messages.
+    let over: RoomOver
     /// The choice of a quote whose bar has come.
     private var chosen: ComposerModel.Chosen?
 
@@ -94,6 +104,7 @@ final class RoomKeeper {
 
     init(_ model: RoomModel) {
         self.model = model
+        over = RoomOver(page, model)
         page.loadViewIfNeeded()
         page.isTopOptional = true
         let field = page.field
@@ -132,17 +143,17 @@ final class RoomKeeper {
     func update(_ new: RoomTimeline) {
         (value, tooLong, say, texts) = (new.value, new.tooLong, new.say, new.drawing.texts)
         page.stands = new.stands
+        over.markUnread = new.markUnread
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
         show()
-        // Not as `new` says it, which can be older than the choice.
-        if model?.selecting == nil { textPage?.goes() }
+        over.follow()
     }
 
     /// The page goes for good. What stands in its field is the model's.
     func goes() {
         page.timeline?.goes()
-        textPage?.goes()
+        over.goes()
         link?.ends()
         link = nil
     }
@@ -174,21 +185,6 @@ final class RoomKeeper {
         guard let text = model?.copy(id, atMs: atMs) else { return }
         Clipboard.put(text.words, staysHere: text.staysHere)
         say(text.isCut ? L10n.room_timeline_copied_beginning : L10n.room_timeline_copied)
-    }
-
-    func selectText(_ id: String, _ atMs: Int64) {
-        guard let model, let texts = page.timeline?.drawing.texts, textPage?.isShown != true else { return }
-        model.selectText(id, atMs: atMs)
-        guard let text = model.selecting else { return }
-        let new = TextPage(text, in: texts) { [weak model] in
-            model?.selecting != nil
-        } closed: { [weak model] in
-            model?.endSelecting()
-        }
-        textPage = new
-        // By ear no menu has done so.
-        page.keepCovered()
-        new.show(over: page)
     }
 
     // The composer

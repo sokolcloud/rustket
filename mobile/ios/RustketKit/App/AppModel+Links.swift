@@ -167,7 +167,7 @@ extension AppModel {
             leave.ask == nil, warning == nil
         else { return false }
         if case .room(let rid) = top, let reading = openRooms.model(rid)?.reading {
-            guard !reading.isUnderSomething, !isSelectingText else { return false }
+            guard !reading.isUnderSomething, !isRoomCovered else { return false }
             reading.stopSeek()
         }
         return true

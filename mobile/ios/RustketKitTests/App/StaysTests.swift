@@ -132,14 +132,14 @@ final class StaysTests: WritingAppTestCase {
         let (model, _) = try await open(Records.message("m1", at: 1000, body: RowRecords.plain("words")))
         model.draw(in: Records.setting())
         try await waitUntil("drawn") { model.view.lines.contains { $0.id == "m:m1" } }
-        XCTAssertFalse(app.isSelectingText)
+        XCTAssertFalse(app.isRoomCovered)
         model.selectText("m1")
         XCTAssertNotNil(model.selecting)
-        XCTAssertTrue(app.isSelectingText)
-        model.endSelecting()
-        XCTAssertFalse(app.isSelectingText)
+        XCTAssertTrue(app.isRoomCovered)
+        model.closeOver()
+        XCTAssertFalse(app.isRoomCovered)
         model.selectText("m1")
         app.select("b")
-        XCTAssertFalse(app.isSelectingText, "the page has gone with its room")
+        XCTAssertFalse(app.isRoomCovered, "the page has gone with its room")
     }
 }

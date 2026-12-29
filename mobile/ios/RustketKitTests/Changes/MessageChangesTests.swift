@@ -372,7 +372,7 @@ final class MessageChangesTests: WritingAppTestCase {
         room.onLink { _ in secret + "link" }
         let change = MessageChange.react(key: secret, emoji: secret, on: true)
         model.change(row.id, change)
-        let menu = model.menu(for: row.id)
+        let menu = model.openMenu(row.id)
         model.showWho(row.id)
         var links: [String] = []
         model.copyLink(row.id) { links.append($0) }

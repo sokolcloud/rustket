@@ -192,7 +192,7 @@ final class RoomQuotesTests: WritingAppTestCase {
         XCTAssertNil(model.selecting, "a removed one can stay as a row")
         model.selectText("b")
         XCTAssertNotNil(model.selecting)
-        model.endSelecting()
+        model.closeOver()
         XCTAssertNil(model.selecting)
         XCTAssertNil(app.messages.current)
         model.selectText("b")

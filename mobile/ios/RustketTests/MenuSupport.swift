@@ -54,10 +54,25 @@ final class MadeMenu {
             interaction, configuration: configuration, highlightPreviewForItemWithIdentifier: configuration.identifier)
     }
 
+    /// The menu as the system asks for it, about half a second after the press.
+    func made() throws -> UIMenu {
+        typealias Provider = @convention(block) (NSArray) -> UIMenu?
+        let provider = try XCTUnwrap(configuration.value(forKey: "actionProvider")) as AnyObject
+        return try XCTUnwrap(unsafeBitCast(provider, to: Provider.self)([]))
+    }
+
+    /// All that can be chosen, from top to bottom.
+    func actions() throws -> [UIAction] { Self.actions(try made()) }
+
+    static func actions(_ menu: UIMenu) -> [UIAction] {
+        menu.children.flatMap { ($0 as? UIMenu).map(actions) ?? [$0 as? UIAction].compactMap { $0 } }
+    }
+
     /// The first entry is 0.
     func choose(_ number: Int) throws {
-        let opening = try XCTUnwrap(configuration.identifier as? RowMenu.Opening)
-        menu.choose(opening.entries[number], opening)
+        let all = try actions()
+        guard all.indices.contains(number) else { return XCTFail("no such entry") }
+        all[number].performWithSender(nil, target: nil)
     }
 
     /// `over`: who presents what stands for the menu; nil: nobody presents anything.

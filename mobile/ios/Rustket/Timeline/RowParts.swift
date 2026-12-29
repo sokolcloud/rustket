@@ -57,12 +57,10 @@ struct PartView: View, Unprinted {
             FlowLayout { MarksView(marks: marks) }
         case .attachments(let nodes):
             AttachmentsView(nodes: nodes)
-        case .reactions(let reactions):
-            ReactionsView(reactions: reactions)
         case .thread(let line):
             ThreadParts(line: line)
-        // `RowView` draws it with its buttons.
-        case .failed: EmptyView()
+        // `RowView` draws them with their buttons.
+        case .reactions, .failed: EmptyView()
         }
     }
 }
@@ -190,42 +188,79 @@ private struct MarkView: View, Unprinted {
     }
 }
 
-/// They are no buttons yet and do not look like some.
-private struct ReactionsView: View, Unprinted {
+/// The reactions of a message, each a button. A finger needs more height than they have, and finds it within the row
+/// alone: what lies further below belongs to the next message.
+struct ReactionsView: View, Unprinted {
     let reactions: RowReactions
+    /// The message's.
+    let id: String
+    let state: MessageState?
+    let tap: (ReactionChip) -> Void
+    let showWho: () -> Void
+
+    /// So far a button reaches over what is drawn of it, above and below.
+    static let reach: CGFloat = 6
 
     var body: some View {
-        FlowLayout(spacing: 6, rowSpacing: 6) {
+        FlowLayout(spacing: 6, rowSpacing: 2 * Self.reach) {
             ForEach(reactions.chips.indices, id: \.self) { index in
                 let chip = reactions.chips[index]
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(verbatim: chip.emoji.name(40))
-                        .multilineTextAlignment(.leading)
-                        .whole()
-                    Text(verbatim: chip.count)
-                        .fontWeight(chip.isMine ? .bold : nil)
-                        .monospacedDigit()
+                let isBusy = state?.isUnderWay(chip) == true
+                #if DEBUG
+                    let _ = RowView.heard?(id)
+                #endif
+                button {
+                    tap(chip)
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(verbatim: chip.emoji.name(40))
+                            .multilineTextAlignment(.leading)
+                            .whole()
+                        Text(verbatim: chip.count)
+                            .fontWeight(chip.isMine ? .bold : nil)
+                            .monospacedDigit()
+                    }
+                    .modifier(Chip(isMine: chip.isMine))
                 }
-                .modifier(Chip(isMine: chip.isMine))
+                .opacity(isBusy ? 0.45 : 1)
+                .allowsHitTesting(!isBusy)
+                .accessibilityIdentifier("row.\(id).reaction.\(index)")
             }
             .comesAtOnce()
-            if let more = reactions.more { Text(verbatim: more).modifier(Chip(isMine: false)).comesAtOnce() }
+            if let more = reactions.more {
+                button(act: showWho) { Text(verbatim: more).modifier(Chip(isMine: false)) }
+                    .accessibilityIdentifier("row.\(id).reaction.more")
+                    .comesAtOnce()
+            }
         }
+    }
+
+    private func button(act: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+        Button(action: act) {
+            label()
+                .padding(.vertical, Self.reach)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -Self.reach)
     }
 }
 
 private struct Chip: ViewModifier {
     let isMine: Bool
 
+    @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 32
+
     func body(content: Content) -> some View {
         content
             .font(.footnote)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+            .frame(minWidth: 44, minHeight: max(32, height))
+            .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 16))
             .overlay {
                 if isMine {
-                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 1.5).comesAtOnce()
+                    RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor, lineWidth: 1.5).comesAtOnce()
                 }
             }
     }

@@ -21,7 +21,7 @@ final class ChangesFlowTests: TimelineFlowTestCase {
     }
 
     private func entries(_ id: String, _ room: RoomModel) async throws -> [MenuEntry] {
-        let opening = room.menu(for: id)
+        let opening = room.openMenu(id)
         try await waitUntil("filled", timeout: 30) { opening.isWhole }
         return Array(opening.menu.groups.joined())
     }

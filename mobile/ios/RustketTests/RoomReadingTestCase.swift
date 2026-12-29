@@ -56,6 +56,9 @@ class RoomReadingTestCase: XCTestCase {
     /// In the viewing that the core is in.
     var told: Set<String> { room.isShown ? Set(room.viewings.last ?? []) : [] }
 
+    /// All that the core was asked, but for what the menu of a message has.
+    var asked: [String] { room.calls.filter { !$0.hasPrefix("actions ") } }
+
     var tellings: Int { room.calls.count { $0.hasPrefix("shown ") } }
 
     // Where the lines stand

@@ -21,8 +21,20 @@ final class TimelineActs {
     var quote: (String, Int64) -> Void = { _, _ in }
     var copy: (String, Int64) -> Void = { _, _ in }
     var selectText: (String, Int64) -> Void = { _, _ in }
-    /// "More" of a message, by its id.
-    var more: (String) -> Void = { _ in }
+    /// Whatever else its menu offers.
+    var does: (MenuEntry, String, Int64) -> Void = { _, _, _ in }
+    /// One of the emoji in the menu, the sheet with all of them, and the menu as a sheet, with what the menu was opened
+    /// with, if it was.
+    var react: (QuickReaction, String, Int64) -> Void = { _, _, _ in }
+    var pick: (String, Int64) -> Void = { _, _ in }
+    var more: (String, Int64, MenuOpening?) -> Void = { _, _, _ in }
+    /// The menu of a message is about to open: what it offers. Nil: there is no room any more.
+    var offers: (String) -> MenuOpening? = { _ in nil }
+    /// What is on its way of a message. Its row holds it.
+    var state: (String) -> MessageState? = { _ in nil }
+    /// A tap on one of its reactions, and on "+3" behind them. See `tap`.
+    var chip: (ReactionChip, String) -> Void = { _, _ in }
+    var showWho: (String) -> Void = { _ in }
     /// The same two of a message whose line has gone: whether it was deleted, or is only not loaded any more.
     var isDeleted: (String, Int64) -> Bool = { _, _ in true }
     /// Whether a ring stands in place of its buttons. Asked while a failed row is drawn, which is drawn anew with the
@@ -36,6 +48,8 @@ final class TimelineActs {
     /// When "Discard" was taken last. The message before stands in that one's place then, with its "Discard" under a
     /// finger that taps once more.
     private var discardedAt: ContinuousClock.Instant?
+    /// The last tap on a reaction.
+    private var reacted: (id: String, at: ContinuousClock.Instant)?
     /// When a button beside the lines was tapped last that moves them or goes from over them.
     private var movedAt: ContinuousClock.Instant?
 
@@ -45,15 +59,25 @@ final class TimelineActs {
     /// Such a button was tapped: "Retry" or "Discard" may come under a finger that taps once more.
     func linesMove() { movedAt = now() }
 
-    /// Of the menu of a message, and the same by ear.
-    func choose(_ kind: RowAction.Kind, _ id: String, atMs: Int64) {
-        switch kind {
+    /// Of the menu of a message.
+    func choose(_ entry: MenuEntry, _ id: String, atMs: Int64) {
+        switch entry {
         case .quote: quote(id, atMs)
-        case .copy: copy(id, atMs)
+        case .copyText: copy(id, atMs)
         case .selectText: selectText(id, atMs)
-        case .more: more(id)
-        case .open, .goToQuoted, .show, .uncover, .failed: break
+        default: does(entry, id, atMs)
         }
+    }
+
+    /// A finger that taps twice means one change: where the server is quick, the second tap would take it back, or
+    /// find the reaction that has come in the place of one that is gone.
+    static let doubleTap = Duration.milliseconds(500)
+
+    func tap(_ chip: ReactionChip, of id: String) {
+        let now = now()
+        if let reacted, reacted.id == id, now - reacted.at < Self.doubleTap { return }
+        reacted = (id, now)
+        self.chip(chip, id)
     }
 
     func act(_ kind: FailedAction.Kind, on row: RowValue) {
@@ -115,7 +139,7 @@ struct TimelineLineView: View, Unprinted {
                 row: row,
                 face: row.face(
                     startsGroup: line.startsGroup, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers),
-                startsGroup: line.startsGroup, acts: drawing.acts)
+                startsGroup: line.startsGroup, acts: drawing.acts, state: drawing.acts.state(row.id))
         }
     }
 }

@@ -5,19 +5,6 @@ import UIKit
 /// and never its place, which moves when a page comes from above or a message at the end.
 @MainActor
 final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
-    struct Entry: Unprinted {
-        let kind: RowAction.Kind
-        let title: String
-
-        var symbol: String {
-            switch kind {
-            case .quote: "text.quote"
-            case .copy: "doc.on.doc"
-            default: "selection.pin.in.out"
-            }
-        }
-    }
-
     /// One opening of the menu. The system hands it back with each question about it, and may print it.
     final class Opening: NSObject, NSCopying {
         let line: String
@@ -25,10 +12,11 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
         let id: String
         /// When it was sent: its row can be gone when something is chosen.
         let atMs: Int64
-        let entries: [Entry]
+        /// What the core says of it, as far as it has.
+        let core: MenuOpening
 
-        init(_ line: String, _ id: String, _ atMs: Int64, _ entries: [Entry]) {
-            (self.line, self.id, self.atMs, self.entries) = (line, id, atMs, entries)
+        init(_ line: String, _ id: String, _ atMs: Int64, _ core: MenuOpening) {
+            (self.line, self.id, self.atMs, self.core) = (line, id, atMs, core)
         }
 
         func copy(with zone: NSZone? = nil) -> Any { self }
@@ -70,30 +58,68 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
         close()
     }
 
-    /// What may be done with a message as it is drawn; none: there is no menu.
-    static func entries(_ face: RowFace) -> [Entry] {
-        face.spoken.actions.filter { [.quote, .copy, .selectText].contains($0.kind) }
-            .map { Entry(kind: $0.kind, title: $0.name) }
+    /// All of the menu, from what is there by now: about half a second after the core was asked. Nothing is added to it
+    /// later, since an entry could come under a finger that is on its way to another. What is missing is in the sheet.
+    func made(_ opening: Opening) -> UIMenu {
+        guard let list else { return UIMenu() }
+        let (menu, texts) = (opening.core.menu, list.drawing.texts)
+        var parts = quick(menu.quick, opening, list)
+        parts += menu.groups.map { group in
+            line(
+                group.map { entry in
+                    UIAction(
+                        title: texts.resolve(entry.name), image: UIImage(systemName: entry.symbol),
+                        attributes: entry.isDestructive ? .destructive : []
+                    ) { [weak list] _ in
+                        // The message may be gone by now, and its line be another one's.
+                        list?.drawing.acts.choose(entry, opening.id, atMs: opening.atMs)
+                    }
+                })
+        }
+        if !opening.core.isAnswered {
+            let more = UIAction(
+                title: texts.resolve(L10n.room_timeline_more), image: UIImage(systemName: MenuEntry.moreSymbol)
+            ) { [weak list] _ in list?.drawing.acts.more(opening.id, opening.atMs, opening.core) }
+            parts.append(line([more]))
+        }
+        return UIMenu(children: parts)
     }
 
-    /// The message may be gone by now, and its line be another one's.
-    func choose(_ entry: Entry, _ opening: Opening) {
-        list?.drawing.acts.choose(entry.kind, opening.id, atMs: opening.atMs)
+    private func line(_ children: [UIMenuElement]) -> UIMenu { UIMenu(options: .displayInline, children: children) }
+
+    /// Two lines of small elements. In one the system draws only four beside each other, and a palette hides its end.
+    private func quick(_ reactions: [QuickReaction], _ opening: Opening, _ list: TimelineController) -> [UIMenu] {
+        guard !reactions.isEmpty else { return [] }
+        let texts = list.drawing.texts
+        var elements = reactions.map { reaction in
+            let name = texts.resolve(reaction.spoken)
+            let action = UIAction(
+                title: name, image: EmojiPicture.of(reaction.emoji, list.traitCollection),
+                state: reaction.isGiven ? .on : .off
+            ) { [weak list] _ in list?.drawing.acts.react(reaction, opening.id, opening.atMs) }
+            action.accessibilityLabel = name
+            return action
+        }
+        elements.append(
+            UIAction(
+                title: texts.resolve(L10n.room_timeline_act_react), image: UIImage(systemName: MenuEntry.pickerSymbol)
+            ) { [weak list] _ in list?.drawing.acts.pick(opening.id, opening.atMs) })
+        return [Array(elements.prefix(4)), Array(elements.dropFirst(4))].map { part in
+            let menu = line(part)
+            menu.preferredElementSize = .small
+            return menu
+        }
     }
 
     func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard let list, let line = list.line(at: location), let message = list.message(line) else { return nil }
-        let opening = Opening(line, message.row.id, message.row.atMs, Self.entries(message.face))
-        guard !opening.entries.isEmpty else { return nil }
+        guard let list, let line = list.line(at: location), let message = list.message(line),
+            message.face.choices.any, let core = list.drawing.acts.offers(message.row.id)
+        else { return nil }
+        let opening = Opening(line, message.row.id, message.row.atMs, core)
         return UIContextMenuConfiguration(identifier: opening, previewProvider: nil) { [weak self] _ in
-            UIMenu(
-                children: opening.entries.map { entry in
-                    UIAction(title: entry.title, image: UIImage(systemName: entry.symbol)) { _ in
-                        self?.choose(entry, opening)
-                    }
-                })
+            self?.made(opening)
         }
     }
 
