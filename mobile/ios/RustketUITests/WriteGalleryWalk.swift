@@ -183,7 +183,7 @@ final class WriteGalleryWalk: WalkCase {
         try await walk.needRoomsTitle()
         try await walk.needLiveRooms()
         try await walk.reachRow("room.\(Self.quiet)")
-        try await walk.needMark("mobile.room.waiting", in: Self.quiet, true)
+        try await walk.needMark("mobile.uploads.waiting", in: Self.quiet, true)
         try await walk.shoot("kept-01-mark")
         try await walk.openRoom(Self.quiet, "quiet-corner")
         try await walk.needWaiting(id, "cache.waiting_retry")

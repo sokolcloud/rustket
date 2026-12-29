@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   field when the form appears.
 - Android app: the sign-in page finds a server that was down by itself once it is back,
   and at once when the network returns, without a tap on "Retry".
+- Android app: the mark of a room whose message is still to be sent by itself says
+  "Waiting to be sent". It said "Waiting for the connection", also when there was one.
 
 ## [0.7.0] - 2026-12-30
 

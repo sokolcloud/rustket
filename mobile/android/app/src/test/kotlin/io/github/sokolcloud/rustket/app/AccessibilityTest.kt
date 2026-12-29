@@ -700,7 +700,7 @@ class AccessibilityTest {
     /** The row's words in the order they are read: name, mark, time. */
     @Test
     fun theListReadsWhatWasNotSentWhereTheDraftStands() {
-        for ((unsent, word) in listOf(UnsentMark.FAILED to "mobile.room_mark.not_sent", UnsentMark.WAITING to "mobile.room.waiting")) {
+        for ((unsent, word) in listOf(UnsentMark.FAILED to "mobile.room_mark.not_sent", UnsentMark.WAITING to "mobile.uploads.waiting")) {
             val look = RowRules.look(row("r", muted = true, draft = true, encrypted = true).copy(unsent = unsent))
             val keys = look.marks.map { RowRules.markText(it).also(::assertResolvable).key }
             assertEquals(listOf("mobile.room_mark.muted", word, "room_panel.encrypted"), keys)

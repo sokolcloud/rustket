@@ -142,7 +142,7 @@ object RowRules {
             RowMark.FAVORITE -> "mobile.room_mark.favorite"
             RowMark.MUTED -> "mobile.room_mark.muted"
             RowMark.NOT_SENT -> "mobile.room_mark.not_sent"
-            RowMark.WAITING -> "mobile.room.waiting"
+            RowMark.WAITING -> "mobile.uploads.waiting"
             RowMark.DRAFT -> "mobile.room_mark.draft"
             RowMark.ENCRYPTED -> "room_panel.encrypted"
             RowMark.INVITED -> "mobile.room_mark.invited"

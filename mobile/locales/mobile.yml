@@ -1640,6 +1640,7 @@ mobile.uploads.title:
   es: "Archivos en envío"
   th: "ไฟล์ที่กำลังส่ง"
   zh: "正在发送的文件"
+# Also the mark of a room or a thread with a message that is sent by itself.
 mobile.uploads.waiting:
   en: "Waiting to be sent"
   ru: "Ждёт отправки"

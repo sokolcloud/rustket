@@ -2808,7 +2808,7 @@ helpers are in `ui/Common.kt`:
   kept as the text is,
   the text kept per room and user while the process lives and for the room on screen in the
   activity's saved state; the core's draft follows the field (`Room.set_draft`, the room list's
-  draft mark, in whose place "Not sent" or "Waiting for the connection" stands while
+  draft mark, in whose place "Not sent" or "Waiting to be sent" stands while
   `RoomRow.unsent` says so: `RowRules.typedMark`) when typing pauses (half a second), when the room is hidden or left and at once when
   the field empties, and fills an empty field when the room opens. What is unsent outlives the
   process (`Rustket.setKeepUnsent` with everything, in `RustketApp`, before the start; `docs/mobile.md`, What

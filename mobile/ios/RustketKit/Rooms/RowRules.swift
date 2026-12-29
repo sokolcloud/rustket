@@ -152,7 +152,7 @@ public enum RowRules {
         case .favorite: return L10n.mobile_room_mark_favorite
         case .muted: return L10n.mobile_room_mark_muted
         case .notSent: return L10n.mobile_room_mark_not_sent
-        case .waiting: return L10n.mobile_room_waiting
+        case .waiting: return L10n.mobile_uploads_waiting
         case .draft: return L10n.mobile_room_mark_draft
         case .encrypted: return L10n.room_panel_encrypted
         case .invited: return L10n.mobile_room_mark_invited
