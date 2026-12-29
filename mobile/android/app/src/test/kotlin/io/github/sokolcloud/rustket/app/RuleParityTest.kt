@@ -101,6 +101,12 @@ class RuleParityTest {
 
     @Test
     fun bothSayWhetherAWriteMayHaveHappened() {
+        for (kind in kinds) {
+            for (reason in reasons) {
+                val info = ErrorInfo(kind, reason)
+                assertEquals("$info", info.mayHaveHappened(), WriteRules.mayHaveHappened(info))
+            }
+        }
         for (e in thrown) assertEquals("$e", e.mayHaveHappened(), WriteRules.mayHaveHappened(e))
         assertTrue("not the facade's: not known", WriteRules.mayHaveHappened(IllegalStateException("x")))
     }

@@ -893,12 +893,11 @@ impl Room {
     /// kinds of `message_actions` (`NotSent`, `MessageGone`). The server's
     /// answers: `Refused { MessageGone }` for a message it does not have or
     /// show (`error-invalid-message_id`); the others as for the other
-    /// actions. `NotConnected` after the call means nothing was sent;
-    /// after `Network`, `Timeout` or `Server` the report may have reached
-    /// the server (no automatic retry). A sign-out while it runs answers
-    /// `NotSignedIn` (the request may still reach the server). The
-    /// description reaches no log line, no error text and no `Debug`
-    /// output.
+    /// actions. `FfiError.may_have_happened` says whether a failed report
+    /// may have been filed all the same (no automatic retry). A sign-out
+    /// while the request is out does not end the wait: the call answers what
+    /// the server did. The description reaches no log line, no error text
+    /// and no `Debug` output.
     pub async fn report_message(
         &self,
         message_id: String,
@@ -1591,13 +1590,12 @@ impl Room {
     /// an owner), `Refused { UnknownUser }`, `Refused { NotAllowed }` (no
     /// permission, an archived room), `UnknownRoom`, the others as for the
     /// other actions. Muting a muted member or unmuting one who is not muted
-    /// is no refusal on Rocket.Chat 8.9.1. After `Network`, `Timeout`,
-    /// `Server`, `RateLimited` or `Internal` the action may have happened:
-    /// ask the card again (no automatic retry); only `NotConnected`, a
-    /// refusal and the argument errors mean it did not (`NotConnected` after
-    /// the call reached its turn means nothing was sent). A sign-out while
-    /// the request runs answers `NotSignedIn` (the request may still reach
-    /// the server).
+    /// is no refusal on Rocket.Chat 8.9.1. `FfiError.may_have_happened`
+    /// says whether a failed action may have been carried out all the same:
+    /// ask the card again then (no automatic retry). A sign-out while the
+    /// request is out does not end the wait: the call answers what the
+    /// server did. What the server carried out is `Ok`, also when the room
+    /// is gone before the state shows it.
     pub async fn member_action(
         &self,
         user_id: String,

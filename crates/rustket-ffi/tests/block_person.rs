@@ -21,7 +21,7 @@ use support::details::*;
 use support::find::{
     DM_BOB, Scripted, fixture_reply, permission_changed, permissions, serve_rooms,
 };
-use support::mock_rc::{Gate, Reply, UID, method_path};
+use support::mock_rc::{Gate, Reply, UID, method_path, outcomes};
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -640,8 +640,9 @@ fn the_steps_go_on_without_their_caller() {
     );
 }
 
-/// A sign-out between the steps: the caller answers `NotSignedIn`, and no
-/// later step goes out, also under the next sign-in.
+/// A sign-out between the steps: the caller answers `NotSignedIn` once the
+/// step that runs has ended (the blocking never began), and no later step
+/// goes out, also under the next sign-in.
 #[test]
 fn a_sign_out_stops_the_steps() {
     let (s, r) = world("block-person-sign-out", None, Vec::new());
@@ -652,9 +653,177 @@ fn a_sign_out_stops_the_steps() {
     s.mock.wait_request(|r| r.is("POST", CREATE));
     let a = s.account.clone();
     call("logout", async move { a.logout(false).await }).unwrap();
-    assert_eq!(join_within(running), Err(FfiError::NotSignedIn));
     sign_in(&s.account, &s.rec);
     gate.open();
+    let half = join_within(running).unwrap();
+    assert_eq!(half.ignore, BlockIgnore::Ignored);
+    let failed = half.failed.unwrap();
+    assert_eq!(failed.kind, ErrorKind::NotSignedIn);
+    assert!(!failed.may_have_happened());
     std::thread::sleep(QUIET_WINDOW);
     assert_eq!(count(&s, "POST", BLOCK), 0);
+}
+
+fn log_out(s: &Setup) {
+    let a = s.account.clone();
+    call("logout", async move { a.logout(false).await }).unwrap();
+}
+
+/// A sign-out or a suspension while the person's name is read: no direct
+/// room is made after it, by the old session or a new one.
+#[test]
+fn no_room_is_made_after_the_name_was_read_too_late() {
+    for signs_out in [true, false] {
+        let (s, r) = world(&format!("block-person-late-{signs_out}"), None, Vec::new());
+        let gate = Gate::new();
+        r.details.users_info.push(user(BOB, "bob").held(&gate));
+        let running = blocking(&s, BOB, "bob", None, true);
+        s.mock.wait_request(|r| r.is("GET", INFO));
+        let ended = if signs_out {
+            log_out(&s);
+            sign_in(&s.account, &s.rec);
+            FfiError::NotSignedIn
+        } else {
+            let rk = s.rk.clone();
+            call("suspend", async move { rk.suspend().await }).unwrap();
+            FfiError::NotConnected
+        };
+        gate.open();
+        assert_eq!(join_within(running), Err(ended));
+        nothing_sent(&s);
+    }
+}
+
+/// The app is suspended while the direct room is made: the person is not
+/// blocked, and the room stays in the list.
+#[test]
+fn a_room_made_before_a_suspension_stays() {
+    let (s, r) = world("block-person-suspended", None, Vec::new());
+    let gate = Gate::new();
+    r.create
+        .push(fixture_reply("im_create_bob.json").held(&gate));
+    let running = blocking(&s, BOB, "bob", None, true);
+    s.mock.wait_request(|r| r.is("POST", CREATE));
+    let rk = s.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    gate.open();
+    let e = join_within(running).unwrap_err();
+    assert_eq!(e, FfiError::NotConnected);
+    assert!(!e.may_have_happened());
+    assert_eq!(count(&s, "POST", BLOCK), 0);
+    assert!(listed(&s, DM_BOB));
+}
+
+/// The id of a direct room can hold its members' ids: no line about the
+/// block or the hiding after it names the room.
+#[test]
+fn the_direct_room_is_in_no_line_about_a_block() {
+    let logs = logs();
+    let (s, r) = world("block-person-logs", None, Vec::new());
+    r.block.push(failed("error-not-allowed"));
+    block_bob(&s).unwrap();
+    r.hide.push(failed("error-not-allowed"));
+    assert_eq!(block_bob(&s), done(BlockIgnore::NotAsked));
+    let sid = s.account.server_id();
+    for line in ["change did not arrive in time", "a room action failed"] {
+        assert!(log_count(&logs, &sid, line) >= 2, "{line}");
+    }
+    for l in logs.flushed_since_start() {
+        let about = l.contains("a room action") || l.contains("block");
+        assert!(!(about && l.contains(DM_BOB)), "{l}");
+    }
+}
+
+/// A sign-out while the ignoring or the block is out: the caller gets how
+/// that request ended, the call behind it `NotSignedIn`. Seen red with
+/// `NotSignedIn` for all at the sign-out.
+#[test]
+fn a_sign_out_leaves_the_running_step_its_answer() {
+    // (the block's answer, blocked, whether it may be)
+    for (n, (reply, open)) in [
+        (ok(), None),
+        (Reply::cut(), Some(true)),
+        (failed("error-invalid-room"), Some(false)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (s, r) = world(&format!("block-person-out-{n}"), None, known());
+        let gate = Gate::new();
+        r.block.push(reply.held(&gate));
+        let running = blocking(&s, BOB, "bob", Some(MAIN), true);
+        s.mock.wait_request(|r| r.is("POST", BLOCK));
+        let behind = blocking(&s, BOB, "bob", Some(MAIN), false);
+        std::thread::sleep(QUIET_WINDOW);
+        log_out(&s);
+        assert_eq!(join_within(behind), Err(FfiError::NotSignedIn));
+        assert!(!running.is_finished(), "answered before the server");
+        gate.open();
+        let out = join_within(running).unwrap();
+        assert_eq!(out.ignore, BlockIgnore::Ignored);
+        assert_eq!(out.failed.map(|e| e.may_have_happened()), open, "{n}");
+    }
+
+    let (s, r) = world("block-person-ignore-out", None, known());
+    let gate = Gate::new();
+    r.ignore.push(Reply::cut().held(&gate));
+    let running = blocking(&s, BOB, "bob", Some(MAIN), true);
+    s.mock.wait_request(|r| r.is("GET", IGNORE));
+    log_out(&s);
+    gate.open();
+    let e = join_within(running).unwrap_err();
+    assert!(e.may_have_happened(), "{e:?}");
+    assert_eq!(count(&s, "POST", BLOCK), 0);
+}
+
+/// A sign-out once the server has blocked, before the room shows it or while
+/// the made room is hidden: the person is blocked.
+#[test]
+fn a_sign_out_after_the_block_is_no_failure() {
+    let (s, _r) = world("block-person-confirmed", None, known());
+    s.account
+        .set_room_action_wait_for_tests(Duration::from_secs(60));
+    let running = blocking(&s, BOB, "bob", None, true);
+    s.mock.wait_request(|r| r.is("POST", BLOCK));
+    std::thread::sleep(QUIET_WINDOW);
+    log_out(&s);
+    assert_eq!(join_within(running), done(BlockIgnore::NotAsked));
+
+    let (s, r) = world("block-person-hiding", None, Vec::new());
+    let gate = Gate::new();
+    r.hide.push(ok().held(&gate));
+    let running = blocking(&s, BOB, "bob", None, true);
+    s.mock.wait_request(|r| r.is("POST", HIDE));
+    log_out(&s);
+    assert_eq!(join_within(running), done(BlockIgnore::NotAsked));
+    gate.open();
+}
+
+/// How the block failed says whether the person may be blocked: beside the
+/// ignoring that was done in `failed`, without one in the call's error.
+#[test]
+fn a_failed_block_says_whether_it_may_have_happened() {
+    for (n, (reply, open)) in outcomes().into_iter().enumerate() {
+        let (s, r) = world(&format!("block-person-outcome-{n}"), None, known());
+        r.block.push(reply);
+        let failed = block_bob(&s).unwrap().failed.unwrap();
+        assert_eq!(failed.may_have_happened(), open, "{failed:?}");
+    }
+    for (n, (reply, open)) in outcomes().into_iter().enumerate() {
+        let (s, r) = world(&format!("block-person-call-{n}"), None, known());
+        r.block.push(reply);
+        let e = block_person(&s, BOB, "bob", None, true).unwrap_err();
+        assert_eq!(e.may_have_happened(), open, "{e:?}");
+    }
+    // The direct room is made first: a step of the same call.
+    for (n, (reply, open)) in outcomes().into_iter().enumerate() {
+        let (s, r) = world(&format!("block-person-create-{n}"), None, Vec::new());
+        r.create.push(reply);
+        let failed = block_bob(&s).unwrap().failed.unwrap();
+        assert_eq!(failed.may_have_happened(), open, "{failed:?}");
+        assert_eq!(count(&s, "POST", BLOCK), 0);
+    }
+    let (s, _r) = world("block-person-closed-port", None, known());
+    s.mock.close();
+    assert_eq!(block_bob(&s), Err(FfiError::NotConnected));
 }

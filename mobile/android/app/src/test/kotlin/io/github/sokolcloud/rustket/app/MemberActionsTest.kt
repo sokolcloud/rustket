@@ -401,11 +401,18 @@ class MemberActionsTest {
             end(BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.NotConnected, null))) to "mobile.block.half",
             end(null, FfiException.Refused(Refusal.NOT_ALLOWED)) to "admin.not_allowed",
             end(null, FfiException.Refused(Refusal.UNKNOWN_USER)) to "mobile.refusal.unknown_user",
-            end(null, FfiException.NotConnected()) to "mobile.admin.not_connected",
+            // Never "nothing was changed": a direct message may have been made.
+            end(null, FfiException.NotConnected()) to "mobile.invite.not_connected",
             end(BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.Network, null))) to "mobile.block.half_unknown",
             end(null, FfiException.Network("x")) to "mobile.block.unknown",
             end(null, FfiException.Timeout()) to "mobile.block.unknown",
-            end(null, FfiException.RateLimited(null)) to "mobile.member.may_have_happened",
+            end(null, FfiException.Server("x")) to "mobile.block.unknown",
+            end(null, FfiException.AccountStopped()) to "mobile.block.unknown",
+            end(null, IllegalStateException("x")) to "mobile.block.unknown",
+            end(BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.Server, null))) to "mobile.block.half_unknown",
+            end(BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.NotSignedIn, null))) to "mobile.block.half",
+            end(BlockOutcome(BlockIgnore.IGNORED, ErrorInfo(ErrorKind.RateLimited(null), null))) to "mobile.block.half",
+            end(null, FfiException.RateLimited(null)) to "errors.rate_limited",
             // The direct message went meanwhile, not the card's room: its actions stay.
             end(null, FfiException.UnknownRoom()) to "mobile.member.may_have_happened",
         )
@@ -413,7 +420,7 @@ class MemberActionsTest {
             assertEquals(key, o.line.key)
             assertResolvable(o.line)
             assertFalse(key, o.actionsGone)
-            assertEquals(key, key != "mobile.admin.not_connected", o.readAgain)
+            assertEquals(key, key !in setOf("mobile.invite.not_connected", "errors.rate_limited"), o.readAgain)
         }
         assertResolvable(MemberRules.blockQuestion("Bob", ignores = true))
         assertResolvable(MemberRules.blockQuestion("Bob", ignores = false))
@@ -496,8 +503,10 @@ class MemberActionsTest {
             Triple(FfiException.Refused(Refusal.UNKNOWN_USER), text("mobile.refusal.unknown_user"), true),
             // Nothing happened: not read again.
             Triple(FfiException.NotConnected(), text("mobile.admin.not_connected"), false),
+            Triple(FfiException.RateLimited(5_000u), text("mobile.error.rate_limited_seconds", "count" to 5), false),
+            Triple(FfiException.NotSignedIn(), text("mobile.error.not_signed_in"), false),
             // Not known: it may have been done; the card says so and reads the member again.
-            Triple(FfiException.RateLimited(5_000u), mayHave, true),
+            Triple(FfiException.AccountStopped(), mayHave, true),
             Triple(FfiException.Network("x"), mayHave, true),
             Triple(FfiException.Timeout(), mayHave, true),
             Triple(FfiException.Server("x"), mayHave, true),

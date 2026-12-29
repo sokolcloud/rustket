@@ -31,8 +31,11 @@
 //!
 //! One call about a person at a time: the same call joins it, another one
 //! waits behind it. The steps are the account's own: they go on when the
-//! caller stops waiting or the room's handle closes; a sign-out answers
-//! `NotSignedIn` and no further step starts.
+//! caller stops waiting or the room's handle closes. After a sign-out
+//! nothing more that changes something is asked for (no `im.create` after
+//! `users.info` either), and the call answers once the step that runs has
+//! ended: with that step's error, or with `NotSignedIn` for the blocking that
+//! never began.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -56,7 +59,7 @@ use super::targets::{member_sub, valid_id};
 use super::{RoomCmd, RoomDone, answer, people};
 use crate::FfiError;
 use crate::dto::people::{BlockIgnore, BlockOutcome};
-use crate::error::{ErrorInfo, Refusal, never_sent};
+use crate::error::{ErrorInfo, Refusal};
 
 /// A call of `block_person`. No `Debug`: it names a person.
 pub(crate) struct Ask {
@@ -73,6 +76,9 @@ pub(crate) struct Ask {
 #[derive(Default)]
 pub(in crate::account) struct Blocks {
     runs: HashMap<String, Run>,
+    /// The runs of a workspace that was replaced, by their numbers, each
+    /// until the step that ran then ends.
+    left: HashMap<u64, Run>,
     /// The persons an `im.create` of a block made a room with, or may have:
     /// the account knew none before it.
     made: HashSet<String>,
@@ -102,6 +108,8 @@ pub(crate) struct StepDone {
 
 enum End {
     Ignored(Result<(), FfiError>),
+    /// The user name the server gives the person now, to make the room with.
+    Named(Result<String, FfiError>),
     /// The direct room; `sent`: `im.create` made it, or may have.
     Made {
         opened: Result<Box<Opened>, FfiError>,
@@ -223,15 +231,31 @@ fn block(actor: &mut Actor, user_id: &str) {
         Ok(PersonBlock::Direct { rid, .. }) => block_in(actor, user_id, rid),
         Ok(PersonBlock::Create) => match client(actor) {
             Err(e) => finish(actor, user_id, Err(e)),
-            Ok((rest, me)) => {
+            Ok((rest, _)) => {
                 let uid = user_id.to_owned();
                 spawn(actor, user_id, seq, async move {
-                    let mut sent = false;
-                    let opened = make(&rest, &me, &uid, &mut sent).await.map(Box::new);
-                    End::Made { opened, sent }
+                    End::Named(present_name(&rest, &uid).await)
                 });
             }
         },
+    }
+}
+
+/// The run about `user_id` has the direct room made with `name`.
+fn create(actor: &mut Actor, user_id: &str, name: String) {
+    let Some(seq) = actor.rooms.blocks.runs.get(user_id).map(|r| r.seq) else {
+        return;
+    };
+    match client(actor) {
+        Err(e) => finish(actor, user_id, Err(e)),
+        Ok((rest, me)) => {
+            let uid = user_id.to_owned();
+            spawn(actor, user_id, seq, async move {
+                let mut sent = false;
+                let opened = make(&rest, &me, &uid, &name, &mut sent).await.map(Box::new);
+                End::Made { opened, sent }
+            });
+        }
     }
 }
 
@@ -262,33 +286,36 @@ fn client(actor: &Actor) -> Result<(RestClient, String), FfiError> {
     Ok((rest, me.to_owned()))
 }
 
-/// The direct room of the user `me` and the person `uid`, made by the server
-/// when there is none. `im.create` takes a user name and makes a room also
-/// for a name nobody has, so the name is the one the server gives the id
-/// now, and the room's record must list exactly the two. `sent`: the server
-/// has made a room of the two, or may have.
-async fn make(rest: &RestClient, me: &str, uid: &str, sent: &mut bool) -> Result<Opened, FfiError> {
-    let failed = |e: &rocketchat::Error| {
-        if never_sent(e) {
-            FfiError::NotConnected
-        } else {
-            FfiError::of_action(e)
-        }
-    };
+/// The user name the server gives the id `uid` now.
+async fn present_name(rest: &RestClient, uid: &str) -> Result<String, FfiError> {
     let user = rest
         .users_info(UserLookup::Id(uid))
         .await
         .map_err(|e| match card_error(&e) {
             refused @ FfiError::Refused { .. } => refused,
-            _ => failed(&e),
+            _ => FfiError::of_write(&e),
         })?;
-    let name = user.username.filter(|n| user.id == uid && valid_id(n));
-    let Some(name) = name else {
-        return Err(FfiError::Refused {
+    user.username
+        .filter(|n| user.id == uid && valid_id(n))
+        .ok_or(FfiError::Refused {
             refusal: Refusal::UnknownUser,
-        });
-    };
-    let made = rest.im_create(&name).await.map_err(|e| {
+        })
+}
+
+/// The direct room of the user `me` and the person `uid`, made by the server
+/// when there is none. `im.create` takes a user name and makes a room also
+/// for a name nobody has, so `name` is [`present_name`]'s, and the room's
+/// record must list exactly the two. `sent`: the server has made a room of
+/// the two, or may have.
+async fn make(
+    rest: &RestClient,
+    me: &str,
+    uid: &str,
+    name: &str,
+    sent: &mut bool,
+) -> Result<Opened, FfiError> {
+    let failed = FfiError::of_write;
+    let made = rest.im_create(name).await.map_err(|e| {
         *sent = e.may_have_arrived();
         failed(&e)
     })?;
@@ -324,6 +351,9 @@ pub(super) fn done(actor: &mut Actor, done: StepDone) {
         end,
     } = done;
     if epoch != actor.epoch {
+        if let Some(run) = actor.rooms.blocks.left.remove(&seq) {
+            left_ended(actor, run, end);
+        }
         return;
     }
     let Some(run) = actor.rooms.blocks.runs.get_mut(&user_id) else {
@@ -334,14 +364,14 @@ pub(super) fn done(actor: &mut Actor, done: StepDone) {
     }
     match end {
         End::Ignored(r) => {
-            run.ignore = match r {
-                Ok(()) => BlockIgnore::Ignored,
-                // Nothing to collapse there, or not by this user.
-                Err(FfiError::Refused { .. } | FfiError::UnknownRoom) => BlockIgnore::Refused,
+            run.ignore = match ignored(r) {
+                Ok(ignore) => ignore,
                 Err(e) => return finish(actor, &user_id, Err(e)),
             };
             block(actor, &user_id);
         }
+        End::Named(Ok(name)) => create(actor, &user_id, name),
+        End::Named(Err(e)) => finish(actor, &user_id, Err(e)),
         End::Made { opened, sent } => {
             if sent {
                 actor.rooms.blocks.made.insert(user_id.clone());
@@ -389,6 +419,33 @@ pub(super) fn done(actor: &mut Actor, done: StepDone) {
     }
 }
 
+/// What the end `r` of the first step says of the ignoring; an error ends
+/// the call.
+fn ignored(r: Result<(), FfiError>) -> Result<BlockIgnore, FfiError> {
+    match r {
+        Ok(()) => Ok(BlockIgnore::Ignored),
+        // Nothing to collapse there, or not by this user.
+        Err(FfiError::Refused { .. } | FfiError::UnknownRoom) => Ok(BlockIgnore::Refused),
+        Err(e) => Err(e),
+    }
+}
+
+/// The step `run` waited for as its workspace was replaced ended: nothing
+/// comes after it.
+fn left_ended(actor: &mut Actor, mut run: Run, end: End) {
+    let r = match end {
+        End::Ignored(r) => ignored(r).and_then(|ignore| {
+            run.ignore = ignore;
+            Err(FfiError::NotSignedIn)
+        }),
+        End::Named(r) => r.and(Err(FfiError::NotSignedIn)),
+        End::Made { opened, .. } => opened.and(Err(FfiError::NotSignedIn)),
+        End::Blocked(r) => r,
+        End::Hidden(_) => Ok(()),
+    };
+    conclude(actor, run, r);
+}
+
 /// The direct room with `user_id` while it is empty, in the user's list and
 /// not open on screen.
 fn to_hide(actor: &Actor, user_id: &str) -> Option<String> {
@@ -406,6 +463,15 @@ fn finish(actor: &mut Actor, user_id: &str, r: Result<(), FfiError>) {
     let Some(run) = actor.rooms.blocks.runs.remove(user_id) else {
         return;
     };
+    let queued = conclude(actor, run, r);
+    if !queued.is_empty() {
+        begin(actor, queued);
+    }
+}
+
+/// Answers the callers of `run`, whose last step ended with `r`; the calls
+/// behind it come back.
+fn conclude(actor: &mut Actor, run: Run, r: Result<(), FfiError>) -> VecDeque<Ask> {
     let failed = r.err().map(|e| {
         let info = ErrorInfo::from(&e);
         // Only the kind: never who.
@@ -422,21 +488,20 @@ fn finish(actor: &mut Actor, user_id: &str, r: Result<(), FfiError>) {
     for w in run.waiters {
         answer(actor, w, outcome.clone());
     }
-    if !run.queued.is_empty() {
-        begin(actor, run.queued);
-    }
+    run.queued
 }
 
-/// The workspace is about to be replaced: every caller answers
-/// `NotSignedIn` now, and the ends of the old workspace's steps are dropped.
+/// The workspace is about to be replaced: a call that waits behind another
+/// answers `NotSignedIn`, the others once the step that runs has ended
+/// ([`left_ended`]; a hiding ends at once).
 pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.blocks.made.clear();
     let runs = std::mem::take(&mut actor.rooms.blocks.runs);
-    for (_, run) in runs {
-        let queued = run.queued.into_iter().map(|a| a.reply);
-        for w in run.waiters.into_iter().chain(queued) {
-            answer(actor, w, Err(FfiError::NotSignedIn));
+    for (_, mut run) in runs {
+        for ask in std::mem::take(&mut run.queued) {
+            answer(actor, ask.reply, Err(FfiError::NotSignedIn));
         }
+        actor.rooms.blocks.left.insert(run.seq, run);
     }
 }
 
@@ -474,9 +539,18 @@ impl Account {
     /// the server: `Refused { UnknownUser }` for an id it does not know,
     /// `Refused { NotAllowed }` when it refuses the direct room or the block
     /// (or answers a room that is not of the two), the others as for the
-    /// other actions. After `Network`, `Timeout`, `Server`, `RateLimited` or
-    /// `Internal` a part may have happened: ask the card again. A sign-out
-    /// answers `NotSignedIn`.
+    /// other actions.
+    ///
+    /// Whether what failed may have been done all the same is said by
+    /// `FfiError.may_have_happened` of the call's error (of the ignoring and
+    /// the blocking), and by `ErrorInfo.may_have_happened` of
+    /// `BlockOutcome.failed` (of the blocking alone: the ignoring was done).
+    /// `false` says that the person was not blocked, not that nothing was
+    /// changed: a direct room made for the block may stay in the list, empty,
+    /// also after `NotConnected`. Ask the card again when it is `true`.
+    /// After a sign-out no further step starts, nor the making of the room
+    /// when it had not begun, and the call answers once the step that runs
+    /// has ended: `NotSignedIn` when the blocking never began.
     pub async fn block_person(
         &self,
         user_id: String,

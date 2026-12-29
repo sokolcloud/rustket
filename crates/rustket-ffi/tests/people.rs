@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use support::account::*;
 use support::details::*;
 use support::find::{DM_JONAS, Scripted, extra_rooms, serve_rooms};
-use support::mock_rc::{Gate, MockRc, Reply, UID};
+use support::mock_rc::{Gate, MockRc, Reply, UID, outcomes};
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -772,8 +772,8 @@ fn suspend(s: &Setup) {
 
 /// A suspension: the member action whose request runs answers the server's
 /// answer, the call waiting behind it `NotConnected` with nothing asked;
-/// an invite stops before its next name. A sign-out answers a running
-/// member action `NotSignedIn` and an invite with what it did.
+/// an invite stops before its next name. A sign-out answers an invite with
+/// what it did and leaves a running member action the server's answer.
 #[test]
 fn a_suspension_or_a_sign_out_meanwhile() {
     let (s, routes, _d, _actions) = setup_people("people-suspend", false);
@@ -831,14 +831,15 @@ fn a_suspension_or_a_sign_out_meanwhile() {
     wait_until("the invite", || count(&s.mock, "channels.invite") == 2);
     let a = s.account.clone();
     call("logout", async move { a.logout(false).await }).unwrap();
-    assert_eq!(join_within(member), Err(FfiError::NotSignedIn));
     let out = join_within(inviting).unwrap();
     assert!(out.added.is_empty() && out.failed.is_empty());
     let stop = out.stopped.unwrap();
     assert_eq!(stop.error.kind, ErrorKind::NotSignedIn);
     assert_eq!(stop.unsure.as_deref(), Some("frank"));
     assert_eq!(stop.not_tried, ["gina"]);
+    assert!(!member.is_finished(), "answered before the server");
     gate.open();
+    assert_eq!(join_within(member), Ok(()));
     std::thread::sleep(QUIET_WINDOW);
     assert_eq!(count(&s.mock, "channels.invite"), 2);
 }
@@ -1319,6 +1320,146 @@ fn an_answer_cut_or_not_understood_may_have_happened() {
     assert_eq!(count(&s.mock, "channels.invite"), 3);
     assert_eq!(count(&s.mock, "channels.addModerator"), 1);
     assert_eq!(count(&s.mock, "findOrCreateInvite"), 1);
+}
+
+/// The endpoint of `action` on a member of MAIN.
+fn endpoint(action: MemberAction) -> &'static str {
+    match action {
+        MemberAction::SetOwner => "channels.addOwner",
+        MemberAction::Remove => "channels.kick",
+        MemberAction::Mute => "rooms.muteUser",
+        _ => "chat.ignoreUser",
+    }
+}
+
+/// A role, a removal, a mute, an ignoring.
+const KINDS: [MemberAction; 4] = [
+    MemberAction::SetOwner,
+    MemberAction::Remove,
+    MemberAction::Mute,
+    MemberAction::Ignore,
+];
+
+/// A failed action says whether it may have been carried out: not after a
+/// refusal, a rate limit or a request that never left; perhaps after a failure
+/// of the server and an answer lost or cut.
+#[test]
+fn a_failed_action_says_whether_it_may_have_happened() {
+    let (s, routes, _d, _actions) = setup_people("people-outcome", false);
+    let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+    for action in KINDS {
+        for (reply, open) in outcomes() {
+            routes.push(endpoint(action), reply);
+            let e = act(&main, CAPTURED_BOB, "bob", action).unwrap_err();
+            assert_eq!(e.may_have_happened(), open, "{action:?}: {e:?}");
+        }
+    }
+    s.mock.close();
+    for action in KINDS {
+        assert_eq!(
+            act(&main, CAPTURED_BOB, "bob", action),
+            Err(FfiError::NotConnected)
+        );
+    }
+}
+
+/// A sign-out leaves an action whose request is out the server's answer, a
+/// closed handle too; the end of the account says that it may have happened;
+/// one the server carried out is done although its change never came. Seen
+/// red with `NotSignedIn` for all at the sign-out.
+#[test]
+fn the_ends_of_a_running_action() {
+    let log_out = |s: &Setup| {
+        let a = s.account.clone();
+        call("logout", async move { a.logout(false).await }).unwrap();
+    };
+    for (n, action) in KINDS.into_iter().enumerate() {
+        let (s, routes, _d, _actions) = setup_people(&format!("people-ends-{n}"), false);
+        let asked = |n: usize| {
+            wait_until("the request", || count(&s.mock, endpoint(action)) == n);
+        };
+        for (i, lost) in [false, true].into_iter().enumerate() {
+            let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+            let gate = Gate::new();
+            let ok = Reply::json(200, json!({"success": true}));
+            let reply = if lost { Reply::cut() } else { ok };
+            routes.push(endpoint(action), reply.held(&gate));
+            let running = act_in_thread(&main, action);
+            asked(i + 1);
+            main.detach();
+            log_out(&s);
+            std::thread::sleep(QUIET_WINDOW);
+            assert!(!running.is_finished(), "{action:?}");
+            gate.open();
+            let r = join_within(running);
+            match lost {
+                false => assert_eq!(r, Ok(()), "{action:?}"),
+                true => assert!(r.unwrap_err().may_have_happened(), "{action:?}"),
+            }
+            sign_in(&s.account, &s.rec);
+        }
+        let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+        let gate = Gate::new();
+        routes.push(endpoint(action), Reply::cut().held(&gate));
+        let running = act_in_thread(&main, action);
+        asked(3);
+        let (rk, sid) = (s.rk.clone(), s.account.server_id());
+        call("remove_server", async move { rk.remove_server(sid).await }).unwrap();
+        assert_eq!(join_within(running), Err(FfiError::AccountStopped));
+        gate.open();
+    }
+
+    let (s, _routes, _d, _actions) = setup_people("people-ends-confirmed", false);
+    s.account
+        .set_room_action_wait_for_tests(Duration::from_secs(60));
+    let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+    let muting = act_in_thread(&main, MemberAction::Mute);
+    wait_until("the mute", || count(&s.mock, "rooms.muteUser") == 1);
+    std::thread::sleep(QUIET_WINDOW);
+    assert!(!muting.is_finished());
+    log_out(&s);
+    assert_eq!(join_within(muting), Ok(()));
+}
+
+/// The room goes away between the server's answer and the change that would
+/// show the action: it was carried out. Seen red with the room's `UnknownRoom`.
+#[test]
+fn done_in_a_room_that_went_away() {
+    for action in [MemberAction::Mute, MemberAction::Ignore] {
+        let (s, routes, _d, _actions) =
+            setup_people(&format!("people-room-gone-{action:?}"), false);
+        s.account
+            .set_room_action_wait_for_tests(Duration::from_secs(60));
+        let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+        let gate = Gate::new();
+        let ok = Reply::json(200, json!({"success": true}));
+        routes.push(endpoint(action), ok.held(&gate));
+        let running = act_in_thread(&main, action);
+        wait_until("the request", || count(&s.mock, endpoint(action)) == 1);
+        for (what, doc) in [
+            (
+                "subscriptions-changed",
+                json!({"_id": format!("s-{MAIN}"), "rid": MAIN}),
+            ),
+            ("rooms-changed", json!({"_id": MAIN})),
+        ] {
+            s.mock.stream(
+                "stream-notify-user",
+                &format!("{UID}/{what}"),
+                json!(["removed", doc]),
+            );
+        }
+        wait_until("the room gone", || {
+            let list = s.account.room_list();
+            !list
+                .sections
+                .iter()
+                .flat_map(|x| &x.rooms)
+                .any(|e| e.rid == MAIN)
+        });
+        gate.open();
+        assert_eq!(join_within(running), Ok(()), "{action:?}");
+    }
 }
 
 /// An invite goes on to its last name when the host lets its handle go

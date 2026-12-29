@@ -1686,7 +1686,9 @@ the notice.
   shown unread at once, and the server tells of a pin that was made only by
   the room's "pinned a message" row, so `message_actions` lists `Pin` until
   the message is read again (a second `pin_message` ends well). A page below
-  500 that is not Rocket.Chat's (a proxy's) counts as a refusal. The other
+  500 that is not Rocket.Chat's (a proxy's) counts as a refusal. The three
+  reports, `Room.member_action` and `Account.block_person` say it by the same
+  word (Managing a room's people; Reports and blocks). The other
   writes have rules of their own, given with each.
   `Quote` is `send` with `SendOptions.quoting` (above). Copying the text is
   the host's (the row's text is in the snapshot). `Report` and
@@ -3671,10 +3673,21 @@ queue of `room_actions.rs`, records in `dto/people.rs`.
   `Ignored`, `Refused` (the server
   refused it, say because the person left the room; the block went on) or
   `NotAsked`; `failed` holds the error of a call that carried the ignoring
-  out and then could not block. An error of the call itself: it carried
-  nothing out, or how its last request ended is not known. Read the card
-  again after either: it offers what is left, and the next call does only
-  that. A second same call joins the one that runs, another one about the
+  out and then could not block. An error of the call itself: the person was
+  not ignored by it (or that is not known), and the step that failed says the
+  rest. Whether that step may have been done all the same is said by
+  `FfiError.may_have_happened()` of the call's error and by
+  `ErrorInfo.may_have_happened()` of `failed`, which is about the block alone:
+  with `false` say that the block was not carried out and why, with `true`
+  that its end is not known. Never say after a failed block that nothing was
+  changed: a direct room made for it may stay in the list also with `false`
+  (`NotConnected` when the app was suspended meanwhile). Read the card again
+  after `true`, after a refusal and with every `failed`: it offers what is
+  left, and the next call does only that. After the other errors with `false`
+  the card's offer still holds. After a sign-out no further step starts, nor
+  `im.create` when only `users.info` was out: the call answers once the step
+  that runs has ended, with that step's end, or with `NotSignedIn` for a
+  block that never began. A second same call joins the one that runs, another one about the
   same person waits for it. An unblock takes back the block alone; the
   ignoring goes by `Unignore`.
 - `Room.invite(usernames) -> InviteOutcome { added, failed, stopped }`:
@@ -3735,9 +3748,13 @@ queue of `room_actions.rs`, records in `dto/people.rs`.
   and nothing is asked twice. A suspension: the request that
   runs ends and answers the server's answer, a call whose turn comes while
   suspended is refused `NotConnected` with nothing asked, an invite stops
-  before its next name. A sign-out answers `NotSignedIn` at once
-  (`invite`: its outcome so far, `stopped` with `NotSignedIn` and the
-  name in flight as `unsure`). On a thread's handle they act on the
+  before its next name. After a sign-out `member_action` answers what the
+  server says of a request that had left (`Ok` where it had confirmed the
+  change already) and `NotSignedIn` for one that had not; `invite` and
+  `invite_link` answer at once (`invite`: its outcome so far, `stopped` with
+  `NotSignedIn` and the name in flight as `unsure`; `invite_link`:
+  `NotSignedIn`). A member action or a block that the server confirmed is
+  `Ok` also when its room went away meanwhile. On a thread's handle they act on the
   thread's room.
 - Refused with nothing asked: `UnknownRoom` after `detach` or a room gone
   by the call's turn; `NotSignedIn`; `InvalidArgument` for an id or user
@@ -3761,13 +3778,15 @@ queue of `room_actions.rs`, records in `dto/people.rs`.
   (`error-not-allowed`, a 403, `not_authorized`), for an archived room,
   a room type without the action; `RateLimited` with its wait, the others
   as for the other actions (`FfiError::of_action`). A connection that
-  could not be made answers `NotConnected` (nothing was sent). After a
-  write, `Network`, `Timeout`, `Server`, `RateLimited` and `Internal` all
-  mean "may have happened" (`Network` also for an answer that broke off
-  after its headers, `Internal` for one that came whole and was not
-  understood): read the card or the members again, never retry by
-  itself. Only `NotConnected`, a refusal and the argument errors mean it
-  did not. No name, user name or link reaches a log line or an error
+  could not be made answers `NotConnected` (nothing was sent). Whether a
+  failed `member_action` may have been done all the same is said by
+  `FfiError.may_have_happened()` (`FfiError::of_write`): `true` for
+  `Network` (also an answer that broke off after its headers), `Timeout`,
+  `Tls`, `Server`, `Internal` (an answer that came whole and was not
+  understood), `Cancelled` and `AccountStopped`: read the card or the
+  members again, never retry by itself. `false` for everything else,
+  `RateLimited` included: it was not done. `invite` names what is not known
+  in its outcome (`unsure`). No name, user name or link reaches a log line or an error
   text.
 
 #### A room's settings
@@ -5306,7 +5325,11 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 Where it applies: the errors of a send (`Delivery::Failed`), of an upload
 (`UploadState::Failed`), of a history
 page (`history_error`, `load_older`), of `mark_read` and of the message
-actions (`FfiError::of_action` in `error.rs`). An answer of the server with an error
+actions (`FfiError::of_action` in `error.rs`; `FfiError::of_write` for the
+writes that `may_have_happened` speaks of: the changes of a message, the
+member actions, blocking a person and the reports. It differs only where the
+request is known not to have arrived: `NotConnected` or `Refused { Other }`,
+never a transport error). An answer of the server with an error
 body and a 4xx status there is `Refused`, never `Server` with its text, and
 so is a 4xx answer that is not Rocket.Chat's (a proxy's or a firewall's
 page, which may quote the request: `Refused { Other }`); a 5xx is `Server`
@@ -6127,10 +6150,11 @@ The writes:
    analytics event, keep it out of saved UI state.
 6. All three are writes: cancelling the coroutine or closing the screen
    (detaching the handle) stops only the wait (an invite goes on to its
-   last name). After `RateLimited`, `Network`, `Timeout`, `Server` or
-   `Internal` say the action may have happened and let the card or the
-   members list tell (no automatic retry); only `NotConnected`, a refusal
-   and the argument errors mean it did not.
+   last name). When a member action fails ask
+   `FfiError.may_have_happened()`: with `true` say
+   `mobile.member.may_have_happened` and let the card or the members list
+   tell (no automatic retry); with `false` nothing was done, so say why (a
+   rate limit with its wait).
 
 #### Changes for hosts in the settings slice
 
@@ -6293,13 +6317,13 @@ user panel's report form) without their dialogs. The rules are the core's
   255 bytes; `NotConnected` while suspended or without a client;
   `CleartextNotAllowed`. From the server: `Refused { MessageGone }` (it
   does not know the message), `Refused { UnknownUser }` (it does not know
-  the user), `RateLimited`, the rest by `FfiError::of_action`.
-  `NotConnected` means the request never went out; `Network`, `Timeout`,
-  `Server` and `Internal` that it went out and no answer said how it
-  ended (the report may be filed: say so, no automatic retry).
+  the user), `RateLimited`, the rest by `FfiError::of_write`.
+  `FfiError.may_have_happened()` says whether the report may be filed all
+  the same: with `true` say so and leave a second try to the person (it may
+  report twice); with `false` nothing was filed.
 - A report is a write: it runs in a task of its own that ends whatever the
-  caller does (cancelling the coroutine stops only the wait); a sign-out
-  answers the waiting caller `NotSignedIn`.
+  caller does (cancelling the coroutine stops only the wait); after a
+  sign-out the caller still gets the server's answer to it.
 - The description may name people: it reaches no log line, no error
   text, no snapshot and no `Debug` output. It is held only by the command
   and the request's task until the request ends.
@@ -6346,9 +6370,10 @@ user panel's report form) without their dialogs. The rules are the core's
    `mobile.block.confirm_here` (`ignores`) or `mobile.block.confirm`, and
    say `mobile.block.done_here` (`Ignored`), `mobile.block.done_not_here`
    (`Refused`), `moderation.done_blocked` (`NotAsked`) or, with `failed`,
-   `mobile.block.half`. After `Network` or `Timeout` the outcome is not
-   known: `mobile.block.half_unknown` (`failed`) or `mobile.block.unknown`
-   (the call's error), until the card read again shows the change. A card
+   `mobile.block.half`. Where `may_have_happened()` is `true` the outcome is
+   not known: `mobile.block.half_unknown` (of `failed`:
+   `ErrorInfo.may_have_happened()`) or `mobile.block.unknown` (of the
+   call's error), until the card read again shows the change. A card
    without a room offers it too (`rid: None`: nothing is ignored).
 
 #### Video calls
@@ -7370,10 +7395,10 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `search_all.rs` | `Account.open_message_search` and `MessageSearch` (the search-all slice), on the mock's `rocketchatSearch.getProvider`, `rocketchatSearch.search` (over `method.call`) and `chat.search`: a server-wide search in one request (groups by their newest hit, five hits each, `cut` at the limit, `room_hits` newest first); rooms one by one, the most recently active first, at most two in flight, the provider's interval measured on the mock's read times, the counters; `chat.search` for another provider with an `in:` filter of two rooms; a failed provider lookup (`chat.search` meanwhile, no lookup again before its back-off); a rate limit (`Waiting`, then on); a room failing three times (counted, the search goes on); three rejections in a row (`Stopped { Rejected }`); a new query with a request in flight (dropped, the serial); a blank query; the 200 rooms and the hits' bound (`Stopped { TooMany }`); a second search (`Replaced`); `detach` and dropping the handle with a request in flight (the observer released); a suspension (`Stopped { NotConnected }`, refused, the provider looked up again after the resume, a new query); no request while suspended or while the session is not connected (the provider's lookup included), nor one with the words before the sync after a reconnect (a room encrypted during an outage), a stream that stays down holding nothing back; a query before the rooms are loaded; a sign-out and a session the server ended (`SignedOut`); a caller of `set_query` that stops waiting; `room_hits` of the query on screen; the bound reached exactly and the request it drops; the pacing outliving a run (also after a rate limit); a message brought again changed; a renamed room's group; at most 100 groups; a long room name in a group; answers racing new queries; a service room's hit; hostile answers (a megabyte text, 10,000 hits, a hit of another room, of a room the user is not in, without an id, an encrypted one); a text over 256 characters; no text or name in the records' `Debug`. The lib tests of `account/search.rs` add a query whose caller left and its answer after the publish, answers of an older run, of a target not in flight and after a stop, a too-large answer, a new session's new plan; `message_search.rs` a publish after the end; `lib.rs` no exported method named `close` or `destroy`. `cleartext.rs` adds the switch turned off during a search, `live.rs` `live_message_search` |
 | `details.rs` | The details slice's reads: `Room.details` with no request (a channel's names, kind, avatar, texts with their line breaks, count, marks and actions; a direct message's partner; a broadcast room; a thread's handle; `detach`), `leave` not offered without `leave-c`, a new topic, a favourite set elsewhere and a member count each publishing the timeline with a new `details_digest` and answered by `details`, hostile room texts (a megabyte, bidi and control characters: at most 2,000 characters); `Room.members` from the dev server's answer (`tests/fixtures/f8/`: the request, the owner's role, names by the real-names preference, `filter`, `status`, `offset`, `im.members` in a direct message) and a hostile one (10,000 members, a megabyte of name, long ids and user names, no user name, 42 roles: 25 rows, roles only the three), the refusals (a text over 256 characters with no request, a 403, a 404, a bare failure, a rate limit, `detach`); the three message lists from the dev server's answers equal to `Room.search`'s page of the same answer, 25 hits of 31 with the next offset; `Room.files` from the dev server's answer (every field of the row, `typeGroup`, `name`, `groups.files` in a private group) and a hostile one (10,000 files, a megabyte of name, a long id, another server's address, an address over 8 KiB, an encrypted upload); `Account.user_card` from the dev server's answers (bob in a channel with its roles, alice's own card, jonas's direct room and server roles, no roles asked in a direct message or without a room, an unknown user, an answer about another user, an unknown room and bad arguments with no request, the room's roles failing) and a hostile one (a megabyte of bio, of status text and of name, 10,000 roles, 10,000 role holders); a Kotlin cancellation of each of the four requests (the client closes it); a sign-out answering two reads in flight at once; no filter, name, bio or status text in a log line, an error or a `Debug` |
 | `room_actions.rs` | The details slice's writes, each server answer held behind the mock's gate where the order matters: `set_favorite` answering after the stream's change when the server answered first and after the server's answer when the change came first (one request; the row and `details` read when the call returns), the mark the room has with no request; `hide` out of the room list with its handle still open and its timeline going on, a hidden room with no request; `leave` out of the list with both handles of the room ended `Gone`; a change that never arrives applied by the account after the wait; the refusals with no request (no `leave-c`, a direct message, `Favorite_Rooms` off, `detach`) and the server's (the dev server's answers in `tests/fixtures/f8/`: the last owner, a favourite of a room the user is not in; a 401, a rate limit, a 500 without its text) with nothing changed, `error-room-already-hidden` and `error-user-not-in-room` counted as done; two favourites at once sharing one request and a hide waiting behind them; a Kotlin cancellation that does not stop the action; a suspension while the request runs and while the call waits for its change (applied at once), a sign-out while one call waits for its change and another's request runs (`NotSignedIn` at once); a thread's handle acting on its room |
-| `people.rs` | A room's people (`tests/fixtures/f11/`, the dev server's answers): what a card and a room offer by the user's role (owner, moderator, plain member, an administrator) and the room (a channel, a private group, a team's main room, a read-only room, a room where the member is muted and ignored, a direct message, no room, the user's own card); each action's request (the endpoint by the room's type, by id or by name, ignoring as a query, `teams.removeMember` in a team's main room, a thread's handle acting on its room); refusals with nothing asked (the rule, the user acting on themselves by id and by their own user name, bad ids, `detach`); the server's refusals by code (already owner, not a moderator, the last owner, not in the room, an unknown user, a 403, a 500 without its text, a rate limit), an answer lost after the request (asked once) and a connection never made (`NotConnected`, nothing sent); the room's queue (a member action behind a favourite, a leave behind a member action, in order); a Kotlin cancellation that stops neither a member action nor an invite; a suspension (the running request answered, the next call `NotConnected` with nothing asked, an invite stopped before its next name) and a sign-out (`NotSignedIn`, an invite's outcome with the name in flight unsure); `invite` (a refused name in the middle with the next one tried, an answer lost in the middle, a rate limit, an archived room ending at the first name, a group's endpoint, the bounds and the rule with nothing asked); `invite_link` (the record with expiry and uses, the desktop's defaults in the request, an address that is neither `https://` nor the server's refused without it, `not_authorized`, the rule; no link in a log line or a `Debug`) |
+| `people.rs` | A room's people (`tests/fixtures/f11/`, the dev server's answers): what a card and a room offer by the user's role (owner, moderator, plain member, an administrator) and the room (a channel, a private group, a team's main room, a read-only room, a room where the member is muted and ignored, a direct message, no room, the user's own card); each action's request (the endpoint by the room's type, by id or by name, ignoring as a query, `teams.removeMember` in a team's main room, a thread's handle acting on its room); refusals with nothing asked (the rule, the user acting on themselves by id and by their own user name, bad ids, `detach`); the server's refusals by code (already owner, not a moderator, the last owner, not in the room, an unknown user, a 403, a 500 without its text, a rate limit), an answer lost after the request (asked once) and a connection never made (`NotConnected`, nothing sent); the room's queue (a member action behind a favourite, a leave behind a member action, in order); a Kotlin cancellation that stops neither a member action nor an invite; what a failed action's `may_have_happened` says (refused, a rate limit, a second factor asked, a 503, an answer cut before and after its headers, a request that never left) and the ends of a running one (a suspension, a sign-out before and after the server's word, the account's end, the room gone meanwhile); a suspension (the running request answered, the next call `NotConnected` with nothing asked, an invite stopped before its next name) and a sign-out (an action's own answer, an invite's outcome with the name in flight unsure); `invite` (a refused name in the middle with the next one tried, an answer lost in the middle, a rate limit, an archived room ending at the first name, a group's endpoint, the bounds and the rule with nothing asked); `invite_link` (the record with expiry and uses, the desktop's defaults in the request, an address that is neither `https://` nor the server's refused without it, `not_authorized`, the rule; no link in a log line or a `Debug`) |
 | `calls.rs` | Video calls (the video slice): a card per state for reported rows only, in a room and as a thread's parent, one request per row, the row's revision and its unchanged system line; no request for a hidden handle or a saved row; twenty rows within the budget; a passing failure repeated; the room's event, a failure inside the server that leaves the card; a reconnect, a resume and a room opened again asking about running calls; a call of another room, an answer about another call, an over-long id and a plain message with a block; direct calls (join, again, back, a block); a thousand people with long names; `RoomHeader.video_call` by setting, permission, room state and both block marks, in a preview; the options asked once, kept, forgotten when the server's apps change and at a resume, each provider code asked again at every call; a start that asks for the provider first and rings nobody, its failures, one per room, a caller that leaves, a suspension, a sign-out or a room closed to calls during the wait; the addresses of a join, a refusal without a reason told apart by the call, one join per call, a suspension and a sign-out; no address in a log line, snapshot, error or `Debug`, a call's id only escaped; `live.rs` `live_video_call_without_provider` |
-| `moderation.rs` | Reports and blocks (the reports slice): the menu's `Report`/`ReportUser` by the core's rule and `report_max_chars`; one request each for a message, its author and the card's user, with the id and the trimmed description (the bound inclusive in characters); refusals with nothing sent (empty and over-long descriptions, ids, the user's own message and id, a system message, an unknown row, another room's message, a room message on a thread's handle); a second report of the same target in flight refused (a user from a message and from the card one target); a Kotlin cancellation that does not stop a report; a sign-out answering a running report `NotSignedIn` and the target free after signing in again; a suspension (`NotConnected`, nothing sent); the server's refusals by code against a lost answer and a 502; no description in a flushed log line, an error text or a `Debug`; the card's `block` and `can_report` (the user's own card, another room, no room); block and unblock by `im.blockUser` and, before 8.6, the methods (answered once the subscription shows it, a second block joining the first, the 5-second rule's settle); a failed block (`error-invalid-room` as `NotAllowed`, by REST and by the method) changing nothing; no offer in a direct room whose record has not come (of two or three) or for an id its `uids` lacks, `member_action` refused with nothing sent; `MessageRow.collapsed` on room and thread rows by the stream (`IgnoredAuthor`, `BlockedAuthor`, its revision, own and system rows, blocked by the partner); `live.rs` `live_report_and_block` |
-| `block_person.rs` | Blocking a person from a card of any room: what the card offers (a room of three people is not theirs, the permission, the user's own card); the ignoring, then the block, each answered once the state shows it, a second tap joining; the direct room made with the present user name and its members checked, then hidden while it is empty; every way to end halfway and the next call that finishes it; the methods before 8.6; a caller that leaves, a sign-out between the steps |
+| `moderation.rs` | Reports and blocks (the reports slice): the menu's `Report`/`ReportUser` by the core's rule and `report_max_chars`; one request each for a message, its author and the card's user, with the id and the trimmed description (the bound inclusive in characters); refusals with nothing sent (empty and over-long descriptions, ids, the user's own message and id, a system message, an unknown row, another room's message, a room message on a thread's handle); a second report of the same target in flight refused (a user from a message and from the card one target); a Kotlin cancellation that does not stop a report; a sign-out leaving a running report the server's answer and the target free after signing in again; what each failed report's `may_have_happened` says; a suspension (`NotConnected`, nothing sent); the server's refusals by code against a lost answer and a 502; no description in a flushed log line, an error text or a `Debug`; the card's `block` and `can_report` (the user's own card, another room, no room); block and unblock by `im.blockUser` and, before 8.6, the methods (answered once the subscription shows it, a second block joining the first, the 5-second rule's settle); a failed block (`error-invalid-room` as `NotAllowed`, by REST and by the method) changing nothing; no offer in a direct room whose record has not come (of two or three) or for an id its `uids` lacks, `member_action` refused with nothing sent; `MessageRow.collapsed` on room and thread rows by the stream (`IgnoredAuthor`, `BlockedAuthor`, its revision, own and system rows, blocked by the partner); `live.rs` `live_report_and_block` |
+| `block_person.rs` | Blocking a person from a card of any room: what the card offers (a room of three people is not theirs, the permission, the user's own card); the ignoring, then the block, each answered once the state shows it, a second tap joining; the direct room made with the present user name and its members checked, then hidden while it is empty; every way to end halfway and the next call that finishes it; the methods before 8.6; a caller that leaves, a sign-out between the steps, during one and after the block; what `may_have_happened` says of the call's error and of `failed` |
 | `room_notify.rs` | A room's notification settings: what the subscription holds shown, an unknown value as none and the account's default beside; a save naming only the fields that differ, nothing asked when none does; refusals, an answer cut off and a server error each with its error and the settings unchanged; a change from elsewhere during a call standing; calls in the order made; the room left meanwhile; a suspension meanwhile |
 | `discussions.rs` | Discussions and a team's rooms: pages, search and a room gone between two pages; the refusals of the reads, a private team; what the details offer by right, setting and kind, a discussion's parent; the row that announces one; the draft's name and an encrypted parent without a first message; a creation refused, two calls at once making one, a lost answer found by the same call and one that did not arrive made then, what the found one lacks told and not sent, a first message refused after the room was made, a lost call forgotten by a new call once its discussion is listed and after ten minutes, no connection (`NotConnected`, nothing sent), a missing subscription, a sign-out in between |
 | `settings.rs` | A room's settings: what is offered and locked by role (owner, moderator, plain member, an administrator) and room (a channel, a private group, a direct message, a team's main room, a broadcast room, a default room, an archived room, a topic the facade shows cut), with nothing asked; each field alone and several together (the request's body, the answer only after the stream's room and, for the name and the type, the subscription; `settings` showing it; a type change keeping the handle); nothing sent for an unchanged field, a value the facade shows normalised, a locked field with its value, no field; a locked field that differs, archiving and deleting not offered, bad names and texts over the bounds refused with nothing asked; the dev server's refusals by code (`tests/fixtures/f11/`: name taken, name invalid, not allowed, not authorized, a room gone), a rate limit, a 500 without its text, an answer lost after the request (asked once), a connection never made (`NotConnected`, nothing sent); archive and unarchive (out of the room list and back, the handle going on); a delete ending every handle of the room once with `Gone` before its answer; the 5-second bound applying the change (also a delete) and a newer copy standing; the room's queue (a save behind a favourite, two archivings sharing one request, a delete behind them, a second save with nothing left to send); a Kotlin cancellation; a suspension and a sign-out |
@@ -8822,8 +8847,9 @@ English. Traditional Chinese is not one of them.
 
 **Sentences of errors and of the connection** are chosen in two places: for iOS in
 `crates/rustket-ffi/src/sentences.rs` (`FfiError::info`, `ErrorInfo::text`,
-`ErrorInfo::worth_telling`, and `ErrorInfo::transient` beside them), for
-Android in `ErrorText` (`app/Texts.kt`). Change both; the JVM test `RuleParityTest` compares them.
+`ErrorInfo::worth_telling`, and `ErrorInfo::transient` and
+`ErrorInfo::may_have_happened` beside them), for
+Android in `ErrorText` and `WriteRules` (`app/Texts.kt`). Change both; the JVM test `RuleParityTest` compares them.
 So are the lines about the connection: `Connection.line(suspended, elapsed_ms)`
 and `SyncStatus.line(online, elapsed_ms)` give a `StatusLine { text, text_room,
 detail, retry }` (`text_room`: the longer sentence whose room the first try's one keeps; `detail`: "next attempt in N s", counted down from `elapsed_ms`, the

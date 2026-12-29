@@ -2,7 +2,6 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.Collapsed
 import io.github.sokolcloud.rustket.ffi.Delivery
-import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
@@ -162,40 +161,34 @@ object ReportRules {
 
     /**
      * The notice of [end] (with [error]) when the sheet was closed while its report ran: the text
-     * went with the sheet, so "not connected" says only that nothing was sent; a `NotSignedIn`
-     * there is the facade's answer at a sign-out, when the request may still reach the server.
+     * went with the sheet, so "not connected" says only that nothing was sent.
      */
-    fun notice(end: ReportEnd.Kept, error: Throwable?): LocalizedText = when {
-        error is FfiException.NotConnected -> text("mobile.report.not_sent_offline")
-        error is FfiException.NotSignedIn -> text("mobile.report.maybe_sent")
-        else -> end.said.text
-    }
+    fun notice(end: ReportEnd.Kept, error: Throwable?): LocalizedText =
+        if (error is FfiException.NotConnected) text("mobile.report.not_sent_offline") else end.said.text
 
     /**
-     * How the report of [target] ended with [error] (null: filed). Only a refusal, a rate limit,
-     * `NotConnected`, `NotSignedIn`, a stopped account, the cleartext rule, a room gone and an
-     * argument refused mean nothing was sent; `Network`, `Timeout`, `Server`, `Internal` and
-     * anything else mean it may have been filed ([ReportSaid.unsure]): the sheet says so and the
-     * person decides whether to send again. [sendable]: the text was one the facade takes (an
-     * argument refused then means a report of the same target is still being sent).
+     * How the report of [target] ended with [error] (null: filed). Where it may have been filed all
+     * the same ([WriteRules.mayHaveHappened]) the sheet says so ([ReportSaid.unsure]) and the
+     * person decides whether to send again; every other error means nothing was filed, and why.
+     * [sendable]: the text was one the facade takes (an argument refused then means a report of
+     * the same target is still being sent).
      */
     fun end(target: ReportTarget, error: Throwable?, sendable: Boolean): ReportEnd {
         if (error == null) return ReportEnd.Sent(done(target))
-        val kind = (error as? FfiException)?.let { ErrorText.info(it).kind }
-        fun failed(why: LocalizedText) = ReportEnd.Kept(ReportSaid(text("mobile.report.failed_why", "failed" to failed(target), "why" to why)))
-        return when {
-            kind is ErrorKind.Refused -> failed(ErrorText.refusal(kind.refusal, null))
-            kind is ErrorKind.RateLimited -> failed(ErrorText.rateLimited(kind.retryAfterMs))
-            kind == ErrorKind.NotConnected -> ReportEnd.Kept(ReportSaid(text("mobile.report.not_connected")))
-            kind == ErrorKind.NotSignedIn -> failed(text("mobile.error.not_signed_in"))
-            kind == ErrorKind.AccountStopped -> failed(text("mobile.error.account_stopped"))
-            kind == ErrorKind.CleartextNotAllowed -> failed(text("mobile.add_server.https_only"))
-            kind == ErrorKind.UnknownRoom -> failed(text("mobile.room.closed_gone"))
-            kind == ErrorKind.InvalidArgument ->
-                ReportEnd.Kept(ReportSaid(if (sendable) text("mobile.report.in_flight") else text("mobile.report.write_first")))
-            kind == ErrorKind.Unsupported -> failed(text("mobile.error.internal"))
-            else -> ReportEnd.Kept(ReportSaid(text("mobile.report.maybe_sent"), unsure = true))
+        if (error !is FfiException || WriteRules.mayHaveHappened(error)) {
+            return ReportEnd.Kept(ReportSaid(text("mobile.report.maybe_sent"), unsure = true))
         }
+        fun failed(why: LocalizedText) = text("mobile.report.failed_why", "failed" to failed(target), "why" to why)
+        return ReportEnd.Kept(
+            ReportSaid(
+                when (error) {
+                    is FfiException.NotConnected -> text("mobile.report.not_connected")
+                    is FfiException.InvalidArgument -> if (sendable) text("mobile.report.in_flight") else text("mobile.report.write_first")
+                    is FfiException.UnknownRoom -> failed(text("mobile.room.closed_gone"))
+                    else -> failed(ErrorText.room(error))
+                },
+            ),
+        )
     }
 }
 

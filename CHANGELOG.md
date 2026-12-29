@@ -288,6 +288,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: when a message you are editing was changed elsewhere meanwhile, on another
   device or by a moderator, the app says so and keeps your text instead of replacing that
   change without a word. Saving again replaces it.
+- Android app: when a member action, a block or a report fails, the app says whether it may
+  have been done all the same: no longer after too many requests, which it now names, and
+  now also when the server failed or the answer broke off in the middle of a block. A block
+  that found no connection no longer says that nothing was changed: an empty direct message
+  made for it may stay.
 
 ## [0.6.0] - 2026-12-25
 

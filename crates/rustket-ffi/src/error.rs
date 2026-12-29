@@ -862,8 +862,9 @@ impl FfiError {
         }
     }
 
-    /// The error of a write on a message: react, edit, delete, pin, star,
-    /// follow, mark unread. As [`Self::of_action`], except that a request
+    /// The error of a write that says whether it may have happened: on a
+    /// message (react, edit, delete, pin, star, follow, mark unread), a
+    /// report, a member's action, a block. As [`Self::of_action`], except that a request
     /// that is known not to have been carried out never ends in a kind for
     /// which [`Self::may_have_happened`] is `true`: it is `NotConnected`
     /// when it did not reach the server (also a connection that timed out or
@@ -969,7 +970,7 @@ impl FfiError {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rocketchat::{Error as E, TwoFactorChallenge, TwoFactorMethod};
 
@@ -1214,11 +1215,24 @@ mod tests {
         }
     }
 
-    /// The error of a write on a message says whether it may have happened,
-    /// as the core knows it. The one difference: a page below 500 that is
-    /// not Rocket.Chat's is a refusal.
+    /// The error that `map`, a write's own mapping, makes of every error says
+    /// whether the write may have happened, as the core knows it. The one
+    /// difference: a page below 500 that is not Rocket.Chat's is a refusal.
+    pub(crate) async fn says_whether_it_may_have_happened(map: impl Fn(&E) -> FfiError) {
+        for (e, open) in every_error().await {
+            let error = map(&e);
+            let page = matches!(e, E::Status { status, .. } if status < 500);
+            assert_eq!(error.may_have_happened(), open && !page, "{e:?}: {error:?}");
+            assert_eq!(
+                ErrorInfo::from(&error).may_have_happened(),
+                error.may_have_happened()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_write_says_whether_it_may_have_happened() {
+        says_whether_it_may_have_happened(FfiError::of_write).await;
         let other = FfiError::Refused {
             refusal: Refusal::Other,
         };
@@ -1228,7 +1242,6 @@ mod tests {
                 assert_eq!(error, other, "{e:?}");
                 continue;
             }
-            assert_eq!(error.may_have_happened(), open, "{e:?}: {error:?}");
             match e {
                 E::TwoFactorRequired(_) => assert_eq!(error, other),
                 E::Http(_) | E::Tls(_) | E::Proxy(_) | E::Destination if !open => {

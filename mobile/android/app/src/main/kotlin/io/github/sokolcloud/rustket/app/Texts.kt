@@ -39,23 +39,24 @@ fun text(key: String, vararg args: Pair<String, Any>): LocalizedText = Localized
     },
 )
 
-/** What a failed write on a message (react, edit, delete, pin, star, follow, mark unread) leaves behind. */
+/** What a failed write leaves behind: on a message (react, edit, delete, pin, star, follow, mark unread), on a member, a block, a report. */
 object WriteRules {
     /**
      * Whether the write may have been carried out all the same (the facade's
      * `FfiError.may_have_happened`); an exception that is not the facade's says nothing about it.
      */
-    fun mayHaveHappened(e: Throwable): Boolean = e !is FfiException || when (e) {
-        is FfiException.Internal, is FfiException.Network, is FfiException.Timeout, is FfiException.Tls,
-        is FfiException.Server, is FfiException.Cancelled, is FfiException.AccountStopped,
+    fun mayHaveHappened(e: Throwable): Boolean = e !is FfiException || mayHaveHappened(ErrorText.info(e))
+
+    /** The same of an error in a record (`BlockOutcome.failed`: `ErrorInfo.may_have_happened`). */
+    fun mayHaveHappened(info: ErrorInfo): Boolean = when (info.kind) {
+        ErrorKind.Internal, ErrorKind.Network, ErrorKind.Timeout, ErrorKind.Tls, ErrorKind.Server, ErrorKind.Cancelled,
+        ErrorKind.AccountStopped,
         -> true
-        is FfiException.InvalidArgument, is FfiException.Unsupported, is FfiException.NotInitialized,
-        is FfiException.InvalidUrl, is FfiException.Certificate, is FfiException.NotRocketChat,
-        is FfiException.RateLimited, is FfiException.Unauthorized, is FfiException.TwoFactorInvalid,
-        is FfiException.NoLoginInProgress, is FfiException.NotSignedIn, is FfiException.NotConnected,
-        is FfiException.UnknownServer, is FfiException.UnknownRoom, is FfiException.ServerExists,
-        is FfiException.EncryptionRequired, is FfiException.MessageTooLong, is FfiException.CleartextNotAllowed,
-        is FfiException.Refused, is FfiException.Storage,
+        ErrorKind.InvalidArgument, ErrorKind.Unsupported, ErrorKind.NotInitialized, ErrorKind.InvalidUrl,
+        is ErrorKind.Certificate, ErrorKind.NotRocketChat, is ErrorKind.RateLimited, is ErrorKind.Unauthorized,
+        ErrorKind.TwoFactorInvalid, ErrorKind.NoLoginInProgress, ErrorKind.NotSignedIn, ErrorKind.NotConnected,
+        ErrorKind.UnknownServer, ErrorKind.UnknownRoom, is ErrorKind.ServerExists, ErrorKind.EncryptionRequired,
+        is ErrorKind.MessageTooLong, ErrorKind.CleartextNotAllowed, is ErrorKind.Refused, is ErrorKind.Storage,
         -> false
     }
 

@@ -144,8 +144,13 @@ class ReportsTest {
         // A report of the same target still under way; a text the facade does not take.
         assertEquals(ReportSaid(text("mobile.report.in_flight")), kept(FfiException.InvalidArgument("busy")))
         assertEquals(ReportSaid(text("mobile.report.write_first")), kept(FfiException.InvalidArgument("empty"), sendable = false))
-        // The request went out and no answer came: it may have been filed.
-        for (e in listOf(FfiException.Network("x"), FfiException.Timeout(), FfiException.Server("x"), FfiException.Internal("x"), IllegalStateException())) {
+        assertEquals(failed(text("errors.rate_limited")), kept(FfiException.RateLimited(null)))
+        assertEquals(failed(text("errors.certificate", "host" to "h")), kept(FfiException.Certificate("h")))
+        // It may have been filed: the facade's word.
+        for (e in listOf(
+            FfiException.Network("x"), FfiException.Timeout(), FfiException.Server("x"), FfiException.Internal("x"), FfiException.Tls("x"),
+            FfiException.Cancelled(), FfiException.AccountStopped(), IllegalStateException(),
+        )) {
             assertEquals("$e", ReportSaid(text("mobile.report.maybe_sent"), unsure = true), kept(e))
         }
         for (e in listOf(FfiException.Refused(Refusal.NOT_ALLOWED), FfiException.NotConnected(), FfiException.InvalidArgument("x"), FfiException.Network("x"))) {
@@ -267,13 +272,15 @@ class ReportsTest {
     }
 
     @Test
-    fun aClosedSheetsNoticeNeverSaysTheTextIsKeptAndASignOutsAnswerMayHaveBeenSent() = runBlocking<Unit> {
+    fun aClosedSheetsNoticeNeverSaysTheTextIsKeptAndSaysTheFacadesWord() = runBlocking<Unit> {
         val m = model()
         val cases = listOf(
             // The text went with the sheet: only that nothing was sent.
             FfiException.NotConnected() to text("mobile.report.not_sent_offline"),
-            // The facade's answer to a report running at a sign-out: the request may still reach the server.
-            FfiException.NotSignedIn() to text("mobile.report.maybe_sent"),
+            // A report running at a sign-out gets its own answer; this one never began.
+            FfiException.NotSignedIn() to
+                text("mobile.report.failed_why", "failed" to text("room_timeline.report_failed"), "why" to text("mobile.error.not_signed_in")),
+            FfiException.AccountStopped() to text("mobile.report.maybe_sent"),
         )
         for ((error, said) in cases) {
             posted.clear()

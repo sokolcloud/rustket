@@ -163,47 +163,55 @@ impl FfiError {
     /// Whether a write that failed with this error may have been carried out
     /// all the same: the server did not confirm it. `false`: the server
     /// refused it, or it never left. `AccountStopped` is `true` also for a
-    /// call that was not begun. Holds for the calls on a message alone:
-    /// `Room.react`, `Room.edit`, `Room.delete_message`, `Room.pin_message`,
+    /// call that was not begun. Holds for the calls on a message
+    /// (`Room.react`, `Room.edit`, `Room.delete_message`, `Room.pin_message`,
     /// `Room.star_message`, `Room.follow_thread`, `ThreadList.follow_thread`
-    /// and `Room.mark_unread`; the other writes have their own rules
+    /// and `Room.mark_unread`), the reports (`Room.report_message`,
+    /// `Room.report_author`, `Account.report_user`), `Room.member_action` and
+    /// `Account.block_person`; the other writes have their own rules
     /// (`docs/mobile.md`). An answer below 500 that is not Rocket.Chat's (a
     /// proxy's page) counts as a refusal.
     pub fn may_have_happened(&self) -> bool {
-        match self {
-            FfiError::Internal { .. }
-            | FfiError::Network { .. }
-            | FfiError::Timeout
-            | FfiError::Tls { .. }
-            | FfiError::Server { .. }
-            | FfiError::Cancelled
-            | FfiError::AccountStopped => true,
-            FfiError::InvalidArgument { .. }
-            | FfiError::Unsupported { .. }
-            | FfiError::NotInitialized { .. }
-            | FfiError::InvalidUrl { .. }
-            | FfiError::Certificate { .. }
-            | FfiError::NotRocketChat
-            | FfiError::RateLimited { .. }
-            | FfiError::Unauthorized { .. }
-            | FfiError::TwoFactorInvalid
-            | FfiError::NoLoginInProgress
-            | FfiError::NotSignedIn
-            | FfiError::NotConnected
-            | FfiError::UnknownServer
-            | FfiError::UnknownRoom
-            | FfiError::ServerExists { .. }
-            | FfiError::EncryptionRequired
-            | FfiError::MessageTooLong { .. }
-            | FfiError::CleartextNotAllowed { .. }
-            | FfiError::Refused { .. }
-            | FfiError::Storage { .. } => false,
-        }
+        self.info().may_have_happened()
     }
 }
 
 #[uniffi::export]
 impl ErrorInfo {
+    /// `FfiError.may_have_happened` of an error that a record carries: for
+    /// `BlockOutcome.failed` alone.
+    pub fn may_have_happened(&self) -> bool {
+        match self.kind {
+            ErrorKind::Internal
+            | ErrorKind::Network
+            | ErrorKind::Timeout
+            | ErrorKind::Tls
+            | ErrorKind::Server
+            | ErrorKind::Cancelled
+            | ErrorKind::AccountStopped => true,
+            ErrorKind::InvalidArgument
+            | ErrorKind::Unsupported
+            | ErrorKind::NotInitialized
+            | ErrorKind::InvalidUrl
+            | ErrorKind::Certificate { .. }
+            | ErrorKind::NotRocketChat
+            | ErrorKind::RateLimited { .. }
+            | ErrorKind::Unauthorized { .. }
+            | ErrorKind::TwoFactorInvalid
+            | ErrorKind::NoLoginInProgress
+            | ErrorKind::NotSignedIn
+            | ErrorKind::NotConnected
+            | ErrorKind::UnknownServer
+            | ErrorKind::UnknownRoom
+            | ErrorKind::ServerExists { .. }
+            | ErrorKind::EncryptionRequired
+            | ErrorKind::MessageTooLong { .. }
+            | ErrorKind::CleartextNotAllowed
+            | ErrorKind::Refused { .. }
+            | ErrorKind::Storage { .. } => false,
+        }
+    }
+
     /// The sentence to show. Of an address the user typed it says at most the
     /// scheme and the host, never a password or a query. A `RoomNotWritable`
     /// refusal reads the general sentence: the room's header

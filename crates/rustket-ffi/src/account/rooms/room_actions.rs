@@ -26,7 +26,10 @@
 //! waits and runs after the ones before it (checked again then, its handle
 //! too: `UnknownRoom` once the room is gone). A sign-out answers every call
 //! `NotSignedIn`, the account's end `AccountStopped`; a request already sent
-//! still reaches the server.
+//! still reaches the server. A member's action or a block says how it ended
+//! ([`Act::on_person`]): one whose request is out as the account signs out
+//! waits for the server's answer, and one the server carried out is `Ok`,
+//! also when the room is gone before the state shows it.
 //!
 //! The same queue runs the room's other writes, each in turn with these:
 //! the people's (`super::people`: a member's action, adding people, the
@@ -46,6 +49,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use rocketchat::RestClient;
+use rocketchat::models::RoomType;
 use rustket_core::Change;
 use rustket_core::moderation::direct_with;
 use rustket_core::room_details::{RoomAction, room_action_allowed};
@@ -195,6 +199,12 @@ impl Act {
         )
     }
 
+    /// A member's mute or ignore, or a block: its caller never hears of an
+    /// end that would say "not done" while the server may have done it.
+    fn on_person(&self) -> bool {
+        matches!(self, Self::Member { .. } | Self::Block { .. })
+    }
+
     /// Whether `job` is the same call (it joins the run): never a save.
     fn joins(&self, job: &Job) -> bool {
         match (self, job) {
@@ -244,6 +254,9 @@ pub(crate) enum ActionDone {
 #[derive(Default)]
 pub(in crate::account) struct Actions {
     runs: HashMap<String, Run>,
+    /// The member's actions and blocks whose requests were sent before the
+    /// workspace was replaced, by the run's number.
+    left: HashMap<u64, Work>,
     /// How long a wait lasts: [`ACTION_WAIT`] unless the tests set one.
     wait: Option<Duration>,
     /// Numbers the runs.
@@ -395,7 +408,8 @@ fn settle(actor: &mut Actor, rid: &str) {
                 Act::Core(_) => {}
             }
         }
-        let gone = actor.ws.room(rid).is_none();
+        let gone = actor.ws.room(rid).is_none()
+            && !room_run(actor, rid).is_some_and(|r| r.action.on_person());
         return finish(
             actor,
             rid,
@@ -728,6 +742,14 @@ pub(super) fn done(actor: &mut Actor, done: ActionDone) {
         } => {
             if epoch == actor.epoch && is_run(actor, &rid, seq) {
                 ended(actor, rid, result);
+            } else if let Some(Work::Room(run)) = actor.rooms.actions.left.remove(&seq) {
+                let r = match result.map_err(|e| failure(&run.action, &e)) {
+                    Ok(()) | Err(None) => Ok(()),
+                    Err(Some(e)) => Err(e),
+                };
+                for w in run.waiters {
+                    answer(actor, w, r.clone());
+                }
             }
         }
         ActionDone::Reread {
@@ -742,7 +764,7 @@ pub(super) fn done(actor: &mut Actor, done: ActionDone) {
         }
         ActionDone::WaitOver { epoch, seq, rid } => {
             if epoch == actor.epoch && is_run(actor, &rid, seq) && confirmed(actor, &rid) {
-                tracing::debug!(server = %actor.sid, rid, "a room action's change did not arrive in time");
+                tracing::debug!(server = %actor.sid, rid = logged(actor, &rid), "a room action's change did not arrive in time");
                 settle(actor, &rid);
             }
         }
@@ -753,6 +775,9 @@ pub(super) fn done(actor: &mut Actor, done: ActionDone) {
             end,
         } => {
             if epoch != actor.epoch || !is_run(actor, &rid, seq) {
+                if let Some(Work::People(running)) = actor.rooms.actions.left.remove(&seq) {
+                    people::ended(actor, seq, &rid, running, end);
+                }
                 return;
             }
             let Some(Run {
@@ -782,6 +807,16 @@ pub(super) fn done(actor: &mut Actor, done: ActionDone) {
             }
         }
     }
+}
+
+/// `rid` for a log line about an action: not a direct room's, whose id can
+/// be made of its two members' ids and would say who was blocked.
+fn logged<'a>(actor: &Actor, rid: &'a str) -> Option<&'a str> {
+    let direct = actor
+        .ws
+        .room(rid)
+        .is_none_or(|e| e.room_type() == RoomType::Direct);
+    (!direct).then_some(rid)
 }
 
 fn is_run(actor: &Actor, rid: &str, seq: u64) -> bool {
@@ -855,7 +890,7 @@ fn ended(actor: &mut Actor, rid: String, result: rocketchat::Result<()>) {
             }
         }
         Err(Some(e)) => {
-            tracing::debug!(server = %actor.sid, rid, error = %e, "a room action failed");
+            tracing::debug!(server = %actor.sid, rid = logged(actor, &rid), error = %e, "a room action failed");
             let several = room_run(actor, &rid)
                 .is_some_and(|r| matches!(&r.action, Act::Settings(s) if s.fields.count() > 1));
             if several && matches!(e, FfiError::Refused { .. }) {
@@ -960,7 +995,7 @@ fn block_failure(e: &rocketchat::Error) -> FfiError {
             refusal: Refusal::NotAllowed,
         };
     }
-    settings::failure(e)
+    settings::named(e).unwrap_or_else(|| FfiError::of_write(e))
 }
 
 /// A failed save of the room's notification settings. The server knows no
@@ -1035,7 +1070,11 @@ pub(super) fn check(actor: &mut Actor) {
         .runs
         .iter()
         .filter_map(|(rid, r)| match &r.work {
-            Work::Room(r) if r.confirmed => shown(actor, rid, &r.action).map(|s| (rid.clone(), s)),
+            Work::Room(r) if r.confirmed => shown(actor, rid, &r.action).map(|s| {
+                // Done, though the room that would show it is gone.
+                let s = if r.action.on_person() { Ok(()) } else { s };
+                (rid.clone(), s)
+            }),
             _ => None,
         })
         .collect();
@@ -1067,11 +1106,26 @@ pub(super) fn suspended(actor: &mut Actor) {
 
 /// The workspace is about to be replaced: every caller answers
 /// `NotSignedIn` now (an invite that sent a request: what it did, stopped
-/// by the sign-out); the results of the old workspace are dropped.
+/// by the sign-out); the results of the old workspace are dropped. Not a
+/// member's action or a block whose request is out: its caller waits for the
+/// server's answer, or gets `Ok` when that came.
 pub(super) fn workspace_replaced(actor: &mut Actor) {
     let runs = std::mem::take(&mut actor.rooms.actions.runs);
     for (_, run) in runs {
         match run.work {
+            Work::Room(room) if room.action.on_person() => {
+                if room.confirmed {
+                    for w in room.waiters {
+                        answer(actor, w, Ok(()));
+                    }
+                } else {
+                    actor.rooms.actions.left.insert(run.seq, Work::Room(room));
+                }
+            }
+            Work::People(running @ people::Running::Member { .. }) => {
+                let work = Work::People(running);
+                actor.rooms.actions.left.insert(run.seq, work);
+            }
             Work::Room(room) => {
                 for w in room.waiters {
                     answer(actor, w, Err(FfiError::NotSignedIn));
@@ -1136,6 +1190,14 @@ mod tests {
         rid: &str,
         action: RoomAction,
     ) -> tokio::sync::oneshot::Receiver<Result<(), FfiError>> {
+        running_act(actor, rid, Act::Core(action))
+    }
+
+    fn running_act(
+        actor: &mut Actor,
+        rid: &str,
+        action: Act,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), FfiError>> {
         let (reply, rx) = tokio::sync::oneshot::channel();
         let before = Before::of(&actor.ws, rid);
         actor.rooms.actions.next += 1;
@@ -1145,7 +1207,7 @@ mod tests {
             Run {
                 seq,
                 work: Work::Room(RoomRun {
-                    action: Act::Core(action),
+                    action,
                     before,
                     waiters: vec![reply],
                     confirmed: false,
@@ -1222,6 +1284,70 @@ mod tests {
         rooms::flush(&mut actor);
         assert_eq!(second.try_recv().unwrap(), Ok(()));
         assert!(actor.rooms.actions.runs.is_empty());
+    }
+
+    /// The wait for a block's change ends in the batch that takes its room
+    /// away: the block was carried out.
+    #[test]
+    fn a_block_done_in_a_room_that_goes_away_is_done() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _rt = rt.enter();
+        let (_rk, app, _listener) = app();
+        let (mut actor, _cmd_tx) = bare_actor(&app, ServerId("s1".into()), "http://127.0.0.1:1");
+        actor.credentials = Some(Credentials::new("u1", "token-1"));
+        actor.ws.apply_room(Change::Updated, room("r-a"));
+        actor
+            .ws
+            .apply_subscription(Change::Updated, sub("r-a", false));
+        let act = Act::Block {
+            user_id: "u2".into(),
+            on: true,
+        };
+        let mut rx = running_act(&mut actor, "r-a", act);
+        let seq = actor.rooms.actions.runs["r-a"].seq;
+        done(
+            &mut actor,
+            ActionDone::Ended {
+                epoch: 0,
+                seq,
+                rid: "r-a".into(),
+                result: Ok(()),
+            },
+        );
+        actor
+            .ws
+            .apply_subscription(Change::Removed, sub("r-a", false));
+        actor.ws.apply_room(Change::Removed, room("r-a"));
+        assert!(actor.ws.room("r-a").is_none());
+        done(
+            &mut actor,
+            ActionDone::WaitOver {
+                epoch: 0,
+                seq,
+                rid: "r-a".into(),
+            },
+        );
+        rooms::flush(&mut actor);
+        assert_eq!(rx.try_recv().unwrap(), Ok(()));
+    }
+
+    /// A failed member's action or block says whether it may have been
+    /// carried out.
+    #[tokio::test]
+    async fn a_failure_says_whether_it_may_have_happened() {
+        use crate::error::tests::says_whether_it_may_have_happened;
+        use rustket_core::room_admin::Role;
+        for action in [
+            UserAction::SetRole(Role::Owner, false),
+            UserAction::Mute(true),
+            UserAction::Ignore(true),
+        ] {
+            says_whether_it_may_have_happened(|e| people::member_failure(&action, e)).await;
+        }
+        says_whether_it_may_have_happened(block_failure).await;
     }
 
     /// The documented bound: five seconds after the server's answer.

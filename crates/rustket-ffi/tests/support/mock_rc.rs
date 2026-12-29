@@ -298,6 +298,31 @@ impl Reply {
     }
 }
 
+/// Answers to a write that failed, each with whether it may have been carried
+/// out: refused, a rate limit, a two-factor challenge; a failure of the server, an
+/// answer lost, one cut after its headers.
+pub fn outcomes() -> [(Reply, bool); 6] {
+    let refused =
+        json!({"success": false, "error": "error-not-allowed", "errorType": "error-not-allowed"});
+    let challenge = json!({
+        "success": false, "error": "TOTP Required [totp-required]", "errorType": "totp-required",
+        "details": {"method": "password", "codeGenerated": false, "availableMethods": []},
+    });
+    [
+        (Reply::json(400, refused), false),
+        (Reply::rate_limited(1000), false),
+        (Reply::json(400, challenge), false),
+        (Reply::json(503, json!({"success": false})), true),
+        (Reply::cut(), true),
+        (
+            Reply::raw(200, "application/json", "{\"success\"")
+                .without_length()
+                .header("content-length", "100"),
+            true,
+        ),
+    ]
+}
+
 /// The REST path of the Meteor method `name` over `method.call`
 /// (`POST`).
 pub fn method_path(name: &str) -> String {

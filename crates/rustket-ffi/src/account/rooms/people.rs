@@ -389,7 +389,8 @@ fn stopped(
 
 /// The account signed out while `running` ran: its caller answers
 /// `NotSignedIn`, an invite with what it did (its request running is
-/// `unsure`).
+/// `unsure`). A member action waits for its answer instead
+/// (`room_actions::workspace_replaced`).
 pub(super) fn signed_out(actor: &mut Actor, running: Running) {
     match running {
         Running::Member { reply, .. } => answer(actor, reply, Err(FfiError::NotSignedIn)),
@@ -439,13 +440,9 @@ fn no_such_user(code: &str) -> bool {
 }
 
 /// The error of a failed member action `action`, by the server's code
-/// (never its text). A connection that could not be made sent nothing:
-/// `NotConnected`.
+/// (never its text), else by [`FfiError::of_write`].
 pub(super) fn member_failure(action: &UserAction, e: &rocketchat::Error) -> FfiError {
     let refused = |refusal| FfiError::Refused { refusal };
-    if never_sent(e) {
-        return FfiError::NotConnected;
-    }
     for code in codes(e) {
         return match code {
             // Taking a role from someone without a subscription
@@ -474,7 +471,7 @@ pub(super) fn member_failure(action: &UserAction, e: &rocketchat::Error) -> FfiE
             _ => continue,
         };
     }
-    FfiError::of_action(e)
+    FfiError::of_write(e)
 }
 
 /// Whether `action` is run as a room run of `room_actions` (answered once

@@ -1095,8 +1095,10 @@ the member's actions and brought into view (in landscape or at a large font the 
 desktop's "done" sentence (after "Remove from room" the actions go: the facade's `member` does not
 look at membership), a refusal's (`NotInRoom` and `UnknownRoom`: the actions go, the card stays;
 `LastOwner`: "Name another owner first"),
-"Not connected to the server: nothing was changed.", or "This may have been done. Check the
-member's state." after a rate limit, the network, a time-out, the server's or an internal error.
+"Not connected to the server: nothing was changed.", "This may have been done. Check the
+member's state." where the facade says that it may have happened (`WriteRules.mayHaveHappened`),
+or the error's own sentence (a rate limit with its wait). A block from a room that found no
+connection says only "Not connected to the server.": a direct message made for it may stay.
 
 "Add users" over the members (`PanelKind.ADD_PEOPLE`, `AddPeopleModel`): the people picker of a
 new room (`PeoplePicker`: the find screen's pause and stale-answer rules, at most 50 people as
@@ -1146,12 +1148,11 @@ message) or "Report sent to the moderators" (a user). A refusal (`NotAllowed`, `
 `UnknownUser`, `NotSignedIn`, the cleartext rule, a room no longer open, a rate limit) keeps the
 sheet and the text and says the desktop's "Couldn't send the report" or "Couldn't report the
 user" with the reason; `NotConnected` says that nothing was sent and the text is kept; a report of
-the same target still being sent (after a sheet closed under it) says so. `Network`, `Timeout`,
-`Server`, `Internal`: "No answer came: the report may have been sent. Sending it again may report
+the same target still being sent (after a sheet closed under it) says so. Where the facade says
+that it may have happened (`WriteRules.mayHaveHappened`): "No answer came: the report may have been sent. Sending it again may report
 it twice.", the sheet kept with "Report" enabled: the person decides. A sheet closed while its
 report runs says how it ended by a notice (`ReportRules.notice`), which never says the text is
-kept: not connected is "the report was not sent", and `NotSignedIn` (the facade's answer at a
-sign-out, when the request may still reach the server) is "the report may have been sent". Every line is announced (a polite live region).
+kept: not connected is "the report was not sent". Every line is announced (a polite live region).
 
 The description is what a person writes about another person: it lives only in the model's state
 while the sheet is open (a rotation keeps it there) and in the call while it runs; it goes when

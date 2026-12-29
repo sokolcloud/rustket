@@ -218,12 +218,17 @@ pub(super) fn settle(
 /// (never its text). A connection that could not be made sent nothing:
 /// `NotConnected`.
 pub(super) fn failure(e: &rocketchat::Error) -> FfiError {
-    let refused = |refusal| FfiError::Refused { refusal };
     if never_sent(e) {
         return FfiError::NotConnected;
     }
+    named(e).unwrap_or_else(|| FfiError::of_action(e))
+}
+
+/// The error of a refusal whose code has a meaning of its own here.
+pub(super) fn named(e: &rocketchat::Error) -> Option<FfiError> {
+    let refused = |refusal| FfiError::Refused { refusal };
     for code in codes(e) {
-        return match code {
+        return Some(match code {
             "error-room-not-found" | "error-invalid-room" | "invalid-room" => FfiError::UnknownRoom,
             "error-duplicate-channel-name"
             | "error-archived-duplicate-name"
@@ -238,9 +243,9 @@ pub(super) fn failure(e: &rocketchat::Error) -> FfiError {
             | "error-cannot-delete-team-channel"
             | "error-cannot-delete-federated-room" => refused(Refusal::NotAllowed),
             _ => continue,
-        };
+        });
     }
-    FfiError::of_action(e)
+    None
 }
 
 #[cfg(test)]

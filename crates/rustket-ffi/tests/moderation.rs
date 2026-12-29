@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use support::account::*;
 use support::details::*;
 use support::find::{Scripted, serve_rooms};
-use support::mock_rc::{Gate, MockRc, Reply, UID, method_path};
+use support::mock_rc::{Gate, MockRc, Reply, UID, method_path, outcomes};
 use support::rooms::*;
 
 /// Bounds a window in which something must not happen.
@@ -364,11 +364,12 @@ fn a_second_report_in_flight_sends_nothing() {
     assert_eq!(report_user(&s, BOB, "three"), Ok(()));
 }
 
-/// A sign-out while a report is out answers its caller `NotSignedIn`;
-/// signed in again, the same target can be reported (one more request), and
-/// the old request's end changes nothing.
+/// A sign-out while a report is out leaves its caller waiting for the
+/// server's answer; signed in again, the same target can be reported
+/// meanwhile (one more request), and the old request's end changes nothing.
+/// Seen red with `NotSignedIn` at the sign-out.
 #[test]
-fn a_sign_out_ends_a_report_in_flight() {
+fn a_sign_out_leaves_a_report_its_answer() {
     let (s, routes) = world("moderation-sign-out", None);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     let id = mid(MAIN, 119);
@@ -379,15 +380,93 @@ fn a_sign_out_ends_a_report_in_flight() {
     s.mock.wait_request(|r| r.is("POST", REPORT_MESSAGE));
     let a = s.account.clone();
     call("logout", async move { a.logout(false).await }).unwrap();
-    assert_eq!(join_within(first), Err(FfiError::NotSignedIn));
     sign_in(&s.account, &s.rec);
     let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
     assert_eq!(report_message(&main, &id, "two"), Ok(()));
     assert_eq!(s.mock.requests_to("POST", REPORT_MESSAGE).len(), 2);
+    assert!(!first.is_finished(), "answered before the server");
     gate.open();
-    std::thread::sleep(QUIET_WINDOW);
+    assert_eq!(join_within(first), Ok(()));
     assert_eq!(s.mock.requests_to("POST", REPORT_MESSAGE).len(), 2);
     assert_eq!(report_message(&main, &id, "three"), Ok(()));
+
+    // An answer that is lost after the sign-out leaves it open.
+    let gate = Gate::new();
+    routes.report_user.push(Reply::cut().held(&gate));
+    let a = s.account.clone();
+    let lost = begun(async move { a.report_user(BOB.into(), "one".into()).await });
+    s.mock.wait_request(|r| r.is("POST", REPORT_USER));
+    let a = s.account.clone();
+    call("logout", async move { a.logout(false).await }).unwrap();
+    gate.open();
+    let e = join_within(lost).unwrap_err();
+    assert!(e.may_have_happened(), "{e:?}");
+}
+
+/// Each report's failure says whether it may have been filed: not after a
+/// refusal, a rate limit or a request that never left; perhaps after a
+/// failure of the server, an answer lost or cut, a closed room's report whose
+/// answer is lost, and the account's end.
+#[test]
+fn a_failed_report_says_whether_it_may_have_been_filed() {
+    let (s, routes) = world("moderation-outcome", None);
+    let (main, _obs) = opened(&s, MAIN, &mid(MAIN, 119));
+    let id = mid(MAIN, 119);
+    type Report<'a> = Box<dyn Fn() -> Result<(), FfiError> + 'a>;
+    let reports: [(&Arc<Scripted>, Report); 3] = [
+        (
+            &routes.report_message,
+            Box::new(|| report_message(&main, &id, "x")),
+        ),
+        (
+            &routes.report_user,
+            Box::new(|| report_author(&main, &id, "x")),
+        ),
+        (&routes.report_user, Box::new(|| report_user(&s, BOB, "x"))),
+    ];
+    for (n, (route, report)) in reports.iter().enumerate() {
+        for (reply, open) in outcomes() {
+            route.push(reply);
+            let e = report().unwrap_err();
+            assert_eq!(e.may_have_happened(), open, "{n}: {e:?}");
+        }
+    }
+    let gate = Gate::new();
+    routes.report_message.push(Reply::cut().held(&gate));
+    let (r, i) = (main.clone(), id.clone());
+    let closed = begun(async move { r.report_message(i, "x".into()).await });
+    wait_until("the report", || {
+        s.mock.requests_to("POST", REPORT_MESSAGE).len() == outcomes().len() + 1
+    });
+    main.detach();
+    gate.open();
+    let e = join_within(closed).unwrap_err();
+    assert!(e.may_have_happened(), "{e:?}");
+
+    let gate = Gate::new();
+    routes.report_user.push(ok().held(&gate));
+    let sent = s.mock.requests_to("POST", REPORT_USER).len();
+    let a = s.account.clone();
+    let stopped = begun(async move { a.report_user(BOB.into(), "x".into()).await });
+    wait_until("the report", || {
+        s.mock.requests_to("POST", REPORT_USER).len() == sent + 1
+    });
+    let (rk, sid) = (s.rk.clone(), s.account.server_id());
+    call("remove_server", async move { rk.remove_server(sid).await }).unwrap();
+    assert_eq!(join_within(stopped), Err(FfiError::AccountStopped));
+    assert!(FfiError::AccountStopped.may_have_happened());
+    gate.open();
+
+    let (s, _routes) = world("moderation-closed-port", None);
+    let (main, _obs) = opened(&s, MAIN, &id);
+    s.mock.close();
+    for r in [
+        report_message(&main, &id, "x"),
+        report_author(&main, &id, "x"),
+        report_user(&s, BOB, "x"),
+    ] {
+        assert_eq!(r, Err(FfiError::NotConnected));
+    }
 }
 
 /// While the app is suspended a report is `NotConnected` and nothing goes

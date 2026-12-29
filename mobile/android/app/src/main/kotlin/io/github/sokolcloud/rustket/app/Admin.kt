@@ -97,19 +97,18 @@ object MemberRules {
     fun blockQuestion(user: String, ignores: Boolean): LocalizedText =
         if (ignores) text("mobile.block.confirm_here", "user" to user) else text("mobile.block.confirm", "user" to user)
 
-    /** No answer came: whether the server did it is not known. */
-    private fun unanswered(kind: ErrorKind): Boolean = kind == ErrorKind.Network || kind == ErrorKind.Timeout
-
     /**
      * What a block (or unblock: [action]) of [user] from their card in a room ended with: [done]
      * the call's outcome, or its [error]. The card is read again after every end that may have
      * changed something: it then offers what is left to do. The room stays theirs and the user's
-     * whatever became of the direct message.
+     * whatever became of the direct message. Whether what failed may have been done is
+     * [WriteRules.mayHaveHappened]'s word: of the block alone in the call's outcome, of the whole
+     * call in its [error].
      */
     fun blockOutcome(action: MemberAction, user: String, done: BlockOutcome?, error: Throwable?): MemberOutcome {
         val half = done?.failed
         return when {
-            half != null && unanswered(half.kind) ->
+            half != null && WriteRules.mayHaveHappened(half) ->
                 MemberOutcome(text("mobile.block.half_unknown", "user" to user), failed = true, readAgain = true, shown = text("mobile.block.done_here", "user" to user))
             half != null ->
                 MemberOutcome(text("mobile.block.half", "user" to user, "why" to ErrorText.room(half)), failed = true, readAgain = true, shown = text("mobile.block.done_here", "user" to user))
@@ -121,11 +120,14 @@ object MemberRules {
                 }
                 MemberOutcome(line, failed = false, readAgain = true, tell = done.ignore == BlockIgnore.REFUSED)
             }
-            error is FfiException && unanswered(ErrorText.info(error).kind) ->
+            error == null || WriteRules.mayHaveHappened(error) ->
                 MemberOutcome(text("mobile.block.unknown", "user" to user), failed = true, readAgain = true, shown = done(action, user))
             // The direct message is gone, not the room of the card.
             error is FfiException.UnknownRoom -> MemberOutcome(text("mobile.member.may_have_happened"), failed = true, readAgain = true)
-            else -> outcome(action, user, error ?: IllegalStateException("no outcome")).copy(actionsGone = false, membersChanged = false)
+            // The block was not carried out, but a direct message made for it may stay.
+            action == MemberAction.BLOCK && error is FfiException.NotConnected ->
+                MemberOutcome(text("mobile.invite.not_connected"), failed = true, readAgain = false)
+            else -> outcome(action, user, error).copy(actionsGone = false, membersChanged = false)
         }
     }
 
@@ -187,29 +189,27 @@ object MemberRules {
     }
 
     /**
-     * What [action] on [user] ended with ([error] null: done). Only a refusal, `NotConnected`, a
-     * room gone, an argument error and the cleartext rule mean nothing happened; every other
-     * failure (a rate limit, the network, a time-out, the server's error, an answer not
-     * understood, a sign-out while it ran) may have come after the server did it: the card says
-     * so and reads the member again; the app never repeats it.
+     * What [action] on [user] ended with ([error] null: done). Where it may have been done all the
+     * same ([WriteRules.mayHaveHappened]) the card says so and reads the member again; the app
+     * never repeats it. A refusal reads the card again too: it no longer shows what the room holds.
      */
     fun outcome(action: MemberAction, user: String, error: Throwable?): MemberOutcome {
         // Removed: the card read again still carries `member` (the facade does not look at
         // membership), so the actions go as after `NotInRoom`.
         if (error == null) return MemberOutcome(done(action, user), failed = false, readAgain = true, actionsGone = action == MemberAction.REMOVE, membersChanged = true)
-        val kind = (error as? FfiException)?.let { ErrorText.info(it).kind }
-        return when {
-            kind is ErrorKind.Refused -> when (kind.refusal) {
+        if (error !is FfiException || WriteRules.mayHaveHappened(error)) {
+            return MemberOutcome(text("mobile.member.may_have_happened"), failed = true, readAgain = true, membersChanged = true)
+        }
+        return when (error) {
+            is FfiException.Refused -> when (error.refusal) {
                 // The member left meanwhile: their actions go, the card stays as it is.
                 Refusal.NOT_IN_ROOM -> MemberOutcome(text("mobile.refusal.not_in_room"), failed = true, readAgain = false, actionsGone = true)
                 Refusal.LAST_OWNER -> MemberOutcome(text("mobile.refusal.member_last_owner"), failed = true, readAgain = true)
-                else -> MemberOutcome(ErrorText.refusal(kind.refusal, null), failed = true, readAgain = true)
+                else -> MemberOutcome(ErrorText.refusal(error.refusal, null), failed = true, readAgain = true)
             }
-            kind == ErrorKind.NotConnected -> MemberOutcome(text("mobile.admin.not_connected"), failed = true, readAgain = false)
-            kind == ErrorKind.UnknownRoom -> MemberOutcome(text("mobile.room.closed_gone"), failed = true, readAgain = false, actionsGone = true)
-            kind == ErrorKind.InvalidArgument -> MemberOutcome(text("mobile.error.internal"), failed = true, readAgain = false)
-            kind == ErrorKind.CleartextNotAllowed -> MemberOutcome(text("mobile.add_server.https_only"), failed = true, readAgain = false)
-            else -> MemberOutcome(text("mobile.member.may_have_happened"), failed = true, readAgain = true, membersChanged = true)
+            is FfiException.NotConnected -> MemberOutcome(text("mobile.admin.not_connected"), failed = true, readAgain = false)
+            is FfiException.UnknownRoom -> MemberOutcome(text("mobile.room.closed_gone"), failed = true, readAgain = false, actionsGone = true)
+            else -> MemberOutcome(ErrorText.room(error), failed = true, readAgain = false)
         }
     }
 }

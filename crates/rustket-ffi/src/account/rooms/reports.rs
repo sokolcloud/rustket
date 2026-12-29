@@ -11,8 +11,8 @@
 //! server's answer, through the room replies. One report of a target (a
 //! message, a user) at a time: a second call for it while one runs is
 //! refused with nothing sent (`InvalidArgument`), never a second request.
-//! A sign-out answers the caller `NotSignedIn` at once (a request already
-//! sent still reaches the server).
+//! A sign-out does not end the wait of a report whose request is out: its
+//! caller gets the server's answer all the same.
 //!
 //! The description is the user's text and may name people: it lives only in
 //! the request's task, from the call until the request ends, and reaches no
@@ -29,7 +29,7 @@ use super::super::actor::{Actor, Done, Reply};
 use super::super::lifecycle;
 use super::{RoomDone, answer};
 use crate::FfiError;
-use crate::error::{ErrorInfo, Refusal, never_sent};
+use crate::error::{ErrorInfo, Refusal};
 
 /// What a report is about.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -44,6 +44,9 @@ pub(crate) enum Target {
 #[derive(Default)]
 pub(in crate::account) struct Reports {
     running: HashMap<Target, (u64, Reply<()>)>,
+    /// The callers of requests sent before the workspace was replaced, by
+    /// the request's number.
+    left: HashMap<u64, Reply<()>>,
     /// Numbers the requests.
     next: u64,
 }
@@ -130,19 +133,14 @@ pub(super) fn done(actor: &mut Actor, done: ReportDone) {
         target,
         result,
     } = done;
-    if epoch != actor.epoch {
-        return;
-    }
-    let ours = actor
-        .rooms
-        .reports
-        .running
-        .get(&target)
-        .is_some_and(|(s, _)| *s == seq);
-    if !ours {
-        return;
-    }
-    let Some((_, reply)) = actor.rooms.reports.running.remove(&target) else {
+    let r = &mut actor.rooms.reports;
+    let ours = epoch == actor.epoch && r.running.get(&target).is_some_and(|(s, _)| *s == seq);
+    let reply = if ours {
+        r.running.remove(&target).map(|(_, reply)| reply)
+    } else {
+        r.left.remove(&seq)
+    };
+    let Some(reply) = reply else {
         return;
     };
     let result = result.map_err(|e| {
@@ -160,35 +158,27 @@ const INVALID_MESSAGE: &str = "error-invalid-message_id";
 /// The server's refusal of a user it does not have (`moderation.reportUser`).
 const INVALID_USER: &str = "Invalid user id provided.";
 
-/// The error of a failed report, by the server's code (never its text). A
-/// connection that could not be made sent nothing: `NotConnected`. Any
-/// other transport failure (a timeout, a failure after the request was
-/// written) leaves the outcome unknown: `Network` or `Timeout`; a failure
-/// of the server is `Server`.
+/// The error of a failed report, by the server's code (never its text),
+/// else by [`FfiError::of_write`].
 fn failure(target: &Target, e: &rocketchat::Error) -> FfiError {
-    if never_sent(e) {
-        return FfiError::NotConnected;
-    }
     let refused = |refusal| FfiError::Refused { refusal };
     match (target, e) {
         (_, rocketchat::Error::Api { status, .. }) if *status < 500 => {
             match (target, e.api_error_code().map(str::trim)) {
                 (Target::Message(_), Some(INVALID_MESSAGE)) => refused(Refusal::MessageGone),
                 (Target::User(_), Some(INVALID_USER)) => refused(Refusal::UnknownUser),
-                _ => FfiError::of_action(e),
+                _ => FfiError::of_write(e),
             }
         }
-        _ => FfiError::of_action(e),
+        _ => FfiError::of_write(e),
     }
 }
 
-/// The workspace is about to be replaced: every caller answers
-/// `NotSignedIn` now; the ends of the old workspace's requests are dropped.
+/// The workspace is about to be replaced: the requests sent go on, and
+/// their callers wait for the server's answer; the targets are free.
 pub(super) fn workspace_replaced(actor: &mut Actor) {
-    let running = std::mem::take(&mut actor.rooms.reports.running);
-    for (_, (_, reply)) in running {
-        answer(actor, reply, Err(FfiError::NotSignedIn));
-    }
+    let r = &mut actor.rooms.reports;
+    r.left.extend(r.running.drain().map(|(_, run)| run));
 }
 
 #[uniffi::export]
@@ -211,11 +201,11 @@ impl Account {
     /// `NotConnected` while the app is suspended or without a client;
     /// `CleartextNotAllowed`. The server's answers: `Refused { UnknownUser }`
     /// for a user it does not have ("Invalid user id provided."); the
-    /// others as for the other actions. `NotConnected` after the call means
-    /// nothing was sent; after `Network`, `Timeout` or `Server` the report
-    /// may have reached the server (no automatic retry). A sign-out while it
-    /// runs answers `NotSignedIn`. The description reaches no log line, no
-    /// error text and no `Debug` output.
+    /// others as for the other actions. `FfiError.may_have_happened` says
+    /// whether a failed report may have been filed all the same (no automatic
+    /// retry). A sign-out while the request is out does not end the wait: the
+    /// call answers what the server did. The description reaches no log line,
+    /// no error text and no `Debug` output.
     pub async fn report_user(&self, user_id: String, description: String) -> Result<(), FfiError> {
         if user_id.is_empty() || user_id.len() > crate::dto::text::MAX_ID_LEN {
             return Err(FfiError::invalid_argument(
@@ -288,6 +278,15 @@ mod tests {
             failure(&msg, &rocketchat::Error::Timeout("request")),
             FfiError::Timeout
         );
+    }
+
+    /// A failed report says whether it may have been filed.
+    #[tokio::test]
+    async fn a_failure_says_whether_it_may_have_happened() {
+        use crate::error::tests::says_whether_it_may_have_happened;
+        for target in [Target::Message("m".into()), Target::User("u".into())] {
+            says_whether_it_may_have_happened(|e| failure(&target, e)).await;
+        }
     }
 
     /// A connection that could not be made sent nothing: `NotConnected`,

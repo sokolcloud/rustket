@@ -125,7 +125,11 @@ pub struct BlockOutcome {
     pub ignore: BlockIgnore,
     /// `None`: the person is blocked (or unblocked). Else they are ignored in
     /// the room (`ignore` is `Ignored`) and the blocking after it ended with
-    /// this error, which reads as an error of the call does.
+    /// this error, which reads as an error of the call does:
+    /// `ErrorInfo.may_have_happened` says whether the person may be blocked
+    /// all the same (a direct room made for it may stay also when it says
+    /// `false`). Show from `ignore` what was
+    /// done and from `failed` what was not, or is not known.
     pub failed: Option<ErrorInfo>,
 }
 
