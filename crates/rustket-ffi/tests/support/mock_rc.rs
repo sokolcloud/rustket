@@ -497,8 +497,10 @@ enum Ctl {
 struct Shared {
     state: Mutex<State>,
     changed: Condvar,
-    /// Whether the port listens ([`MockRc::close`], [`MockRc::reopen`]).
+    /// Whether the port is to listen ([`MockRc::close`], [`MockRc::reopen`]).
     listening: watch::Sender<bool>,
+    /// Whether it does.
+    listens: Mutex<bool>,
 }
 
 impl Shared {
@@ -506,6 +508,10 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn listens(&self, on: bool) {
+        *self.listens.lock().unwrap() = on;
     }
 }
 
@@ -564,6 +570,7 @@ impl MockRc {
             }),
             changed: Condvar::new(),
             listening: watch::Sender::new(true),
+            listens: Mutex::new(true),
         });
         let tls = cert.is_some();
         let (port_tx, port_rx) = std::sync::mpsc::channel();
@@ -601,8 +608,10 @@ impl MockRc {
                                 // macOS drops a connection to a bound port
                                 // that does not listen, and answers nothing.
                                 drop(listener);
+                                server.listens(false);
                                 let _ = listening.wait_for(|on| *on).await;
                                 listener = bind(address).await;
+                                server.listens(true);
                                 continue;
                             }
                         };
@@ -934,16 +943,20 @@ impl MockRc {
         self.listen(true);
     }
 
+    /// The mock's own task says when it is done. No connection is tried for it:
+    /// Windows takes 2 s to refuse one, and half a second more to make one that
+    /// began before the port was open. By then the client has connected by
+    /// itself, and a test's `reconnect` would end that connection.
     fn listen(&self, on: bool) {
         self.shared.listening.send_replace(on);
         let deadline = Instant::now() + WAIT;
-        while std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok() != on {
+        while *self.shared.listens.lock().unwrap() != on {
             let is = if on { "closed" } else { "open" };
             assert!(
                 Instant::now() < deadline,
                 "the mock's port is still {is} after {WAIT:?}"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
