@@ -417,6 +417,7 @@
     "mobile.composer.command_not_connected": "Sin conexión con el servidor: el comando no se envió. Vuelve a enviarlo cuando se recupere la conexión.",
     "mobile.composer.command_with_quotes": "Los comandos no se pueden enviar con citas. Quita las citas para ejecutarlo.",
     "mobile.composer.edit_changed": "Mientras tanto, este mensaje se cambió en otro lugar. Si vuelves a guardar, se reemplazará ese texto.",
+    "mobile.composer.edit_maybe_saved": "No llegó ninguna respuesta: puede que el cambio se haya guardado. No pasa nada por guardarlo de nuevo.",
     "mobile.composer.hide_keyboard": "Ocultar el teclado",
     "mobile.composer.keep_editing": "Seguir editando",
     "mobile.composer.kept_memory": "Esta sala ahora está cifrada. Este texto se conserva solo hasta que se cierre la aplicación.",

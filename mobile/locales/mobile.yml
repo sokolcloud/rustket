@@ -1241,6 +1241,13 @@ mobile.composer.edit_changed:
   es: "Mientras tanto, este mensaje se cambió en otro lugar. Si vuelves a guardar, se reemplazará ese texto."
   th: "ระหว่างนี้ข้อความนี้ถูกแก้ไขจากที่อื่น หากบันทึกอีกครั้งจะแทนที่ข้อความนั้น"
   zh: "在此期间，此消息已在别处被修改。再次保存将替换那段文字。"
+# A save whose answer was lost.
+mobile.composer.edit_maybe_saved:
+  en: "No answer came: the change may have been saved. Saving it again does no harm."
+  ru: "Ответ не пришёл: возможно, изменение сохранено. Повторное сохранение ничего не испортит."
+  es: "No llegó ninguna respuesta: puede que el cambio se haya guardado. No pasa nada por guardarlo de nuevo."
+  th: "ไม่ได้รับคำตอบ: การเปลี่ยนแปลงอาจถูกบันทึกแล้ว บันทึกอีกครั้งได้โดยไม่เกิดผลเสีย"
+  zh: "未收到响应：更改可能已保存。再次保存不会有任何问题。"
 mobile.composer.suggested:
   en: "%{kind}: %{count}"
   ru: "%{kind}: %{count}"

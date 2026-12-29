@@ -417,6 +417,7 @@
     <string name="mobile_composer_command_not_connected">Нет соединения с сервером: команда не отправлена. Отправьте её снова, когда соединение восстановится.</string>
     <string name="mobile_composer_command_with_quotes">Команды нельзя отправлять с цитатами. Уберите цитаты, чтобы выполнить команду.</string>
     <string name="mobile_composer_edit_changed">Тем временем это сообщение изменили в другом месте. Повторное сохранение заменит тот текст.</string>
+    <string name="mobile_composer_edit_maybe_saved">Ответ не пришёл: возможно, изменение сохранено. Повторное сохранение ничего не испортит.</string>
     <string name="mobile_composer_hide_keyboard">Скрыть клавиатуру</string>
     <string name="mobile_composer_keep_editing">Продолжить редактирование</string>
     <string name="mobile_composer_kept_memory">Эта комната теперь зашифрована. Этот текст сохранится только до закрытия приложения.</string>

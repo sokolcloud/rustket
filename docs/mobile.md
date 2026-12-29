@@ -5474,7 +5474,8 @@ What a host adapts to after the slice that added the message actions:
    `rows` and takes no action from the phone (Open items).
 9. When a change of a message fails, ask `FfiError.may_have_happened()` first
    and then say `mobile.action.maybe_done`, never "couldn't"; the edit keeps
-   its text and the delete its question. After `mark_unread` the room is left
+   its text and the delete its question (an edit may say
+   `mobile.composer.edit_maybe_saved`). After `mark_unread` the room is left
    already: say `mobile.action.maybe_unread`, with the room's name. A delete
    tried again may answer `MessageGone`: the message is gone, so the question
    closes.
@@ -8850,6 +8851,7 @@ rule changes, change the table and both rules.
 | `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin and in Swift | `ReadElsewhereTest`, `ReadElsewhereTableTests` |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 | `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
+| `message-actions.json` | The menu of a message, its quick reactions and the picker, in Kotlin (`MenuRules`, `QuickRules`, `PickerEmoji`) | `MessageActionsTableTest`; written for the iPhone's menu as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -9163,6 +9165,30 @@ it shows counts as seen (`SettledRule`):
   message's id and its time.
 - `begins`: a loaded message lies between two others that were both reported
   later than it. What is gone from the timeline stood among those of its time.
+
+`message-actions.json` has six lists, of which `quick`, `picker` and `menu` are
+the thing itself, in its order, and not cases of a rule. A variation selector is
+U+FE0F; the file writes it as an escape.
+
+- `quick`: the emoji of the quick row.
+- `picker`: the picker's groups: `title`, the key of the group's title, and its
+  `emoji`.
+- `given`, which of a row of emoji the person has given (`QuickRules.row`):
+  `row`; `reactions`, the message's in their order, each `{"key", "emoji",
+  "custom", "mine"}`, `custom` for one with a picture (`image_url`); `given`: for
+  each emoji of the row the key of the first reaction that is one's own, no
+  custom one and the same without selectors, or null.
+- `tap`, what a tap on an emoji of the row or the picker asks of `Room.react`
+  (`QuickRules.tap`): `asks`, the emoji as it stands there, or the key of the
+  reaction given already, and `on`.
+- `menu`, the entries: `action`, the `MessageAction` it stands for, or null for
+  one of the app's own; `key`, its text's; `group`: a line divides two entries
+  of different groups. Its order says nothing: that of a menu is the facade's.
+- `entries`, a whole menu (`MenuRules.entries` and `quick`): `actions`, what
+  `message_actions` answered; `text`: the row has a text to copy; `quick`: the
+  quick row is there; `entries`: the names of the entries in their order. The
+  app's own two stand together before the first entry of group 1 or higher, else
+  at the end.
 
 `row-texts.json` has one member, `texts`, how much of a text is drawn
 (`RichRules.bounded`, `TextBudget`):

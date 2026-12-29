@@ -1345,6 +1345,9 @@ public enum L10n {
     /// This message was changed elsewhere meanwhile. Saving again replaces that text.
     public static let mobile_composer_edit_changed = LocalizedText(key: "mobile.composer.edit_changed", args: [])
 
+    /// No answer came: the change may have been saved. Saving it again does no harm.
+    public static let mobile_composer_edit_maybe_saved = LocalizedText(key: "mobile.composer.edit_maybe_saved", args: [])
+
     /// Hide the keyboard
     public static let mobile_composer_hide_keyboard = LocalizedText(key: "mobile.composer.hide_keyboard", args: [])
 
