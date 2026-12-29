@@ -297,7 +297,9 @@ pub fn build(options: &PushOptions<'_>, content: Content, now: u64) -> Built {
             json(&Note {
                 host: p.host.0.as_deref(),
                 message_id: p.message_id.0.as_deref(),
+                notification_type: p.notification_type.0.as_deref(),
                 rid: p.rid.0.as_deref(),
+                tmid: p.tmid.0.as_deref(),
                 room_type: p.room_type.0.as_deref(),
                 ..Note::default()
             })
@@ -685,6 +687,27 @@ mod tests {
         assert_eq!(at(TIME + 1), None);
     }
 
+    /// The phone tells by them what a push says of its room: a thread's reply says
+    /// nothing, and a call stays until the room is opened.
+    #[test]
+    fn the_short_form_keeps_the_thread_and_the_kind() {
+        let ejson = |mut of: Value| {
+            of["name"] = json!("n".repeat(MAX_APPLE_PAYLOAD));
+            let o = json!({"title": "t", "text": "x", "createdAt": MADE, "payload": of});
+            let whole = payload(o, Content::Full)["ejson"].clone();
+            serde_json::from_str::<Value>(whole.as_str().expect("ejson")).expect("json")
+        };
+        let reply = json!({"host": "h/", "messageId": "m", "notificationType": "message",
+            "rid": "r", "tmid": "p", "type": "c"});
+        assert_eq!(ejson(reply.clone()), reply);
+        let call = json!({"host": "h/", "notificationType": "videoconf", "status": 0,
+            "callId": "c", "rid": "r", "type": "d"});
+        assert_eq!(
+            ejson(call),
+            json!({"host": "h/", "notificationType": "videoconf", "rid": "r", "type": "d"})
+        );
+    }
+
     #[test]
     fn a_ringing_ends_a_minute_after_it_was_made() {
         let at = |made: Value, now| {
@@ -856,7 +879,10 @@ mod tests {
         let v: Value = serde_json::from_slice(&p.payload).expect("json");
         assert_eq!(v["aps"]["alert"]["title"].as_str().map(str::len), Some(256));
         assert_eq!(v["aps"]["alert"]["body"].as_str().map(str::len), Some(512));
-        assert_eq!(v["ejson"], r#"{"host":"h/","rid":"r","type":"p"}"#);
+        assert_eq!(
+            v["ejson"],
+            r#"{"host":"h/","notificationType":"message","rid":"r","type":"p"}"#
+        );
         let long_id = request(json!({"notificationType": "message", "host": big}));
         for content in [Content::Full, Content::IdOnly] {
             assert!(matches!(

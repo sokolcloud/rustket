@@ -432,8 +432,9 @@ the gateway's rings on no iPhone; the log says so once an hour.
 
 **Short form.** From a payload over 4096 bytes `sent` goes first (23 bytes with its
 name): the rest may fit whole. What is still too large is sent with an `ejson` of
-`host`, `messageId`, `rid` and `type`, its title cut to 256 bytes and its text to 512,
-and with `sent` again where that fits. If it is still too large: 422.
+`host`, `messageId`, `notificationType`, `rid`, `tmid` and `type`, its title cut to 256
+bytes and its text to 512, and with `sent` again where that fits. If it is still too
+large: 422.
 
 **`content = "id-only"`**: the alert is `{"loc-key": "New message"}`, without title and
 sender, and `ejson` holds `host`, `messageId`, `rid`, `tmid` and `notificationType`

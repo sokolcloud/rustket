@@ -1649,7 +1649,7 @@
         "category": "MESSAGE",
         "mutable-content": 1
       },
-      "ejson": "{\"host\":\"https://chat.example.com/\",\"messageId\":\"fakeMessage000014\",\"rid\":\"fakeRoomGroup0001\",\"type\":\"p\"}",
+      "ejson": "{\"host\":\"https://chat.example.com/\",\"messageId\":\"fakeMessage000014\",\"notificationType\":\"message\",\"rid\":\"fakeRoomGroup0001\",\"type\":\"p\"}",
       "userId": "fakeUserAda000001",
       "notId": "-1002",
       "sent": "1767268800000"
