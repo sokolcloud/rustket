@@ -677,6 +677,7 @@
     "mobile.refusal.last_owner": "You are the last owner of this room. Name another owner before leaving it.",
     "mobile.refusal.member_last_owner": "This member is the room's last owner. Name another owner first.",
     "mobile.refusal.message_gone": "This message no longer exists.",
+    "mobile.refusal.message_id_refused": "The message was not sent. Send it again.",
     "mobile.refusal.message_locked": "This message can no longer be changed.",
     "mobile.refusal.no_change": "Nothing changed: the member's roles are already so.",
     "mobile.refusal.not_in_room": "This user is not a member of this room.",

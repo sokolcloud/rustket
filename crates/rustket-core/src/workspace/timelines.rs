@@ -259,6 +259,7 @@ impl Workspace {
         for id in ids {
             self.outbox.remove(id);
             self.unseal(id);
+            self.settle_gone(id);
         }
         if self.outbox.len() != before {
             self.mark(Dirty::TIMELINES);
@@ -405,6 +406,7 @@ impl Workspace {
     /// In an encrypted room it is sealed ([`Self::seal_text`]).
     pub fn add_pending(&mut self, m: Message) {
         self.seal_text(&m.id, &m.rid);
+        self.settle_gone(&m.id);
         self.outbox.insert(
             m.id.clone(),
             TimelineItem {

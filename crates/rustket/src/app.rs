@@ -1551,11 +1551,16 @@ impl App {
                     )
                 }
             },
-            Message::SidebarThreadDone(sid, call, r) => match r {
+            Message::SidebarThreadDone(sid, rid, call, r) => match r {
                 // The subscription and parent updates bring the change.
                 Ok(()) => Task::none(),
                 Err(e) => {
                     tracing::warn!(server = %sid, ?call, error = %e, "thread call failed");
+                    if matches!(call, sidebar::ThreadCall::MarkRoomRead)
+                        && let Some(s) = self.servers.get_mut(&sid)
+                    {
+                        s.workspace.reading_failed(&rid);
+                    }
                     let title = match call {
                         sidebar::ThreadCall::MarkRead => t!("sidebar.thread_read_failed"),
                         sidebar::ThreadCall::MarkRoomRead => t!("sidebar.room_read_failed"),

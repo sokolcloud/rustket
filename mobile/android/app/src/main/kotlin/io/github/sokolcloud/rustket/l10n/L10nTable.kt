@@ -693,6 +693,7 @@ object L10nTable {
         "mobile.refusal.last_owner" to L10nEntry(R.string.mobile_refusal_last_owner, false, listOf()),
         "mobile.refusal.member_last_owner" to L10nEntry(R.string.mobile_refusal_member_last_owner, false, listOf()),
         "mobile.refusal.message_gone" to L10nEntry(R.string.mobile_refusal_message_gone, false, listOf()),
+        "mobile.refusal.message_id_refused" to L10nEntry(R.string.mobile_refusal_message_id_refused, false, listOf()),
         "mobile.refusal.message_locked" to L10nEntry(R.string.mobile_refusal_message_locked, false, listOf()),
         "mobile.refusal.no_change" to L10nEntry(R.string.mobile_refusal_no_change, false, listOf()),
         "mobile.refusal.not_in_room" to L10nEntry(R.string.mobile_refusal_not_in_room, false, listOf()),

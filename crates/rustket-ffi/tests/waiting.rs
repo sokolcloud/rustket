@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustket_ffi::{
-    Account, Delivery, Room, SendAvailability, SignedOutReason, TimelineSnapshot, Unsent,
-    UnsentMark, WaitReason,
+    Account, Delivery, QuickNote, QuickRead, Room, RoomKind, SendAvailability, SignedOutReason,
+    TimelineSnapshot, Unsent, UnsentMark, WaitReason,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -21,6 +21,8 @@ use support::rooms::*;
 
 const SEND: &str = "/api/v1/chat.sendMessage";
 const LOOK: &str = "/api/v1/chat.getMessage";
+const ONE: &str = "/api/v1/subscriptions.getOne";
+const HISTORY: &str = "/api/v1/rooms.history";
 const ROOMS: &str = "/api/v1/rooms.get";
 /// A window in which nothing must happen.
 const WINDOW: Duration = Duration::from_millis(400);
@@ -788,4 +790,564 @@ fn a_waiting_message_can_be_sent_now() {
     assert_eq!(retry(&room, &id), Ok(()));
     shows(&room, "sent", |t| is_sent(t, &id));
     assert_eq!(sent_ids(&s.mock), [id.clone(), id.clone(), id]);
+}
+
+/// What others wrote in a room meanwhile was not seen by the person whose
+/// waiting message goes out by itself, so the room stays unread from it on.
+/// The server reads a room for whoever writes in it (`setAsReadByRoomIdAndUserId`
+/// in its `notifyUsersOnMessage`).
+#[test]
+fn a_message_sent_by_itself_reads_nothing() {
+    const UNREAD: &str = "/api/v1/subscriptions.unread";
+    let s = setup_looking("wait-reads", |_| {});
+    s.mock
+        .route("POST", UNREAD, Reply::json(200, json!({"success": true})));
+    let room = look_at(&s, QUIET);
+    go_offline(&s);
+    let id = send(&room, "on my way").unwrap();
+    shows(&room, "it waits", |t| waits(t, &id));
+    drop(room);
+
+    // Bob writes in the room, which is unread for the person from then on.
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    let news = message(QUIET, "m-news", now, (BOB, "bob"), "the door is locked");
+    let mut history = s.rooms.history.lock().unwrap();
+    history.get_mut(QUIET).unwrap().push((now, news.clone()));
+    drop(history);
+    let mut unread = sub(QUIET, "c", 0, Some(T0 + 10_000));
+    unread["alert"] = json!(true);
+    unread["_updatedAt"] = json!(iso(now));
+    let list = json!({"update": subscriptions_with(unread), "remove": [], "success": true});
+    s.mock
+        .route("GET", "/api/v1/subscriptions.get", Reply::json(200, list));
+    let with_news = json!({"lm": iso(now), "lastMessage": news, "_updatedAt": iso(now)});
+    let mut all = rooms();
+    let quiet = all.iter_mut().find(|r| r["_id"] == QUIET).unwrap();
+    for (k, v) in with_news.as_object().unwrap() {
+        quiet[k] = v.clone();
+    }
+    let list = json!({"update": all, "remove": [], "success": true});
+    s.mock
+        .route("GET", "/api/v1/rooms.get", Reply::json(200, list));
+
+    let gate = Gate::new();
+    *s.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    come_back(&s.account, &s.mock);
+    s.mock.wait_request(|r| r.is("POST", SEND));
+    let read = |s: &Setup| {
+        let list = s.account.room_list();
+        let mut rows = list.sections.iter().flat_map(|s| &s.rooms);
+        rows.find(|r| r.rid == QUIET).unwrap().read
+    };
+    wait_until("the room is unread", || !read(&s));
+
+    // The server takes the message and reads the room for its author.
+    let later = now + 5_000;
+    let mut event = sub_event(QUIET);
+    event["ls"] = json!({"$date": later});
+    event["_updatedAt"] = json!({"$date": later});
+    let user = format!("{UID}/subscriptions-changed");
+    s.mock
+        .stream("stream-notify-user", &user, json!(["updated", event]));
+    gate.open();
+    wait_until("it is sent", || mark(&s.account, QUIET).is_none());
+    std::thread::sleep(WINDOW);
+    let asked = s.mock.requests_to("POST", UNREAD).len();
+    assert!(
+        !read(&s) || asked > 0,
+        "bob's message is read, and nobody saw it; subscriptions.unread asked: {asked}"
+    );
+}
+
+const MARK_UNREAD: &str = "/api/v1/subscriptions.unread";
+const MARK_READ: &str = "/api/v1/subscriptions.read";
+
+/// `QUIET` as the room list shows it.
+fn is_read(s: &Setup) -> bool {
+    let list = s.account.room_list();
+    let mut rows = list.sections.iter().flat_map(|s| &s.rooms);
+    rows.find(|r| r.rid == QUIET).unwrap().read
+}
+
+/// The server's `QUIET`, seen until `ls`.
+fn tell_quiet(s: &Setup, ls: i64, alert: bool) {
+    let mut event = sub_event(QUIET);
+    event["ls"] = json!({"$date": ls});
+    event["alert"] = json!(alert);
+    event["_updatedAt"] = json!({"$date": rocketchat::RcDate::now().timestamp_millis() + 60_000});
+    let user = format!("{UID}/subscriptions-changed");
+    s.mock
+        .stream("stream-notify-user", &user, json!(["updated", event]));
+}
+
+/// `texts` wait in `QUIET`, Bob wrote there, and the connection is back: the
+/// first is at the server, held by the gate. `unread` answers the request that
+/// marks the room unread.
+fn waiting_and_unread(name: &str, texts: &[&str], unread: Reply) -> (Setup, Arc<Room>, Gate) {
+    let s = setup_looking(name, |_| {});
+    s.mock.route("POST", MARK_UNREAD, unread);
+    s.mock.route(
+        "POST",
+        MARK_READ,
+        Reply::json(200, json!({"success": true})),
+    );
+    let room = look_at(&s, QUIET);
+    go_offline(&s);
+    for text in texts {
+        let id = send(&room, text).unwrap();
+        shows(&room, "it waits", |t| waits(t, &id));
+    }
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    for (id, at) in [("m-news", now), ("m-more", now + 1)] {
+        let m = message(QUIET, id, at, (BOB, "bob"), "the door is locked");
+        let mut history = s.rooms.history.lock().unwrap();
+        history.get_mut(QUIET).unwrap().push((at, m));
+    }
+    let mut unread = sub(QUIET, "c", 0, Some(T0 + 10_000));
+    unread["alert"] = json!(true);
+    unread["_updatedAt"] = json!(iso(now));
+    let list = json!({"update": subscriptions_with(unread), "remove": [], "success": true});
+    s.mock
+        .route("GET", "/api/v1/subscriptions.get", Reply::json(200, list));
+    let gate = Gate::new();
+    *s.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    come_back(&s.account, &s.mock);
+    s.mock.wait_request(|r| r.is("POST", SEND));
+    wait_until("the room is unread", || !is_read(&s));
+    (s, room, gate)
+}
+
+/// The server's reading, of a message or a read mark.
+fn tell_read(s: &Setup) {
+    tell_quiet(
+        s,
+        rocketchat::RcDate::now().timestamp_millis() + 5_000,
+        false,
+    );
+}
+
+/// Two messages go out by themselves: one request after the second, from the
+/// first message nobody saw, and the list never shows the room as read.
+#[test]
+fn a_room_stays_unread_over_the_messages_sent_by_themselves() {
+    let ok = Reply::json(200, json!({"success": true}));
+    let (s, _room, gate) = waiting_and_unread("wait-unread", &["one", "two"], ok);
+    let before = s.rec.seen.lock().unwrap().lists.len();
+    tell_read(&s);
+    gate.open();
+    let asked = s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    assert_eq!(asked.json()["firstUnreadMessage"]["_id"], "m-news");
+    assert_eq!(sent_ids(&s.mock).len(), 2, "after the last");
+    std::thread::sleep(WINDOW);
+    assert_eq!(s.mock.requests_to("POST", MARK_UNREAD).len(), 1);
+    assert!(!is_read(&s));
+    let seen = s.rec.seen.lock().unwrap();
+    let mut rows = (seen.lists[before..].iter())
+        .flat_map(|l| &l.sections)
+        .flat_map(|s| &s.rooms);
+    assert!(!rows.any(|r| r.rid == QUIET && r.read), "shown as read");
+}
+
+/// The request fails: not repeated, and the room is shown as the server has it.
+#[test]
+fn a_failed_request_to_stay_unread_is_not_repeated() {
+    let (s, _room, gate) = waiting_and_unread("wait-unread-fails", &["one"], not_allowed());
+    tell_read(&s);
+    gate.open();
+    s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    wait_until("the room is read", || is_read(&s));
+    std::thread::sleep(WINDOW);
+    assert_eq!(s.mock.requests_to("POST", MARK_UNREAD).len(), 1);
+}
+
+/// The person reads the room while it is marked unread for them: theirs goes
+/// after it, and stands.
+#[test]
+fn a_read_mark_goes_after_the_request_to_stay_unread() {
+    let asked = Gate::new();
+    let ok = Reply::json(200, json!({"success": true})).held(&asked);
+    let (s, room, gate) = waiting_and_unread("wait-unread-read", &["one"], ok);
+    gate.open();
+    s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    let r = room.clone();
+    let reading = std::thread::spawn(move || mark_read(&r, false));
+    std::thread::sleep(WINDOW);
+    assert!(s.mock.requests_to("POST", MARK_READ).is_empty());
+    asked.open();
+    assert_eq!(join_within(reading), Ok(()));
+    assert_eq!(s.mock.requests_to("POST", MARK_READ).len(), 1);
+    tell_read(&s);
+    wait_until("the room is read", || is_read(&s));
+}
+
+/// The person reads the room while the message is on its way: no request.
+#[test]
+fn a_room_read_meanwhile_is_not_marked_unread() {
+    let ok = Reply::json(200, json!({"success": true}));
+    let (s, room, gate) = waiting_and_unread("wait-unread-meanwhile", &["one"], ok);
+    assert_eq!(mark_read(&room, false), Ok(()));
+    tell_read(&s);
+    wait_until("the room is read", || is_read(&s));
+    gate.open();
+    wait_until("it is sent", || mark(&s.account, QUIET).is_none());
+    std::thread::sleep(WINDOW);
+    assert!(s.mock.requests_to("POST", MARK_UNREAD).is_empty());
+    assert!(is_read(&s));
+}
+
+/// The notification of Bob's last message.
+fn news() -> QuickNote {
+    QuickNote {
+        user_id: UID.into(),
+        room_id: QUIET.into(),
+        thread_id: None,
+        message_id: "m-more".into(),
+        sender_username: Some("bob".into()),
+        room_kind: Some(RoomKind::Channel),
+        room_name: Some("quiet".into()),
+    }
+}
+
+fn read_from_notification(s: &Setup) -> QuickRead {
+    let a = s.account.clone();
+    call(
+        "quick_read",
+        async move { a.quick_read(news(), 8_000).await },
+    )
+    .unwrap()
+}
+
+/// The server's `QUIET` as a "mark unread" from Bob's first message leaves it.
+fn marked_from_news(s: &Setup) {
+    let first = stored(&s.rooms, "m-news").unwrap()["ts"].clone();
+    let first = rocketchat::RcDate::parse_iso(first.as_str().unwrap()).unwrap();
+    let mut server = sub(QUIET, "c", 1, Some(first.timestamp_millis() - 1));
+    server["alert"] = json!(true);
+    let reply = Reply::json(200, json!({"subscription": server, "success": true}));
+    s.mock.route("GET", ONE, reply);
+}
+
+/// "Mark as read" of a notification works in a room that only our own request
+/// left unread; what the person marked unread stays so. Red without
+/// `Workspace::left_unread_here`.
+#[test]
+fn a_notification_marks_read_what_the_request_left() {
+    for by_hand in [false, true] {
+        let ok = Reply::json(200, json!({"success": true}));
+        let (s, room, gate) = waiting_and_unread("wait-unread-quick", &["one"], ok);
+        marked_from_news(&s);
+        gate.open();
+        s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+        wait_until("the request ended", || {
+            !s.mock.requests_to("GET", ONE).is_empty()
+        });
+        if by_hand {
+            push_message(&s.mock, stored(&s.rooms, "m-news").unwrap());
+            shows(&room, "Bob's message", |t| row(t, "m-news").is_some());
+            let r = room.clone();
+            let marked = call("mark_unread", async move {
+                r.mark_unread("m-news".into()).await
+            });
+            assert_eq!(marked, Ok(()));
+        }
+        drop(room);
+        let (told, marks) = if by_hand {
+            (QuickRead::LeftUnread, 0)
+        } else {
+            (QuickRead::Read, 1)
+        };
+        assert_eq!(read_from_notification(&s), told);
+        assert_eq!(s.mock.requests_to("POST", MARK_READ).len(), marks);
+    }
+}
+
+/// The server's `QUIET` once it stored the message that went out by itself: read.
+fn read_by_the_message(s: &Setup) {
+    let ls = rocketchat::RcDate::now().timestamp_millis() + 5_000;
+    let server = sub(QUIET, "c", 0, Some(ls));
+    let reply = Reply::json(200, json!({"subscription": server, "success": true}));
+    s.mock.route("GET", ONE, reply);
+}
+
+/// Bob's message of `at`, in the server's history of `QUIET`.
+fn bob_writes(s: &Setup, id: &str, at: i64, t: Option<&str>) {
+    let mut m = message(QUIET, id, at, (BOB, "bob"), "one more");
+    if let Some(t) = t {
+        m["t"] = json!(t);
+    }
+    let mut history = s.rooms.history.lock().unwrap();
+    history.get_mut(QUIET).unwrap().push((at, m));
+}
+
+/// The time of Bob's last message ([`news`]).
+fn last_news(s: &Setup) -> i64 {
+    let last = stored(&s.rooms, "m-more").unwrap()["ts"].clone();
+    let last = rocketchat::RcDate::parse_iso(last.as_str().unwrap());
+    last.unwrap().timestamp_millis()
+}
+
+/// "Mark as read" while the message itself has no answer yet: the server has the
+/// room as read, and no request comes after it that marks it unread again.
+#[test]
+fn a_notifications_mark_stands_over_a_message_on_its_way() {
+    let ok = Reply::json(200, json!({"success": true}));
+    let (s, room, gate) = waiting_and_unread("wait-unread-quick-before", &["one"], ok);
+    drop(room);
+    read_by_the_message(&s);
+    assert_eq!(read_from_notification(&s), QuickRead::Read);
+    assert_eq!(s.mock.requests_to("POST", MARK_READ).len(), 1);
+    gate.open();
+    wait_until("it is sent", || mark(&s.account, QUIET).is_none());
+    std::thread::sleep(WINDOW);
+    assert!(s.mock.requests_to("POST", MARK_UNREAD).is_empty());
+}
+
+/// Read by the message alone, the room is not marked for the person where
+/// something came that the notification did not show, a discussion somebody
+/// started too, or where the person had marked it unread before.
+#[test]
+fn a_notifications_mark_leaves_what_the_person_did_not_see() {
+    for case in ["message", "discussion", "by hand"] {
+        let ok = Reply::json(200, json!({"success": true}));
+        let (s, room, gate) = waiting_and_unread("wait-unread-quick-newer", &["one"], ok);
+        drop(room);
+        read_by_the_message(&s);
+        let later = last_news(&s) + 1;
+        match case {
+            "message" => bob_writes(&s, "m-later", later, None),
+            "discussion" => bob_writes(&s, "m-later", later, Some("discussion-created")),
+            // The server leaves the last reading 1 ms before the message.
+            _ => bob_writes(&s, "m-first", T0 + 10_001, None),
+        }
+        assert_eq!(read_from_notification(&s), QuickRead::LeftUnread, "{case}");
+        gate.open();
+        let asked = s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+        let first = if case == "by hand" {
+            "m-first"
+        } else {
+            "m-news"
+        };
+        assert_eq!(asked.json()["firstUnreadMessage"]["_id"], first, "{case}");
+        assert!(s.mock.requests_to("POST", MARK_READ).is_empty(), "{case}");
+    }
+}
+
+/// A message comes while "Mark as read" waits for the request at the server: the
+/// room stays unread.
+#[test]
+fn a_notifications_mark_looks_again_after_its_wait() {
+    let asked = Gate::new();
+    let ok = Reply::json(200, json!({"success": true})).held(&asked);
+    let (s, room, gate) = waiting_and_unread("wait-unread-quick-again", &["one"], ok);
+    drop(room);
+    read_by_the_message(&s);
+    gate.open();
+    s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    let looks = s.mock.requests_to("GET", HISTORY).len();
+    let a = s.account.clone();
+    let reading = std::thread::spawn(move || {
+        call(
+            "quick_read",
+            async move { a.quick_read(news(), 8_000).await },
+        )
+    });
+    wait_until("it looked", || {
+        s.mock.requests_to("GET", HISTORY).len() > looks
+    });
+    std::thread::sleep(WINDOW);
+    bob_writes(&s, "m-later", last_news(&s) + 1, None);
+    marked_from_news(&s);
+    asked.open();
+    assert_eq!(join_within(reading), Ok(QuickRead::LeftUnread));
+    assert!(s.mock.requests_to("POST", MARK_READ).is_empty());
+}
+
+/// While "Mark as read" waits for the request at the server, a second message
+/// is due again and something comes that the notification did not show: the room
+/// is kept unread over the second message too. Red with the room let go at the
+/// first look.
+#[test]
+fn a_message_that_leaves_during_a_notifications_wait_keeps_the_room_unread() {
+    let asked = Gate::new();
+    let ok = Reply::json(200, json!({"success": true})).held(&asked);
+    let (s, room, gate) = waiting_and_unread("wait-unread-quick-second", &["one", "two"], ok);
+    drop(room);
+    read_by_the_message(&s);
+    s.mock
+        .route("POST", SEND, Reply::json(500, json!({"success": false})));
+    gate.open();
+    s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    assert_eq!(sent_ids(&s.mock).len(), 2);
+    let rooms = s.rooms.clone();
+    s.mock.route_fn("POST", SEND, move |r| rooms.send_reply(r));
+    let looks = s.mock.requests_to("GET", HISTORY).len();
+    let a = s.account.clone();
+    let reading = std::thread::spawn(move || {
+        call(
+            "quick_read",
+            async move { a.quick_read(news(), 8_000).await },
+        )
+    });
+    wait_until("it looked", || {
+        s.mock.requests_to("GET", HISTORY).len() > looks
+    });
+    std::thread::sleep(WINDOW);
+    s.account
+        .advance_reading_clock_for_tests(Duration::from_secs(60));
+    std::thread::sleep(WINDOW);
+    assert_eq!(sent_ids(&s.mock).len(), 2, "it waits for the request");
+    bob_writes(&s, "m-later", last_news(&s) + 1, None);
+    marked_from_news(&s);
+    asked.open();
+    assert_eq!(join_within(reading), Ok(QuickRead::LeftUnread));
+    wait_until("the room is marked unread again", || {
+        s.mock.requests_to("POST", MARK_UNREAD).len() == 2
+    });
+    assert_eq!(sent_ids(&s.mock).len(), 3);
+    assert!(s.mock.requests_to("POST", MARK_READ).is_empty());
+}
+
+/// A message goes out by itself while "Mark as read" looks at a room that was
+/// not kept unread when it began: it looks once more.
+#[test]
+fn a_message_that_leaves_during_a_notifications_look_is_noticed() {
+    let s = setup_looking("wait-unread-quick-leaves", |_| {});
+    let ok = || Reply::json(200, json!({"success": true}));
+    s.mock.route("POST", MARK_UNREAD, ok());
+    s.mock.route("POST", MARK_READ, ok());
+    let room = look_at(&s, QUIET);
+    s.mock
+        .route("POST", SEND, Reply::json(500, json!({"success": false})));
+    let id = send(&room, "one").unwrap();
+    shows(&room, "it waits", |t| waits(t, &id));
+    wait_until("it was tried again", || sent_ids(&s.mock).len() == 2);
+    shows(&room, "it waits for its time", |t| waits(t, &id));
+    drop(room);
+    let now = rocketchat::RcDate::now().timestamp_millis();
+    bob_writes(&s, "m-news", now, None);
+    bob_writes(&s, "m-more", now + 1, None);
+    tell_quiet(&s, T0 + 10_000, true);
+    wait_until("the room is unread", || !is_read(&s));
+    read_by_the_message(&s);
+
+    let history = Gate::new();
+    *s.rooms.history_gate.lock().unwrap() = Some(history.clone());
+    let looks = s.mock.requests_to("GET", HISTORY).len();
+    let a = s.account.clone();
+    let reading = std::thread::spawn(move || {
+        call(
+            "quick_read",
+            async move { a.quick_read(news(), 8_000).await },
+        )
+    });
+    wait_until("it looks", || {
+        s.mock.requests_to("GET", HISTORY).len() > looks
+    });
+    let (rooms, gate) = (s.rooms.clone(), Gate::new());
+    let held = gate.clone();
+    s.mock
+        .route_fn("POST", SEND, move |r| rooms.send_reply(r).held(&held));
+    s.account
+        .advance_reading_clock_for_tests(Duration::from_secs(60));
+    wait_until("it left", || sent_ids(&s.mock).len() == 3);
+    history.open();
+    assert_eq!(join_within(reading), Ok(QuickRead::Read));
+    assert_eq!(s.mock.requests_to("POST", MARK_READ).len(), 1);
+    gate.open();
+    wait_until("it is sent", || mark(&s.account, QUIET).is_none());
+    std::thread::sleep(WINDOW);
+    assert!(s.mock.requests_to("POST", MARK_UNREAD).is_empty());
+}
+
+/// "Mark as read" while the request still looks for the first message: that one
+/// does not leave any more. Red without `Unseen::stop_asking`.
+#[test]
+fn a_notifications_mark_stops_the_request_to_stay_unread() {
+    let ok = Reply::json(200, json!({"success": true}));
+    let (s, room, gate) = waiting_and_unread("wait-unread-quick-stops", &["one"], ok);
+    drop(room);
+    read_by_the_message(&s);
+    let looks = s.mock.requests_to("GET", HISTORY).len();
+    let history = Gate::new();
+    *s.rooms.history_gate.lock().unwrap() = Some(history.clone());
+    gate.open();
+    wait_until("it looks for the first message", || {
+        s.mock.requests_to("GET", HISTORY).len() > looks
+    });
+    // The gate held that one alone.
+    *s.rooms.history_gate.lock().unwrap() = None;
+    assert_eq!(read_from_notification(&s), QuickRead::Read);
+    assert_eq!(s.mock.requests_to("POST", MARK_READ).len(), 1);
+    history.open();
+    std::thread::sleep(WINDOW);
+    assert!(s.mock.requests_to("POST", MARK_UNREAD).is_empty());
+}
+
+/// "Mark as read" while the request is at the server goes after it. Red without
+/// `Workspace::stop_asking`.
+#[test]
+fn a_notifications_mark_goes_after_the_request_to_stay_unread() {
+    let asked = Gate::new();
+    let ok = Reply::json(200, json!({"success": true})).held(&asked);
+    let (s, room, gate) = waiting_and_unread("wait-unread-quick-after", &["one"], ok);
+    drop(room);
+    read_by_the_message(&s);
+    gate.open();
+    s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    let a = s.account.clone();
+    let reading = std::thread::spawn(move || {
+        call(
+            "quick_read",
+            async move { a.quick_read(news(), 8_000).await },
+        )
+    });
+    s.mock.wait_request(|r| r.is("GET", ONE));
+    std::thread::sleep(WINDOW);
+    assert!(s.mock.requests_to("POST", MARK_READ).is_empty());
+    marked_from_news(&s);
+    asked.open();
+    assert_eq!(join_within(reading), Ok(QuickRead::Read));
+    assert_eq!(s.mock.requests_to("POST", MARK_READ).len(), 1);
+}
+
+/// The first answer takes longer than the hold, the stream brings the message,
+/// and the second one goes: the request comes all the same.
+#[test]
+fn a_slow_answer_loses_nothing_of_the_room() {
+    let ok = Reply::json(200, json!({"success": true}));
+    let (s, _room, gate) = waiting_and_unread("wait-unread-slow", &["one", "two"], ok);
+    tell_quiet(&s, rocketchat::RcDate::now().timestamp_millis(), false);
+    wait_until("the hold is over", || is_read(&s));
+    let first = stored(&s.rooms, &sent_ids(&s.mock)[0]).unwrap();
+    push_message(&s.mock, first);
+    wait_until("the second left", || sent_ids(&s.mock).len() == 2);
+    gate.open();
+    let asked = s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+    assert_eq!(asked.json()["firstUnreadMessage"]["_id"], "m-news");
+}
+
+/// A read mark that fails leaves the room unread, one of a notification too: a
+/// message that goes out next does not read it either. Red without
+/// `Workspace::reading_failed` at each.
+#[test]
+fn a_failed_read_mark_leaves_the_room_unread() {
+    for quick in [false, true] {
+        let ok = Reply::json(200, json!({"success": true}));
+        let (s, room, gate) = waiting_and_unread("wait-unread-failed-mark", &["one", "two"], ok);
+        s.mock.route("POST", MARK_READ, not_allowed());
+        if quick {
+            let mut server = sub(QUIET, "c", 0, Some(T0 + 10_000));
+            server["alert"] = json!(true);
+            let reply = Reply::json(200, json!({"subscription": server, "success": true}));
+            s.mock.route("GET", ONE, reply);
+            let told = read_from_notification(&s);
+            assert!(matches!(told, QuickRead::Failed { .. }), "{told:?}");
+        } else {
+            assert!(mark_read(&room, false).is_err());
+        }
+        gate.open();
+        let asked = s.mock.wait_request(|r| r.is("POST", MARK_UNREAD));
+        assert_eq!(asked.json()["firstUnreadMessage"]["_id"], "m-news");
+        assert_eq!(sent_ids(&s.mock).len(), 2);
+    }
 }

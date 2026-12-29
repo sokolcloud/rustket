@@ -85,6 +85,7 @@ pub mod thread_index;
 pub mod timeline;
 pub mod typing;
 pub mod uikit;
+pub mod unseen;
 pub mod videoconf;
 pub mod word_filter;
 pub mod workspace;

@@ -3537,7 +3537,7 @@ fn a_waiting_encrypted_message_ends_with_the_app() {
         store: &Arc<HostStore>,
     ) -> (Arc<Rustket>, Arc<Recorder>) {
         let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
-        rk.set_keep_unsent(true);
+        rk.set_keep_unsent(rustket_ffi::KeepUnsent::ALL);
         let r = rk.clone();
         block_on_foreign(async move { r.start().await }).unwrap();
         let rec = Recorder::new();

@@ -360,19 +360,19 @@ impl Workspace {
         self.note_subscription(&sub);
         let entry = self.rooms.entry(rid.clone()).or_default();
         if let Some(old) = entry.sub.as_ref()
-            && (old == &sub || is_older(sub.updated_at, old.updated_at))
+            && is_older(sub.updated_at, old.updated_at)
         {
             return;
         }
-        entry.sub = Some(sub);
-        self.note_room(&rid);
-        self.mark_room(&rid);
+        self.unseen.told(&sub);
+        self.store_subscription(&rid, sub);
     }
 
     /// The user left or was removed: drops the room, its timelines, typing and
     /// pending messages.
     pub(super) fn remove_subscription(&mut self, rid: &str) {
         let name = self.room_label(rid);
+        self.unseen.drop_room(rid);
         if self.rooms.remove(rid).is_some() {
             self.mark_room(rid);
         }
@@ -389,18 +389,23 @@ impl Workspace {
             .unwrap_or_else(|| rid.to_owned())
     }
 
-    fn drop_room_timelines(&mut self, rid: &str, name: String) {
+    pub(super) fn drop_room_timelines(&mut self, rid: &str, name: String) {
         if self.feeds.drop_room(rid) {
             self.mark(Dirty::FEEDS);
         }
         self.later_forget_room(rid);
         let mut unsent = 0;
+        let mut ids = Vec::new();
         self.outbox.retain(|_, i| {
             let gone = i.message.rid == rid;
+            if gone {
+                ids.push((i.message.id.clone(), i.message.ts));
+            }
             // One on its way may arrive all the same.
             unsent += usize::from(gone && !matches!(i.state, DeliveryState::Sending));
             !gone
         });
+        self.note_gone(rid, &name, ids);
         if unsent > 0 {
             // The app tells the user (`take_dropped_unsent`).
             self.dropped_unsent.push((name.clone(), unsent));
@@ -523,6 +528,7 @@ impl Workspace {
         if m.t.as_deref() == Some("rm") {
             self.note_deleted(&m.rid, &m.id);
         }
+        self.settle_gone(&m.id);
         // Before the hidden check: a parent that becomes hidden leaves the
         // index, a hidden message leaves the inbox feeds.
         self.index_message(&m);
@@ -629,6 +635,7 @@ impl Workspace {
 
     pub fn apply_message_deleted(&mut self, rid: &str, id: &str) {
         self.note_deleted(rid, id);
+        self.settle_gone(id);
         if let Some(deleted) = self.changes.deleted.get_mut(id) {
             deleted.erased = true;
         }

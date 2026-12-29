@@ -275,6 +275,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   search or on the page for a new conversation no longer closes it with what was typed.
 - Android app: notifications turned off without a connection are now also turned off on
   the server once it is reached again while the app runs.
+- Desktop and Android apps: a message that was waiting and goes out by itself no longer
+  marks its room as read: what others wrote meanwhile stays unread.
 
 ## [0.6.0] - 2026-12-25
 

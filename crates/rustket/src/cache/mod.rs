@@ -256,6 +256,8 @@ pub enum Msg {
     Timeline(ServerId, TimelineKey, Epoch, Option<Box<CachedTimeline>>),
     /// A queued message was handled: server, session generation, result.
     Sent(ServerId, u64, Box<Sent>),
+    /// The request that keeps a room unread ended: server, session generation.
+    Unseen(ServerId, u64, rustket_core::unseen::Answer),
     Size(u64),
     /// "Clear" finished (the first error, if any).
     Cleared(Result<(), String>),
@@ -557,6 +559,7 @@ fn add_poll_reactions(s: &ServerState, id: String) -> Option<Task<Message>> {
 /// Sends the queued messages whose turn it is ([`SendQueue::take_turns`]):
 /// each is encrypted (or not) as its room asks now.
 fn send_queued(s: &mut ServerState) -> Task<Message> {
+    s.workspace.end_holds(std::time::Instant::now());
     let connected = online(s) && s.workspace.is_up_to_date();
     let mut tasks = Vec::new();
     if connected {
@@ -575,9 +578,22 @@ fn send_queued(s: &mut ServerState) -> Task<Message> {
     let turns = s.cache.queue.take_turns(&mut s.workspace, at, |id| {
         crate::room::composer::outbox_sending(&sid, id)
     });
+    let rooms = &s.rooms;
+    let seen: HashSet<String> = (turns.iter())
+        .map(|t| &t.message.rid)
+        .filter(|rid| rooms.get(*rid).is_some_and(|rv| rv.seen(&s.workspace)))
+        .cloned()
+        .collect();
+    let asks = (s.cache.queue).keep_unseen(&mut s.workspace, &turns, |rid| seen.contains(rid));
     let Some(rest) = rest else {
         return Task::batch(tasks);
     };
+    for ask in asks {
+        let (sid, generation) = (s.id.clone(), s.generation);
+        tasks.push(Task::perform(ask.run(rest.clone()), move |answer| {
+            wrap(Msg::Unseen(sid, generation, answer))
+        }));
+    }
     for turn in turns {
         let m = turn.message;
         let id = m.id.clone();
@@ -695,12 +711,25 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             apply_seed(&mut s.workspace, &SeedAsk { key, epoch }, *t);
             Task::none()
         }
+        Msg::Unseen(sid, generation, answer) => {
+            if let Some(s) = app.servers.get_mut(&sid)
+                && s.generation == generation
+            {
+                s.workspace.unseen_answered(answer);
+            }
+            Task::none()
+        }
         Msg::Sent(sid, generation, r) => {
             crate::room::composer::outbox_forget(&sid, &r.id);
             let Some(s) = app.servers.get_mut(&sid) else {
                 return Task::none();
             };
             s.cache.sending.remove(&r.id);
+            let at = match &r.outcome {
+                Outcome::Sent(m) => m.ts.map(|at| at.timestamp_millis()),
+                _ => None,
+            };
+            s.workspace.unseen_sent(&r.rid, &r.id, at);
             if s.generation != generation {
                 // Of an older session: looked up before it goes out again.
                 if s.workspace.outbox_items().any(|i| i.message.id == r.id) {

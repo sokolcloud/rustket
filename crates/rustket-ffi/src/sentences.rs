@@ -353,6 +353,7 @@ fn refused(refusal: Refusal) -> &'static str {
         Refusal::CallOver => "mobile.refusal.call_over",
         Refusal::CallLinkRefused => "videoconf.bad_url",
         Refusal::ForwardRefused => "quick_switcher.forward_refused",
+        Refusal::MessageIdRefused => "mobile.refusal.message_id_refused",
         Refusal::Other => "mobile.refusal.other",
     }
 }
@@ -397,7 +398,7 @@ mod tests {
             EditPlaintextRefused, EncryptionChanged, EncryptionPassphraseWeak, EncryptionRoomNoKey,
             FileHashMismatch, FileKeyMissing, ImageTooLarge, FilesMustBeEncrypted,
             CallsNoProvider, CallsNotEnabled, CallOver, CallLinkRefused, ForwardRefused,
-            Other)
+            MessageIdRefused, Other)
     }
 
     /// The same for [`ErrorKind`]: the kinds without fields, then the others,

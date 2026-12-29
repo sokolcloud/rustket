@@ -471,7 +471,9 @@ impl Room {
     /// server's limit or above 1 MiB of UTF-8 (then with `max` 349,525). With
     /// `forwarding`: `InvalidArgument` for a message not chosen,
     /// `Refused { MessageGone }` or `Refused { Encrypted }` for one that is by
-    /// now, `Refused { ForwardRefused }` where this room takes none. The
+    /// now, `Refused { ForwardRefused }` where this room takes none. With
+    /// `options.id`: `Refused { MessageIdRefused }`, and right after a start it
+    /// waits for the saved data to be read (at most 2 seconds). The
     /// message still goes out, and settles, when the room is closed meanwhile.
     pub async fn send(&self, text: String, options: SendOptions) -> Result<String, FfiError> {
         let handle = self.handle;
@@ -481,6 +483,7 @@ impl Room {
             quoting: options.quoting,
             forwarding: options.forwarding,
             also_to_room: options.also_to_room,
+            id: options.id,
             reply,
         })
         .await
@@ -726,7 +729,7 @@ impl Room {
 
     /// The room's draft: the text the core keeps for it (`set_draft`), empty
     /// when there is none. Drafts go with a sign-out and with a sign-in (a new
-    /// workspace), and with the process unless the host keeps what is unsent
+    /// workspace), and with the process unless the host keeps drafts
     /// (`Rustket.set_keep_unsent`; then this waits for the saved data to be
     /// read, at most 2 seconds). `UnknownRoom` after `detach` or once the room ended.
     pub async fn draft(&self) -> Result<String, FfiError> {

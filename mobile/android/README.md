@@ -2799,7 +2799,7 @@ helpers are in `ui/Common.kt`:
   draft mark, in whose place "Not sent" or "Waiting for the connection" stands while
   `RoomRow.unsent` says so: `RowRules.typedMark`) when typing pauses (half a second), when the room is hidden or left and at once when
   the field empties, and fills an empty field when the room opens. What is unsent outlives the
-  process (`Rustket.setKeepUnsent(true)` in `RustketApp`, before the start; `docs/mobile.md`, What
+  process (`Rustket.setKeepUnsent` with everything, in `RustketApp`, before the start; `docs/mobile.md`, What
   is unsent): a message that waited comes back waiting and goes out by itself, one that had failed as a
   failed row with its retry and "Delete" ("may have been sent"
   where `MessageRow.maybe_sent` says so), a draft from the core. Between the core's draft and the

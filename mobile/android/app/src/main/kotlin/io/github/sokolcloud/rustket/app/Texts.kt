@@ -196,6 +196,7 @@ object ErrorText {
         Refusal.CALL_OVER -> text("mobile.refusal.call_over")
         Refusal.CALL_LINK_REFUSED -> text("videoconf.bad_url")
         Refusal.FORWARD_REFUSED -> text("quick_switcher.forward_refused")
+        Refusal.MESSAGE_ID_REFUSED -> text("mobile.refusal.message_id_refused")
         Refusal.OTHER -> text("mobile.refusal.other")
     }
 

@@ -109,7 +109,12 @@ fn kinds(sid: &ServerId) -> Vec<(&'static str, Message, Seen)> {
         ("marked unread", Message::MarkedUnread(s(), Ok(())), toast),
         (
             "sidebar thread",
-            Message::SidebarThreadDone(s(), sidebar::ThreadCall::MarkRead, Err(failed())),
+            Message::SidebarThreadDone(
+                s(),
+                "r1".into(),
+                sidebar::ThreadCall::MarkRead,
+                Err(failed()),
+            ),
             toast,
         ),
         (

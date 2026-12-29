@@ -219,6 +219,9 @@ pub(super) fn spawn(
         last_state: None,
     };
     restore::prepare(&mut actor, &mode);
+    if let Some(uid) = actor.restore.user().map(str::to_owned) {
+        cache::unsent::session_goes_on(&mut actor, &uid);
+    }
     actor.publish_state();
     let task = rt.spawn(actor.run(mode));
     rt.spawn(async move {
@@ -452,6 +455,7 @@ impl Actor {
             insecure: e2e::insecure(self, encryption),
             push: push::state(self),
             uploads_active: rooms::uploads_active(self),
+            kept_revision: cache::unsent::kept_revision(self),
         }
     }
 

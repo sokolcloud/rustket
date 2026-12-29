@@ -950,7 +950,7 @@ pub(super) fn logged_in(actor: &mut Actor, client: RestClient, r: LoginResult) -
     let same = matches!(edited, Some(Ok((true, ..))));
     if !same {
         drop(super::download::signed_out(actor));
-        super::cache::purge(actor);
+        super::cache::purge_unasked(actor);
     }
     let ended = actor.login.end_for_sign_in();
     if same {

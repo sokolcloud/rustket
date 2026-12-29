@@ -283,8 +283,13 @@ pub enum Message {
     ImageStored(ServerId, u64, std::path::PathBuf),
     /// `subscriptions.unread` finished (the room was left before).
     MarkedUnread(ServerId, Res<()>),
-    /// A thread row's server call (mark read, unfollow) finished.
-    SidebarThreadDone(ServerId, crate::workspace::sidebar::ThreadCall, Res<()>),
+    /// A thread row's server call (mark read, unfollow) finished: server, room.
+    SidebarThreadDone(
+        ServerId,
+        String,
+        crate::workspace::sidebar::ThreadCall,
+        Res<()>,
+    ),
     /// A room row's "Add to/Remove from favorites" (`rooms.favorite`) ended.
     SidebarFavoriteDone(ServerId, bool, Res<()>),
     /// `chat.starMessage`/`chat.unstarMessage` of a thread parent ended

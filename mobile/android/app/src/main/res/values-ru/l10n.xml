@@ -731,6 +731,7 @@
     <string name="mobile_refusal_last_owner">Вы последний владелец этой комнаты. Назначьте другого владельца, прежде чем выйти из неё.</string>
     <string name="mobile_refusal_member_last_owner">Этот участник — последний владелец комнаты. Сначала назначьте другого владельца.</string>
     <string name="mobile_refusal_message_gone">Этого сообщения больше нет.</string>
+    <string name="mobile_refusal_message_id_refused">Сообщение не отправлено. Отправьте его ещё раз.</string>
     <string name="mobile_refusal_message_locked">Это сообщение больше нельзя изменить.</string>
     <string name="mobile_refusal_no_change">Ничего не изменилось: роли участника уже такие.</string>
     <string name="mobile_refusal_not_in_room">Этот пользователь не участник этой комнаты.</string>

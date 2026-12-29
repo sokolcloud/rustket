@@ -677,6 +677,7 @@
     "mobile.refusal.last_owner": "คุณเป็นเจ้าของคนสุดท้ายของห้องนี้ โปรดแต่งตั้งเจ้าของคนอื่นก่อนออกจากห้อง",
     "mobile.refusal.member_last_owner": "สมาชิกคนนี้เป็นเจ้าของคนสุดท้ายของห้อง โปรดแต่งตั้งเจ้าของคนอื่นก่อน",
     "mobile.refusal.message_gone": "ข้อความนี้ไม่มีอยู่แล้ว",
+    "mobile.refusal.message_id_refused": "ข้อความยังไม่ถูกส่ง โปรดส่งอีกครั้ง",
     "mobile.refusal.message_locked": "ข้อความนี้เปลี่ยนแปลงไม่ได้แล้ว",
     "mobile.refusal.no_change": "ไม่มีอะไรเปลี่ยนแปลง: บทบาทของสมาชิกเป็นเช่นนั้นอยู่แล้ว",
     "mobile.refusal.not_in_room": "ผู้ใช้นี้ไม่ได้เป็นสมาชิกของห้องนี้",

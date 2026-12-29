@@ -1023,6 +1023,12 @@ mobile.refusal.encryption_changed:
   es: "El cifrado acaba de cambiar. Mira lo que dice ahora la sala."
   th: "การเข้ารหัสเพิ่งเปลี่ยนไป โปรดดูข้อความที่แสดงในห้องตอนนี้"
   zh: "加密状态刚刚发生了变化。请查看房间现在的提示。"
+mobile.refusal.message_id_refused:
+  en: "The message was not sent. Send it again."
+  ru: "Сообщение не отправлено. Отправьте его ещё раз."
+  es: "El mensaje no se envió. Envíalo de nuevo."
+  th: "ข้อความยังไม่ถูกส่ง โปรดส่งอีกครั้ง"
+  zh: "消息未发送。请重新发送。"
 mobile.refusal.other:
   en: "The server refused this."
   ru: "Сервер отклонил это действие."

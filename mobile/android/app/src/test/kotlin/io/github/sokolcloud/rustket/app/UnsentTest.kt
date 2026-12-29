@@ -13,7 +13,7 @@ class UnsentTest {
         val name = "src/main/kotlin/io/github/sokolcloud/rustket/RustketApp.kt"
         val file = listOf(java.io.File(name), java.io.File("app/$name")).firstOrNull { it.isFile } ?: error("$name not found")
         val code = SourceGuard.stripComments(file.readText())
-        val keep = code.indexOf("rustket.setKeepUnsent(true)")
+        val keep = code.indexOf("rustket.setKeepUnsent(KeepUnsent(messages = true, drafts = true, uploads = true, whileSuspended = true))")
         assertTrue(keep >= 0 && keep < code.indexOf("core.launch()"))
     }
 

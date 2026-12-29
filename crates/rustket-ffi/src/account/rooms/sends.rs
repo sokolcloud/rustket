@@ -12,17 +12,19 @@
 //! - A send of an earlier connection that got no answer is given up once the
 //!   rooms are up to date; the message is looked up before it goes again.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rocketchat::models::Message;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::send_queue::{self, Moment, SendQueue, Turn};
 use rustket_core::timeline::WaitFor;
 use rustket_core::workspace::ConnectionState;
 use tokio::task::AbortHandle;
 
-use super::{SendError, SendHow, set_failed, spawn_send, wall_now};
-use crate::account::actor::Actor;
+use super::{RoomDone, SendError, SendHow, set_failed, spawn_send, unread, wall_now};
+use crate::account::actor::{Actor, Done};
 use crate::account::cache::unsent;
 use crate::account::{kept, lifecycle};
 use crate::dto::timeline::FailedSend;
@@ -54,6 +56,9 @@ pub(in crate::account) struct Sends {
     /// Replies from notifications made while the server could not be asked, by
     /// message id: what each answers is looked for before it goes.
     pub(super) looks: std::collections::HashMap<String, super::quick::Answers>,
+    /// Pending messages whose id the host gave (`SendOptions.id`) or that were
+    /// read from the disk: a refusal may say that an earlier process sent it.
+    pub(super) given: HashSet<String>,
     next: u64,
     /// When the next message that failed in passing is tried again.
     wake: Option<Instant>,
@@ -75,6 +80,7 @@ impl Sends {
     pub(super) fn forget(&mut self, id: &str) {
         self.going.remove(id);
         self.looks.remove(id);
+        self.given.remove(id);
         self.queue.sending.remove(id);
         self.queue.unconfirmed.remove(id);
         self.queue.forget(id);
@@ -92,13 +98,14 @@ impl Sends {
             && q.sending.is_empty()
             && q.unconfirmed.is_empty()
             && self.looks.is_empty()
+            && self.given.is_empty()
         {
             return;
         }
-        let pending: std::collections::HashSet<&str> =
-            ws.outbox_items().map(|i| i.message.id.as_str()).collect();
+        let pending: HashSet<&str> = ws.outbox_items().map(|i| i.message.id.as_str()).collect();
         self.going.retain(|id, _| pending.contains(id.as_str()));
         self.looks.retain(|id, _| pending.contains(id.as_str()));
+        self.given.retain(|id| pending.contains(id.as_str()));
         q.sending.retain(|id, ()| pending.contains(id.as_str()));
         q.unconfirmed.retain(|id| pending.contains(id.as_str()));
     }
@@ -107,6 +114,40 @@ impl Sends {
 /// When the actor looks at the queue again without another input.
 pub(in crate::account) fn wake(actor: &Actor) -> Option<Instant> {
     actor.rooms.sends.wake
+}
+
+/// Message `id` of `rid`, sent from here, has its answer: one that went out by
+/// itself may have read its room (`rustket_core::unseen`).
+pub(super) fn ended(actor: &mut Actor, rid: &str, id: &str, result: &Result<Message, SendError>) {
+    let at = result.as_ref().ok().and_then(|m| m.ts);
+    actor
+        .ws
+        .unseen_sent(rid, id, at.map(|at| at.timestamp_millis()));
+}
+
+/// Keeps rooms unread that nobody read while a message of `turns` went out by
+/// itself (`SendQueue::keep_unseen`), with a request after the last one that
+/// takes its place among the room's own marks.
+fn keep_unseen(actor: &mut Actor, turns: &[Turn]) {
+    let seen: HashSet<String> = (turns.iter())
+        .map(|t| &t.message.rid)
+        .filter(|rid| super::readable(actor, rid))
+        .cloned()
+        .collect();
+    let queue = &actor.rooms.sends.queue;
+    let asks = queue.keep_unseen(&mut actor.ws, turns, |rid| seen.contains(rid));
+    let Some(rest) = actor.rest.clone().filter(|_| !asks.is_empty()) else {
+        return;
+    };
+    for ask in asks {
+        let mut place = unread::unread_place(actor, ask.rid(), false);
+        let (rest, tx, epoch) = (rest.clone(), actor.done_tx.clone(), actor.epoch);
+        tokio::spawn(async move {
+            place.come().await;
+            let answer = ask.run(rest).await;
+            let _ = tx.send(Done::Room(RoomDone::Unseen { epoch, answer }));
+        });
+    }
 }
 
 /// [`wake`] came: the batch's [`pass`] looks.
@@ -145,6 +186,7 @@ pub(in crate::account) fn pass(actor: &mut Actor) {
     if !actor.is_signed_in() || kept::is_reading(actor) {
         return;
     }
+    actor.ws.end_holds(Instant::now());
     let now = now_ms(actor);
     let up = connected(actor) && actor.ws.last_sync().is_some() && actor.ws.is_up_to_date();
     let rest = actor.rest.clone();
@@ -210,6 +252,10 @@ pub(in crate::account) fn pass(actor: &mut Actor) {
         };
         set_failed(actor, &rid, &id, Some(record));
     }
+    keep_unseen(actor, &turns);
+    let hold = actor.ws.holds_until();
+    let sends = &mut actor.rooms.sends;
+    sends.wake = sends.wake.into_iter().chain(hold).min();
     let Some(rest) = rest else { return };
     for turn in turns {
         let Turn {
@@ -217,6 +263,7 @@ pub(in crate::account) fn pass(actor: &mut Actor) {
             mode,
             check_first: _,
             by_user,
+            by_itself: _,
         } = turn;
         let how = match mode {
             Mode::Encrypt(mgr) => SendHow::Encrypt(mgr),
@@ -238,10 +285,7 @@ pub(in crate::account) fn pass(actor: &mut Actor) {
 /// Whether new message `m`, not in the outbox yet, waits instead of going out
 /// at once, and for what: an earlier one of its room (its id), or the rooms'
 /// state (saved data does not know whether the room was encrypted since).
-pub(super) fn waits(
-    actor: &Actor,
-    m: &rocketchat::models::Message,
-) -> Option<(WaitFor, Option<String>)> {
+pub(super) fn waits(actor: &Actor, m: &Message) -> Option<(WaitFor, Option<String>)> {
     let going = &actor.rooms.sends.going;
     let ahead = send_queue::ahead_of(&actor.ws, m, |id| going.contains_key(id));
     if ahead.is_some() {
@@ -263,9 +307,14 @@ pub(super) fn failed(
     let connected = connected(actor);
     let (ws, q) = (&mut actor.ws, &mut actor.rooms.sends.queue);
     let queued = q.sending.remove(id).is_some();
+    if matches!(e, SendError::Unclear(_)) {
+        q.unconfirmed.insert(id.to_owned());
+    }
     match e {
-        SendError::Server(e) if queued => q.failed(ws, rid, tmid, id, e, connected, now),
-        SendError::Server(e) => {
+        SendError::Server(e) | SendError::Unclear(e) if queued => {
+            q.failed(ws, rid, tmid, id, e, connected, now)
+        }
+        SendError::Server(e) | SendError::Unclear(e) => {
             if e.may_have_arrived() {
                 q.unconfirmed.insert(id.to_owned());
             }

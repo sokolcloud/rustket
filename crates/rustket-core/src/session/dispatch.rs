@@ -152,6 +152,9 @@ pub fn apply_event_for(
                 || ws.timeline(&message.rid).is_some()
             {
                 ws.apply_stream_message((**message).clone());
+            } else {
+                // Sent just before its room went.
+                ws.settle_gone(&message.id);
             }
             Followup::None
         }

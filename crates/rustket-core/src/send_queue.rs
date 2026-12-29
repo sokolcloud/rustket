@@ -22,6 +22,7 @@ use crate::Workspace;
 use crate::cache::account::live;
 use crate::e2e::outgoing::{self, Mode, held_by_seal, held_for, message_mode};
 use crate::timeline::{DeliveryState, TimelineItem, WaitFor};
+use crate::unseen::Ask;
 
 /// Tries of a queued message failing in passing (network, 5xx, rate limit)
 /// while connected before it is left failed: these go out with nobody
@@ -121,6 +122,9 @@ pub struct Turn {
     pub check_first: bool,
     /// Sent on the user's word.
     pub by_user: bool,
+    /// Nobody asked for it now: neither the user's word, nor just written
+    /// behind one on its way.
+    pub by_itself: bool,
 }
 
 /// The queue of one account. `T` is the app's handle of a running send.
@@ -257,6 +261,7 @@ impl<T> SendQueue<T> {
         self.follow(ws);
         self.after.clear();
         self.held.extend(self.now.keys().cloned());
+        ws.let_all_go();
     }
 
     /// No wait is longer than [`MAX_RETRY_AFTER`]: a time beyond it is of a
@@ -415,6 +420,8 @@ impl<T> SendQueue<T> {
                 }
                 Some(_) if self.after.contains_key(id) => ahead.get(rid).copied(),
                 Some(_) if !at.connected => Some(WaitFor::Connection),
+                // The room is being marked unread again: this one reads it.
+                Some(_) if ws.unseen.holds_sends(rid) => Some(WaitFor::InFlight),
                 Some(_) => ahead
                     .get(rid)
                     .copied()
@@ -442,12 +449,13 @@ impl<T> SendQueue<T> {
                 }
             };
             self.now.remove(id);
-            self.after.remove(id);
+            let behind = self.after.remove(id).is_some();
             busy.insert(rid);
             ahead.insert(rid, WaitFor::InFlight);
             turns.push(Turn {
                 check_first: self.unconfirmed.contains(id),
                 by_user: word.is_some(),
+                by_itself: word.is_none() && !behind,
                 mode,
                 message: m.clone(),
             });
@@ -465,6 +473,55 @@ impl<T> SendQueue<T> {
             ws.mark_pending_sending(&m.rid, m.tmid.as_deref(), &m.id);
         }
         turns
+    }
+
+    /// What others wrote and nobody saw stays unread although messages go out
+    /// by themselves ([`crate::unseen`]): after every [`Self::take_turns`], with
+    /// its `turns`. `seen`: room `rid` is on screen and its first unread
+    /// message was seen. The app runs the requests ([`Ask::run`]) and hands in
+    /// their answers ([`Workspace::unseen_answered`]) and the end of every send
+    /// of this queue ([`Workspace::unseen_sent`]).
+    #[must_use]
+    pub fn keep_unseen(
+        &self,
+        ws: &mut Workspace,
+        turns: &[Turn],
+        seen: impl Fn(&str) -> bool,
+    ) -> Vec<Ask> {
+        // What came meanwhile cannot be told from what was missed.
+        if ws.unseen.other_connection(ws.connection_number()) {
+            ws.let_all_go();
+        }
+        // A message on the user's word reads its room, as from the composer.
+        let kept: HashMap<&str, &[String]> = ws.unseen.rooms().collect();
+        let word: Vec<String> = (ws.outbox_items())
+            .filter(|i| i.state == DeliveryState::Sending && i.message.tmid.is_none())
+            .filter(|i| {
+                let id = i.message.id.as_str();
+                let turn = turns.iter().find(|t| t.message.id == id);
+                kept.get(i.message.rid.as_str()).is_some_and(|going| {
+                    !going.iter().any(|g| g == id) && !turn.is_some_and(|t| t.by_itself)
+                })
+            })
+            .map(|i| i.message.rid.clone())
+            .collect();
+        for rid in word {
+            ws.let_go(&rid);
+        }
+        // A reply reads no room, also one shown in it.
+        for t in turns.iter().filter(|t| t.by_itself) {
+            let m = &t.message;
+            if m.tmid.is_some() {
+                continue;
+            }
+            if seen(&m.rid) {
+                ws.let_go(&m.rid);
+                ws.unseen.leaving(&m.rid, &m.id);
+            } else if let Some(sub) = ws.subscription(&m.rid).cloned() {
+                ws.unseen.sending(&sub, &m.id);
+            }
+        }
+        ws.unseen_due()
     }
 
     /// Queued message `id` was sent.

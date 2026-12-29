@@ -722,6 +722,7 @@
     <string name="mobile_refusal_last_owner">Eres el último propietario de esta sala. Nombra a otro propietario antes de salir.</string>
     <string name="mobile_refusal_member_last_owner">Este miembro es el último propietario de la sala. Nombra primero a otro propietario.</string>
     <string name="mobile_refusal_message_gone">Este mensaje ya no existe.</string>
+    <string name="mobile_refusal_message_id_refused">El mensaje no se envió. Envíalo de nuevo.</string>
     <string name="mobile_refusal_message_locked">Este mensaje ya no se puede cambiar.</string>
     <string name="mobile_refusal_no_change">No cambió nada: los roles del miembro ya son así.</string>
     <string name="mobile_refusal_not_in_room">Este usuario no es miembro de esta sala.</string>

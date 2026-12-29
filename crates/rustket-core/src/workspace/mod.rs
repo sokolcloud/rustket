@@ -31,10 +31,12 @@ use crate::uikit::UiKitStore;
 
 mod catch_up;
 mod encryption;
+mod gone;
 mod kept_edits;
 mod later;
 mod load;
 
+pub use gone::{GoneUnsent, MAX_GONE_UNSENT};
 pub use kept_edits::{KeptEdit, MAX_KEPT_EDITS, SaveEnd};
 pub use later::{LaterRow, LaterTab};
 mod mention_groups;
@@ -42,6 +44,7 @@ mod realtime;
 mod scheduled;
 mod thread_parents;
 mod timelines;
+mod unseen;
 
 /// Kind of a realtime collection change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,6 +377,8 @@ pub struct Workspace {
     dropped_scheduled: Vec<(String, usize)>,
     /// The same of messages not sent yet ([`Self::take_dropped_unsent`]).
     dropped_unsent: Vec<(String, usize)>,
+    /// Those messages by id, with those on their way ([`Self::gone_unsent`]).
+    gone_unsent: Vec<GoneUnsent>,
     /// Scheduled messages are kept on disk (the app's offline cache works):
     /// only then may new ones be scheduled.
     scheduled_storage: bool,
@@ -463,6 +468,8 @@ pub struct Workspace {
     /// views (memory only). Kept while the views are closed, so reopening
     /// one fetches nothing loaded; dropped with the workspace on sign-out.
     feeds: crate::inbox::feeds::FeedStore,
+    /// Rooms kept unread while a message goes out by itself.
+    pub(crate) unseen: crate::unseen::Unseen,
 }
 
 /// When a realtime event touched something.

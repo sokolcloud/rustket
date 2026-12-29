@@ -1703,6 +1703,8 @@ struct Chat {
     edits: std::collections::VecDeque<Answer>,
     commands: std::collections::VecDeque<Answer>,
     files: std::collections::VecDeque<Answer>,
+    /// `rooms.history` has one message, `bobs`.
+    news: bool,
 }
 
 /// What an [`Answer`] is to a request that is neither a send nor a look-up.
@@ -1879,6 +1881,19 @@ impl Chat {
             if self.no_react {
                 return error(403, "error-not-allowed");
             }
+            return Some((200, r#"{"success":true}"#.into(), false));
+        }
+        if self.news && path.contains("rooms.history") {
+            let m = serde_json::json!({"_id": "bobs", "rid": "a", "msg": "news",
+                "ts": RcDate::from_millis(5_000).unwrap().to_iso(),
+                "u": {"_id": "bob", "username": "bob"}});
+            let ok = serde_json::json!({"success": true, "messages": [m]});
+            return Some((200, ok.to_string(), false));
+        }
+        if path.contains("subscriptions.unread") {
+            let v: serde_json::Value = serde_json::from_str(body).unwrap();
+            let id = v["firstUnreadMessage"]["_id"].as_str().unwrap();
+            self.calls.push(format!("unread {id}"));
             return Some((200, r#"{"success":true}"#.into(), false));
         }
         if path.contains("/api/v1/me") {
@@ -2218,6 +2233,136 @@ impl Live {
 
     fn count(&self, call: &str) -> usize {
         self.chat.lock().unwrap().count(call)
+    }
+}
+
+/// A message goes out by itself into a room that is unread: the room is marked
+/// unread again when nobody looks at it, and not when it is on screen.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_by_itself_leaves_its_room_unread() {
+    for looked_at in [false, true] {
+        let mut l = Live::new(&[Answer::BadGateway, Answer::BadGateway]).await;
+        l.until("the first page failed", |l| {
+            let t = l.e.s().workspace.timeline("a");
+            t.is_some_and(|t| !t.pagination.loading_before)
+        })
+        .await;
+        first_page(l.e.ws(), "a", vec![msg("bobs", "a", 5_000)]);
+        l.send("one");
+        l.until("it waits", |l| l.waits("one") && l.retry_pending())
+            .await;
+        if !looked_at {
+            let sid = l.e.sid.clone();
+            let task = l.e.app.open_room(&sid, "b");
+            l.run(task);
+        }
+        let told = |l: &mut Live, ls, alert, updated| {
+            let sub = Subscription {
+                ls: RcDate::from_millis(ls),
+                alert,
+                updated_at: RcDate::from_millis(updated),
+                ..sub("a", 0)
+            };
+            l.e.ws().apply_subscription(Change::Updated, sub);
+        };
+        l.chat.lock().unwrap().news = true;
+        told(&mut l, if looked_at { 6_000 } else { 1_000 }, true, 10);
+        if looked_at {
+            let s = l.e.s();
+            assert!(s.rooms["a"].seen(&s.workspace));
+        }
+        l.retry_due();
+        wait_until("sent again", || l.count("send") == 3).await;
+        told(&mut l, RcDate::now().timestamp_millis() + 5_000, false, 20);
+        let alert = l.e.s().workspace.subscription("a").unwrap().alert;
+        assert_eq!(alert, !looked_at, "held back");
+        l.until_sent().await;
+        l.update(Message::Noop);
+        if looked_at {
+            assert!(l.e.s().workspace.holds_until().is_none());
+            assert_eq!(l.count("unread"), 0);
+        } else {
+            l.until_called("unread bobs").await;
+            l.until("the request ended", |l| {
+                l.e.s().workspace.holds_until().is_none()
+            })
+            .await;
+            assert!(l.e.s().workspace.subscription("a").unwrap().alert);
+            assert_eq!(l.count("unread"), 1);
+        }
+    }
+}
+
+/// Whether room `a` stays unread over a message that goes out by itself now.
+fn keeps_unread(ws: &mut Workspace) -> bool {
+    let waits = rustket_core::timeline::WaitFor::Connection;
+    ws.add_pending(RcMessage {
+        u: UserRef {
+            id: UID.into(),
+            ..UserRef::default()
+        },
+        ..msg("own", "a", 7_000)
+    });
+    ws.mark_pending_waiting("a", None, "own", waits);
+    let mut queue = SendQueue::<()>::default();
+    queue.follow(ws);
+    let at = Moment {
+        now: 1,
+        connected: true,
+        client: true,
+    };
+    let turns = queue.take_turns(ws, at, |_| false);
+    assert_eq!(turns.len(), 1);
+    let _ = queue.keep_unseen(ws, &turns, |_| false);
+    let read = Subscription {
+        ls: RcDate::from_millis(8_000),
+        updated_at: RcDate::from_millis(20),
+        ..sub("a", 0)
+    };
+    ws.apply_subscription(Change::Updated, read);
+    ws.subscription("a").unwrap().alert
+}
+
+/// A read mark that failed leaves its room unread, whoever asked for it: the
+/// room, its row in the sidebar, "Mark all as read". Red without
+/// `Workspace::reading_failed` at each.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_mark_is_no_reading() {
+    use rustket_core::reads::ReadReq;
+    for way in ["none", "room", "sidebar", "all"] {
+        let mut l = Live::new(&[]).await;
+        let unread = Subscription {
+            ls: RcDate::from_millis(1_000),
+            alert: true,
+            updated_at: RcDate::from_millis(10),
+            ..sub("a", 0)
+        };
+        l.e.ws().apply_subscription(Change::Updated, unread);
+        let _ = l.e.ws().reading_here("a");
+        let (sid, epoch) = (l.e.sid.clone(), l.e.s().generation);
+        let failed = || Err(Failure::from(rocketchat::Error::Timeout("read")));
+        let rid = "a".to_owned();
+        match way {
+            "room" => l.update(Message::Room(
+                sid,
+                epoch,
+                rid,
+                crate::room::Message::MarkedRead(failed()),
+            )),
+            "sidebar" => {
+                let call = crate::workspace::sidebar::ThreadCall::MarkRoomRead;
+                let done = Message::SidebarThreadDone(sid.clone(), rid, call, failed());
+                l.update(Message::Answer(sid, epoch, Box::new(done)));
+            }
+            "all" => {
+                let s = l.e.sm();
+                let req = ReadReq::Room { rid, threads: true };
+                s.reads.push(req, crate::reads::Origin::Inbox);
+                let _ = crate::reads::pump(&mut s.reads, None, &mut s.workspace);
+            }
+            _ => {}
+        }
+        assert_eq!(keeps_unread(l.e.ws()), way != "none", "{way}");
     }
 }
 

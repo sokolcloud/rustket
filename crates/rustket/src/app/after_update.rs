@@ -316,7 +316,7 @@ impl App {
                 if (changes.rooms.contains(rid) || changes.timelines.contains(rid))
                     && rv.wants_auto_read(ctx.workspace)
                 {
-                    action.task = Task::batch([action.task, rv.mark_read(&ctx)]);
+                    action.task = Task::batch([action.task, rv.mark_read(&mut ctx)]);
                 }
                 // ... and its open thread (`tunread`) when new replies arrive
                 // while it is shown.

@@ -677,6 +677,7 @@
     "mobile.refusal.last_owner": "Eres el último propietario de esta sala. Nombra a otro propietario antes de salir.",
     "mobile.refusal.member_last_owner": "Este miembro es el último propietario de la sala. Nombra primero a otro propietario.",
     "mobile.refusal.message_gone": "Este mensaje ya no existe.",
+    "mobile.refusal.message_id_refused": "El mensaje no se envió. Envíalo de nuevo.",
     "mobile.refusal.message_locked": "Este mensaje ya no se puede cambiar.",
     "mobile.refusal.no_change": "No cambió nada: los roles del miembro ya son así.",
     "mobile.refusal.not_in_room": "Este usuario no es miembro de esta sala.",

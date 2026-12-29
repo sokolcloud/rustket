@@ -32,6 +32,8 @@ enum Cmd {
     Flushed(oneshot::Sender<()>),
     /// Whether the outbox holds the message with this id.
     HoldsUnsent(String, oneshot::Sender<bool>),
+    /// The ids of the outbox's messages.
+    UnsentIds(oneshot::Sender<HashSet<String>>),
     Destroy(oneshot::Sender<std::io::Result<()>>),
     /// The check of this number ended by itself.
     Checked(u64, Found),
@@ -218,6 +220,14 @@ impl CacheHandle {
         let (reply, rx) = oneshot::channel();
         let _ = self.tx.send(Cmd::HoldsUnsent(id, reply));
         async move { rx.await.unwrap_or(false) }
+    }
+
+    /// The ids of the messages in the file's outbox, asked as
+    /// [`Self::holds_unsent`]; none when it cannot be read.
+    pub fn unsent_ids(&self) -> impl Future<Output = HashSet<String>> + Send + use<> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.tx.send(Cmd::UnsentIds(reply));
+        async move { rx.await.unwrap_or_default() }
     }
 
     /// Stops the worker after the queued writes and deletes the cache
@@ -560,6 +570,10 @@ fn run(
             Cmd::HoldsUnsent(id, reply) => {
                 let there = w.on_db("outbox", |d| d.holds_unsent(&id));
                 let _ = reply.send(there == Some(true));
+            }
+            Cmd::UnsentIds(reply) => {
+                let ids = w.on_db("outbox", |d| d.unsent_ids());
+                let _ = reply.send(ids.unwrap_or_default());
             }
             Cmd::Destroy(reply) => {
                 w.stop_check();

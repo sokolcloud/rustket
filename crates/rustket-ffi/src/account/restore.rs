@@ -62,6 +62,13 @@ pub(super) struct RestoreState {
     again: bool,
 }
 
+impl RestoreState {
+    /// The saved user whose token is still to be read.
+    pub(super) fn user(&self) -> Option<&str> {
+        self.uid.as_deref()
+    }
+}
+
 pub(super) fn handle(actor: &mut Actor, cmd: RestoreCmd) {
     match cmd {
         // A read running in either phase (the first one runs in
@@ -290,6 +297,7 @@ pub(super) fn forget(actor: &mut Actor) {
 fn show_login(actor: &mut Actor) {
     actor.restore.uid = None;
     actor.phase = AccountPhase::SignedOut { reason: None };
+    cache::unsent::session_ended(actor);
     if !lifecycle::is_suspended(actor)
         && login::options_stale(actor)
         && !login::options_loading(actor)
@@ -304,6 +312,7 @@ fn sign_in(actor: &mut Actor, creds: Credentials) {
     actor.restore.uid = None;
     let ended = actor.login.end_for_sign_in();
     super::push::restored(actor, Actor::reset_workspace);
+    cache::unsent::session_goes_on(actor, &creds.user_id);
     match session::client(actor) {
         Ok(rest) => {
             rest.set_credentials(Some(creds.clone()));

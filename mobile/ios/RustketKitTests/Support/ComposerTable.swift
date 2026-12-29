@@ -198,6 +198,6 @@ struct FailureCase: Decodable {
         "filesMustBeEncrypted": .filesMustBeEncrypted, "callsNoProvider": .callsNoProvider,
         "callsNotEnabled": .callsNotEnabled, "callOver": .callOver, "callLinkRefused": .callLinkRefused,
         "forwardRefused": .forwardRefused, "maybeEncrypted": .maybeEncrypted,
-        "encryptionUnknown": .encryptionUnknown, "other": .other,
+        "encryptionUnknown": .encryptionUnknown, "messageIdRefused": .messageIdRefused, "other": .other,
     ]
 }

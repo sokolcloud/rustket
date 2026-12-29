@@ -60,6 +60,8 @@ const FLUSH_LIMIT: Duration = Duration::from_secs(1);
 /// How long `suspend` waits for an account's saved data to reach the disk
 /// (never past [`SUSPEND_LIMIT`]).
 const CACHE_FLUSH: Duration = Duration::from_secs(1);
+/// The debug line about an account whose saved data may lack something.
+const NOT_SAVED: &str = "the offline data may not be saved before the app is suspended";
 
 pub(crate) enum LifeCmd {
     /// Signed in: the live session reconnects now (and resyncs), or a new
@@ -330,6 +332,9 @@ pub(super) fn handle(actor: &mut Actor, cmd: LifeCmd) -> ControlFlow<()> {
                 // awaited).
                 actor.life.acks.push((reply, closing));
             } else {
+                if cache::unsent::is_unwritten(actor) {
+                    tracing::debug!(server = %actor.sid, "{NOT_SAVED}");
+                }
                 // The pass of this batch opens nothing (`at_rest`).
                 actor.life.answered = true;
                 let _ = reply.send(SuspendAck {
@@ -733,10 +738,7 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
                     };
                     let (closed, saved) = tokio::join!(close, save(cache, deadline));
                     if !saved {
-                        tracing::debug!(
-                            server = %sid,
-                            "the offline data may not be saved before the app is suspended"
-                        );
+                        tracing::debug!(server = %sid, "{NOT_SAVED}");
                     }
                     closed
                 }
@@ -746,10 +748,7 @@ async fn suspend_all(app: Arc<AppShared>) -> Result<(), FfiError> {
                 // the account is suspended all the same, its close is not
                 // awaited and nothing of its saved data is flushed here.
                 Err(_) => {
-                    tracing::debug!(
-                        server = %sid,
-                        "the offline data may not be saved before the app is suspended"
-                    );
+                    tracing::debug!(server = %sid, "{NOT_SAVED}");
                     false
                 }
             };
@@ -862,7 +861,10 @@ impl Rustket {
     /// writes one, but for an open, a write or a deletion (which first
     /// writes what was queued) that was still running at the bound; a
     /// sign-out, a sign-in or a removal while suspended deletes saved data
-    /// then. Requests already running (a send,
+    /// then (for a host that keeps what is unsent without `while_suspended`
+    /// only its own `logout` and `remove_server`, the others at `resume`,
+    /// unless the saved data was still being opened).
+    /// Requests already running (a send,
     /// a history page, a read mark, an asset) finish, and new ones are
     /// allowed; signing out works and revokes the token over REST (neither
     /// for a cleartext server the host no longer allows,

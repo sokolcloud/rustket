@@ -253,7 +253,7 @@ impl App {
         let Some(s) = self.servers.get_mut(sid) else {
             return Task::none();
         };
-        let (task, done) = crate::reads::pump(&mut s.reads, s.session.as_ref());
+        let (task, done) = crate::reads::pump(&mut s.reads, s.session.as_ref(), &mut s.workspace);
         let task = Self::reads_task(sid, s.generation, task);
         Task::batch([task, self.reads_done(sid, done)])
     }
@@ -267,7 +267,8 @@ impl App {
         let Some(s) = self.servers.get_mut(&sid).filter(|s| s.is_current(epoch)) else {
             return Task::none();
         };
-        let (task, done) = crate::reads::update(&mut s.reads, m, s.session.as_ref());
+        let (task, done) =
+            crate::reads::update(&mut s.reads, m, s.session.as_ref(), &mut s.workspace);
         let task = Self::reads_task(&sid, epoch, task);
         Task::batch([task, self.reads_done(&sid, done)])
     }

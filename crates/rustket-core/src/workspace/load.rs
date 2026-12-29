@@ -582,12 +582,8 @@ impl Workspace {
         {
             return;
         }
-        if entry.sub.as_ref() == Some(&sub) {
-            return;
-        }
-        entry.sub = Some(sub);
-        self.note_room(&rid);
-        self.mark_room(&rid);
+        self.unseen.told(&sub);
+        self.store_subscription(&rid, sub);
     }
 
     /// A room from a REST snapshot (same rules as [`Self::snapshot_subscription`]).

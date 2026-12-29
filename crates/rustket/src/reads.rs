@@ -8,6 +8,7 @@
 use std::time::Instant;
 
 use iced::Task;
+use rustket_core::Workspace;
 use rustket_core::reads::{Done, Next, Outcome, ReadQueue, ReadReq, Ticket, Transport};
 
 use crate::error::{Failure, Res};
@@ -38,9 +39,15 @@ pub enum Msg {
 
 /// Runs the queue's next step: sends a request or arms the pacing timer.
 /// Without a session the queued requests fail at once.
-pub fn pump(q: &mut Queue, session: Option<&SessionHandle>) -> (Task<Msg>, Vec<Done<Origin>>) {
+pub fn pump(
+    q: &mut Queue,
+    session: Option<&SessionHandle>,
+    ws: &mut Workspace,
+) -> (Task<Msg>, Vec<Done<Origin>>) {
     let Some(session) = session else {
-        return (Task::none(), q.fail_queued());
+        let failed = q.fail_queued();
+        note_failed(&failed, ws);
+        return (Task::none(), failed);
     };
     let up = session.session().connection_state().is_connected();
     let task = match q.next(Instant::now(), up) {
@@ -48,8 +55,15 @@ pub fn pump(q: &mut Queue, session: Option<&SessionHandle>) -> (Task<Msg>, Vec<D
         Next::Wait(d) => Task::perform(tokio::time::sleep(d), |()| Msg::Wake),
         Next::Send { req, via, ticket } => {
             let session = session.clone();
+            let before = match &req {
+                ReadReq::Room { rid, .. } => ws.reading_here(rid),
+                ReadReq::Thread { .. } => None,
+            };
             Task::perform(
-                async move { send(&session, &req, via).await.map_err(Failure::from) },
+                async move {
+                    rustket_core::unseen::over(before).await;
+                    send(&session, &req, via).await.map_err(Failure::from)
+                },
                 move |result| Msg::Sent {
                     ticket,
                     via,
@@ -59,6 +73,15 @@ pub fn pump(q: &mut Queue, session: Option<&SessionHandle>) -> (Task<Msg>, Vec<D
         }
     };
     (task, Vec::new())
+}
+
+/// The rooms of the marks that failed for good are unread as before.
+fn note_failed(done: &[Done<Origin>], ws: &mut Workspace) {
+    for d in done.iter().filter(|d| !d.ok) {
+        if let ReadReq::Room { rid, .. } = &d.req {
+            ws.reading_failed(rid);
+        }
+    }
 }
 
 async fn send(session: &SessionHandle, req: &ReadReq, via: Transport) -> rocketchat::Result<()> {
@@ -81,6 +104,7 @@ pub fn update(
     q: &mut Queue,
     msg: Msg,
     session: Option<&SessionHandle>,
+    ws: &mut Workspace,
 ) -> (Task<Msg>, Vec<Done<Origin>>) {
     let mut done = Vec::new();
     match msg {
@@ -99,9 +123,10 @@ pub fn update(
                 }
             };
             done.extend(q.finish(ticket, outcome, Instant::now()));
+            note_failed(&done, ws);
         }
     }
-    let (task, failed) = pump(q, session);
+    let (task, failed) = pump(q, session, ws);
     done.extend(failed);
     (task, done)
 }

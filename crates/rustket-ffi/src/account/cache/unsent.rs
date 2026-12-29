@@ -1,12 +1,16 @@
 //! What a person has not sent yet, kept over the end of the process for a
 //! host that asks for it (`Rustket.set_keep_unsent`): the messages on their
 //! way or failed (the core's outbox), the drafts (`cache::drafts`) and which
-//! uploads were under way.
+//! uploads were under way; each of the three only where the host says so
+//! (`KeepUnsent`), and what it does not keep is deleted at the open.
 //!
 //! - Written after every batch that changed it, beside the pass's own batch
-//!   and also while the account is at rest: an upload that ends or an answer
-//!   that comes during a suspension must not be told as unsent later. A
-//!   failed write's hold is not waited for by a send or a suspension.
+//!   and, where the host asks for it, also while the account is at rest: an
+//!   upload that ends or an answer that comes during a suspension must not be
+//!   told as unsent later. For the others ([`rests`]) the suspension writes
+//!   everything, nothing is written, read or deleted until the resume, and
+//!   its pass writes what changed. A failed write's hold is not waited for by a
+//!   send, a suspension or a resume.
 //! - A message is on the disk before its request leaves and before the call
 //!   that sent it returns ([`gate`], at most [`GATE_WAIT`] on a slow disk).
 //! - A message that waited or was on its way comes back waiting, under the
@@ -16,16 +20,24 @@
 //! - Of an encrypted room nothing is written: `outbox::persistable` and
 //!   `drafts::room_plaintext_on_disk` decide, asked at every write. An upload
 //!   leaves only its room there, without the file's name.
+//! - A message whose room went is off the disk and out of the outbox;
+//!   `Account.kept_messages` names it on from the workspace's memory
+//!   (`Workspace::gone_unsent`).
 
-use std::collections::HashSet;
-use std::sync::atomic::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::sync::PoisonError;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
+use futures::FutureExt;
+use futures::future::{BoxFuture, Shared};
 use rustket_core::cache::drafts::room_plaintext_on_disk;
 use rustket_core::cache::outbox::persistable;
-use rustket_core::cache::{Batch, CachedDraft, Opened, OutboxEntry};
+use rustket_core::cache::{Batch, CacheHandle, CachedDraft, Opened, OutboxEntry};
 use rustket_core::timeline::{DeliveryState, WaitFor};
+use rustket_core::workspace::GoneUnsent;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use super::super::actor::{Actor, Cmd, Done, Reply};
 use super::super::rooms::quick::Answers;
@@ -33,7 +45,9 @@ use super::super::rooms::{self, RoomCmd, RoomDone};
 use super::super::{Account, lifecycle, signout};
 use super::HOLD_FIRST;
 use crate::Rustket;
-use crate::dto::account::{AccountNotice, AccountPhase, LostUnsent, Unsent};
+use crate::dto::account::{
+    AccountNotice, AccountPhase, KeepUnsent, KeptMessage, LostUnsent, Unsent,
+};
 use crate::dto::text::{MAX_ID_LEN, MAX_LABEL, label};
 use crate::dto::upload::CutUpload;
 use crate::error::{FfiError, StorageFailure};
@@ -57,6 +71,63 @@ const LOOKS: &str = "looks ";
 
 /// How long a send waits for the disk, and a draft for the saved data.
 const GATE_WAIT: Duration = Duration::from_secs(2);
+
+/// The app's [`KeepUnsent`], read and set from any thread.
+#[derive(Default)]
+pub(crate) struct Choice(AtomicU8);
+
+impl Choice {
+    const MESSAGES: u8 = 1;
+    const DRAFTS: u8 = 2;
+    const UPLOADS: u8 = 4;
+    const WHILE_SUSPENDED: u8 = 8;
+
+    pub(crate) fn set(&self, keep: KeepUnsent) {
+        let bit = |on: bool, bit: u8| if on { bit } else { 0 };
+        let bits = bit(keep.messages, Self::MESSAGES)
+            | bit(keep.drafts, Self::DRAFTS)
+            | bit(keep.uploads, Self::UPLOADS)
+            | bit(keep.while_suspended, Self::WHILE_SUSPENDED);
+        self.0.store(bits, Ordering::SeqCst);
+    }
+
+    fn get(&self) -> KeepUnsent {
+        let bits = self.0.load(Ordering::SeqCst);
+        KeepUnsent {
+            messages: bits & Self::MESSAGES != 0,
+            drafts: bits & Self::DRAFTS != 0,
+            uploads: bits & Self::UPLOADS != 0,
+            while_suspended: bits & Self::WHILE_SUSPENDED != 0,
+        }
+    }
+}
+
+/// The ids of the messages on the disk, read once.
+type Ids = Shared<BoxFuture<'static, HashSet<String>>>;
+
+/// A call of `Account.kept_messages`.
+pub(crate) struct KeptAsk {
+    reply: Reply<Vec<KeptMessage>>,
+    /// When it is answered at the latest.
+    until: Instant,
+    /// `None`: the disk is still to be asked.
+    ids: Option<HashSet<String>>,
+}
+
+/// What `Account.kept_messages` names, as the last state counted it: kept in
+/// `AccountShared` over a restart of the actor.
+#[derive(Default)]
+pub(crate) struct Named {
+    /// `AccountSnapshot.kept_revision`.
+    revision: u64,
+    /// Whether the message's room went, by its id.
+    ids: HashMap<String, bool>,
+    /// A question was answered `Storage` since.
+    refused: bool,
+    /// Whose session the messages of `gone` are of.
+    user: Option<String>,
+    gone: Vec<GoneUnsent>,
+}
 
 /// An upload the process may leave behind, as it stands on the disk.
 #[derive(Clone, PartialEq, Eq)]
@@ -98,14 +169,21 @@ struct Written {
 pub(in crate::account) struct UnsentState {
     /// An open of the saved data ended, whatever its result.
     settled: bool,
-    /// The host asked for it when the saved data was opened.
-    on: bool,
+    /// What the host asked for when the saved data was opened.
+    on: KeepUnsent,
     /// The messages on the disk.
     written: Vec<Written>,
     /// The uploads on the disk.
     written_cuts: Vec<Cut>,
     /// Written at the next look also without a change.
     dirty: bool,
+    /// Something may have changed at rest: the resume writes, past a hold.
+    owed: bool,
+    /// The messages the last suspension left on the disk ([`rests_soon`]), or
+    /// an open that ended after it found there.
+    at_rest: Option<Ids>,
+    /// Calls that wait for the ids on the disk.
+    listing: Vec<KeptAsk>,
     /// Uploads of an earlier process, not told yet.
     cut: Vec<Cut>,
     /// Sends that wait for the disk; dropped when it is done.
@@ -126,25 +204,35 @@ impl UnsentState {
         self.written.iter().any(|w| w.id == id)
     }
 
-    /// The saved data goes; what a sign-out dropped stays to be told.
+    /// The saved data goes; what a sign-out dropped stays to be told, and who
+    /// asked has an answer.
     pub(super) fn purged(&mut self) {
         let old = std::mem::take(self);
         self.lost = old.lost;
         self.lost_waits = old.lost_waits;
+        // Answered all the same.
+        self.listing = old.listing;
     }
 }
 
 /// The host's choice (`Rustket.set_keep_unsent`).
-pub(in crate::account) fn wanted(actor: &Actor) -> bool {
+pub(in crate::account) fn wanted(actor: &Actor) -> KeepUnsent {
     actor
-        .with_app(|app| app.keep_unsent.load(Ordering::SeqCst))
-        .unwrap_or(false)
+        .with_app(|app| app.keep_unsent.get())
+        .unwrap_or_default()
 }
 
-/// Whether the saved data of the signed-in user is still to be read, and may
-/// hold what the host keeps.
-fn opening(actor: &Actor) -> bool {
-    to_open(actor) && wanted(actor)
+/// Whether the account is at rest and what is unsent rests with it: not
+/// written, read or deleted until the resume.
+pub(super) fn rests(actor: &Actor) -> bool {
+    let also_then = actor.cache.unsent.on.while_suspended || wanted(actor).while_suspended;
+    lifecycle::at_rest(actor) && !also_then
+}
+
+/// Whether the saved data of the signed-in user is still to be read, and the
+/// host keeps `what`.
+fn opening(actor: &Actor, what: impl Fn(&KeepUnsent) -> bool) -> bool {
+    to_open(actor) && what(&wanted(actor))
 }
 
 /// Whether the saved data of the signed-in user is still to be read.
@@ -157,11 +245,11 @@ pub(in crate::account) fn to_open(actor: &Actor) -> bool {
         && !lifecycle::at_rest(actor)
 }
 
-/// Ends once what this batch changed is on the disk; `None` when nothing is
-/// kept. Wait for it with [`passed`].
+/// Ends once the messages this batch changed are on the disk; `None` when
+/// none are kept or written now. Wait for it with [`passed`].
 pub(in crate::account) fn gate(actor: &mut Actor) -> Option<oneshot::Receiver<()>> {
-    let kept = actor.cache.unsent.on && actor.cache.cache.is_open();
-    if !kept && !opening(actor) {
+    let kept = actor.cache.unsent.on.messages && actor.cache.cache.is_open() && !rests(actor);
+    if !kept && !opening(actor, |k| k.messages) {
         return None;
     }
     let (tx, rx) = oneshot::channel();
@@ -177,9 +265,13 @@ pub(in crate::account) fn stored(actor: &mut Actor, id: &str) -> oneshot::Receiv
     rx
 }
 
-/// Ends once the saved data was read; `None` when nobody has to wait.
-pub(in crate::account) fn opened(actor: &mut Actor) -> Option<oneshot::Receiver<()>> {
-    if !opening(actor) {
+/// Ends once the saved data was read; `None` when nobody has to wait, or the
+/// host does not keep `what`.
+pub(in crate::account) fn opened(
+    actor: &mut Actor,
+    what: impl Fn(&KeepUnsent) -> bool,
+) -> Option<oneshot::Receiver<()>> {
+    if !opening(actor, what) {
         return None;
     }
     let (tx, rx) = oneshot::channel();
@@ -199,26 +291,55 @@ pub(super) fn settled(actor: &mut Actor) {
     actor.cache.unsent.settled = true;
 }
 
-/// Gives back what an earlier process left, or deletes it when the host does
-/// not keep it.
+/// Gives back what an earlier process left, and deletes what the host does not
+/// keep.
 pub(super) fn restore(
     actor: &mut Actor,
     outbox: Vec<OutboxEntry>,
     drafts: Vec<CachedDraft>,
     cuts: &[String],
 ) {
-    if !wanted(actor) {
-        if !(outbox.is_empty() && drafts.is_empty()) {
-            actor.cache.cache.write(Batch {
-                outbox: Some(Vec::new()),
-                drafts: Some(Vec::new()),
-                scrub: true,
-                ..Batch::default()
-            });
+    let keep = wanted(actor);
+    actor.cache.unsent.on = keep;
+    let gone = Batch {
+        outbox: (!keep.messages && !outbox.is_empty()).then(Vec::new),
+        drafts: (!keep.drafts && !drafts.is_empty()).then(Vec::new),
+        ..Batch::default()
+    };
+    if !gone.is_empty() {
+        let gone = Batch {
+            scrub: true,
+            ..gone
+        };
+        // An open that ended at rest: with the first pass after it.
+        if rests(actor) {
+            super::hold(actor, gone);
+        } else {
+            actor.cache.cache.write(gone);
         }
+    }
+    if keep.messages {
+        restore_messages(actor, outbox);
+    }
+    if keep.drafts {
+        let c = &mut actor.cache;
+        c.cache.restore_drafts(&mut actor.ws, drafts);
+    }
+    if !keep.uploads {
+        // The read took them off the disk.
         return;
     }
-    actor.cache.unsent.on = true;
+    let mut cut: Vec<Cut> = cuts.iter().filter_map(|c| Cut::from_json(c)).collect();
+    let over = cut.len().saturating_sub(MAX_CUT);
+    cut.drain(..over);
+    let u = &mut actor.cache.unsent;
+    u.cut = cut;
+    if !u.cut.is_empty() {
+        actor.shared.notice(AccountNotice::UploadsCut);
+    }
+}
+
+fn restore_messages(actor: &mut Actor, outbox: Vec<OutboxEntry>) {
     // Rows past the bounds, and those skipped here, go with the next write.
     actor.cache.unsent.written = outbox
         .iter()
@@ -229,6 +350,12 @@ pub(super) fn restore(
             look: look(e),
         })
         .collect();
+    if rests(actor) {
+        // The open ended at rest: nothing is read until the resume.
+        let u = &mut actor.cache.unsent;
+        let ids: HashSet<String> = u.written.iter().map(|w| w.id.clone()).collect();
+        u.at_rest = Some(futures::future::ready(ids).boxed().shared());
+    }
     let found = outbox.len();
     let mut left = Bounds::default();
     let mut kept: Vec<OutboxEntry> = outbox
@@ -256,15 +383,67 @@ pub(super) fn restore(
         }
         rooms::came_back(actor, &rid, &id, maybe, waits, look);
     }
-    let c = &mut actor.cache;
-    c.cache.restore_drafts(&mut actor.ws, drafts);
-    // The read took them off the disk.
-    let mut cut: Vec<Cut> = cuts.iter().filter_map(|c| Cut::from_json(c)).collect();
-    let over = cut.len().saturating_sub(MAX_CUT);
-    cut.drain(..over);
-    c.unsent.cut = cut;
-    if !c.unsent.cut.is_empty() {
-        actor.shared.notice(AccountNotice::UploadsCut);
+    if rustket_core::cache::account::live(&actor.ws) {
+        rooms_known(actor);
+    }
+}
+
+/// The server's rooms are in: a message read from the disk whose room is not
+/// among them goes as one whose room went.
+pub(in crate::account) fn rooms_known(actor: &mut Actor) {
+    actor.ws.drop_unsent_of_unknown_rooms();
+}
+
+/// A restarted actor goes on with the session of `uid`: the messages whose
+/// rooms went are named on.
+pub(in crate::account) fn session_goes_on(actor: &mut Actor, uid: &str) {
+    let named = actor.shared.named();
+    let ours = named.user.as_deref() == Some(uid);
+    let gone = if ours { named.gone.clone() } else { Vec::new() };
+    drop(named);
+    actor.ws.restore_gone_unsent(gone);
+}
+
+/// The session a restarted actor was to go on with is over: nothing of it is
+/// named any more.
+pub(in crate::account) fn session_ended(actor: &mut Actor) {
+    actor.ws.restore_gone_unsent(Vec::new());
+}
+
+/// `AccountSnapshot.kept_revision` for the state about to be published. Reads
+/// the outbox once; no disk.
+pub(in crate::account) fn kept_revision(actor: &Actor) -> u64 {
+    // Asked before the lock: it may drop the app's last reference.
+    let unread = is_unread(actor, |k| k.messages);
+    let mut named = actor.shared.named();
+    // Nothing is named now: the question is answered `Storage`.
+    if unread {
+        return named.revision;
+    }
+    let ws = &actor.ws;
+    let now = || {
+        let pending = ws.outbox_items().map(|i| (&i.message.id, false));
+        pending.chain(ws.gone_unsent().iter().map(|g| (&g.id, true)))
+    };
+    let same = now().count() == named.ids.len()
+        && now().all(|(id, gone)| named.ids.get(id) == Some(&gone));
+    if !same {
+        named.ids = now().map(|(id, gone)| (id.clone(), gone)).collect();
+        named.gone = ws.gone_unsent().to_vec();
+        let user = actor.credentials.as_ref().map(|c| c.user_id.clone());
+        named.user = user.or_else(|| actor.restore.user().map(str::to_owned));
+    }
+    if !same || named.refused {
+        named.refused = false;
+        named.revision += 1;
+    }
+    named.revision
+}
+
+impl super::super::AccountShared {
+    /// A leaf lock: the actor compares and copies ids under it.
+    fn named(&self) -> std::sync::MutexGuard<'_, Named> {
+        self.named.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -312,28 +491,68 @@ impl Bounds {
 }
 
 /// The cache is open, at the end of its pass: `may_write` unless a failed
-/// write holds the writes. The first failure is mended at once.
+/// write holds the writes. The first failure is mended at once, and what
+/// changed at rest is written by the resume's pass.
 pub(super) fn pass(actor: &mut Actor, rewrote: bool, may_write: bool) {
     let first = rewrote && actor.cache.hold.step == Some(HOLD_FIRST);
-    actor.cache.unsent.dirty |= rewrote;
-    if may_write || first || !actor.cache.unsent.gates.is_empty() {
+    let resting = rests(actor);
+    let u = &mut actor.cache.unsent;
+    u.dirty |= rewrote;
+    if may_write || first || resting || u.owed || !u.gates.is_empty() {
         write(actor);
     }
 }
 
 /// Queues what changed since the last write, in one transaction: a text that
-/// turns from a draft into a message is never both or neither.
+/// turns from a draft into a message is never both or neither. Nothing while
+/// it [`rests`].
 pub(super) fn write(actor: &mut Actor) {
-    if !actor.cache.unsent.on || !actor.cache.cache.is_open() {
+    let on = actor.cache.unsent.on;
+    if !on.any() || !actor.cache.cache.is_open() {
         return;
     }
+    let resting = rests(actor);
+    let u = &mut actor.cache.unsent;
+    u.owed = resting;
+    if resting {
+        return;
+    }
+    u.at_rest = None;
     let mut batch = Batch::default();
-    let dirty = std::mem::take(&mut actor.cache.unsent.dirty);
-    messages(actor, dirty, &mut batch);
-    uploads(actor, dirty, &mut batch);
+    let dirty = std::mem::take(&mut u.dirty);
+    if on.messages {
+        messages(actor, dirty, &mut batch);
+    }
+    if on.uploads {
+        uploads(actor, dirty, &mut batch);
+    }
     let c = &mut actor.cache;
-    c.cache.collect_drafts(&actor.ws, &mut batch);
+    if on.drafts {
+        c.cache.collect_drafts(&actor.ws, &mut batch);
+    }
     c.cache.write(batch);
+}
+
+/// The suspension is about to be answered and wrote its last batch: which
+/// messages stand on the disk is read now, for a host that asks at rest.
+pub(super) fn rests_soon(actor: &mut Actor, handle: &CacheHandle) {
+    let u = &mut actor.cache.unsent;
+    if u.on.messages && !u.on.while_suspended {
+        u.at_rest = Some(handle.unsent_ids().boxed().shared());
+    }
+}
+
+/// Whether the account is suspended with unsent work of the person's that the
+/// host keeps, before the saved data was opened: it cannot be written.
+pub(in crate::account) fn is_unwritten(actor: &Actor) -> bool {
+    let keep = wanted(actor);
+    let Unsent {
+        messages,
+        drafts,
+        files,
+    } = held(actor);
+    let any = keep.messages && messages > 0 || keep.drafts && drafts > 0;
+    (any || keep.uploads && files > 0) && !actor.cache.unsent.settled && !actor.cache.closed
 }
 
 fn messages(actor: &mut Actor, dirty: bool, batch: &mut Batch) {
@@ -415,13 +634,38 @@ fn uploads(actor: &mut Actor, dirty: bool, batch: &mut Batch) {
 /// The end of the pass, also of one that opened or wrote nothing: those who
 /// wait for the disk go on once it has what was queued.
 pub(super) fn after_pass(actor: &mut Actor) {
-    if opening(actor) {
+    if opening(actor, |k| k.any()) {
         return;
     }
+    let resting = rests(actor);
     let u = &mut actor.cache.unsent;
     u.openers.clear();
     let asked = std::mem::take(&mut u.asked);
-    if u.on
+    let listing = std::mem::take(&mut u.listing);
+    if !listing.is_empty() {
+        let ids = if resting {
+            u.at_rest.clone()
+        } else {
+            let handle = actor.cache.cache.handle().filter(|_| u.on.messages);
+            handle.map(|h| h.unsent_ids().boxed().shared())
+        };
+        for ask in listing {
+            let (tx, ids) = (actor.done_tx.clone(), ids.clone());
+            super::spawn(async move {
+                let ids = match ids {
+                    Some(ids) => tokio::time::timeout_at(ask.until, ids).await,
+                    None => Ok(HashSet::new()),
+                };
+                // Not known in time: not said to be there.
+                let ids = Some(ids.unwrap_or_default());
+                let ask = KeptAsk { ids, ..ask };
+                let _ = tx.send(Done::Room(RoomDone::Kept(ask)));
+            });
+        }
+    }
+    let u = &mut actor.cache.unsent;
+    if u.on.messages
+        && !resting
         && let Some(handle) = actor.cache.cache.handle()
     {
         for (id, reply) in asked {
@@ -433,7 +677,7 @@ pub(super) fn after_pass(actor: &mut Actor) {
     }
     let u = &mut actor.cache.unsent;
     let gates = std::mem::take(&mut u.gates);
-    if gates.is_empty() || !u.on {
+    if gates.is_empty() || !u.on.messages {
         return;
     }
     if let Some(handle) = actor.cache.cache.handle() {
@@ -459,7 +703,7 @@ fn held(actor: &Actor) -> Unsent {
 
 /// `Account.unsent`: at once, or after the saved data was read.
 pub(in crate::account) fn ask(actor: &mut Actor, reply: Reply<Unsent>) {
-    match opened(actor) {
+    match opened(actor, |k| k.any()) {
         None => tell(actor, reply),
         opened => {
             let tx = actor.done_tx.clone();
@@ -473,18 +717,85 @@ pub(in crate::account) fn ask(actor: &mut Actor, reply: Reply<Unsent>) {
 
 /// The numbers of now; an error while the disk may hold more than they say.
 pub(in crate::account) fn tell(actor: &mut Actor, reply: Reply<Unsent>) {
-    let c = &actor.cache;
-    let unread = (c.cache.open_failed() || !c.unsent.settled && !c.closed && !c.waiting)
-        && signout::has_user(actor)
-        && wanted(actor);
-    let told = if unread {
-        Err(FfiError::Storage {
-            failure: StorageFailure::Other,
-        })
+    let told = if is_unread(actor, |k| k.any()) {
+        Err(unread())
     } else {
         Ok(held(actor))
     };
     rooms::answer(actor, reply, told);
+}
+
+/// Whether the disk may hold more of `what` the host keeps than is known.
+fn is_unread(actor: &Actor, what: impl Fn(&KeepUnsent) -> bool) -> bool {
+    let c = &actor.cache;
+    (c.cache.open_failed() || !c.unsent.settled && !c.closed && !c.waiting)
+        && signout::has_user(actor)
+        && what(&wanted(actor))
+}
+
+fn unread() -> FfiError {
+    FfiError::Storage {
+        failure: StorageFailure::Other,
+    }
+}
+
+/// `Account.kept_messages`: as [`ask`], and then what the disk holds.
+pub(in crate::account) fn ask_kept(actor: &mut Actor, reply: Reply<Vec<KeptMessage>>) {
+    let ask = KeptAsk {
+        reply,
+        until: Instant::now() + GATE_WAIT,
+        ids: None,
+    };
+    match opened(actor, |k| k.messages) {
+        None => tell_kept(actor, ask),
+        opened => {
+            let tx = actor.done_tx.clone();
+            tokio::spawn(async move {
+                passed(opened).await;
+                let _ = tx.send(Done::Room(RoomDone::Kept(ask)));
+            });
+        }
+    }
+}
+
+/// The messages of now, with what the disk said of them ([`after_pass`]).
+pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
+    let KeptAsk { reply, until, ids } = ask;
+    if is_unread(actor, |k| k.messages) {
+        actor.shared.named().refused = true;
+        return rooms::answer(actor, reply, Err(unread()));
+    }
+    let Some(on_disk) = ids else {
+        let ids = None;
+        let listing = &mut actor.cache.unsent.listing;
+        return listing.push(KeptAsk { reply, until, ids });
+    };
+    let pending = actor.ws.outbox_items().map(|i| {
+        let m = &i.message;
+        let told = KeptMessage {
+            rid: m.rid.clone(),
+            id: m.id.clone(),
+            on_disk: on_disk.contains(&m.id),
+            room_gone: false,
+            room_name: None,
+        };
+        (m.ts, told)
+    });
+    let gone = actor.ws.gone_unsent().iter().map(|g| {
+        let name = g.room_name.as_deref().map(|n| label(n, MAX_LABEL));
+        let told = KeptMessage {
+            rid: g.rid.to_string(),
+            id: g.id.clone(),
+            on_disk: false,
+            room_gone: true,
+            room_name: name.filter(|n| !n.is_empty()),
+        };
+        (g.ts, told)
+    });
+    let mut told: Vec<_> = pending.chain(gone).collect();
+    told.sort_by(|(a, m), (b, n)| (a, &m.id).cmp(&(b, &n.id)));
+    let told = told.into_iter().map(|(_, m)| m).collect();
+    rooms::answer(actor, reply, Ok(told));
 }
 
 /// The server ended the session of `uid`, whose workspace is about to go:
@@ -494,7 +805,7 @@ pub(in crate::account) fn count_lost(actor: &mut Actor, uid: &str) {
         messages, drafts, ..
     } = held(actor);
     let lost = LostUnsent { messages, drafts };
-    let reading = !actor.cache.unsent.settled && actor.cache.in_flight && wanted(actor);
+    let reading = !actor.cache.unsent.settled && actor.cache.in_flight && wanted(actor).any();
     let u = &mut actor.cache.unsent;
     u.lost = lost;
     u.lost_waits = reading.then(|| uid.to_owned());
@@ -506,12 +817,17 @@ fn count(n: usize) -> u32 {
 
 /// An open that ended after its user's session: what it found goes too.
 pub(super) fn late(actor: &mut Actor, user: &str, result: &Result<Opened, String>) {
+    let keep = wanted(actor);
     let u = &mut actor.cache.unsent;
     if u.lost_waits.take_if(|w| w == user).is_some()
         && let Ok(o) = result
     {
-        u.lost.messages = u.lost.messages.saturating_add(count(o.outbox.len()));
-        u.lost.drafts = u.lost.drafts.saturating_add(count(o.drafts.len()));
+        if keep.messages {
+            u.lost.messages = u.lost.messages.saturating_add(count(o.outbox.len()));
+        }
+        if keep.drafts {
+            u.lost.drafts = u.lost.drafts.saturating_add(count(o.drafts.len()));
+        }
     }
 }
 
@@ -555,8 +871,8 @@ impl Account {
     /// The uploads that the end of an earlier process cut off (waiting,
     /// running or failed then), each told once: a second call does not name
     /// them again. Ask at `AccountNotice.UploadsCut` and once after the
-    /// observer is set. Always empty unless the host keeps what is unsent
-    /// (`Rustket.set_keep_unsent`). The message of an upload may have been
+    /// observer is set. Always empty unless the host keeps them
+    /// (`KeepUnsent.uploads`). The message of an upload may have been
     /// posted all the same when the process ended just then.
     pub async fn take_cut_uploads(&self) -> Result<Vec<CutUpload>, FfiError> {
         self.ask(|reply| Cmd::Room(RoomCmd::TakeCutUploads { reply }))
@@ -575,15 +891,43 @@ impl Account {
     pub async fn unsent(&self) -> Result<Unsent, FfiError> {
         self.ask(|reply| Cmd::Room(RoomCmd::Unsent { reply })).await
     }
+
+    /// Every message of the person's that the server has not confirmed, in
+    /// all rooms, encrypted ones too: on its way, waiting or failed, in the
+    /// order of writing, ids only. One whose room went is named on
+    /// (`KeptMessage.room_gone`, the newest 500), until the server has it, the
+    /// session or the process ends. One that is not named was sent or
+    /// discarded, unless the session ended or another user signed in: the
+    /// list is empty then, and `state()` read after this call says it already
+    /// (`phase`, `me`; `LoginScreen.lost`).
+    ///
+    /// `AccountSnapshot.kept_revision` says when to ask again: when it is
+    /// higher than it was in the `state()` read before this call. Not than after
+    /// it: the answer may be older than the state published last. By the time a
+    /// `room_gone` is told, the room list published last is without the room.
+    ///
+    /// After a start it answers once the saved data was read, at most 2
+    /// seconds later, with `Storage` where `unsent` has it. It changes
+    /// nothing.
+    pub async fn kept_messages(&self) -> Result<Vec<KeptMessage>, FfiError> {
+        self.ask(|reply| Cmd::Room(RoomCmd::KeptMessages { reply }))
+            .await
+    }
+}
+
+/// An id for `SendOptions.id`, as the core makes them for messages.
+#[uniffi::export]
+pub fn new_message_id() -> String {
+    rocketchat::ids::random_id()
 }
 
 #[uniffi::export]
 impl Rustket {
-    /// Whether what a person has not sent yet outlives the process; off by
-    /// default and not saved: call it before `start`, each time. It is read
-    /// when an account's saved data is opened.
+    /// What of a person's unsent work outlives the process (`KeepUnsent`);
+    /// nothing by default, and not saved: call it before `start`, each time. It
+    /// is read when an account's saved data is opened.
     ///
-    /// On, the messages on their way or failed, the drafts (`Room.draft`)
+    /// The messages on their way or failed, the drafts (`Room.draft`)
     /// and the names of unfinished uploads stand in the account's saved data,
     /// never those of an encrypted room (of an upload there only its room).
     /// At the next start the messages are back in their rooms: one that waited
@@ -593,13 +937,13 @@ impl Rustket {
     /// `retry_send` or `discard`. At most the newest 500
     /// messages and 4 MiB of text of an account are kept, and drafts of at
     /// most 32,000 characters and 1 MiB in all. `send` and `retry_send`
-    /// answer once the message is on the disk (after at most 2 seconds).
-    /// It is written also while the app is suspended.
+    /// answer once the message is on the disk (after at most 2 seconds; at
+    /// once while the app is suspended and nothing is written then).
     ///
-    /// Off, nothing of it is written, and what an earlier process kept is
-    /// deleted.
-    pub fn set_keep_unsent(&self, keep: bool) {
-        self.shared.keep_unsent.store(keep, Ordering::SeqCst);
+    /// Of what is not kept nothing is written, and what an earlier process
+    /// kept is deleted.
+    pub fn set_keep_unsent(&self, keep: KeepUnsent) {
+        self.shared.keep_unsent.set(keep);
     }
 }
 

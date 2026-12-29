@@ -35,6 +35,8 @@ pub(super) type Turns = HashMap<String, Turn>;
 #[derive(Default)]
 pub(super) struct Turn {
     unread: Option<watch::Receiver<()>>,
+    /// The person asked for it, or for one it waits for.
+    by_hand: bool,
     reads: Vec<watch::Receiver<()>>,
 }
 
@@ -43,6 +45,7 @@ impl Turn {
         let live = |t: &watch::Receiver<()>| t.has_changed().is_ok();
         self.reads.retain(live);
         self.unread = self.unread.take().filter(live);
+        self.by_hand &= self.unread.is_some();
         self.unread.is_some() || !self.reads.is_empty()
     }
 }
@@ -64,8 +67,11 @@ impl Place {
 }
 
 /// The place of a read mark of `rid`: after a "mark unread", beside the
-/// other read marks.
+/// other read marks. The room is not kept unread any more
+/// (`Workspace::reading_here`).
 pub(super) fn read_place(actor: &mut Actor, rid: &str) -> Place {
+    // Its request has a place too.
+    let _ = actor.ws.reading_here(rid);
     let turns = &mut actor.rooms.turns;
     turns.retain(|_, t| t.live());
     let (mine, rx) = watch::channel(());
@@ -77,19 +83,19 @@ pub(super) fn read_place(actor: &mut Actor, rid: &str) -> Place {
     }
 }
 
-/// Whether a "mark unread" of `rid` has no answer yet.
+/// Whether a "mark unread" of the person's of `rid` has no answer yet.
 pub(super) fn on_its_way(turns: &mut Turns, rid: &str) -> bool {
-    turns
-        .get_mut(rid)
-        .is_some_and(|t| t.live() && t.unread.is_some())
+    turns.get_mut(rid).is_some_and(|t| t.live() && t.by_hand)
 }
 
-/// The place of a "mark unread" of `rid`: after everything before it.
-fn unread_place(actor: &mut Actor, rid: &str) -> Place {
+/// The place of a "mark unread" of `rid`, also of the one after a message that
+/// went out by itself (`sends::keep_unseen`): after everything before it.
+pub(super) fn unread_place(actor: &mut Actor, rid: &str, by_hand: bool) -> Place {
     let turns = &mut actor.rooms.turns;
     turns.retain(|_, t| t.live());
     let (mine, rx) = watch::channel(());
     let turn = turns.entry(rid.to_owned()).or_default();
+    turn.by_hand |= by_hand;
     let mut before = std::mem::take(&mut turn.reads);
     before.extend(turn.unread.replace(rx));
     Place {
@@ -156,6 +162,8 @@ pub(in crate::account) fn start(
             r.waiters.extend(waiters);
         }
     }
+    // Its request has a place too.
+    let _ = actor.ws.marking_unread_here(&rid, Some(ts));
     let changed = actor.ws.subscription(&rid).and_then(|before| {
         let after = marked(before, ts)?;
         Some(Box::new((before.clone(), after)))
@@ -163,7 +171,7 @@ pub(in crate::account) fn start(
     if let Some(c) = &changed {
         actor.ws.apply_subscription(Change::Updated, c.1.clone());
     }
-    let mut place = unread_place(actor, &rid);
+    let mut place = unread_place(actor, &rid, true);
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     tokio::spawn(async move {
         place.come().await;

@@ -704,6 +704,7 @@
     <string name="mobile_refusal_last_owner">你是此聊天室的最后一位所有者。请先指定其他所有者再离开。</string>
     <string name="mobile_refusal_member_last_owner">该成员是此聊天室的最后一位所有者。请先指定其他所有者。</string>
     <string name="mobile_refusal_message_gone">此消息已不存在。</string>
+    <string name="mobile_refusal_message_id_refused">消息未发送。请重新发送。</string>
     <string name="mobile_refusal_message_locked">此消息已无法更改。</string>
     <string name="mobile_refusal_no_change">没有任何变化：该成员的角色已经如此。</string>
     <string name="mobile_refusal_not_in_room">此用户不是此聊天室的成员。</string>

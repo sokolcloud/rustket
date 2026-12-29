@@ -414,6 +414,14 @@ pub struct AccountSnapshot {
     /// with its progress (`Account.uploads_summary`).
     #[uniffi(default = 0)]
     pub uploads_active: u32,
+    /// Goes up when what `Account.kept_messages` names changes: a message
+    /// comes or goes, or its room went (`KeptMessage.room_gone`); also once
+    /// that call can be answered after it said `Storage`. A host remembers the
+    /// one it read before it asked, not after. Not for a change of
+    /// `on_disk` alone, which only the disk knows. Never goes down in a
+    /// process, also over a sign-out and a restart of the account.
+    #[uniffi(default = 0)]
+    pub kept_revision: u64,
 }
 
 /// The state of the account's end-to-end encryption keys. Every call on
@@ -755,6 +763,68 @@ pub struct Unsent {
     pub drafts: u32,
     /// Uploads waiting, running or failed.
     pub files: u32,
+}
+
+/// What of a person's unsent work outlives the process
+/// (`Rustket.set_keep_unsent`). What is false is not written, and what an
+/// earlier process kept of it is deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct KeepUnsent {
+    /// Messages on their way, waiting or failed.
+    #[uniffi(default = false)]
+    pub messages: bool,
+    /// The drafts of rooms and threads (`Room.draft`). With `messages` a sent
+    /// text turns from the one into the other in one step.
+    #[uniffi(default = false)]
+    pub drafts: bool,
+    /// Which uploads were unfinished (`Account.take_cut_uploads`).
+    #[uniffi(default = false)]
+    pub uploads: bool,
+    /// Written also while the app is suspended. False for a host the system
+    /// ends for touching a file then (iOS): all of it is on the disk before
+    /// `suspend` returns (inside its bound), and nothing of it is written,
+    /// read or deleted until `resume`, which writes what changed meanwhile.
+    /// The memory of encrypted rooms, no part of it, may still be written.
+    #[uniffi(default = false)]
+    pub while_suspended: bool,
+}
+
+impl KeepUnsent {
+    /// Everything, also while suspended.
+    pub const ALL: Self = Self {
+        messages: true,
+        drafts: true,
+        uploads: true,
+        while_suspended: true,
+    };
+
+    /// Whether anything is kept.
+    pub(crate) fn any(self) -> bool {
+        self.messages || self.drafts || self.uploads
+    }
+}
+
+/// A message of the person's that the server has not confirmed
+/// (`Account.kept_messages`): on its way, waiting or failed, or dropped with
+/// its room.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeptMessage {
+    pub rid: String,
+    /// `Room.send`'s answer, `MessageRow.id`.
+    pub id: String,
+    /// It was written and is there after the end of the process now. False
+    /// for one of an encrypted room, over the bounds, refused by the disk, or
+    /// of a host that keeps no messages, or once `room_gone`.
+    pub on_disk: bool,
+    /// The room went (left, removed, deleted) before the server confirmed the
+    /// message, and it is not sent any more. One that was on its way then may
+    /// have arrived. The room's return changes nothing.
+    #[uniffi(default = false)]
+    pub room_gone: bool,
+    /// The name the room had, one line of at most 300 characters. Only with
+    /// `room_gone`; `None` when no name was known.
+    #[uniffi(default = None)]
+    pub room_name: Option<String>,
 }
 
 /// One-off events of an account, delivered in order and never coalesced.

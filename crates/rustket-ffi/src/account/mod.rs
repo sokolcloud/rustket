@@ -147,6 +147,9 @@ pub(crate) struct AccountShared {
     /// What `Account.uploads_summary` reads (`rooms::uploads`). Outlives the
     /// actor: `failures` only grows in a process. A leaf lock, held to copy.
     uploads: Mutex<UploadsSummary>,
+    /// What `Account.kept_messages` names and its count
+    /// (`cache::unsent::kept_revision`). Outlives the actor. A leaf lock.
+    named: Mutex<cache::unsent::Named>,
     signed_in: AtomicBool,
     /// Grows with every sign-out (by the host or the server). A token write
     /// started before a sign-out is skipped (`login::store_token`).
@@ -202,6 +205,7 @@ impl AccountShared {
             profile: Mutex::default(),
             password_policy: Mutex::default(),
             uploads: Mutex::default(),
+            named: Mutex::default(),
             signed_in: AtomicBool::new(false),
             signouts: Arc::default(),
             token_writes: login::TokenWrites::default(),
@@ -460,6 +464,7 @@ impl AccountShared {
             insecure: false,
             push: crate::dto::push::PushState::default(),
             uploads_active: 0,
+            kept_revision: 0,
         }
     }
 }

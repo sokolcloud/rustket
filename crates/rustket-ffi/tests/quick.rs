@@ -56,7 +56,9 @@ fn awake_with(name: &str, store: &Arc<HostStore>, keep: bool) -> World {
     let mock = MockRc::start();
     let rooms = RoomsMock::install(&mock);
     let (rk, account, dirs) = account_with_store(&mock, name, store);
-    rk.set_keep_unsent(keep);
+    if keep {
+        rk.set_keep_unsent(rustket_ffi::KeepUnsent::ALL);
+    }
     let rec = Recorder::new();
     account.set_observer(Some(rec.clone()));
     sign_in(&account, &rec);
@@ -544,7 +546,7 @@ fn a_reply_without_time_goes_into_the_field() {
     let (release, release_rx) = std::sync::mpsc::channel();
     *store.get_gate.lock().unwrap() = Some((entered_tx, release_rx));
     let rk = Rustket::with_host_secrets(next, store.clone()).unwrap();
-    rk.set_keep_unsent(true);
+    rk.set_keep_unsent(rustket_ffi::KeepUnsent::ALL);
     rk.begin_suspended();
     let r = rk.clone();
     block_on_foreign(async move { r.start().await }).unwrap();
@@ -578,7 +580,7 @@ fn a_text_for_a_room_the_device_does_not_know_waits_for_it() {
     let (release, release_rx) = std::sync::mpsc::channel();
     *store.get_gate.lock().unwrap() = Some((entered_tx, release_rx));
     let rk = Rustket::with_host_secrets(next, store.clone()).unwrap();
-    rk.set_keep_unsent(true);
+    rk.set_keep_unsent(rustket_ffi::KeepUnsent::ALL);
     rk.begin_suspended();
     let r = rk.clone();
     block_on_foreign(async move { r.start().await }).unwrap();
@@ -789,7 +791,7 @@ fn a_reply_in_a_process_that_just_started() {
     for (n, suspended) in [false, true].into_iter().enumerate() {
         let next = w.next_process(&format!("quick-start-{n}"));
         let rk = Rustket::with_host_secrets(next, store.clone()).unwrap();
-        rk.set_keep_unsent(true);
+        rk.set_keep_unsent(rustket_ffi::KeepUnsent::ALL);
         if suspended {
             rk.begin_suspended();
         }
@@ -845,7 +847,7 @@ fn a_reply_waits_for_the_accounts_secrets() {
         .unavailable
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let rk = Rustket::with_host_secrets(next, store.clone()).unwrap();
-    rk.set_keep_unsent(true);
+    rk.set_keep_unsent(rustket_ffi::KeepUnsent::ALL);
     rk.begin_suspended();
     let r = rk.clone();
     block_on_foreign(async move { r.start().await }).unwrap();
@@ -1076,7 +1078,7 @@ fn a_kept_reply_looks_also_after_the_process_ended() {
     let next = w.next_process("quick-killed-next");
     w.s.mock.reopen();
     let rk = Rustket::with_host_secrets(next, store.clone()).unwrap();
-    rk.set_keep_unsent(true);
+    rk.set_keep_unsent(rustket_ffi::KeepUnsent::ALL);
     let r = rk.clone();
     block_on_foreign(async move { r.start().await }).unwrap();
     let account = rk.account(sid).unwrap();

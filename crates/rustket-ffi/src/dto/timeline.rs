@@ -709,6 +709,14 @@ pub struct SendOptions {
     /// permalinks go before the quoted ones, and the text may be empty.
     #[uniffi(default)]
     pub forwarding: Vec<ForwardedMessage>,
+    /// The message's id, made with `new_message_id`; `None`: the core makes
+    /// one. The same id twice is one message: while this device holds a
+    /// message of the user with it in this room, `send` makes nothing new and
+    /// answers as for that one, whatever it became (also `Failed`).
+    /// `Refused { MessageIdRefused }` for an id of another form, or of a
+    /// message of somebody else or in another room.
+    #[uniffi(default = None)]
+    pub id: Option<String>,
 }
 
 /// A message to forward (`SendOptions.forwarding`).

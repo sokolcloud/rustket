@@ -156,6 +156,8 @@ pub(crate) enum RoomCmd {
         forwarding: Vec<crate::dto::timeline::ForwardedMessage>,
         /// `SendOptions.also_to_room` (a thread reply's `tshow`).
         also_to_room: bool,
+        /// `SendOptions.id`.
+        id: Option<String>,
         reply: Reply<String>,
     },
     Retry {
@@ -176,6 +178,10 @@ pub(crate) enum RoomCmd {
     /// `Account.take_cut_uploads`.
     TakeCutUploads {
         reply: Reply<Vec<crate::dto::upload::CutUpload>>,
+    },
+    /// `Account.kept_messages`.
+    KeptMessages {
+        reply: Reply<Vec<crate::dto::account::KeptMessage>>,
     },
     /// `Account.unsent`.
     Unsent {
@@ -367,6 +373,11 @@ pub(crate) enum RoomDone {
         handle: u64,
         reply: Reply<String>,
     },
+    /// `Account.kept_messages`: after the saved data was read, then with the
+    /// ids that stand on the disk.
+    Kept(unsent::KeptAsk),
+    /// The saved data was read: the sends that waited for it.
+    Early,
     /// `Account.unsent` after the saved data was read.
     Unsent {
         reply: Reply<crate::dto::account::Unsent>,
@@ -409,6 +420,11 @@ pub(crate) enum RoomDone {
     },
     /// An action on a message came back (`super::actions`).
     Act(super::actions::ActDone),
+    /// The request that keeps a room unread ended (`sends::keep_unseen`).
+    Unseen {
+        epoch: u64,
+        answer: rustket_core::unseen::Answer,
+    },
     /// The request of a `Room.mark_unread` ended (`unread`).
     Unread(unread::UnreadDone),
     /// Upload work came back (`uploads`).
@@ -535,6 +551,9 @@ pub(super) struct RoomsState {
     /// message is pending, also through a retry, until the server says that it
     /// has no such message).
     pub(super) sends: sends::Sends,
+    /// Sends made while the saved data is still being read, the first with
+    /// an id of the host's ([`waits_for_saved`]).
+    early: Vec<RoomCmd>,
     /// The replies and marks of notifications (`quick`).
     quick: quick::Quick,
     /// Orders handles by opening (`kept_unread`).
@@ -929,7 +948,11 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             reply,
         } => lists::open(actor, room, handle, filter, &text, shared, reply),
         RoomCmd::MoreThreads { handle, reply } => lists::more(actor, handle, reply),
-        RoomCmd::Close { handle } => close_handle(actor, handle),
+        RoomCmd::Close { handle } => {
+            // Sent before the room was left.
+            send_early(actor);
+            close_handle(actor, handle);
+        }
         RoomCmd::Visible { handle, visible } => match actor.rooms.handles.get(&handle) {
             Some(HandleOf::Thread { .. }) => threads::set_visible(actor, handle, visible),
             _ => set_visible(actor, handle, visible),
@@ -939,16 +962,12 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             Some(HandleOf::Thread { .. }) => threads::older(actor, handle, reply),
             _ => older(actor, handle, reply),
         },
-        RoomCmd::Send {
-            handle,
-            text,
-            quoting,
-            forwarding,
-            also_to_room,
-            reply,
-        } => {
-            let r = send(actor, handle, &text, &quoting, &forwarding, also_to_room);
-            answer_kept(actor, reply, r);
+        cmd @ RoomCmd::Send { .. } => {
+            if waits_for_saved(actor, &cmd) {
+                actor.rooms.early.push(cmd);
+            } else {
+                send_now(actor, cmd);
+            }
         }
         RoomCmd::Retry { handle, id, reply } => {
             let r = retry(actor, handle, &id);
@@ -978,6 +997,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
         RoomCmd::CancelUploads { reply } => uploads::cancel_all(actor, reply),
         RoomCmd::TakeCutUploads { reply } => unsent::take_cut(actor, reply),
         RoomCmd::Unsent { reply } => unsent::ask(actor, reply),
+        RoomCmd::KeptMessages { reply } => unsent::ask_kept(actor, reply),
         RoomCmd::Read {
             handle,
             threads,
@@ -995,7 +1015,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
             Some(HandleOf::Thread { .. }) => threads::message_shown(actor, handle, &id, viewing),
             _ => message_shown(actor, handle, &id, viewing),
         },
-        RoomCmd::Draft { handle, reply } => match unsent::opened(actor) {
+        RoomCmd::Draft { handle, reply } => match unsent::opened(actor, |k| k.drafts) {
             None => draft(actor, handle, reply),
             // A stored draft is still to be read.
             opened => {
@@ -1119,6 +1139,8 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
     match done {
         RoomDone::Quick(done) => quick::done(actor, done),
         RoomDone::Draft { handle, reply } => draft(actor, handle, reply),
+        RoomDone::Kept(ask) => unsent::tell_kept(actor, ask),
+        RoomDone::Early => send_early(actor),
         RoomDone::Unsent { reply } => unsent::tell(actor, reply),
         RoomDone::Watched {
             generation,
@@ -1145,6 +1167,9 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
         } => {
             // Given up, settled or discarded meanwhile: only the server's word
             // on the message still counts.
+            if epoch == actor.epoch {
+                sends::ended(actor, &rid, &id, &result);
+            }
             let current = actor.rooms.sends.is_current(&id, number)
                 || matches!(*result, Ok(_) | Err(SendError::Deleted));
             if epoch == actor.epoch && current {
@@ -1172,6 +1197,11 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
             }
         }
         RoomDone::Act(done) => super::actions::done(actor, done),
+        RoomDone::Unseen { epoch, answer } => {
+            if epoch == actor.epoch {
+                actor.ws.unseen_answered(answer);
+            }
+        }
         RoomDone::Unread(done) => unread::done(actor, done),
         RoomDone::Upload(done) => uploads::done(actor, done),
         RoomDone::Target(done) => targets::done(actor, done),
@@ -1569,6 +1599,11 @@ pub(super) fn workspace_replaced(actor: &mut Actor) {
     actor.rooms.forwards = super::actions::Forwards::default();
     actor.rooms.turns.clear();
     actor.rooms.sends = sends::Sends::default();
+    for cmd in std::mem::take(&mut actor.rooms.early) {
+        if let RoomCmd::Send { reply, .. } = cmd {
+            answer(actor, reply, Err(FfiError::NotSignedIn));
+        }
+    }
     quick::workspace_replaced(actor);
     uploads::clear(actor);
     targets::workspace_replaced(actor);
@@ -2260,6 +2295,85 @@ fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
     }
 }
 
+/// Whether `cmd` waits until the saved data was read (at most as long as a
+/// draft): the message with its id may stand there. What is sent after it
+/// waits behind it.
+fn waits_for_saved(actor: &mut Actor, cmd: &RoomCmd) -> bool {
+    if !actor.rooms.early.is_empty() {
+        return true;
+    }
+    if !matches!(cmd, RoomCmd::Send { id: Some(_), .. }) {
+        return false;
+    }
+    let opened = unsent::opened(actor, |k| k.messages);
+    if opened.is_none() {
+        return false;
+    }
+    let tx = actor.done_tx.clone();
+    tokio::spawn(async move {
+        unsent::passed(opened).await;
+        let _ = tx.send(Done::Room(RoomDone::Early));
+    });
+    true
+}
+
+/// Sends what waited for the saved data: in the batch that read it, so that a
+/// suspension that waits for that batch finds the messages made.
+pub(super) fn send_early(actor: &mut Actor) {
+    for cmd in std::mem::take(&mut actor.rooms.early) {
+        send_now(actor, cmd);
+    }
+}
+
+fn send_now(actor: &mut Actor, cmd: RoomCmd) {
+    if let RoomCmd::Send {
+        handle,
+        text,
+        quoting,
+        forwarding,
+        also_to_room,
+        id,
+        reply,
+    } = cmd
+    {
+        let r = send(
+            actor,
+            handle,
+            &text,
+            &quoting,
+            &forwarding,
+            also_to_room,
+            id,
+        );
+        answer_kept(actor, reply, r);
+    }
+}
+
+/// Whether this device holds the user's message `id` in room `rid` already.
+/// Refused: an id of another form than `new_message_id`'s, or of a message
+/// that is somebody else's or in another room.
+fn is_held(actor: &Actor, rid: &str, id: &str) -> Result<bool, FfiError> {
+    let refused = Err(FfiError::Refused {
+        refusal: Refusal::MessageIdRefused,
+    });
+    if !rocketchat::ids::is_random_id(id) {
+        return refused;
+    }
+    if let Some(i) = actor.ws.outbox_item(id) {
+        return if i.message.rid == rid {
+            Ok(true)
+        } else {
+            refused
+        };
+    }
+    let me = actor.credentials.as_ref().map(|c| c.user_id.as_str());
+    match actor.ws.loaded_messages().find(|m| m.id == id) {
+        None => Ok(false),
+        Some(m) if m.rid == rid && Some(m.u.id.as_str()) == me => Ok(true),
+        Some(_) => refused,
+    }
+}
+
 /// Sends `raw` as the composer's rules make it (`rustket_core::compose`):
 /// trimmed, an unclosed code block closed, a slash command refused, the
 /// links of the quoted messages before it and the limit checked on the whole
@@ -2267,7 +2381,8 @@ fn handle_rid(actor: &Actor, handle: u64) -> Result<String, FfiError> {
 /// host keeps its text) whatever the room's state. On a thread handle the
 /// message is a reply (`tmid`, and `tshow` with `also_to_room`). Forwarded
 /// messages go before the quoted ones and may go without a text
-/// (`super::actions::forwarded`).
+/// (`super::actions::forwarded`). `id`: the host's own for the message; when
+/// it is held already, nothing is made ([`is_held`]).
 fn send(
     actor: &mut Actor,
     handle: u64,
@@ -2275,10 +2390,17 @@ fn send(
     quoting: &[String],
     forwarding: &[dto::ForwardedMessage],
     also_to_room: bool,
+    id: Option<String>,
 ) -> Result<String, FfiError> {
     let (rid, kind) = handle_of(actor, handle)?;
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
+    }
+    // Before every other check: it was accepted already.
+    if let Some(id) = &id
+        && is_held(actor, &rid, id)?
+    {
+        return Ok(id.clone());
     }
     let typed = compose::typed(raw);
     if typed.is_empty() && forwarding.is_empty() {
@@ -2306,7 +2428,11 @@ fn send(
     let Some(rest) = actor.rest.clone() else {
         return Err(FfiError::NotConnected);
     };
-    let m = actor.ws.new_local_message(&rid, &text, tmid, also_to_room);
+    let mut m = actor.ws.new_local_message(&rid, &text, tmid, also_to_room);
+    if let Some(id) = id {
+        actor.rooms.sends.given.insert(id.clone());
+        m.id = id;
+    }
     let id = m.id.clone();
     let gate = unsent::gate(actor);
     let waits = sends::waits(actor, &m);
@@ -2322,7 +2448,9 @@ fn send(
         spawn_send(actor, rest, &m, how, false, gate, None);
     }
     // Written with the message in one step: the text is never both.
-    if unsent::wanted(actor)
+    let kept = unsent::wanted(actor);
+    if kept.messages
+        && kept.drafts
         && actor
             .ws
             .draft(&rid, tmid)
@@ -2503,6 +2631,9 @@ pub(crate) enum SendError {
     /// The server refused a message that may have arrived before, and
     /// answered that it has none with this id ([`look_up`]).
     NotStored(rocketchat::Error),
+    /// The server refused a message that may have arrived before, and whether
+    /// it has it could not be found out ([`look_up`]).
+    Unclear(rocketchat::Error),
     /// An earlier send arrived, and the message was deleted since.
     Deleted,
     /// The text could not be encrypted when its turn came (the keys went
@@ -2539,7 +2670,8 @@ enum Job {
 /// `msg`, no `md`); when it cannot encrypt, nothing goes out and the row
 /// fails. A message that may have arrived before is asked for first
 /// ([`arrived`]; `by_user`: sent on the person's word), and a refusal of it is
-/// looked into ([`look_up`]). Nothing leaves before `gate`
+/// looked into ([`look_up`]), as is that of one whose id the host gave or that
+/// was read from the disk: an earlier process may have sent it. Nothing leaves before `gate`
 /// ([`unsent::passed`]), nor once the row went or the app was suspended while
 /// the task asked ([`sends::Going`]), nor against `leave` (a reply from a
 /// notification, whose send never asks). One whose room and thread
@@ -2577,6 +2709,7 @@ fn spawn_send(
     let (rid, id) = (m.rid.clone(), m.id.clone());
     let (me, ts) = (m.u.id.clone(), m.ts);
     let unsure = actor.rooms.sends.unsure(&id);
+    let given = actor.rooms.sends.given.contains(&id);
     let number = actor.rooms.sends.number();
     let connection = actor.ws.connection_number();
     let going = Arc::new(());
@@ -2649,7 +2782,7 @@ fn spawn_send(
                 }
             }
         };
-        if unsure {
+        if unsure || given {
             result = match result {
                 Err(SendError::Server(e)) if is_refusal(&e) => {
                     look_up(&rest, &rid, &id, &me, e).await
@@ -2722,7 +2855,7 @@ async fn arrived(
 /// server although it answered this one with `refusal`: the stored message
 /// when it is this user's in this room (hidden when it was deleted since on a
 /// server that keeps deleted messages), `NotStored` when the server has none,
-/// else (no answer in time, not allowed, a rate limit) the refusal alone.
+/// else (no answer in time, not allowed, a rate limit) `Unclear`.
 async fn look_up(
     rest: &RestClient,
     rid: &str,
@@ -2738,7 +2871,7 @@ async fn look_up(
     match send_queue::stored(rest, rid, id, how).await {
         Ok(Some(m)) => Ok(m),
         Err(e) if is_message_gone(&e) => Err(SendError::NotStored(refusal)),
-        _ => Err(SendError::Server(refusal)),
+        _ => Err(SendError::Unclear(refusal)),
     }
 }
 
@@ -2782,6 +2915,8 @@ pub(super) fn came_back(
     if maybe {
         actor.rooms.sends.queue.unconfirmed.insert(id.to_owned());
     }
+    // Whose id it is was not saved.
+    actor.rooms.sends.given.insert(id.to_owned());
     let record = FailedSend {
         error: ErrorInfo::from(&FfiError::Refused {
             refusal: Refusal::NotSent,
@@ -2860,10 +2995,12 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
         // It arrived and was deleted since.
         Ok(echo) if echo.hidden == Some(true) => {
             quick::ended(actor, id, quick::Ended::Sent);
+            actor.ws.settle_gone(id);
             discard(actor, rid, id);
         }
         Err(SendError::Deleted) => {
             quick::ended(actor, id, quick::Ended::Sent);
+            actor.ws.settle_gone(id);
             discard(actor, rid, id);
         }
         Ok(echo) => {
@@ -2882,7 +3019,9 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
             // Neither the server's text nor the message's: the server's
             // refusal may repeat what the user typed.
             let info = ErrorInfo::from(&match &e {
-                SendError::Server(e) | SendError::NotStored(e) => FfiError::of_action(e),
+                SendError::Server(e) | SendError::NotStored(e) | SendError::Unclear(e) => {
+                    FfiError::of_action(e)
+                }
                 SendError::NotEncrypted | SendError::Deleted => FfiError::EncryptionRequired,
                 SendError::NotYet | SendError::Suspended => FfiError::NotConnected,
                 SendError::NotThere => FfiError::Refused {
@@ -2904,7 +3043,9 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
             let how = if waits {
                 quick::Ended::Waits
             } else {
-                let signed_out = matches!(&e, SendError::Server(e) | SendError::NotStored(e)
+                let signed_out = matches!(&e, SendError::Server(e)
+                    | SendError::NotStored(e)
+                    | SendError::Unclear(e)
                     if e.is_not_logged_in());
                 quick::Ended::Refused {
                     error: info.clone(),
@@ -3453,6 +3594,10 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     };
     let newest = newest_from_others(&actor.ws, rid);
     let state = reading::unread_state(&actor.ws, rid);
+    if !actor.rooms.rooms.contains_key(rid) {
+        return;
+    }
+    let mut place = unread::read_place(actor, rid);
     let Some(room) = actor.rooms.rooms.get_mut(rid) else {
         return;
     };
@@ -3466,7 +3611,6 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     r.marked_upto = r.marked_upto.max(newest);
     r.ls_due = r.marked_upto;
     r.due_state = state;
-    let mut place = unread::read_place(actor, rid);
     let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
     tokio::spawn(async move {
         place.come().await;
@@ -3587,6 +3731,7 @@ fn marked_read(actor: &mut Actor, rid: &str, read: u64, result: rocketchat::Resu
         let error = FfiError::of_action(&e);
         let kind = ErrorInfo::from(&error).kind;
         tracing::debug!(server = %actor.sid, rid, kind = ?kind, "subscriptions.read failed");
+        actor.ws.reading_failed(rid);
         error
     });
     let ls = actor
@@ -4390,6 +4535,7 @@ mod tests {
                 quoting: Vec::new(),
                 forwarding: Vec::new(),
                 also_to_room: false,
+                id: None,
                 reply,
             },
         );
@@ -4530,6 +4676,31 @@ mod tests {
         // An answer after the discard marks nothing.
         sent(&mut actor, "r1", &m.id, Err(lost()));
         assert!(actor.rooms.sends.queue.unconfirmed.is_empty() && actor.rooms.failed.is_empty());
+    }
+
+    /// The answer that a message was deleted since says that it had arrived,
+    /// also once its room went: it is not named any more.
+    #[test]
+    fn a_deleted_message_of_a_gone_room_is_settled() {
+        use crate::account::actor::tests::{app, bare_actor};
+        let (_rk, app, _listener) = app();
+        let sid = rustket_core::ServerId("s1".into());
+        let (mut actor, _cmd_tx) = bare_actor(&app, sid, "http://127.0.0.1:1");
+        let mut gone = || {
+            let m = actor.ws.new_local_message("r1", "text", None, false);
+            actor.ws.add_pending(m.clone());
+            actor.ws.drop_unsent_of_unknown_rooms();
+            m
+        };
+        let (a, b, c) = (gone(), gone(), gone());
+        let hidden = Message {
+            hidden: Some(true),
+            ..a.clone()
+        };
+        sent(&mut actor, "r1", &a.id, Ok(hidden));
+        sent(&mut actor, "r1", &b.id, Err(SendError::Deleted));
+        let left = actor.ws.gone_unsent().iter().map(|g| &g.id);
+        assert!(left.eq([&c.id]));
     }
 
     #[test]

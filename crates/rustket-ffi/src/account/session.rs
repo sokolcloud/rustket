@@ -687,6 +687,7 @@ pub(super) fn done(actor: &mut Actor, done: SessionDone) {
                     let before = rooms::before_sync(actor, &[], &[], started);
                     driver::apply_initial_load(&mut actor.ws, data);
                     super::view::first_load_applied(actor);
+                    super::cache::unsent::rooms_known(actor);
                     rooms::sync_filled(actor, before);
                     remember_username(actor);
                     sync_done(actor, None);

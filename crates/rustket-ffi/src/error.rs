@@ -373,6 +373,11 @@ pub enum Refusal {
     /// sent. Sentence: "Messages can't be forwarded to this room"
     /// (`quick_switcher.forward_refused`).
     ForwardRefused,
+    /// `Room.send` with `SendOptions.id`: not an id `new_message_id` makes,
+    /// or one of a message of somebody else or in another room. Nothing was
+    /// made: send it with a new id. Sentence: "The message was not sent. Send
+    /// it again."
+    MessageIdRefused,
     /// Another refusal of the server, without a kind of its own;
     /// `Account.delete_own_account` while another deletion runs.
     Other,

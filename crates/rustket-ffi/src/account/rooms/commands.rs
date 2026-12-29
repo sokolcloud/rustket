@@ -18,7 +18,7 @@
 //! a suspension the calls not yet sent `NotConnected`, the account's end
 //! `AccountStopped`.
 //!
-//! For a host that keeps what is unsent (`Rustket.set_keep_unsent`) the text
+//! For a host that keeps drafts (`Rustket.set_keep_unsent`) the text
 //! of a call that ends in an error is the room's or thread's draft again
 //! ([`give_back`]), whoever still waits for the answer.
 //!
@@ -126,11 +126,11 @@ pub(super) fn start(actor: &mut Actor, handle: u64, raw: String, reply: Reply<()
 
 /// A call failed: its text is a draft again, in front of one typed since (the
 /// rule by which a host's field takes a refused text back). Nothing for a
-/// host that keeps nothing, an account without a user or a room that is gone.
+/// host that keeps no drafts, an account without a user or a room that is gone.
 /// Whether the draft may stand on the disk is asked where drafts are written
 /// (`cache::drafts`).
 fn give_back(actor: &mut Actor, rid: &str, typed: &Typed) {
-    if !unsent::wanted(actor) || !actor.is_signed_in() || actor.ws.room(rid).is_none() {
+    if !unsent::wanted(actor).drafts || !actor.is_signed_in() || actor.ws.room(rid).is_none() {
         return;
     }
     let tmid = typed.tmid.as_deref();

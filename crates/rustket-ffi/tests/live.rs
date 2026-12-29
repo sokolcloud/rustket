@@ -13,12 +13,14 @@
 
 mod support;
 
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustket_ffi::{
     AccountNotice, AccountPhase, AccountSnapshot, AuthRejection, BrowserCompletion, Delivery,
-    FfiError, LinkOutcome, LoginOutcome, LoginServiceKind, PresenceStatus, TwoFactorMethod,
-    UserRef,
+    FfiError, LinkOutcome, LoginOutcome, LoginServiceKind, PresenceStatus, QuickNote, QuickRead,
+    TwoFactorMethod, UserRef,
 };
 use support::account::{Seen, online};
 use support::live::*;
@@ -554,6 +556,147 @@ fn live_visible_room_is_marked_read() {
         sub.unread == 0 && !sub.alert
     });
     assert_eq!(logout(&alice), Ok(()));
+}
+
+/// The way to the dev server, which a test can cut.
+struct Relay {
+    url: String,
+    /// The connections; `None` while it is cut.
+    open: Arc<Mutex<Option<Vec<TcpStream>>>>,
+}
+
+impl Relay {
+    fn start(server: &str) -> Self {
+        let to = server
+            .strip_prefix("http://")
+            .expect("plain http")
+            .to_owned();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let open = Arc::new(Mutex::new(Some(Vec::new())));
+        let conns = open.clone();
+        std::thread::spawn(move || {
+            for from in listener.incoming().map_while(Result::ok) {
+                let mut conns = conns.lock().unwrap();
+                let Some(conns) = conns.as_mut() else {
+                    continue;
+                };
+                let Ok(to) = TcpStream::connect(&to) else {
+                    continue;
+                };
+                for (mut a, mut b) in [(&from, &to), (&to, &from)]
+                    .map(|(a, b)| (a.try_clone().unwrap(), b.try_clone().unwrap()))
+                {
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut a, &mut b);
+                        let _ = b.shutdown(Shutdown::Both);
+                    });
+                }
+                conns.extend([from, to]);
+            }
+        });
+        Self { url, open }
+    }
+
+    fn cut(&self) {
+        for c in self.open.lock().unwrap().take().into_iter().flatten() {
+            let _ = c.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn mend(&self) {
+        *self.open.lock().unwrap() = Some(Vec::new());
+    }
+}
+
+/// Proves on the real server that a message that goes out by itself leaves the
+/// room unread: the server reads it for the sender and is asked to mark it
+/// unread from the first message nobody saw. Another device of the user shows
+/// the same.
+#[test]
+fn live_message_sent_by_itself_leaves_the_room_unread() {
+    let Some(server) = server() else { return };
+    let bob_rest = Rest::login(&server, "bob");
+    let room = bob_rest.group("kept", &["alice"]);
+    let relay = Relay::start(&server);
+    let device = Device::new(&relay.url, "live-kept");
+    let (alice, rec) = device.signed_in("alice");
+    let witness = Device::new(&server, "live-kept-witness");
+    let (alice2, rec2) = witness.signed_in("alice");
+    for r in [&rec, &rec2] {
+        wait_list(r, "the room read in the list", |l| {
+            row_of(l, &room.rid).is_some_and(|r| !unread(r))
+        });
+    }
+    let (r, obs) = open(&alice, &room.rid);
+    wait_timeline(&obs, "the first page", |t| !t.loading_before);
+    relay.cut();
+    wait_state(&rec, "offline", |s| !online(s));
+    let texts = [unique("one"), unique("two")];
+    for text in &texts {
+        support::rooms::send(&r, text).unwrap();
+        wait_timeline(&obs, "it waits", |t| {
+            row_with_text(t, text).is_some_and(|m| matches!(m.delivery, Delivery::Waiting { .. }))
+        });
+    }
+    let first = bob_rest.post(&room.rid, &unique("first"));
+    let last = bob_rest.post(&room.rid, &unique("second"));
+    relay.mend();
+    alice.reconnect();
+    wait_timeline(&obs, "both messages sent", |t| {
+        texts
+            .iter()
+            .all(|text| row_with_text(t, text).is_some_and(|m| m.delivery == Delivery::Sent))
+    });
+    let uid = alice.state().me.expect("me").user_id;
+    let alice_rest = device.rest_as(&alice.server_id(), &uid);
+    let subscription = || {
+        block(
+            "subscriptions.getOne",
+            alice_rest.subscriptions_get_one(&room.rid),
+        )
+        .unwrap_or_else(|e| panic!("subscriptions.getOne: {e}"))
+    };
+    let history = block(
+        "history",
+        alice_rest.load_history(&room.rid, None, 20, None),
+    )
+    .unwrap_or_else(|e| panic!("history: {e}"));
+    let first = history.messages.iter().find(|m| m.id == first).unwrap().ts;
+    // Read by the sends, its last seen time would be later than bob's.
+    poll_until("the server's subscription unread from the first", || {
+        let sub = subscription();
+        sub.alert && sub.ls < first
+    });
+    for r in [&rec, &rec2] {
+        wait_list(r, "the room unread in the list", |l| {
+            row_of(l, &room.rid).is_some_and(unread)
+        });
+    }
+    // Nothing goes on by itself between the devices: the window bounds what
+    // must not happen.
+    let settled = subscription().updated_at;
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(subscription().updated_at, settled);
+    // "Mark as read" of a notification: only the device that sent the request
+    // can tell that the person did not mark the room unread.
+    for (a, told) in [(&alice2, QuickRead::LeftUnread), (&alice, QuickRead::Read)] {
+        let note = QuickNote {
+            user_id: uid.clone(),
+            room_id: room.rid.clone(),
+            thread_id: None,
+            message_id: last.clone(),
+            sender_username: Some("bob".into()),
+            room_kind: None,
+            room_name: None,
+        };
+        let a = a.clone();
+        let done = call("quick_read", async move { a.quick_read(note, 8_000).await });
+        assert_eq!(done, Ok(told));
+    }
+    assert!(!subscription().alert);
+    assert_eq!(logout(&alice), Ok(()));
+    assert_eq!(logout(&alice2), Ok(()));
 }
 
 /// Proves the rule that waits for the first unread message

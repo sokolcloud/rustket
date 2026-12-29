@@ -193,18 +193,23 @@ fn found(messages: usize) -> Reply {
     page("messages", vec![m], 1)
 }
 
-/// The session brings [`NEW`]: the room and the subscription.
+/// The session brings [`NEW`]: the subscription and the room, whose last message
+/// tells that both are there (the subscription alone lists it).
 fn stream_new(s: &Setup) {
     let mut sub = sub_streamed(NEW, "Plans", "p");
     sub["prid"] = json!(MAIN);
     stream_sub(&s.mock, sub);
+    let mut room = doc(NEW, "Plans");
+    room["lm"] = json!({"$date": T0 + 7});
     s.mock.stream(
         "stream-notify-user",
         &format!("{UID}/rooms-changed"),
-        json!(["inserted", doc(NEW, "Plans")]),
+        json!(["inserted", room]),
     );
-    wait_until("the discussion in the list", || {
-        listed(&s.account.room_list(), NEW)
+    wait_until("the discussion in the list, with its room", || {
+        let list = s.account.room_list();
+        let mut rows = list.sections.iter().flat_map(|s| &s.rooms);
+        rows.any(|r| r.rid == NEW && r.last_message_ms == Some(T0 + 7))
     });
 }
 

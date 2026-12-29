@@ -60,6 +60,7 @@ use rustket_core::config::ServerEntry;
 use rustket_core::e2e::keeper::Keeper;
 use rustket_core::login::ServerProbe;
 
+pub use account::cache::unsent::new_message_id;
 pub use account::download::{DownloadedFile, TransferListener};
 pub use account::rooms::reports::report_max_chars;
 pub use account::{Account, AccountObserver};
@@ -272,7 +273,7 @@ pub(crate) struct AppShared {
     /// `http://` servers other than this device are allowed (`cleartext`).
     allow_cleartext: AtomicBool,
     /// What is unsent outlives the process (`account::cache::unsent`).
-    pub(crate) keep_unsent: AtomicBool,
+    pub(crate) keep_unsent: account::cache::unsent::Choice,
     /// `HostDirs.cache_dir`: the downloads live in its `downloads`
     /// (`account::download`).
     pub(crate) cache_dir: PathBuf,
@@ -322,7 +323,7 @@ impl Rustket {
             links: links::LinkState::default(),
             net: account::lifecycle::NetState::default(),
             allow_cleartext: AtomicBool::new(false),
-            keep_unsent: AtomicBool::new(false),
+            keep_unsent: account::cache::unsent::Choice::default(),
             cache_dir: PathBuf::from(&dirs.cache_dir),
             swept: AtomicBool::new(false),
             offline: account::cache::OfflineShared::new(Path::new(&dirs.data_dir).join("offline")),

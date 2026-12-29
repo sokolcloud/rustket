@@ -12,7 +12,8 @@
 //! (`lifecycle::at_rest`) no pass opens, writes or reads the cache until the
 //! resume: what the passes would have written and asked for is held
 //! ([`CacheState::held`]) and goes out with the first pass after it. Only what
-//! is unsent is still written then, for a host that keeps it ([`unsent`]).
+//! is unsent is still written then, for a host that keeps it and asks for that
+//! ([`unsent`]).
 //!
 //! Nothing here waits in the actor: the open, the wait for a busy directory
 //! and every deletion run in tasks of their own and post back (`Done::Cache`)
@@ -35,7 +36,7 @@ use rustket_core::cache::{Batch, CacheHandle, CachedTimeline, Opened, server_dir
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-pub(super) mod unsent;
+pub(crate) mod unsent;
 
 use super::actor::{Actor, Done};
 use super::lifecycle;
@@ -236,6 +237,8 @@ pub(super) struct CacheState {
     held: Batch,
     /// Saved rows wanted while at rest, asked for by that pass.
     held_asks: Vec<SeedAsk>,
+    /// Deleted at the resume ([`purge_unasked`]).
+    purge_due: Option<AccountCache>,
     /// Closed by the actor's shutdown: no pass opens or writes again.
     closed: bool,
     pub(super) unsent: unsent::UnsentState,
@@ -295,6 +298,9 @@ fn pass_with(actor: &mut Actor, seeds_too: bool) {
 fn pass_files(actor: &mut Actor, seeds_too: bool) {
     // The one gate of the account's cache files while suspended.
     let at_rest = lifecycle::at_rest(actor);
+    if !at_rest && let Some(cache) = actor.cache.purge_due.take() {
+        delete(actor, cache);
+    }
     if actor.cache.closed || (at_rest && !is_open(actor)) || super::kept::is_reading(actor) {
         return;
     }
@@ -324,14 +330,9 @@ fn pass_files(actor: &mut Actor, seeds_too: bool) {
             let may_write = actor.cache.hold.after_pass(rewrote, now);
             if may_write {
                 let batch = actor.cache.cache.collect(&actor.ws, now, None);
-                let held = &mut actor.cache.held;
-                if held.is_empty() {
-                    *held = batch;
-                } else {
-                    held.merge(batch);
-                }
+                hold(actor, batch);
                 if !at_rest {
-                    let batch = std::mem::take(held);
+                    let batch = std::mem::take(&mut actor.cache.held);
                     actor.cache.cache.write(batch);
                 }
             }
@@ -341,6 +342,16 @@ fn pass_files(actor: &mut Actor, seeds_too: bool) {
                 seeds(actor, at_rest);
             }
         }
+    }
+}
+
+/// Adds `batch` to what the next pass that may write does write.
+fn hold(actor: &mut Actor, batch: Batch) {
+    let held = &mut actor.cache.held;
+    if held.is_empty() {
+        *held = batch;
+    } else {
+        held.merge(batch);
     }
 }
 
@@ -479,6 +490,7 @@ fn opened(actor: &mut Actor, user: String, dir: &Path, result: Result<Opened, St
             // Nothing on mobile asks for a preload.
             unsent::restore(actor, r.outbox, r.drafts, &r.interrupted_uploads);
             super::session::user_came(actor);
+            super::rooms::send_early(actor);
         }
     }
 }
@@ -504,6 +516,7 @@ pub(super) fn suspended(actor: &mut Actor) -> Option<CacheHandle> {
         // Also while a failed write holds the pass's writes.
         unsent::write(actor);
         handle.write(AccountCache::final_batch(&actor.ws, None));
+        unsent::rests_soon(actor, &handle);
     }
     Some(handle)
 }
@@ -511,7 +524,8 @@ pub(super) fn suspended(actor: &mut Actor) -> Option<CacheHandle> {
 /// The actor's shutdown: what this batch changed is queued (the pass of an
 /// open cache, which asks for no saved rows), then the last batch, and the
 /// cache closes (its thread writes its queue and stops). No pass opens,
-/// writes or reads afterwards. At rest only what is unsent is written.
+/// writes or reads afterwards. At rest only what is unsent is written, for a
+/// host that asks for that.
 pub(super) fn close(actor: &mut Actor) {
     unsent::write(actor);
     if lifecycle::at_rest(actor) {
@@ -530,13 +544,41 @@ pub(super) fn close(actor: &mut Actor) {
 /// directory is deleted (busy until that is reported). Returns the
 /// directory, for [`settled`]. Call it in the same step as the sign-out.
 pub(super) fn purge(actor: &mut Actor) -> PathBuf {
+    let cache = drop_state(actor);
+    delete(actor, cache)
+}
+
+/// [`purge`] at an end that may come at any time (the server's, another user's
+/// sign-in, the late answer to a reset of the keys or to the account's
+/// deletion): for a host whose unsent work rests with the app
+/// (`KeepUnsent.while_suspended`) the files go at the resume, and [`settled`]
+/// does not wait for them. A process that ends before leaves them to the next
+/// start, which finds no saved user or another one.
+pub(super) fn purge_unasked(actor: &mut Actor) -> PathBuf {
+    // An open still running reports to a directory that is being deleted.
+    if unsent::rests(actor) && unsent::wanted(actor).any() && !actor.cache.in_flight {
+        actor.cache.purge_due = Some(drop_state(actor));
+        actor.offline.dir(&actor.sid)
+    } else {
+        purge(actor)
+    }
+}
+
+/// Takes the account's cache out of its state, or the one still to be deleted
+/// (nothing was opened since).
+fn drop_state(actor: &mut Actor) -> AccountCache {
+    let c = &mut actor.cache;
+    c.hold = WriteHold::default();
+    c.held = Batch::default();
+    c.held_asks.clear();
+    c.unsent.purged();
+    let open = std::mem::take(&mut c.cache);
+    c.purge_due.take().unwrap_or(open)
+}
+
+fn delete(actor: &Actor, cache: AccountCache) -> PathBuf {
     let offline = actor.offline.clone();
     let dir = offline.dir(&actor.sid);
-    let cache = std::mem::take(&mut actor.cache.cache);
-    actor.cache.hold = WriteHold::default();
-    actor.cache.held = Batch::default();
-    actor.cache.held_asks.clear();
-    actor.cache.unsent.purged();
     let job = cache.into_purge(dir.clone(), &mut offline.lock());
     offline.spawn_delete(job, &actor.sid);
     dir

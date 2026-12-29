@@ -967,6 +967,16 @@ impl RoomView {
             .is_some_and(|m| !self.timeline.unread_in_view(&m.id))
     }
 
+    /// The room is on screen and its first unread message was seen
+    /// ([`Self::readable`] but for the bottom): a message that goes out by
+    /// itself may read it (`rustket_core::unseen`).
+    pub fn seen(&self, ws: &Workspace) -> bool {
+        self.timeline_shown(ws)
+            && !self.awaiting_first_page(ws)
+            && !self.awaiting_first_unread(ws)
+            && self.awaiting_announced(ws).is_none()
+    }
+
     /// The first unread message in view while the timeline is shown: it counts
     /// as seen, and what is there after it
     /// ([`timeline::Timeline::count_seen`]). Not while rows are shown that the
@@ -1276,7 +1286,7 @@ impl RoomView {
     /// The automatic `subscriptions.read` (unread threads stay): only while
     /// the room is [`readable`](Self::readable), one request at a time; one
     /// asked for while a request is in flight is checked again when it ends.
-    pub fn mark_read(&mut self, ctx: &UpdateCtx<'_>) -> Task<Message> {
+    pub fn mark_read(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
         if !self.readable(ctx.workspace) {
             return Task::none();
         }
@@ -1289,7 +1299,7 @@ impl RoomView {
 
     /// The explicit "Mark as read": the room and its unread threads, also
     /// while the room is not readable.
-    pub fn mark_all_read(&mut self, ctx: &UpdateCtx<'_>) -> Task<Message> {
+    pub fn mark_all_read(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
         if self.is_preview(ctx.workspace) {
             return Task::none();
         }
@@ -1306,7 +1316,7 @@ impl RoomView {
 
     /// The unread bar's "Mark as read": the room without its threads (like
     /// Rocket.Chat's indicator), also while the room is not readable.
-    pub fn mark_room_read(&mut self, ctx: &UpdateCtx<'_>) -> Task<Message> {
+    pub fn mark_room_read(&mut self, ctx: &mut UpdateCtx<'_>) -> Task<Message> {
         if self.is_preview(ctx.workspace) {
             return Task::none();
         }
@@ -1329,16 +1339,20 @@ impl RoomView {
         self.dismissed = Dismissed::now(ws, &self.rid);
     }
 
-    fn send_read(&mut self, ctx: &UpdateCtx<'_>, read_threads: bool) -> Task<Message> {
+    fn send_read(&mut self, ctx: &mut UpdateCtx<'_>, read_threads: bool) -> Task<Message> {
         self.marking_read = true;
         self.mark_undo = Some((self.marked_upto, self.read_on_show));
         self.read_on_show = false;
         self.marked_upto = self
             .marked_upto
             .max(newest_from_others(ctx.workspace, &self.rid));
+        let before = ctx.workspace.reading_here(&self.rid);
         let rid = self.rid.clone();
         ctx.rest_task(
-            move |rest| async move { rest.subscriptions_read_with(&rid, read_threads).await },
+            move |rest| async move {
+                rustket_core::unseen::over(before).await;
+                rest.subscriptions_read_with(&rid, read_threads).await
+            },
             Message::MarkedRead,
         )
     }
@@ -1462,6 +1476,7 @@ impl RoomView {
                 let undo = self.mark_undo.take();
                 if let Err(e) = r {
                     tracing::debug!(rid = %self.rid, error = %e, "subscriptions.read failed");
+                    ctx.workspace.reading_failed(&self.rid);
                     // Not marked: the next readable transition or subscription
                     // change tries again (not right away, the network may be
                     // down).
@@ -2223,7 +2238,7 @@ mod tests {
         ctx.workspace.apply_message(from_bob("b", 2_000_000));
         unread_sub(ctx.workspace, 2, None);
         assert!(rv.wants_auto_read(ctx.workspace));
-        let _ = rv.mark_read(&ctx);
+        let _ = rv.mark_read(&mut ctx);
         assert!(rv.read_again);
         let _ = rv.update(Message::MarkedRead(Ok(())), &mut ctx);
         assert!(rv.marking_read, "the dropped mark was sent");
@@ -2234,7 +2249,7 @@ mod tests {
         let _ = rv.set_visible(false, &mut ctx);
         ctx.workspace.apply_message(from_bob("c", 3_000_000));
         unread_sub(ctx.workspace, 1, None);
-        let _ = rv.mark_read(&ctx);
+        let _ = rv.mark_read(&mut ctx);
         assert!(!rv.marking_read);
         let _ = rv.set_visible(true, &mut ctx);
         assert!(rv.marking_read, "read when shown again");
@@ -2320,7 +2335,7 @@ mod tests {
         unread_room(ctx.workspace, 4);
         let ch = ctx.workspace.take_changes();
         let _ = rv.on_changes(&ch, &mut ctx);
-        let _ = rv.mark_read(&ctx);
+        let _ = rv.mark_read(&mut ctx);
         let _ = rv.set_visible(true, &mut ctx);
         assert!(!rv.marking_read);
         // Jump to the first unread: held there, highlighted.
@@ -2513,7 +2528,7 @@ mod tests {
         let _ = ctx.workspace.take_changes();
         // `App::after_update`: the automatic mark waits for the new row.
         assert!(rv.wants_auto_read(ctx.workspace));
-        let _ = rv.mark_read(&ctx);
+        let _ = rv.mark_read(&mut ctx);
         let _ = rv.set_visible(true, &mut ctx);
         assert!(!rv.marking_read);
         sensor_shows(&mut rv, &mut ctx, "u4");
@@ -3708,7 +3723,7 @@ mod tests {
             prefs: &prefs,
         };
         let (mut rv, _) = RoomView::open(&mut ctx);
-        let _ = rv.mark_all_read(&ctx);
+        let _ = rv.mark_all_read(&mut ctx);
         assert!(rv.marking_read, "explicit: also while hidden");
         let _ = rv.handle_effects(Action::effect(Effect::MarkAllRead), &mut ctx);
         assert!(rv.read_all_again);
@@ -4024,7 +4039,7 @@ mod tests {
         unread_room(ctx.workspace, 1);
         let _ = ctx.workspace.take_changes();
         assert!(rv.wants_auto_read(ctx.workspace));
-        let _ = rv.mark_read(&ctx);
+        let _ = rv.mark_read(&mut ctx);
         // `App::after_update` tells the room after every update.
         let _ = rv.set_visible(true, &mut ctx);
         assert!(!rv.marking_read, "nothing loaded yet");
@@ -4041,7 +4056,7 @@ mod tests {
         let ch = ctx.workspace.take_changes();
         let _ = rv.on_changes(&ch, &mut ctx);
         assert!(rv.wants_auto_read(ctx.workspace), "the page swallowed m");
-        let _ = rv.mark_read(&ctx);
+        let _ = rv.mark_read(&mut ctx);
         let _ = rv.set_visible(true, &mut ctx);
         assert!(!rv.marking_read, "m not on screen yet");
         sensor_shows(&mut rv, &mut ctx, "m");
@@ -4076,7 +4091,7 @@ mod tests {
         ctx.workspace.apply_message(from_bob("b", 2_000_000));
         unread_sub(ctx.workspace, 1, None);
         assert!(rv.wants_auto_read(ctx.workspace));
-        let _ = rv.mark_read(&ctx);
+        let _ = rv.mark_read(&mut ctx);
         assert!(rv.marking_read);
         let _ = rv.update(
             Message::MarkedRead(Err(Failure::from(no_session()))),
@@ -4118,7 +4133,7 @@ mod tests {
         let ch = ctx.workspace.take_changes();
         let _ = rv.on_changes(&ch, &mut ctx);
         if rv.wants_auto_read(ctx.workspace) {
-            let _ = rv.mark_read(&ctx);
+            let _ = rv.mark_read(&mut ctx);
         }
         assert!(!rv.marking_read, "nothing loaded yet");
         let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
@@ -4130,7 +4145,7 @@ mod tests {
         let _ = rv.on_changes(&ch, &mut ctx);
         // What App::after_update does next:
         if rv.wants_auto_read(ctx.workspace) {
-            let _ = rv.mark_read(&ctx);
+            let _ = rv.mark_read(&mut ctx);
         }
         let _ = rv.set_visible(true, &mut ctx);
         assert!(rv.readable(ctx.workspace));

@@ -200,10 +200,16 @@ impl App {
         let sids: Vec<ServerId> = self.servers.keys().cloned().collect();
         for sid in &sids {
             if let Some(s) = self.servers.get(sid) {
-                for at in [s.workspace.scheduled().next_at(now), s.cache.retry_at(now)]
-                    .into_iter()
-                    .flatten()
-                {
+                // The end of a hold (`Workspace::end_holds`).
+                let hold = (s.workspace.holds_until())
+                    .map(|at| at.saturating_duration_since(t).as_millis())
+                    .and_then(|ms| now.checked_add(i64::try_from(ms).ok()? + 1));
+                let due = [
+                    s.workspace.scheduled().next_at(now),
+                    s.cache.retry_at(now),
+                    hold,
+                ];
+                for at in due.into_iter().flatten() {
                     sooner(at);
                 }
             }

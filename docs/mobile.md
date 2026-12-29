@@ -135,8 +135,10 @@ below).
 - `server_info(url)`: normalises user input and reads `/api/info`; a 404, an
   answer that is not JSON (a web page) or one without a version is
   `NotRocketChat`.
-- `set_keep_unsent(keep)`: whether unsent messages, drafts and the names of
-  unfinished uploads outlive the process (What is unsent).
+- `set_keep_unsent(KeepUnsent)`: whether unsent messages, drafts and the names
+  of unfinished uploads outlive the process, each by itself, and whether they
+  are written while the app is suspended (What is unsent).
+- `new_message_id()`, a plain function: an id for `SendOptions.id`.
 - `set_allow_cleartext(allow)`, `allows_cleartext()`: whether `http://`
   servers other than this device may be reached (Cleartext, below).
 
@@ -325,7 +327,7 @@ the resume), so from then on the account sends nothing.
 
 #### Account state
 
-`AccountSnapshot { revision, server_id, phase, connection, sync, me, login, abilities, saved_data, encryption, insecure, push, uploads_active }`
+`AccountSnapshot { revision, server_id, phase, connection, sync, me, login, abilities, saved_data, encryption, insecure, push, uploads_active, kept_revision }`
 is published whole on every change; `Account.state()` returns the latest,
 which exists from the moment the handle does. `revision` grows with every
 snapshot of the account, also across a restart of its actor.
@@ -917,7 +919,7 @@ the notice.
   (the desktop waits for a pause too), when the room is left and when the app
   goes to the background, and at once when the field is emptied (a send),
   not at every keystroke. White space only clears it; the draft stays when
-  the room is closed. Without `Rustket.set_keep_unsent` drafts live in memory
+  the room is closed. Without `KeepUnsent.drafts` drafts live in memory
   only: they go with the process, a sign-out and a sign-in. With it they are
   in the saved data (What is unsent, below), and `draft()` waits for that to
   be read (at most 2 s), so a room opened first thing at a start shows its
@@ -1392,6 +1394,54 @@ the notice.
     account looks; an idle phone looks only when its old timer fires, so there
     it can be about 20 minutes. A reconnect starts the count again. There is
     no limit of age: a message written long ago goes out like any other.
+  - It does not mark its room as read. The server reads the sender's whole
+    room for every message that is no reply (last seen time, mark, numbers),
+    also for one that leaves with nobody looking. So a room that is unread
+    when one goes out by itself is kept unread (`rustket_core::unseen`, for
+    the desktop too): after the answer of the room's last one on its way the
+    server is asked (`subscriptions.unread`) to mark it unread from the oldest
+    message of someone else later than the last seen time from before (when it
+    was joined, for a room never opened). One request for all of them, in the
+    order of the room's own marks; the next one that goes by itself waits for
+    its answer. A failure is not repeated and not reported.
+    - Not when nothing was unread, when the room is visible and its first
+      unread message was seen (Marking read, below), after a read mark of this
+      device that did not fail, or when a message on the person's own word goes
+      into the room meanwhile (`send`, `retry_send`): that one reads it as
+      always. All of these stop also a request that is still looking for the
+      first message; a read mark goes after one that has left, a message
+      does not wait for it, and the room may then stay unread. A reply
+      reads no room on the server.
+    - Not when only a thread is unread: joins, roles, topics, pins and the like
+      mark no room unread, so nothing is marked from them. Five system messages
+      do mark one, as the server does (`unseen::marks_unread`): a call, a
+      discussion somebody starts, and an omnichannel chat's start, transfer and
+      closing.
+    - A reading on another device is told by the last seen times the server
+      reports: each message accounts for one, not before it. With one more, only
+      what came after it and before a later message is marked unread. Where it
+      cannot be told, nothing is asked: the connection was lost, the app was
+      suspended, a send has no answer. The room is then as the server has it.
+      A reading elsewhere that is reported after the request went out is not
+      noticed, nor one within the same moment as the message, which the server
+      may tell of as one: the room is unread once more. Where a read mark or
+      a "mark unread" of this device crosses a message on its way and the
+      server's news of both, a message may rarely count as read.
+    - Until the request has ended the server's reading is held back, so the room
+      keeps its mark, number, divider and notification here: at most 5 s from
+      the reading, then the room is shown as the server has it. The request
+      still comes, also when the next message goes out meanwhile.
+    - The server keeps what the request left just as after a "mark unread" of the
+      person's. "Mark as read" of a notification tells the two apart
+      (`Workspace::left_unread_here`), but only in the process that sent the
+      request: to another device, or after the process ended, the room was
+      marked unread by hand. Once the server tells of a later reading that no
+      message of ours explains, a "mark unread" from the same message is the
+      person's too.
+    - Mentions are lost: the server leaves the room with the number 1 and
+      without its mention mark. Another client of the person sees the room read
+      for a moment, then unread; nothing here answers what that client does.
+    - Files are not covered: an upload that starts by itself reads its room.
   - Whether it goes encrypted is decided when its turn comes: into a room
     that was encrypted meanwhile never readable. One whose keys went away
     before it could be encrypted, also at its first send, waits. It waits for the keys
@@ -1465,7 +1515,10 @@ the notice.
     (deleted since, on a server that keeps deleted messages). No such message
     (a bare `{"success": false}`): the refusal stands and `maybe_sent` is
     `false` from then on. Any other answer, or none: the refusal stands and
-    `maybe_sent` stays `true`. Nothing is asked after a first attempt.
+    `maybe_sent` stays `true`. Nothing is asked after a first attempt, but for
+    a message whose id the host gave (`SendOptions.id`) or that an earlier
+    process left: that process, or one before it, may have sent it. Its
+    `maybe_sent` is `true` then too when the question had no clear answer.
   - Not told apart: a message the server stored and then refused because one
     of its own later steps failed. Its row says "not sent" until the copy
     arrives. Uploads have no such flag.
@@ -1606,7 +1659,9 @@ the notice.
     room is opened again or `mark_read` is called. So a host leaves the room
     after the call, without waiting for its answer; neither a cancelled
     caller nor `detach` stops it. A failure puts the room back. The call
-    goes out after the read marks on their way, and later ones after it.
+    goes out after the read marks on their way, and later ones after it. It
+    stands over a message on its way that goes by itself (Sent by itself,
+    above).
   - `forward_message(id)` chooses the message for a send into another room.
     It asks the server nothing and holds until the session ends (a sign-out,
     or the server's end of it: a host that keeps what was typed drops the
@@ -2430,11 +2485,17 @@ so that a cold start without a network shows the room list at once
   or thread opened meanwhile gets its saved rows then (reading them is a
   write too: it marks them as used). An account that ends while suspended
   closes its cache without that write. The one exception is what is unsent, for
-  a host that asked to keep it (below): it is written also then. A deletion under way (below: a
+  a host that asked to keep it `while_suspended` (below): it is written also
+  then. A deletion under way (below: a
   sign-out, a sign-in, a removal, the start's sweep; it first writes what was
   queued) is waited for before `suspend` returns, inside the same bound. Not
   held back: a deletion that a sign-out, a sign-in or a removal starts while
-  suspended, and an open, a write or a deletion that was still running when
+  suspended (for a host that keeps something unsent without `while_suspended`
+  only its own `logout` and `remove_server`: when the server ends the session,
+  another user signs in, or the answer to a reset of the encryption keys or to
+  the account's deletion comes only then, the files go at the resume, or with the
+  next start's open; at once where the open of the saved data was still
+  running), and an open, a write or a deletion that was still running when
   `suspend` gave up waiting. A
   process that `begin_suspended` opens its caches as at any start, until a
   `suspend`.
@@ -2541,14 +2602,31 @@ so that a cold start without a network shows the room list at once
 
 #### What is unsent
 
-`Rustket.set_keep_unsent(true)`, before `start` and at every start: what a
-person has not sent yet outlives the process
-(`crates/rustket-ffi/src/account/cache/unsent.rs`). Off by default: nothing of
-it is written then, and what an earlier process kept is deleted at the open.
-It is a host's choice because it is written while the account is suspended
-too. Android turns it on; the iPhone app does not yet, and a host that
-the system kills for touching a file while suspended must not turn it on as it
-is.
+`Rustket.set_keep_unsent(KeepUnsent)`, before `start` and at every start: what
+a person has not sent yet outlives the process
+(`crates/rustket-ffi/src/account/cache/unsent.rs`). `KeepUnsent { messages,
+drafts, uploads, while_suspended }`, all false by default. What is false is not
+written, and what an earlier process kept of it is deleted at the open.
+Android sets all four; the iPhone app sets none yet.
+
+- `messages` without `drafts`: a message's text is written, the draft it came
+  from is not, and the host ends that draft itself. With both, `send` ends it
+  in the transaction that writes the message.
+- `while_suspended` false, for a host that the system ends when it touches a
+  file while suspended (iOS): everything that is kept is on the disk before
+  `suspend` returns (inside its bound; the debug line "the offline data may not
+  be saved before the app is suspended" when not, also when the saved data was
+  not open yet). From then until `resume` nothing of it is written, read or
+  deleted. What changes meanwhile, an answer that comes late or a discard, is
+  written by the resume's first pass, whatever a failed write holds back; a
+  process that ends before finds the disk as the suspension left it, so a
+  message sent meanwhile is looked for, and one discarded meanwhile is back.
+  `send` and `retry_send` wait for no disk then, and a reply from a
+  notification is `Unsure`, not `Kept`; an `InField` text is then only in this
+  process. This is about what is unsent. The memory of encrypted rooms
+  (`account/kept.rs`) is written also then, in one short write, when an answer
+  that comes late (a notification's reply asks for its room) shows that a room is
+  encrypted: a process that ends must not forget that.
 
 - Messages: every pending message of a room that is not encrypted, on its way
   or failed, stands in the core's outbox. It is there before its request
@@ -2589,6 +2667,53 @@ is.
   them lives as long as the process.
 - A failed write: a send, a suspension and the pass that hears of the failure
   do not wait for the pause of the other writes.
+- `Account.kept_messages() -> [KeptMessage { rid, id, on_disk, room_gone,
+  room_name }]`: every
+  message of the person's in the outbox (on its way, waiting, failed; encrypted
+  rooms too), ids only, in the order of writing. After a start it answers once the
+  saved data was read, with the 2 s and the `Storage` of `unsent()` (below).
+  `on_disk`: it was written and is there after a kill now; false for one of an
+  encrypted room, over the bounds, refused by the disk, not confirmed by the
+  disk within those 2 s, or of a host that keeps no messages. While nothing
+  may be read it says what the suspension left there.
+- One whose room went (left, removed, deleted) is not sent any more, but stays
+  named: `room_gone`, `on_disk` false, `room_name` the name the room had (`None`
+  when none was known). So is one that was on its way then: nobody knows
+  whether it arrived. It goes when the server has it (the answer, the message's
+  own copy or its deletion) or its id is sent again, not when the room
+  returns; else it stays until the session or the process ends. A message of the
+  saved data whose room is missing once the server's rooms are in is one too. The
+  newest 500 of a session, ids and the room's name in memory only; `unsent()`
+  does not count them. The room list published before the answer is without
+  the room.
+- `AccountSnapshot.kept_revision` goes up when what `kept_messages()` would
+  name changes: an id comes or goes, `room_gone` turns true. Not for `on_disk`
+  alone, which only the disk knows. It also goes up once the call can be
+  answered after it said `Storage`. It never goes down in a process, also over
+  a sign-out and a restart of the account's actor. A host reads it before it
+  asks, remembers that number, also with a `Storage`, and asks again when a
+  state has a higher one. The number read after the answer is not the answer's:
+  the list may be from before a change that the state shows already.
+- One that is not named any more was sent or discarded, for the life of the
+  process, unless its session ended (or the account stopped, `Failed`, with one
+  that was not `on_disk`). That can be told: the
+  list is empty only once `state()` shows it. So a host asks
+  `kept_messages()` first and reads `state()` after the answer: `phase` is
+  `SignedOut` (with `LoginScreen.lost` when the server ended the session and
+  something went) or `me` is another user: the messages went with the session,
+  and nothing says that they were sent.
+- `SendOptions.id`, made with `new_message_id()`: the same id twice is one
+  message. While the outbox or a loaded timeline of the room holds a message of
+  the user with it, `send` makes nothing new and answers as for that one,
+  whatever became of it (also `Failed`: `retry_send` sends it) and whatever
+  the text says. `Refused { MessageIdRefused }` for an id of another form (17
+  letters and digits of Meteor's alphabet), of somebody else's message or of
+  another room. Right after a start such a send, and those after it, wait for
+  the saved data (at most 2 s), which may hold the message. One an earlier
+  process sent and that is not loaded yet goes out again: the server keeps one
+  per id and refuses the second, which is then looked for, and its row is
+  `Sent`. If it was deleted meanwhile and nothing here says so, it comes back. A
+  reply from a notification has the core's id.
 - A sign-out, a removal and another user's sign-in delete it with the saved
   data. When the server ends the session, `LoginScreen.lost` (`LostUnsent {
   messages, drafts }`) says how much went, until the next sign-in or the end
@@ -5113,6 +5238,7 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 | `CallOver` | `join_video_call`: the call ended, or the server does not know it or does not show it to the user (`invalid-params`) | "This call has ended or is no longer available." |
 | `CallLinkRefused` | `join_video_call`: the provider's address is not one this app opens | the desktop's "The call link is not a secure web address." (`videoconf.bad_url`) |
 | `ForwardRefused` | `open_target_for` with `Forward`, `send` with `forwarding`: the room takes no forwarded message (read-only for the user, encrypted, an omnichannel conversation) | the desktop's `quick_switcher.forward_refused` |
+| `MessageIdRefused` | `send` with `SendOptions.id`: not an id of `new_message_id`, or one of a message of somebody else or in another room; nothing was made | "The message was not sent. Send it again." (with a new id) |
 | `Other` | any other refusal of the server (a code without a kind of its own); `open_target`: a user name nobody has; `delete_own_account` while another deletion of the account runs | "The server refused this." |
 
 Where it applies: the errors of a send (`Delivery::Failed`), of an upload
@@ -6664,7 +6790,9 @@ encrypted with a key that never leaves the device.
   too: the actor replaces an `Arc` under it, the call clones the `Arc`, and
   the old copy is dropped after the lock. The password policy that
   `Account.check_password` reads (`AccountShared`'s `password_policy`) is
-  such a leaf lock as well. The writer of the encrypted rooms' memory
+  such a leaf lock as well, and so is what `kept_messages` names
+  (`AccountShared`'s `named`: ids are compared and copied under it). The writer
+  of the encrypted rooms' memory
   (`AppShared::rooms_kept`) has no lock: it is fed through a channel, which a
   caller may do under any lock. Its file is read and its flush waited for on a
   blocking thread with no lock held.
@@ -7048,7 +7176,7 @@ request log, pushed stream events, killed sockets, a frozen reader):
 | `browser_login.rs` | OAuth, SAML, CAS and the web-app login, every `LinkOutcome`, confirmations (also as `LoginScreen.confirmation`), polls (also across a suspension), no link or token in snapshots or logs |
 | `rooms.rs` | Opening, live messages, paging, sending, retry and discard, `maybe_sent` (which ends of a send leave it open; a lost answer and then the stream's copy, a refused retry that finds the message, finds it deleted, finds none, gets an unclear answer or none within 10 s, a retry refused by a filter's page, a deletion heard by an event, a list of ids or a sync, a certain failure, other rows published during the retry, a discard in each state, a sign-out; in a thread), reading (rule A), groups (`follows_previous` after a page above and after a changed `Message_GroupingPeriod`, a new `revision` on the changed rows only), room ends, two handles on a room, assets, what a resync's room sync asks from (messages written while the session was down or the app suspended, with a live message or an own send before the resync; a quiet reconnect asks from the last live message); pages that show nothing asked by themselves at most 200 in a row (a history of thread replies only, after a `load_older` and after the first page), each call answered, and runs of 60 such pages passed as before the bound (a room whose newest 60 pages are hidden opens with rows; one `load_older` passes 60 hidden pages under ten rows) |
 | `reading.rs` | Rule B of reading: the wait for the first unread message (forty unread in a list that opens at the bottom, rows on both sides of it, unread older than the page until `load_older` brought it, a hidden or deleted first unread), reports (pending rows, hidden handles, older rows), when the range starts over (hiding, a changed first unread, a suspension, a reconnect, a resync that filled in messages or replaced the timeline, also on both sides of the newest report, after it, and with an older first unread that stays, reports handled before and after it, a reconnect while a resume is caught up; not for a second handle, at the end of a resync that brought nothing, nor at the ready event after a resume; a first unread seen before a gap was filled stays seen; a "mark unread" made elsewhere over rows reported or on screen), the snapshot's `viewing` (a layout from before a resync reported after it, also with the user's own message and in a read room, an unknown number, a reconnect that missed nothing or one message, the first reports of a viewing handled after its resync or after a live burst, a message sent late above a row on screen, an older page that keeps the number, a jump beside a second handle, two messages of one millisecond), a failed explicit mark (tried again by itself, not over messages that came later), a mark in flight across a restart that fails, a failed mark tried again after an unrelated subscription change or before the earlier mark's last seen time came, a "mark unread" made elsewhere (also from a first unread seen before), new messages (also during a mark, and a subscription change that comes before its message, as Rocket.Chat sends it, also after a mark that failed), the wait while the room catches up after a reconnect or a resume (also for a room opened meanwhile, a first page in flight across it, a catch-up started during a sync, a `load_older` page meanwhile, an import during the reload after a failed message sync), a failed message sync (the timeline loaded again), the question to the server about an unread state no loaded row explains (a message deleted before the room was opened, an unread count with nothing behind it, the user's own rename, the message the answer brings, a failed question asked again at the next sync and not before, a second unread state while a question runs, the room hidden meanwhile, none for a mark sent from here, the user's own messages explaining nothing, an unread count answered with nothing and marked later (its message deleted after the answer, answered while hidden, during a catch-up or with a replaced timeline), a failed question asked again when shown and for a later state, none while hidden, an answer filling in below the newest report, an old answer after a reopen, a favourite toggled meanwhile; the three-second wait before it, with the tests' clock: a message within it, its end, a second state, hiding the room, a favourite, a busy room the user reads along), a resume, an explicit mark, rooms without a last seen time (also with a first page that is slow or failed) or a shown unread message, an empty open room in the resync's room syncs, the rule switched while a room is open, rule A not waiting for a catch-up |
-| `waiting.rs` | Sent by itself: written offline in two rooms and a thread, one of a room at a time (a retry behind a newer one too, also when the app is suspended meanwhile and the room encrypted; one written behind another across a suspension), an answer lost, refused, suspended before the reconnect, a room encrypted meanwhile, a rate limit, discarded while waiting and while looked for, suspended while looked for (the answer before the resume or before its sync, the room plain or encrypted meanwhile, found, suspended twice, retried or discarded before the sync), a sign-out (`unsent.rs`: over the end of the process) |
+| `waiting.rs` | Sent by itself: written offline in two rooms and a thread, one of a room at a time (a retry behind a newer one too, also when the app is suspended meanwhile and the room encrypted; one written behind another across a suspension), an answer lost, refused, suspended before the reconnect, a room encrypted meanwhile, a rate limit, discarded while waiting and while looked for, suspended while looked for (the answer before the resume or before its sync, the room plain or encrypted meanwhile, found, suspended twice, retried or discarded before the sync), a sign-out; what a message sent by itself leaves unread: one request after the last, from the first message nobody saw, never shown as read meanwhile, also when an answer takes longer than the hold, a failure, a read mark during the request, before the answer and one that fails, "Mark as read" of a notification after, before and during the request (`unsent.rs`: over the end of the process) |
 | `messages.rs` | What a row carries and how a message is sent: every attachment kind the dev server produced (`tests/fixtures/f1/`, over REST and over the room stream: images with and without a caption (its markdown parsed), a file, audio, video, quotes, a quote of a quote and of a picture, a link preview, a removed file; addresses absolute, of this server and without credentials, no inline preview), reaction keys and a custom emoji's picture, `can_react`, the ephemeral mark, `first_page_loaded` under an own send, slash commands never posted (also with quotes, before the room's rules), escaped slashes and closed code blocks, the limit on the final text, quote replies as the server gets them (one and two quotes, a channel and a direct message, with and without `Site_Url`, a `Site_Url` without a scheme ignored), quotes refused (an unknown id, another open room's message, a pending one, this room's system, removed, undecrypted and ephemeral rows), a failed quote reply retried with the same text, server refusals without text (send and history page, also in their log lines; the account stays signed in) |
 | `host_fields.rs` | What the first Android screens had to guess: the list's `loaded` (a held load, a server without rooms, a reconnect, a sign-out), folded marks under both schemes (a room that hides its unread state), `room_name` (a channel and a direct message shown by their full names), `AccountInfo.server_version` (probe, the first load, session, sign-out), the reading state and `first_unread_id` (each row, a mark, a new message, a state changed after a mark, a room unread by its threads, rule A also hidden), drafts, `AvatarChanged.discussions` (also by a subscription's `prid`), the debug lines of automatic marks, no address in a network or history error |
 | `threads.rs` | Threads (F4 part 1): opening by a parent, by a reply (the parent fetched after the answer) and by an unknown id (fetched before it), the refusals in their order (a 300-byte id or `tmid`, Rocket.Chat's bare 400, another room, `error-not-allowed`, a proxy's 403, a rate limit, a failed own message, an unknown room, threads off), the checks again after the fetch (threads turned off, the room removed, a sign-out), a cancelled open, the room kept open under a thread and after its last room handle, pages and their retry, parent fetch errors that keep the thread and the answers that end it, `load_older` retrying the parent, a live reply in the thread and the room row's summary, replies with and without `also_to_room` (and a quote of the parent), a failed reply retried from either handle and discarded, a deleted reply and a removed parent, L13b (an own parent kept when the delete's read-back fails), room ends and sign-outs ending threads, two handles on one thread, `mark_read` (one `chat.readThread` at a time), the read rule (each of rows (a) to (e), the state armed on a listing and re-armed on an `lr` move, accounted for only by a read sent after it: an ordinary reply costs one question and one mark, an unread thread opened costs only its first page (also with the parent's `tlm` ahead), a first page asked before the listing does not count, a reply with or before its listing and after a resume, a reply held back by the preview parser and overtaken by a later one, the own reply or live, the replies a question fills in below the report waiting for their report (each of two; not the user's own, one above the report, any with nothing reported; not settled by a hidden handle; dropped when deleted, when the thread is unlisted, at a suspension and at a new viewing), a first page below a live report not waited for, a `load_older` page no read, an answer before a re-arm, a pending reply's report, a parent's `tlm` ahead asked about once (also after the guard), the question: its spacing (a whole grace period, also after a failed one and after one its timer sent), at once when explained, one at a time, none while a mark is in flight, its grace period kept across re-arms, ended by its own timer, none while hidden or catching up, its answer kept to its thread, a failed one retried only at an occasion, the guard until the subscription changes, the retries of a failed mark, viewings that start over when shown again, at a reconnect and a suspension, the snapshot's `viewing` across a reconnect with and without a missed reply, reports of hidden handles, no room mark from a thread), the dev server's payloads (`tests/fixtures/f4/`), no reply text or name in logs (the rule's lines included) or errors; a page that added no reply (a server that repeats a page) asking nothing by itself, a page the core dropped (a loaded reply deleted while it was out, also the first page) asked again, and hidden replies asked at most 200 in a row, each call answered |
@@ -8282,8 +8410,17 @@ pieces and the emulator's debug hook):
     covers the whole room, so the newest messages are read first: when somebody
     else's is newer than the notification's last one, when it cannot be told, or when the
     person marked the room unread (the server leaves the last reading 1 ms before
-    a message then), nothing is marked and only the notification goes. A message that comes
-    between that look and the mark is covered by it. A room's mark leaves its threads; a
+    a message then), nothing is marked and only the notification goes. What this
+    process itself marked unread after a message that went out by itself (Sent by
+    itself) is no such mark. The mark goes after that request when it has left,
+    inside the call's bound, and else that one does not leave. While a room is
+    kept unread so, the server's word that it is read (it read it for the
+    message) does not end the call: the newest messages decide as always, one
+    of the system messages that mark a room unread counts there too, and so does
+    a mark of the person's from before the message. After a wait for the request
+    they are read again, and until then the room is still kept unread, also over
+    another message that goes out. A message that comes
+    between the last look and the mark is covered by it. A room's mark leaves its threads; a
     thread's marks the thread alone, and not when its last reply, whoever wrote it, is newer.
   - Not on a locked phone: a reply is refused there on every Android version (the text is dropped;
     the notification asks to unlock and write again), also from a watch. "Mark as read" works there.

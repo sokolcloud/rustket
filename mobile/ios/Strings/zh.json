@@ -677,6 +677,7 @@
     "mobile.refusal.last_owner": "你是此聊天室的最后一位所有者。请先指定其他所有者再离开。",
     "mobile.refusal.member_last_owner": "该成员是此聊天室的最后一位所有者。请先指定其他所有者。",
     "mobile.refusal.message_gone": "此消息已不存在。",
+    "mobile.refusal.message_id_refused": "消息未发送。请重新发送。",
     "mobile.refusal.message_locked": "此消息已无法更改。",
     "mobile.refusal.no_change": "没有任何变化：该成员的角色已经如此。",
     "mobile.refusal.not_in_room": "此用户不是此聊天室的成员。",

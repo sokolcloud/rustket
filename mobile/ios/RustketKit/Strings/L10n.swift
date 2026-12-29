@@ -2279,6 +2279,9 @@ public enum L10n {
     /// This message no longer exists.
     public static let mobile_refusal_message_gone = LocalizedText(key: "mobile.refusal.message_gone", args: [])
 
+    /// The message was not sent. Send it again.
+    public static let mobile_refusal_message_id_refused = LocalizedText(key: "mobile.refusal.message_id_refused", args: [])
+
     /// This message can no longer be changed.
     public static let mobile_refusal_message_locked = LocalizedText(key: "mobile.refusal.message_locked", args: [])
 

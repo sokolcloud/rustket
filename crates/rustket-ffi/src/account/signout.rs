@@ -224,7 +224,7 @@ pub(super) fn logged_out(actor: &mut Actor, raw_reason: &str) {
     purge_for(actor, Some(&credentials.user_id), false);
     // Nobody waits for these: they run on by themselves.
     drop(download::signed_out(actor));
-    cache::purge(actor);
+    cache::purge_unasked(actor);
 }
 
 /// The server reset `uid`'s encryption keys (`e2e::keys`) and revoked every
@@ -347,7 +347,11 @@ fn logout(actor: &mut Actor, everywhere: bool, reply: Reply<()>, removing: bool,
     // The caller's answer waits for these (`download::settled`,
     // `cache::settled`).
     let removal = download::signed_out(actor);
-    let saved = cache::purge(actor);
+    let saved = if token_dead {
+        cache::purge_unasked(actor)
+    } else {
+        cache::purge(actor)
+    };
     let offline = actor.offline.clone();
 
     let revoke = !token_dead && (everywhere || kind == Some(TokenKind::Login));

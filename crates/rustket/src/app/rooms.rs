@@ -258,9 +258,13 @@ impl App {
                 let Some(rest) = s.session.as_ref().map(|h| h.rest().clone()) else {
                     return Task::none();
                 };
-                let s2 = sid.clone();
+                let (s2, room) = (sid.clone(), rid.clone());
+                let before = matches!(call, sidebar::ThreadCall::MarkRoomRead)
+                    .then(|| s.workspace.reading_here(&rid))
+                    .flatten();
                 let task = Task::perform(
                     async move {
+                        rustket_core::unseen::over(before).await;
                         match call {
                             sidebar::ThreadCall::MarkRead => rest.read_thread(&tmid).await,
                             sidebar::ThreadCall::MarkRoomRead => {
@@ -270,7 +274,7 @@ impl App {
                         }
                         .map_err(Failure::from)
                     },
-                    move |r| Message::SidebarThreadDone(s2.clone(), call, r),
+                    move |r| Message::SidebarThreadDone(s2.clone(), room.clone(), call, r),
                 );
                 self.answers(&sid, task)
             }
@@ -670,17 +674,18 @@ impl App {
     /// `subscriptions.unread`.
     fn mark_unread(&mut self, sid: &ServerId, rid: &str, mid: String) -> Task<Message> {
         let close = self.close_room_view(sid, rid);
-        let Some(rest) = self
-            .servers
-            .get(sid)
-            .and_then(|s| s.session.as_ref())
-            .map(|h| h.rest().clone())
-        else {
+        let Some((rest, ws)) = self.servers.get_mut(sid).and_then(|s| {
+            let rest = s.session.as_ref()?.rest().clone();
+            Some((rest, &mut s.workspace))
+        }) else {
             return close;
         };
+        let ts = super::later::message_ts(ws, rid, &mid);
+        let before = ws.marking_unread_here(rid, ts);
         let (s2, rid) = (sid.clone(), rid.to_owned());
         let call = Task::perform(
             async move {
+                rustket_core::unseen::over(before).await;
                 rest.subscriptions_unread(&rid, Some(&mid))
                     .await
                     .map_err(Failure::from)

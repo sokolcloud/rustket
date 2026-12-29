@@ -13,7 +13,8 @@
 //!   `send_queue`.
 //! - A mark reaches over everything in the room, so nothing is marked when
 //!   something came after what the notification showed, nor when the person
-//!   marked the room unread.
+//!   marked the room unread. What the request after a message that went out by
+//!   itself left (`rustket_core::unseen`) looks the same and is none of theirs.
 //!
 //! Nothing of the text, the ids or the names reaches a log line; the types that
 //! carry them have no `Debug`.
@@ -32,6 +33,7 @@ use rustket_core::e2e::outgoing::{self, PlainNext, RoomSaid};
 use rustket_core::open::{self, Opened};
 use rustket_core::send_queue;
 use rustket_core::timeline::WaitFor;
+use rustket_core::unseen::{marks_unread, over};
 use tokio::time::Instant;
 
 use super::super::actor::{Actor, Done, Reply};
@@ -160,8 +162,11 @@ enum What {
     Looked(Box<Look>),
     /// Whether the reply's message is on the disk.
     Stored(bool),
-    /// What the server says of the notification's messages.
-    Newer(Result<Newer, FfiError>),
+    /// What the server says of the notification's messages, and what was known
+    /// of the room when it was asked.
+    Newer(Kept, Result<Shown, FfiError>),
+    /// The request that marks the room unread again ended.
+    Asked,
     Marked(Result<(), FfiError>),
 }
 
@@ -180,8 +185,46 @@ enum Newer {
     None,
     /// Something did, or it cannot be told, or the person marked it unread.
     Leave,
-    /// The room is read already.
-    Read,
+    /// Nothing came, and the room is marked unread: its last seen time (ms).
+    Marked(i64),
+}
+
+/// What the server says of a notification's room.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+    newer: Newer,
+    /// The room is read there.
+    read: bool,
+    /// A system message that marks a room unread came later.
+    notice: bool,
+}
+
+impl From<Newer> for Shown {
+    fn from(newer: Newer) -> Self {
+        Self {
+            newer,
+            read: false,
+            notice: false,
+        }
+    }
+}
+
+/// What this process does to keep a room unread (`rustket_core::unseen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Kept {
+    /// The last seen time (ms) it is kept from.
+    from: Option<i64>,
+    /// The one a request of ours left.
+    left: Option<i64>,
+}
+
+impl Kept {
+    fn of(actor: &Actor, rid: &str) -> Self {
+        Self {
+            from: actor.ws.kept_unread_from(rid),
+            left: actor.ws.left_unread_here(rid),
+        }
+    }
 }
 
 struct Job {
@@ -411,7 +454,15 @@ fn give_up(actor: &mut Actor, seq: u64, e: &FfiError) {
     let error = ErrorInfo::from(e);
     match job(actor, seq).map(|j| &j.kind) {
         Some(Kind::Reply { .. }) => replied(actor, seq, QuickReply::NotSent { error }),
-        Some(Kind::Read { .. }) => read(actor, seq, QuickRead::Failed { error }),
+        Some(Kind::Read { mark, .. }) => {
+            if mark.is_some()
+                && let Some(note) = job(actor, seq).map(|j| j.note.clone())
+                && note.thread_id.is_none()
+            {
+                actor.ws.reading_failed(&note.room_id);
+            }
+            read(actor, seq, QuickRead::Failed { error });
+        }
         None => {}
     }
 }
@@ -1026,23 +1077,34 @@ fn look_newer(actor: &mut Actor, seq: u64, rest: RestClient) {
     if lifecycle::is_suspended(actor) {
         session::renew_rest(actor);
     }
+    let kept = Kept::of(actor, &note.room_id);
     let tx = actor.done_tx.clone();
     tokio::spawn(async move {
-        let asked = tokio::time::timeout(wait, newer(&rest, &note)).await;
-        let result = match asked {
-            Ok(Ok(n)) => Ok(n),
-            Ok(Err(e)) if is_message_gone(&e) => Ok(Newer::Leave),
-            Ok(Err(e)) => Err(told(&e)),
-            Err(_) => Err(FfiError::Timeout),
-        };
-        let what = What::Newer(result);
+        let asked = tokio::time::timeout(wait, looked_newer(&rest, &note, kept.from)).await;
+        let what = What::Newer(kept, asked.unwrap_or(Err(FfiError::Timeout)));
         let _ = tx.send(Done::Room(RoomDone::Quick(QuickDone { seq, what })));
     });
 }
 
+async fn looked_newer(
+    rest: &RestClient,
+    note: &QuickNote,
+    kept: Option<i64>,
+) -> Result<Shown, FfiError> {
+    match newer(rest, note, kept).await {
+        Err(e) if is_message_gone(&e) => Ok(Newer::Leave.into()),
+        r => r.map_err(|e| told(&e)),
+    }
+}
+
 /// Whether something came after the notification's last message, by the
-/// server's clock alone.
-async fn newer(rest: &RestClient, note: &QuickNote) -> rocketchat::Result<Newer> {
+/// server's clock alone. `kept`: the last seen time (ms) the room is kept unread
+/// from here, which counts where the server has it as read.
+async fn newer(
+    rest: &RestClient,
+    note: &QuickNote,
+    kept: Option<i64>,
+) -> rocketchat::Result<Shown> {
     let rid = note.room_id.as_str();
     if let Some(tmid) = note.thread_id.as_deref() {
         let (shown, parent) =
@@ -1052,8 +1114,8 @@ async fn newer(rest: &RestClient, note: &QuickNote) -> rocketchat::Result<Newer>
         let at = shown.ts.map(|t| t.timestamp_millis());
         // Whose the newest reply is the parent does not say.
         return Ok(match (last, at) {
-            (Some(last), Some(at)) if there && last <= at => Newer::None,
-            _ => Newer::Leave,
+            (Some(last), Some(at)) if there && last <= at => Newer::None.into(),
+            _ => Newer::Leave.into(),
         });
     }
     let (shown, sub, page) = tokio::try_join!(
@@ -1062,34 +1124,44 @@ async fn newer(rest: &RestClient, note: &QuickNote) -> rocketchat::Result<Newer>
         rest.load_history(rid, None, NEWEST, None),
     )?;
     let Some(at) = shown.ts.map(|t| t.timestamp_millis()) else {
-        return Ok(Newer::Leave);
+        return Ok(Newer::Leave.into());
     };
     // A thread's reply shown as the room's: the push did not name the thread.
     let in_thread =
         shown.tmid.as_deref().is_some_and(|t| !t.is_empty()) && shown.tshow != Some(true);
     if shown.rid != rid || sub.rid != rid || in_thread {
-        return Ok(Newer::Leave);
-    }
-    if !sub.alert && sub.unread == 0 {
-        return Ok(Newer::Read);
+        return Ok(Newer::Leave.into());
     }
     let after = |m: &&Message| m.ts.is_none_or(|t| t.timestamp_millis() > at);
-    let theirs = |m: &Message| m.u.id != note.user_id && !m.is_system() && m.hidden != Some(true);
+    let others = |m: &Message| m.u.id != note.user_id && m.hidden != Some(true);
+    let theirs = |m: &Message| others(m) && !m.is_system();
+    let notice = |m: &Message| others(m) && m.is_system() && marks_unread(m);
+    let read = !sub.alert && sub.unread == 0;
+    let found = |newer| Shown {
+        newer,
+        read,
+        notice: page.messages.iter().filter(after).any(notice),
+    };
     let whole = page.raw_len < NEWEST as usize
         || page
             .raw_oldest_ts
             .is_some_and(|t| t.timestamp_millis() <= at);
     if !whole || page.dropped + page.refused > 0 || page.messages.iter().filter(after).any(theirs) {
-        return Ok(Newer::Leave);
+        return Ok(found(Newer::Leave));
     }
     // "Mark unread" leaves the last reading a millisecond before the message it
     // was asked from (`setAsUnreadByRoomIdAndUserId`), on any device.
-    let Some(first) = sub.ls.map(|t| t.timestamp_millis() + 1) else {
-        return Ok(Newer::None);
+    let ls = if read {
+        kept
+    } else {
+        sub.ls.map(|t| t.timestamp_millis())
+    };
+    let Some(first) = ls.map(|ls| ls + 1) else {
+        return Ok(found(Newer::None));
     };
     let is_first = |m: &Message| m.ts.is_some_and(|t| t.timestamp_millis() == first);
     if first == at || page.messages.iter().any(is_first) {
-        return Ok(Newer::Leave);
+        return Ok(found(Newer::Marked(first - 1)));
     }
     let covered = page
         .raw_oldest_ts
@@ -1097,26 +1169,54 @@ async fn newer(rest: &RestClient, note: &QuickNote) -> rocketchat::Result<Newer>
     if !covered && page.raw_len >= NEWEST as usize {
         let at_first = rest.load_history(rid, RcDate::from_millis(first), 3, None);
         if at_first.await?.messages.iter().any(is_first) {
-            return Ok(Newer::Leave);
+            return Ok(found(Newer::Marked(first - 1)));
         }
     }
-    Ok(Newer::None)
+    Ok(found(Newer::None))
 }
 
-fn told_newer(actor: &mut Actor, seq: u64, result: Result<Newer, FfiError>) {
+/// Whether a mark may go out over what the server said. A room that is kept
+/// unread, or was, is judged also by the system messages that mark one unread.
+fn may_mark(shown: &Shown, kept: Kept) -> bool {
+    let ours = kept.from.is_some() || kept.left.is_some();
+    let free = match shown.newer {
+        Newer::None => true,
+        Newer::Leave => false,
+        Newer::Marked(at) => kept.left == Some(at),
+    };
+    free && !(ours && shown.notice)
+}
+
+fn told_newer(actor: &mut Actor, seq: u64, before: Kept, result: Result<Shown, FfiError>) {
     let Some(j) = job(actor, seq) else { return };
     let note = j.note.clone();
-    match result {
-        Ok(Newer::None) => {}
-        Ok(Newer::Leave) => return read(actor, seq, QuickRead::LeftUnread),
-        Ok(Newer::Read) => return read(actor, seq, QuickRead::Read),
+    let shown = match result {
+        Ok(shown) => shown,
         Err(e) => return give_up(actor, seq, &e),
+    };
+    let kept = Kept::of(actor, &note.room_id);
+    // Read by a message that goes out by itself: the room is marked unread again
+    // after it.
+    let as_read = shown.read && before.from.is_none();
+    let again = as_read && kept != before;
+    if as_read && !again {
+        return read(actor, seq, QuickRead::Read);
+    }
+    let judged = Kept {
+        from: before.from.or(kept.from),
+        ..kept
+    };
+    if !again && !may_mark(&shown, judged) {
+        return read(actor, seq, QuickRead::LeftUnread);
     }
     let rest = match ready(actor, &note.user_id) {
         Ready::Yes(rest) => rest,
         Ready::Wait => return park(actor, seq),
         Ready::No(e) => return give_up(actor, seq, &e),
     };
+    if again {
+        return look_newer(actor, seq, rest);
+    }
     let rid = note.room_id.clone();
     let mut place = None;
     if note.thread_id.is_none() {
@@ -1126,6 +1226,18 @@ fn told_newer(actor: &mut Actor, seq: u64, result: Result<Newer, FfiError>) {
         {
             return read(actor, seq, QuickRead::LeftUnread);
         }
+        // Behind the request that marks the room unread again, if that has left:
+        // it would undo this one. That may take long, so it is looked again, and
+        // the room is kept unread until then.
+        if let Some(end) = actor.ws.stop_asking(&rid) {
+            let tx = actor.done_tx.clone();
+            tokio::spawn(async move {
+                over(Some(end)).await;
+                let what = What::Asked;
+                let _ = tx.send(Done::Room(RoomDone::Quick(QuickDone { seq, what })));
+            });
+            return;
+        }
         // A "mark unread" from now on goes after it.
         place = Some(unread::read_place(actor, &rid));
     }
@@ -1133,12 +1245,12 @@ fn told_newer(actor: &mut Actor, seq: u64, result: Result<Newer, FfiError>) {
     // leave after this call and cover what came meanwhile.
     let tx = actor.done_tx.clone();
     let task = tokio::spawn(async move {
-        let r = match note.thread_id.as_deref() {
+        let marked = match note.thread_id.as_deref() {
             Some(tmid) => rest.read_thread(tmid).await,
             None => rest.subscriptions_read_with(&rid, false).await,
         };
+        let what = What::Marked(marked.map_err(|e| told(&e)));
         drop(place);
-        let what = What::Marked(r.map_err(|e| told(&e)));
         let _ = tx.send(Done::Room(RoomDone::Quick(QuickDone { seq, what })));
     });
     let mine = Mark(task.abort_handle());
@@ -1157,7 +1269,9 @@ pub(super) fn done(actor: &mut Actor, QuickDone { seq, what }: QuickDone) {
     match what {
         What::Due => due(actor, seq),
         What::Looked(look) => looked(actor, seq, *look),
-        What::Newer(r) => told_newer(actor, seq, r),
+        What::Newer(kept, r) => told_newer(actor, seq, kept, r),
+        // The batch's pass looks again.
+        What::Asked => park(actor, seq),
         What::Marked(Ok(())) => read(actor, seq, QuickRead::Read),
         What::Marked(Err(e)) => give_up(actor, seq, &e),
         What::Stored(there) => {
@@ -1287,7 +1401,8 @@ impl Account {
     /// thread, within `within_ms`; `note.message_id` is the last message the
     /// notification shows, one of the person's own included. Nothing is marked
     /// when something came after that message, or when the person marked the
-    /// room unread (`LeftUnread`); a message that comes between the look and
+    /// room unread (`LeftUnread`; what the core itself left unread after a
+    /// message that went out by itself is marked); a message that comes between the look and
     /// the mark is still covered by it. Nothing is tried again later, and once
     /// this answered no request leaves any more.
     pub async fn quick_read(&self, note: QuickNote, within_ms: u32) -> Result<QuickRead, FfiError> {

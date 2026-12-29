@@ -656,7 +656,7 @@ pub(in crate::account) fn end_batch(actor: &mut Actor) {
 }
 
 /// The app resumed, then a `Resume` handled by `actor` and its batch ended.
-fn resume_cmd(app: &AppShared, actor: &mut Actor) {
+pub(in crate::account) fn resume_cmd(app: &AppShared, actor: &mut Actor) {
     use crate::account::lifecycle::{self, LifeCmd};
 
     app.net.set_suspended_for_tests(false);

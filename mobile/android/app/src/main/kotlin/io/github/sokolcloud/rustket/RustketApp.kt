@@ -29,6 +29,7 @@ import io.github.sokolcloud.rustket.decoder.PictureDecoderEvents
 import io.github.sokolcloud.rustket.ffi.AppSettings
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.HostDirs
+import io.github.sokolcloud.rustket.ffi.KeepUnsent
 import io.github.sokolcloud.rustket.ffi.LogLevel
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.setLogSink
@@ -105,7 +106,7 @@ class RustketApp : Application() {
         // Only a debug build talks to http:// servers that are not this device (the dev server).
         rustket.setAllowCleartext(BuildConfig.DEBUG)
         // Unsent messages and drafts outlive the process: said at every start, before the core's.
-        rustket.setKeepUnsent(true)
+        rustket.setKeepUnsent(KeepUnsent(messages = true, drafts = true, uploads = true, whileSuspended = true))
         pictureDecoder = PictureDecoder.of(
             this,
             object : PictureDecoderEvents {

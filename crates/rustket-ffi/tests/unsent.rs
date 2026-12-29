@@ -8,13 +8,15 @@
 mod support;
 
 use std::path::Path;
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustket_ffi::{
-    Account, AccountNotice, AccountPhase, CutUpload, Delivery, ErrorKind, FfiError, FileOptions,
-    FileToSend, HostDirs, LostUnsent, Refusal, Reveal, Room, Rustket, SignedOutReason, Unsent,
-    UnsentMark, UploadState,
+    Account, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot, CutUpload, Delivery,
+    ErrorKind, FfiError, FileOptions, FileToSend, HostDirs, KeepUnsent, KeptMessage, LostUnsent,
+    Refusal, Reveal, Room, RoomListSnapshot, Rustket, SendOptions, SignedOutReason, Unsent,
+    UnsentMark, UploadState, new_message_id,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -50,7 +52,7 @@ struct Run {
     rec: Arc<Recorder>,
 }
 
-fn run_with(dirs: &HostDirs, store: &Arc<HostStore>, keep: bool) -> Run {
+fn run_with(dirs: &HostDirs, store: &Arc<HostStore>, keep: KeepUnsent) -> Run {
     let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
     rk.set_keep_unsent(keep);
     let r = rk.clone();
@@ -132,7 +134,7 @@ impl Drop for World {
 
 impl World {
     fn run(&self) -> Run {
-        let r = run_with(&self.dirs, &self.store, true);
+        let r = run_with(&self.dirs, &self.store, KeepUnsent::ALL);
         r.rec.wait("online", |s| {
             s.states.last().filter(|s| online(s)).map(|_| ())
         });
@@ -402,7 +404,7 @@ fn what_waited_goes_out_in_the_next_process() {
         id
     };
 
-    let r = run_with(&w.dirs, &w.store, true);
+    let r = run_with(&w.dirs, &w.store, KeepUnsent::ALL);
     let marks = |l: &rustket_ffi::RoomListSnapshot| {
         let rows = l.sections.iter().flat_map(|s| &s.rooms);
         let of = |rid: &str| rows.clone().find(|r| r.rid == rid).and_then(|r| r.unsent);
@@ -932,7 +934,7 @@ fn a_command_of_an_encrypted_room_stays_off_the_disk() {
 fn a_host_that_does_not_ask_gets_no_command_back() {
     let w = world("unsent-command-off");
     let run = commands(&w);
-    let r = run_with(&w.dirs, &w.store, false);
+    let r = run_with(&w.dirs, &w.store, KeepUnsent::default());
     r.rec.wait("online", |s| {
         s.states.last().filter(|s| online(s)).map(|_| ())
     });
@@ -982,7 +984,7 @@ fn a_host_that_does_not_ask_keeps_nothing() {
     assert!(w.on_disk("kept-marker"));
     drop((room, r));
 
-    let r = run_with(&w.dirs, &w.store, false);
+    let r = run_with(&w.dirs, &w.store, KeepUnsent::default());
     r.rec.wait("online", |s| {
         s.states.last().filter(|s| online(s)).map(|_| ())
     });
@@ -1141,7 +1143,7 @@ fn what_an_earlier_process_left_is_counted() {
     wait_until("the draft on the disk", || w.on_disk("kept-draft"));
     w.killed();
     drop((room, r));
-    let r = run_with(&w.dirs, &w.store, true);
+    let r = run_with(&w.dirs, &w.store, KeepUnsent::ALL);
     // Until the token is read there may be some.
     r.rec.wait("signed in", |s| {
         s.states
@@ -1233,7 +1235,7 @@ fn nothing_is_sent_again_on_saved_data() {
     w.killed();
     drop((room, r));
     w.mock.refuse(true);
-    let r = run_with(&w.dirs, &w.store, true);
+    let r = run_with(&w.dirs, &w.store, KeepUnsent::ALL);
     r.rec.wait_state("saved data", |s| s.saved_data.is_some());
     let obs = RoomRec::new();
     let room = open(&r.account, QUIET, &obs).unwrap();
@@ -1344,4 +1346,541 @@ fn a_yes_to_readable_text_is_none_to_the_disk() {
     let (room, _obs) = look_at(&r, QUIET);
     assert_eq!(draft(&room), "");
     assert!(row(&room.snapshot(), &id).is_none());
+}
+
+fn kept(a: &Arc<Account>) -> Result<Vec<KeptMessage>, FfiError> {
+    let a = a.clone();
+    call("kept_messages", async move { a.kept_messages().await })
+}
+
+fn in_quiet(id: &str, on_disk: bool) -> KeptMessage {
+    KeptMessage {
+        rid: QUIET.to_owned(),
+        id: id.to_owned(),
+        on_disk,
+        room_gone: false,
+        room_name: None,
+    }
+}
+
+fn gone(id: &str, name: Option<&str>) -> KeptMessage {
+    KeptMessage {
+        room_gone: true,
+        room_name: name.map(str::to_owned),
+        ..in_quiet(id, false)
+    }
+}
+
+fn subscription_event(w: &World, change: &str, rid: &str) {
+    w.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/subscriptions-changed"),
+        json!([change, sub_event(rid)]),
+    );
+}
+
+fn count(r: &Run) -> u64 {
+    r.account.state().kept_revision
+}
+
+fn lists_quiet(a: &Arc<Account>) -> bool {
+    let list = a.room_list();
+    let mut rooms = list.sections.iter().flat_map(|s| &s.rooms);
+    rooms.any(|r| r.rid == QUIET)
+}
+
+fn send_as(room: &Arc<Room>, text: &str, id: &str) -> Result<String, FfiError> {
+    let (r, text) = (room.clone(), text.to_owned());
+    let options = SendOptions {
+        id: Some(id.to_owned()),
+        ..SendOptions::default()
+    };
+    call("send", async move { r.send(text, options).await })
+}
+
+fn says_encrypted(w: &World, rid: &str) {
+    w.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/rooms-changed"),
+        json!(["updated", room_event(rid, json!({"encrypted": true}))]),
+    );
+}
+
+/// `kept_messages` names what the server has not confirmed: kept alone,
+/// without a draft, over a suspension and the end of the process; not on the
+/// disk once its room is encrypted, nor for a host that keeps no messages.
+#[test]
+fn kept_messages_are_named_with_what_the_disk_holds() {
+    let mut w = world("unsent-kept");
+    let messages = KeepUnsent {
+        messages: true,
+        ..KeepUnsent::default()
+    };
+    let online = |r: &Run| {
+        r.rec
+            .wait_state("online", |s| online(s) && s.saved_data.is_none());
+    };
+    let r = run_with(&w.dirs, &w.store, messages);
+    online(&r);
+    let (room, _obs) = look_at(&r, QUIET);
+    assert_eq!(kept(&r.account), Ok(Vec::new()));
+    w.mock.route("POST", SEND, unclear());
+    let id = send(&room, "kept-marker").unwrap();
+    room.set_draft("draft-marker".to_owned());
+    assert_eq!(kept(&r.account), Ok(vec![in_quiet(&id, true)]));
+    let rk = r.rk.clone();
+    call("suspend", async move { rk.suspend().await }).unwrap();
+    assert_eq!(r.account.state().phase, AccountPhase::Suspended);
+    assert_eq!(kept(&r.account), Ok(vec![in_quiet(&id, true)]));
+    w.killed();
+    assert!(!w.on_disk("draft-marker"));
+    drop((room, r));
+
+    let r = run_with(&w.dirs, &w.store, messages);
+    // `Storage` while the token is still being read.
+    wait_until("the saved data", || kept(&r.account).is_ok());
+    assert_eq!(kept(&r.account), Ok(vec![in_quiet(&id, true)]));
+    online(&r);
+    let (room, _obs) = look_at(&r, QUIET);
+    says_encrypted(&w, QUIET);
+    wait_until("off the disk", || {
+        kept(&r.account) == Ok(vec![in_quiet(&id, false)])
+    });
+    let a = room.clone();
+    a.discard(id);
+    wait_until("discarded", || kept(&r.account) == Ok(Vec::new()));
+    drop((room, a, r));
+
+    let r = run_with(&w.dirs, &w.store, KeepUnsent::default());
+    online(&r);
+    let (room, _obs) = look_at(&r, OTHER);
+    let id = send(&room, "for this process").unwrap();
+    let told = kept(&r.account).unwrap();
+    assert_eq!((told.len(), &told[0].id), (1, &id));
+    assert!(!told[0].on_disk);
+}
+
+/// The same id twice is one message, whether it is on its way, sent, waiting
+/// or failed; an id of another form, of another room's message or of somebody
+/// else's is refused and makes nothing. Red without `is_held`.
+#[test]
+fn the_same_id_twice_is_one_message() {
+    let w = world("unsent-same-id");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let (other, _o) = look_at(&r, OTHER);
+    let refused = Err(FfiError::Refused {
+        refusal: Refusal::MessageIdRefused,
+    });
+    let theirs = new_message_id();
+    let m = message(QUIET, &theirs, now_ms(), (BOB, "bob"), "theirs");
+    w.mock.stream("stream-room-messages", QUIET, json!([m]));
+    wait_until("bob's", || row(&room.snapshot(), &theirs).is_some());
+    for id in ["", "not-an-id", &"x".repeat(1 << 20), &theirs] {
+        assert_eq!(send_as(&room, "a text", id), refused);
+    }
+
+    let id = new_message_id();
+    let gate = Gate::new();
+    *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    assert_eq!(send_as(&room, "once", &id), Ok(id.clone()));
+    assert_eq!(send_as(&room, "once", &id), Ok(id.clone()));
+    assert_eq!(send_as(&other, "once", &id), refused);
+    gate.open();
+    wait_until("sent", || is_sent(&room.snapshot(), &id));
+    assert_eq!(send_as(&room, "once", &id), Ok(id.clone()));
+    assert_eq!(send_as(&other, "once", &id), refused);
+
+    w.mock.route("POST", SEND, unclear());
+    let failed = new_message_id();
+    assert_eq!(send_as(&room, "fails", &failed), Ok(failed.clone()));
+    wait_until("failed", || failure(&room, &failed).is_some());
+    assert_eq!(send_as(&room, "fails", &failed), Ok(failed.clone()));
+
+    w.mock.shut();
+    r.rec.wait("offline", |s| {
+        s.states.last().filter(|s| !online(s)).map(|_| ())
+    });
+    let waiting = new_message_id();
+    for _ in 0..2 {
+        assert_eq!(send_as(&other, "waits", &waiting), Ok(waiting.clone()));
+    }
+    let kept: Vec<String> = kept(&r.account)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(kept, [failed.clone(), waiting]);
+    assert_eq!((w.sends(&id), w.sends(&failed)), (1, 1));
+}
+
+/// Sent by an earlier process and not on the page yet: the server refuses the
+/// second one with its id, and has the message. Red without the look at a
+/// refusal of an id the host gave (failed, "not sent").
+#[test]
+fn an_id_the_server_has_already_is_that_message() {
+    let w = world("unsent-had-id");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let id = new_message_id();
+    let m = message(QUIET, &id, now_ms(), (UID, "alice"), "of before");
+    let found = json!({"message": m, "success": true});
+    w.mock.route("GET", LOOK, Reply::json(200, found));
+    w.mock.route("POST", SEND, refused());
+    assert_eq!(send_as(&room, "of before", &id), Ok(id.clone()));
+    wait_until("sent", || is_sent(&room.snapshot(), &id));
+    assert_eq!(w.sends(&id), 1);
+}
+
+/// The same when the process that was given the id ends before it could send:
+/// that the host gave it is not on the disk. Red without `given` in
+/// `came_back` (failed, "not sent").
+#[test]
+fn an_id_the_server_has_already_is_found_by_the_next_process() {
+    let mut w = world("unsent-had-id-later");
+    let id = new_message_id();
+    let m = message(QUIET, &id, now_ms(), (UID, "alice"), "of before");
+    let found = json!({"message": m, "success": true});
+    w.mock.route("GET", LOOK, Reply::json(200, found));
+    w.mock.route("POST", SEND, refused());
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.shut();
+    r.rec.wait("offline", |s| {
+        s.states.last().filter(|s| !online(s)).map(|_| ())
+    });
+    assert_eq!(send_as(&room, "of before", &id), Ok(id.clone()));
+    // Nothing of it left: not one that may have arrived.
+    wait_look(&w.dirs, &w.sid, |dir| {
+        let sql = "SELECT queued = 1 FROM outbox WHERE id = ?1";
+        let row = complete_cache(dir, UID)?.query_row(sql, [&id], |r| r.get::<_, bool>(0));
+        match row.map_err(|e| e.to_string())? {
+            true => Ok(()),
+            false => Err("on its way".to_owned()),
+        }
+    });
+    w.killed();
+    drop((room, r));
+    w.mock.reopen();
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    wait_until("sent", || is_sent(&room.snapshot(), &id));
+    assert_eq!(w.sends(&id), 1);
+}
+
+/// The server refuses an id of the host's, and whether it has the message is
+/// not found out: it may have been sent. Red without `SendError::Unclear`.
+#[test]
+fn a_refused_id_that_cannot_be_looked_up_may_have_been_sent() {
+    let w = world("unsent-had-id-unclear");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let id = new_message_id();
+    let page = Reply::raw(502, "text/html", "<p>");
+    w.mock.route("GET", LOOK, page);
+    w.mock.route("POST", SEND, refused());
+    assert_eq!(send_as(&room, "of before", &id), Ok(id.clone()));
+    wait_until("failed", || failure(&room, &id).is_some());
+    assert_eq!(failure(&room, &id).map(|(_, maybe)| maybe), Some(true));
+}
+
+fn now_ms() -> i64 {
+    rocketchat::RcDate::now().timestamp_millis()
+}
+
+/// What an [`Asker`] was told: the kept messages, and the state after it.
+type Told = (Result<Vec<KeptMessage>, FfiError>, AccountSnapshot);
+
+/// Asks `kept_messages` in every call it gets, before it returns.
+struct Asker {
+    account: Arc<Account>,
+    told: Mutex<Vec<Told>>,
+}
+
+impl Asker {
+    fn ask(&self) {
+        let told = kept(&self.account);
+        let after = self.account.state();
+        self.told.lock().unwrap().push((told, after));
+    }
+
+    fn saw(&self, f: impl Fn(&Told) -> bool) -> bool {
+        self.told.lock().unwrap().iter().any(f)
+    }
+}
+
+impl AccountObserver for Asker {
+    fn on_state(&self, _: AccountSnapshot) -> Result<(), FfiError> {
+        self.ask();
+        Ok(())
+    }
+
+    fn on_room_list(&self, _: RoomListSnapshot) -> Result<(), FfiError> {
+        self.ask();
+        Ok(())
+    }
+
+    fn on_notice(&self, _: AccountNotice) -> Result<(), FfiError> {
+        self.ask();
+        Ok(())
+    }
+}
+
+/// A host that asks at every change never finds the messages gone while the
+/// state still shows their session: the server's end says `lost`, another
+/// user's sign-in another `me`. Red without what the end counts (`count_lost`).
+#[test]
+fn an_empty_list_comes_with_the_end_of_its_session() {
+    let w = world("unsent-told-end");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.mock.route("POST", SEND, unclear());
+    let id = send(&room, "goes with the session").unwrap();
+    let asker = Arc::new(Asker {
+        account: r.account.clone(),
+        told: Mutex::default(),
+    });
+    r.account.set_observer(Some(asker.clone()));
+    wait_until("asked before the end", || {
+        asker.saw(|(told, _)| told.as_ref().is_ok_and(|l| l.len() == 1))
+    });
+    w.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/force_logout"),
+        json!([{}]),
+    );
+    wait_until("asked after the end", || {
+        asker.saw(|(told, s)| {
+            *told == Ok(Vec::new()) && matches!(s.phase, AccountPhase::SignedOut { .. })
+        })
+    });
+    w.mock.set_user("u-next");
+    wait_until("the sign-in options", || {
+        let login = r.account.state().login;
+        login.is_some_and(|l| l.options.is_some())
+    });
+    let a = r.account.clone();
+    call("login", async move {
+        a.login_password("next".to_owned(), "pw".to_owned()).await
+    })
+    .unwrap();
+    wait_until("asked in the next session", || {
+        asker.saw(|(told, s)| told.is_ok() && s.me.as_ref().is_some_and(|m| m.user_id == "u-next"))
+    });
+    let lost = LostUnsent {
+        messages: 1,
+        drafts: 0,
+    };
+    for (told, after) in asker.told.lock().unwrap().iter() {
+        let there = *told == Ok(vec![in_quiet(&id, true)]);
+        let ended = match &after.phase {
+            AccountPhase::SignedOut { .. } => {
+                after.login.as_ref().and_then(|l| l.lost.as_ref()) == Some(&lost)
+            }
+            _ => after.me.as_ref().is_none_or(|m| m.user_id == "u-next"),
+        };
+        assert!(there || ended, "{told:?} in {:?}", after.phase);
+    }
+}
+
+/// Asks at every state, as [`Asker`]: whether the room of a message told as
+/// gone was still listed after the answer.
+struct Lister(Arc<Account>, Mutex<Vec<bool>>);
+
+impl AccountObserver for Lister {
+    fn on_state(&self, _: AccountSnapshot) -> Result<(), FfiError> {
+        if kept(&self.0).is_ok_and(|l| l.iter().any(|m| m.room_gone)) {
+            let listed = lists_quiet(&self.0);
+            self.1.lock().unwrap().push(listed);
+        }
+        Ok(())
+    }
+
+    fn on_room_list(&self, _: RoomListSnapshot) -> Result<(), FfiError> {
+        Ok(())
+    }
+
+    fn on_notice(&self, _: AccountNotice) -> Result<(), FfiError> {
+        Ok(())
+    }
+}
+
+/// The room goes with a failed message, one on its way and one waiting behind
+/// it: all three stay named, off the disk and not counted by `unsent`, until
+/// the server has them; the room's return changes nothing, the end of the
+/// session ends it. Red without `Workspace::gone_unsent`.
+#[test]
+fn a_message_whose_room_went_is_named_until_the_server_has_it() {
+    for arrives in [true, false] {
+        let w = world("unsent-gone");
+        let r = w.run();
+        let (room, _obs) = look_at(&r, QUIET);
+        w.rooms.send_fail.store(1, SeqCst);
+        let failed = send(&room, "failed-marker").unwrap();
+        wait_until("failed", || failure(&room, &failed).is_some());
+        let gate = Gate::new();
+        *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+        w.rooms.send_fail.store(usize::from(!arrives), SeqCst);
+        let on_way = send(&room, "on-way-marker").unwrap();
+        wait_until("on its way", || w.sends(&on_way) == 1);
+        let waiting = send(&room, "waiting-marker").unwrap();
+        let ids = [&failed, &on_way, &waiting];
+        assert_eq!(
+            kept(&r.account),
+            Ok(ids.map(|id| in_quiet(id, true)).to_vec())
+        );
+        let before = count(&r);
+        let lister = Arc::new(Lister(r.account.clone(), Mutex::default()));
+        r.account.set_observer(Some(lister.clone()));
+        subscription_event(&w, "removed", QUIET);
+        let all = Ok(ids.map(|id| gone(id, Some("quiet"))).to_vec());
+        wait_until("gone", || kept(&r.account) == all);
+        assert_eq!(count(&r), before + 1);
+        assert_eq!(unsent(&r), Unsent::default());
+        wait_until("asked at the state", || {
+            !lister.1.lock().unwrap().is_empty()
+        });
+        r.account.set_observer(Some(r.rec.clone()));
+        gate.open();
+        if !arrives {
+            std::thread::sleep(WINDOW);
+            assert_eq!(kept(&r.account), all);
+            // The server had it all the same: its copy comes.
+            let copy = message(QUIET, &on_way, now_ms(), (UID, "alice"), "copy");
+            w.mock.stream(
+                "stream-room-messages",
+                "__my_messages__",
+                json!([copy, {"roomParticipant": false}]),
+            );
+        }
+        let left = Ok([&failed, &waiting]
+            .map(|id| gone(id, Some("quiet")))
+            .to_vec());
+        wait_until("arrived", || kept(&r.account) == left);
+        assert!(!lister.1.lock().unwrap().contains(&true));
+        let now = before + 2;
+        assert_eq!(count(&r), now);
+        wait_look(&w.dirs, &w.sid, |dir| {
+            let sql = "SELECT count(*) FROM outbox";
+            let rows = complete_cache(dir, UID)?.query_row(sql, [], |r| r.get::<_, i64>(0));
+            match rows.map_err(|e| e.to_string())? {
+                0 => Ok(()),
+                n => Err(format!("{n} messages")),
+            }
+        });
+
+        subscription_event(&w, "inserted", QUIET);
+        wait_until("the room is back", || lists_quiet(&r.account));
+        assert_eq!(kept(&r.account), left);
+        assert_eq!(count(&r), now);
+        w.mock.stream(
+            "stream-notify-user",
+            &format!("{UID}/force_logout"),
+            json!([{}]),
+        );
+        let s = r
+            .rec
+            .wait_state("signed out", signed_out(SignedOutReason::ForceLogout));
+        assert_eq!(s.kept_revision, now + 1);
+        assert_eq!(s.login.unwrap().lost, None);
+        assert_eq!(kept(&r.account), Ok(Vec::new()));
+    }
+}
+
+/// The room went while no process ran: its message, read from the disk before
+/// or after the first load, is one whose room went. Red without
+/// `unsent::rooms_known` (read after the load).
+#[test]
+fn a_saved_message_whose_room_went_meanwhile_is_told() {
+    let mut w = world("unsent-gone-saved");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    w.rooms.send_fail.store(1, SeqCst);
+    let id = send(&room, "saved-marker").unwrap();
+    wait_until("failed", || failure(&room, &id).is_some());
+    w.wait_failed(&id);
+    wait_look(&w.dirs, &w.sid, |dir| {
+        let sql = "SELECT count(*) FROM docs WHERE kind = 'sub' AND instr(json, ?1)";
+        let subs = complete_cache(dir, UID)?.query_row(sql, [QUIET], |r| r.get::<_, i64>(0));
+        match subs.map_err(|e| e.to_string())? {
+            1 => Ok(()),
+            n => Err(format!("{n} subscriptions")),
+        }
+    });
+    w.killed();
+    drop((room, r));
+    let without = |mut all: Vec<Value>, key: &str| {
+        all.retain(|d| d[key] != QUIET);
+        Reply::json(200, json!({"update": all, "remove": [], "success": true}))
+    };
+    let load = Gate::new();
+    let subs = without(subscriptions(), "rid").held(&load);
+    w.mock.route("GET", "/api/v1/subscriptions.get", subs);
+    w.mock
+        .route("GET", "/api/v1/rooms.get", without(rooms(), "_id"));
+
+    let first = w.dirs.clone();
+    w.killed();
+    let r = run_with(&w.dirs, &w.store, KeepUnsent::ALL);
+    (r.rec).wait_state("the saved data", |s| s.saved_data.is_some());
+    load.open();
+    let named = Ok(vec![gone(&id, Some("quiet"))]);
+    wait_until("told by name", || kept(&r.account) == named);
+    drop(r);
+
+    let rk = Rustket::with_host_secrets(first, w.store.clone()).unwrap();
+    rk.set_keep_unsent(KeepUnsent::ALL);
+    rk.hold_saved_data_for_tests(&w.sid);
+    let s = rk.clone();
+    block_on_foreign(async move { s.start().await }).unwrap();
+    let account = rk.account(w.sid.clone()).unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    rec.wait_list("the first load", |l| l.loaded);
+    rk.release_saved_data_for_tests(&w.sid);
+    let unnamed = Ok(vec![gone(&id, None)]);
+    wait_until("told without a name", || kept(&account) == unnamed);
+    assert_eq!(w.sends(&id), 1);
+}
+
+/// The count over a send, its confirmation, a discard, a room that goes, a
+/// sign-out and the next sign-in: up at each that changes what is named, by
+/// the time the call returns, and never down.
+#[test]
+fn the_count_goes_up_with_what_is_named() {
+    let w = world("unsent-count");
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    assert_eq!(count(&r), 0);
+    let gate = Gate::new();
+    *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    let id = send(&room, "one").unwrap();
+    assert_eq!(count(&r), 1);
+    gate.open();
+    wait_until("sent", || is_sent(&room.snapshot(), &id));
+    wait_until("confirmed", || count(&r) == 2);
+    w.rooms.send_fail.store(1, SeqCst);
+    let id = send(&room, "two").unwrap();
+    wait_until("failed", || failure(&room, &id).is_some());
+    assert_eq!(count(&r), 3);
+    room.discard(id);
+    wait_until("discarded", || count(&r) == 4);
+    w.rooms.send_fail.store(1, SeqCst);
+    let id = send(&room, "three").unwrap();
+    assert_eq!(count(&r), 5);
+    wait_until("failed", || failure(&room, &id).is_some());
+    subscription_event(&w, "removed", QUIET);
+    wait_until("the room went", || count(&r) == 6);
+    let a = r.account.clone();
+    call("logout", async move { a.logout(false).await }).unwrap();
+    assert_eq!(count(&r), 7);
+    r.rec.wait_state("the sign-in options", |s| {
+        s.login.as_ref().is_some_and(|l| l.options.is_some())
+    });
+    sign_in(&r.account, &r.rec);
+    assert_eq!(count(&r), 7);
+    let counts: Vec<u64> = r.rec.wait("the states", |s| {
+        Some(s.states.iter().map(|s| s.kept_revision).collect())
+    });
+    assert!(counts.is_sorted(), "{counts:?}");
 }

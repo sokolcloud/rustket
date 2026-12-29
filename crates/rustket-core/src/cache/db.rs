@@ -1140,6 +1140,13 @@ impl CacheDb {
         Ok(self.conn.query_row(sql, [id], |r| r.get(0))?)
     }
 
+    /// The ids of the outbox's messages.
+    pub(super) fn unsent_ids(&self) -> Result<HashSet<String>> {
+        let mut ids = self.conn.prepare("SELECT id FROM outbox")?;
+        let ids = ids.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The stored composer drafts; a row over the bounds of `cache::drafts`
     /// is skipped.
     pub fn load_drafts(&self) -> Result<Vec<CachedDraft>> {
