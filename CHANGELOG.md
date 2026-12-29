@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   older one does not start with it. Without a key such a push is refused and
   no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
   official apps' pushes are passed on as before.
+
+## [0.7.0] - 2026-12-30
+
+### Added
+
 - Desktop app: connections through a proxy. Rustket uses the one that is set on the
   computer, with its exceptions, also for live messages; Settings → General → Proxy
   shows it and sets another one by hand, with a user name and a password, or
@@ -56,45 +61,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: a message can be answered and marked as read from its notification. A
   reply needs the unlocked phone; encrypted, read-only and omnichannel rooms offer none.
 
+### Changed
+
+- Android app: replies in a thread have a notification of their own, titled "Thread" and
+  the room's name. Opening the thread takes it away; opening the room takes away the
+  room's and those of all its threads.
+- Android app: the bar over unread messages is one quiet line: its words jump to
+  the first of them, the two ticks mark the room as read.
+- Android app: the banner about your E2E password over the rooms is one row: a tap
+  on its words opens it, the cross puts off entering the password.
+- Desktop app: the window opens with the size it had, and maximized if it was.
+- The privacy policy and the page on deleting your data say what this version
+  does with unsent messages, replies from notifications, shared files and
+  sign-outs that a server did not confirm, and what the operator of a proxy sees.
+
 ### Fixed
 
-- Desktop app on the Mac: with Full Keyboard Access on, the space bar types a
-  space in the message field instead of zooming the window.
-- Writing a message on the desktop: a word or link wider than the field goes on
-  in the next line instead of out of sight. The cursor stays in sight while you
-  type and when the window changes its width, and a long text is shown whole
-  again as soon as there is room for it.
 - Desktop and Android apps: a file sent in the moment in which an encrypted
   room's keys changed could, rarely, be uploaded unencrypted without the
   question that comes first on a server that does not encrypt files.
-- Desktop and Android apps: a link beside a spoiler names the host it opens
-  whether the spoiler is open or not, and the host stands on the same side of
-  the spoiler as its link.
-- Desktop app: links, mentions and emoji under a closed spoiler are covered
-  like the text around them, and a click on them opens the spoiler.
-- Desktop app: the window opens with the size it had, and maximized if it was.
-- Desktop app: a settings file that could not be read at the start is no longer
-  replaced; it is kept beside the new one.
-- Desktop app: the reason under an unsent message says what happened when it was
-  sent, not that the server is unreachable now.
-- Desktop app: without a system keyring, the notice says in your language where
-  your sign-in is kept and what that means, instead of a technical error.
-- Desktop app: quitting right after you sign out no longer leaves that sign-in
-  valid on the server.
-- Desktop and Android apps: the start is quicker with a large offline cache. The
-  saved file is no longer read whole at every start but checked in the background,
-  at most once a week. When it is damaged, or was written by a newer version,
-  unsent and scheduled messages, drafts and the list of interrupted uploads are
-  kept as far as they can still be read.
-- Desktop and Android apps: Rustket starts and comes back after a lost connection
-  with fewer round trips to the server. When a server refuses it for asking too
-  often, it waits as long as the server says, and many apps no longer come back
-  in the same moment.
+- A file sent as it is no longer reaches a room that began to encrypt while it
+  was uploading, also while the app was in the background or reconnecting. It
+  stays unsent, and sending it again encrypts it.
 - Desktop and Android apps: the 401 page of a proxy or a guest network no longer
   signs you out.
-- Desktop and Android apps: a slow answer of the server no longer brings back
-  your earlier status, name or roles for a moment, and after the start "Busy" and
-  "Invisible" are shown right away.
 - Desktop app: words typed into the search, the thread filter or the file name
   filter of an encrypted room are no longer sent to the server; the panel says why
   there is no field. The same holds for a room that was encrypted, until you agree to
@@ -105,6 +95,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Where you may not write in a room that was encrypted, the button "Search unencrypted"
   stands under the sentence. After a lost connection the search over all rooms goes on
   only once the app knows again which rooms are encrypted.
+- Android app: notifications also arrive for an account that was added under another
+  address than the server's own. After the update, open the app once, so that it learns
+  that address.
+- Desktop and Android apps: a link beside a spoiler names the host it opens
+  whether the spoiler is open or not, and the host stands on the same side of
+  the spoiler as its link.
+- Desktop and Android apps: the start is quicker with a large offline cache. The
+  saved file is no longer read whole at every start but checked in the background,
+  at most once a week. When it is damaged, or was written by a newer version,
+  unsent and scheduled messages, drafts and the list of interrupted uploads are
+  kept as far as they can still be read.
+- Desktop and Android apps: Rustket starts and comes back after a lost connection
+  with fewer round trips to the server. When a server refuses it for asking too
+  often, it waits as long as the server says, and many apps no longer come back
+  in the same moment.
+- Desktop and Android apps: a slow answer of the server no longer brings back
+  your earlier status, name or roles for a moment, and after the start "Busy" and
+  "Invisible" are shown right away.
+- Desktop and Android apps: loading older replies of a thread no longer skips
+  one after a message only you can see, after a reply of yours that reached the
+  server although sending it seemed to fail, or after a deletion the app had
+  not heard of.
+- When a server refuses every sign-in because of its own settings, Rustket says
+  so at once and asks you to tell the server's administrator, instead of only
+  "Connecting…".
+- An encrypted room whose key is missing says to wait for a member, not to save
+  your password.
+- Desktop and Android apps: a server that limits requests at the start no longer costs
+  the connection or holds back the saved rooms' updates and the waiting messages, and
+  who chose "Busy" is not shown as offline meanwhile.
+- Desktop and Android apps: a sign-out answered by a proxy's page is no longer taken as
+  confirmed.
+- Desktop and Android apps: the messages of a room go out one after the other, also when
+  you retry an older one while a newer one is being sent.
+- Desktop and Android apps: unsent messages keep their order when the clock is set back,
+  and no longer wait for hours after a clock that was ahead is put right.
+- Desktop and Android apps: with more than 100 direct messages, a failed request no
+  longer discards the statuses that were already received.
+- Desktop and Android apps: a message that was waiting and goes out by itself no longer
+  marks its room as read: what others wrote meanwhile stays unread.
+- Desktop app on the Mac: with Full Keyboard Access on, the space bar types a
+  space in the message field instead of zooming the window.
+- Writing a message on the desktop: a word or link wider than the field goes on
+  in the next line instead of out of sight. The cursor stays in sight while you
+  type and when the window changes its width, and a long text is shown whole
+  again as soon as there is room for it.
+- Desktop app: links, mentions and emoji under a closed spoiler are covered
+  like the text around them, and a click on them opens the spoiler.
+- Desktop app: a settings file that could not be read at the start is no longer
+  replaced; it is kept beside the new one.
+- Desktop app: the reason under an unsent message says what happened when it was
+  sent, not that the server is unreachable now.
+- Desktop app: without a system keyring, the notice says in your language where
+  your sign-in is kept and what that means, instead of a technical error.
+- Desktop app: quitting right after you sign out no longer leaves that sign-in
+  valid on the server.
 - Desktop app: a message that arrived without the app hearing of it, and was deleted on
   another device meanwhile, no longer comes back when the computer's clock is wrong.
 - Desktop app: "Direct message" on a person's card opens the conversation with exactly
@@ -117,65 +163,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   waits to be sent.
 - Desktop app: a thread whose replies could not be loaded loads them on the next
   connection.
-- Desktop and Android apps: loading older replies of a thread no longer skips
-  one after a message only you can see, after a reply of yours that reached the
-  server although sending it seemed to fail, or after a deletion the app had
-  not heard of.
 - Desktop app: the emoji picker scrolls more lightly.
 - Desktop app: people's pictures appear in search results and call cards as soon
   as they are loaded.
-- Android app: after a restart the app shows the workspace you used last.
-- Android app: the question before signing out or removing a workspace names what
-  will be deleted: drafts, unsent messages or unsent files.
-- Android app: notices no longer cover the message field, and the button on the
-  account screen says "Sign out", like its question.
-- Android app on Android 8: the keyboard no longer opens by itself when you come
-  back to a room or turn the phone, and the system's buttons stay visible beside
-  the keyboard in landscape and, up to Android 9, over sheets.
-- Android app: search results name mentioned people by their full names, as the
-  room does.
-- A file sent as it is no longer reaches a room that began to encrypt while it
-  was uploading, also while the app was in the background or reconnecting. It
-  stays unsent, and sending it again encrypts it.
-- When a server refuses every sign-in because of its own settings, Rustket says
-  so at once and asks you to tell the server's administrator, instead of only
-  "Connecting…".
-- Android app: the bar over unread messages is one quiet line: its words jump to
-  the first of them, the two ticks mark the room as read.
-- Android app: the banner about your E2E password over the rooms is one row: a tap
-  on its words opens it, the cross puts off entering the password.
-- Android app: while the server cannot be reached, the strip over the rooms keeps
-  its height from one attempt to the next, so the list no longer jumps under your
-  finger, and "Retry now" does not break off an attempt that is under way.
-- Android app: a reply that quotes a deleted message says at once that the
-  message is no longer available, instead of loading older messages first, and a
-  message that is too long only because of its quotes says so.
-- Android app: a quick flick past unread messages no longer marks the room as
-  read, and the "Unread messages" line stays where your reading began.
-- Android app: a link to a message, opened right after you return to the app,
-  shows its message.
-- Android app: the reason under an unsent message or file says what happened
-  when it was sent, not that the server is unreachable now.
-- Android app: thread lists and the lines above thread replies name mentioned
-  people by their full names, as the room does.
-- An encrypted room whose key is missing says to wait for a member, not to save
-  your password.
-- Android app: with large fonts, a room's header, its encryption notice and the
-  question before signing out can be read in full.
-- Android app on Android 8: a picture that cannot be shown no longer brings up
-  "Rustket has stopped".
-- Android app: a sheet nearly as high as the screen, such as a long message menu, takes
-  taps at once after it was pulled up.
-- Android app: notifications also arrive for an account that was added under another
-  address than the server's own. After the update, open the app once, so that it learns
-  that address.
-- Android app: replies in a thread have a notification of their own, titled "Thread" and
-  the room's name. Opening the thread takes it away; opening the room takes away the
-  room's and those of all its threads.
-- Android app: a room's notification also goes when the room was read on another device
-  after a reply in one of its threads had arrived.
-- Android app: opening one notification no longer takes away the others of the room the
-  app was left in.
 - Desktop app: All unreads, Activity and Later stay quick with many messages: a new
   message draws only its own row, and a room hidden behind such a page is no longer
   built.
@@ -185,13 +175,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: a sign-out that could not reach the server, or was cut short by quitting,
   is finished later, for up to 30 days; if that never succeeds, Rustket tells you. This
   is not possible with secrets kept in memory only.
-- Android app: when a server did not confirm a sign-out, or was removed, the device's
-  push token is replaced.
 - Desktop app: a change of your permissions or roles shows in the open room at once; it
   could be missed after a change of the server's settings.
-- Android app: moving pictures (GIF, WebP) in the viewer are decoded in a separate, isolated
-  process, as other pictures are, except HEIC and AVIF: a broken one can no longer end the app, and large
-  ones play more smoothly.
 - Desktop app: many changes at once, such as "Mark all as read" in an account with
   thousands of rooms or a reconnect, no longer freeze the window: they are applied
   together.
@@ -208,25 +193,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: a slash command that fails gives its text back.
 - Desktop app: when you are no longer in a room, Rustket says how many unsent messages
   were dropped.
-- Desktop and Android apps: a server that limits requests at the start no longer costs
-  the connection or holds back the saved rooms' updates and the waiting messages, and
-  who chose "Busy" is not shown as offline meanwhile.
-- Desktop and Android apps: a sign-out answered by a proxy's page is no longer taken as
-  confirmed.
 - Desktop app: a proxy's page no longer signs you out when you press an app's button,
   and no longer stops flags, mention groups and Later from being saved on the server.
-- Android app: a command or an edit is no longer sent before the rooms are up to date.
-- Android app: a reply from a notification is no longer lost when a proxy's page
-  answers, and one to a room that was renamed or made private and is encrypted now is no
-  longer saved unencrypted on the phone.
-- Android app: a proxy's page no longer stops the registration for notifications.
-- Android app: leaving a half-written discussion asks first; after a notification, a
-  link or a share its words are still there while the app is running.
-- Android app: a tapped notification or link shows its room, not the picture or text
-  that was open over it, and after a restart the picture from before no longer covers
-  what you opened meanwhile.
-- Android app: without a connection, a room keeps its notification until it can show the
-  message.
 - Desktop app: a click into the search field takes the keyboard focus off the list
   beside it, so that Enter no longer also presses a button there.
 - Desktop app: in All unreads the keyboard focus stays on its button when a room's badge
@@ -240,14 +208,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop app: when the picture shown from such a list is deleted, the viewer goes on to
   the next one, or closes after the last.
 - Desktop app: the notice about a failed download shortens a long file name.
-- Desktop and Android apps: the messages of a room go out one after the other, also when
-  you retry an older one while a newer one is being sent.
-- Desktop and Android apps: unsent messages keep their order when the clock is set back,
-  and no longer wait for hours after a clock that was ahead is put right.
-- Desktop and Android apps: with more than 100 direct messages, a failed request no
-  longer discards the statuses that were already received.
-- Android app: notifications keep finding their workspace after an administrator changes
-  the server's address while the app is connected.
 - Desktop app: signing out or removing a workspace while the system keyring is locked
   asks first if an encryption password that you have not saved may lie there. What could
   not be deleted goes once the keyring is unlocked.
@@ -259,28 +219,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before it is repaired.
 - Desktop app: messages that arrive while a picture or a dialog covers the room stay
   unread, and "Jump to latest" counts them.
-- Android app: when a file could not be downloaded or saved, the message names the file.
-- Android app, with a keyboard: a second Enter after taking a file out of "Send files",
-  or after a refused change of the password or e-mail address, no longer closes the
-  sheet.
 - Desktop app: "Remove workspace" works for a workspace that your organization's policy
   suspends; before, nothing happened.
 - Desktop app: pressing Enter to confirm the removal of one workspace can no longer
   remove another whose question has just taken its place.
 - Desktop app: lists of files, threads and messages in the side panel no longer miss a
   row when something is deleted while they load.
+- Desktop app: pressing Enter twice on the cross of a quote, of a poll's option or of a
+  conversation's tag removes only that one.
+- Android app: after a restart the app shows the workspace you used last.
+- Android app: the question before signing out or removing a workspace names what
+  will be deleted: drafts, unsent messages or unsent files.
+- Android app: notices no longer cover the message field, and the button on the
+  account screen says "Sign out", like its question.
+- Android app on Android 8: the keyboard no longer opens by itself when you come
+  back to a room or turn the phone, and the system's buttons stay visible beside
+  the keyboard in landscape and, up to Android 9, over sheets.
+- Android app: search results name mentioned people by their full names, as the
+  room does.
+- Android app: while the server cannot be reached, the strip over the rooms keeps
+  its height from one attempt to the next, so the list no longer jumps under your
+  finger, and "Retry now" does not break off an attempt that is under way.
+- Android app: a reply that quotes a deleted message says at once that the
+  message is no longer available, instead of loading older messages first, and a
+  message that is too long only because of its quotes says so.
+- Android app: a quick flick past unread messages no longer marks the room as
+  read, and the "Unread messages" line stays where your reading began.
+- Android app: a link to a message, opened right after you return to the app,
+  shows its message.
+- Android app: the reason under an unsent message or file says what happened
+  when it was sent, not that the server is unreachable now.
+- Android app: thread lists and the lines above thread replies name mentioned
+  people by their full names, as the room does.
+- Android app: with large fonts, a room's header, its encryption notice and the
+  question before signing out can be read in full.
+- Android app on Android 8: a picture that cannot be shown no longer brings up
+  "Rustket has stopped".
+- Android app: a sheet nearly as high as the screen, such as a long message menu, takes
+  taps at once after it was pulled up.
+- Android app: a room's notification also goes when the room was read on another device
+  after a reply in one of its threads had arrived.
+- Android app: opening one notification no longer takes away the others of the room the
+  app was left in.
+- Android app: when a server did not confirm a sign-out, or was removed, the device's
+  push token is replaced.
+- Android app: moving pictures (GIF, WebP) in the viewer are decoded in a separate, isolated
+  process, as other pictures are, except HEIC and AVIF: a broken one can no longer end the app, and large
+  ones play more smoothly.
+- Android app: a command or an edit is no longer sent before the rooms are up to date.
+- Android app: a reply from a notification is no longer lost when a proxy's page
+  answers, and one to a room that was renamed or made private and is encrypted now is no
+  longer saved unencrypted on the phone.
+- Android app: a proxy's page no longer stops the registration for notifications.
+- Android app: leaving a half-written discussion asks first; after a notification, a
+  link or a share its words are still there while the app is running.
+- Android app: a tapped notification or link shows its room, not the picture or text
+  that was open over it, and after a restart the picture from before no longer covers
+  what you opened meanwhile.
+- Android app: without a connection, a room keeps its notification until it can show the
+  message.
+- Android app: notifications keep finding their workspace after an administrator changes
+  the server's address while the app is connected.
+- Android app: when a file could not be downloaded or saved, the message names the file.
+- Android app, with a keyboard: a second Enter after taking a file out of "Send files",
+  or after a refused change of the password or e-mail address, no longer closes the
+  sheet.
 - Android app: leaving or deleting a room from the room list while it is open beside the
   list no longer says first that the room is no longer available.
 - Android app: pressing "Retry" twice, by keyboard or screen reader, in the room list's
   search or on the page for a new conversation no longer closes it with what was typed.
 - Android app: notifications turned off without a connection are now also turned off on
   the server once it is reached again while the app runs.
-- Desktop and Android apps: a message that was waiting and goes out by itself no longer
-  marks its room as read: what others wrote meanwhile stays unread.
 - Android app: when a room is deleted, or you are removed from it, while a message of
   yours there still waits or was not sent, the app says so and names the room.
-- Desktop app: pressing Enter twice on the cross of a quote, of a poll's option or of a
-  conversation's tag removes only that one.
 - Android app: when the server's answer to a reaction, an edit, a deletion, a pin, a
   star, following a thread or "Mark unread" is lost, the app says that it may have been
   done all the same, instead of that it failed. Deleting a message that is already gone
@@ -1654,7 +1665,8 @@ First public release.
 - Auth tokens and end-to-end encryption keys are kept in the desktop keyring,
   with a warned-about private file fallback when no keyring is available.
 
-[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/sokolcloud/rustket/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/sokolcloud/rustket/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/sokolcloud/rustket/compare/v0.5.4...v0.6.0
 [0.5.4]: https://github.com/sokolcloud/rustket/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/sokolcloud/rustket/compare/v0.5.2...v0.5.3
