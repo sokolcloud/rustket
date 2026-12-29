@@ -175,7 +175,8 @@ pub(super) fn handle(actor: &mut Actor, cmd: DetailsCmd) {
             reply,
         } => match checks(actor, handle) {
             Ok((rid, _, rest)) => {
-                let request = core::message_list(rest, rid.clone(), kind.into(), offset.into());
+                let request =
+                    core::message_list(rest, rid.clone(), kind.into(), offset.into(), core::PAGE);
                 spawn(actor, request, reply, move |result, reply| End::List {
                     rid,
                     offset,
@@ -201,6 +202,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: DetailsCmd) {
                     query.kind.type_group(),
                     query.text,
                     u64::from(offset),
+                    core::PAGE,
                 );
                 spawn(actor, request, reply, move |result, reply| End::Files {
                     rid,

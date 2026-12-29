@@ -119,11 +119,12 @@ pub async fn message_list(
     rid: String,
     which: MessageList,
     offset: u64,
+    count: u64,
 ) -> Result<Paginated<Message>> {
     match which {
-        MessageList::Pinned => rest.get_pinned(&rid, offset, PAGE).await,
-        MessageList::Starred => rest.get_starred(&rid, offset, PAGE).await,
-        MessageList::Mentions => rest.get_mentioned(&rid, offset, PAGE).await,
+        MessageList::Pinned => rest.get_pinned(&rid, offset, count).await,
+        MessageList::Starred => rest.get_starred(&rid, offset, count).await,
+        MessageList::Mentions => rest.get_mentioned(&rid, offset, count).await,
     }
 }
 
@@ -145,6 +146,7 @@ pub async fn files(
     type_group: Option<&'static str>,
     name: String,
     offset: u64,
+    count: u64,
 ) -> Result<Paginated<FileItem>> {
     let name = name.trim();
     rest.room_files(
@@ -153,7 +155,7 @@ pub async fn files(
         type_group,
         (!name.is_empty()).then_some(name),
         offset,
-        PAGE,
+        count,
     )
     .await
 }
@@ -338,9 +340,17 @@ mod tests {
             assert_eq!(ids, ["u1", "u3"], "{t:?}");
             assert_eq!((p.raw_len, p.refused, p.total), (3, 1, 7));
         }
-        let p = files(rest, RoomType::Channel, "R".into(), None, String::new(), 0)
-            .await
-            .unwrap();
+        let p = files(
+            rest,
+            RoomType::Channel,
+            "R".into(),
+            None,
+            String::new(),
+            0,
+            PAGE,
+        )
+        .await
+        .unwrap();
         let ids: Vec<&str> = p.items.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, ["f1", "f4"]);
         assert_eq!((p.raw_len, p.refused, p.dropped), (4, 1, 1));

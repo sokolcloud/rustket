@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use rocketchat::models::Paginated;
 
+use super::api::PAGE;
 use crate::error::{Failure, Res};
 
 /// Ids told as deleted that are kept while a page is on its way: as many as one
@@ -36,6 +37,8 @@ pub struct Paged<T> {
     removed: HashSet<String>,
     /// All ids told as deleted since the page on its way was asked for.
     told: HashSet<String>,
+    /// The page on its way is asked for a second time, from further up.
+    again: bool,
 }
 
 impl<T> Default for Paged<T> {
@@ -49,6 +52,7 @@ impl<T> Default for Paged<T> {
             loaded: false,
             removed: HashSet::new(),
             told: HashSet::new(),
+            again: false,
         }
     }
 }
@@ -70,6 +74,7 @@ impl<T> Paged<T> {
         self.loaded = false;
         self.removed.clear();
         self.told.clear();
+        self.again = false;
         self.state = LoadState::Loading;
         PageReq {
             seq: self.seq,
@@ -86,6 +91,7 @@ impl<T> Paged<T> {
         self.loaded = false;
         self.removed.clear();
         self.told.clear();
+        self.again = false;
         self.state = LoadState::Idle;
     }
 
@@ -120,6 +126,25 @@ impl<T> Paged<T> {
         })
     }
 
+    /// Where the page of `req` is read from, and how many rows: for
+    /// [`Self::finish_new`] it begins with the last row that is here.
+    pub fn span(&self, req: PageReq) -> (u64, u64) {
+        let back = self.back(req.offset);
+        (req.offset - back, PAGE + back)
+    }
+
+    /// The rows before `offset` that a page brings once more.
+    fn back(&self, offset: u64) -> u64 {
+        offset.min(if self.again { PAGE } else { 1 })
+    }
+
+    /// Whether the page goes on from what was here, or nobody can tell.
+    fn joins(&self, page: &Paginated<T>, id: fn(&T) -> &str) -> bool {
+        let here: HashSet<&str> = self.items.iter().map(id).collect();
+        let known = |i: &str| here.contains(i) || self.removed.contains(i);
+        page.raw_len != page.items.len() || page.items.iter().any(|item| known(id(item)))
+    }
+
     /// Takes out what was deleted, also of a page on its way. The pages after it
     /// go through [`Self::finish_new`].
     pub fn remove(&mut self, id: fn(&T) -> &str, gone: &HashSet<&str>) {
@@ -141,7 +166,8 @@ impl<T> Paged<T> {
 
     /// [`Self::finish`] without what is in the list or was deleted. Returns the
     /// request to send instead when the page may lack a row: the list has moved
-    /// up since it was asked for.
+    /// up since it was asked for, or, asked once, before anyone told of it (no
+    /// row of the page was here).
     #[must_use]
     pub fn finish_new(
         &mut self,
@@ -157,11 +183,31 @@ impl<T> Paged<T> {
             ..req
         };
         if result.is_ok() && req != now {
+            // The rows that are here end elsewhere now: from the start again.
+            self.again = false;
             return Some(now);
         }
+        // None when the server says that the page begins at the offset itself.
+        let back = match &result {
+            Ok(page) if page.offset != now.offset => self.back(now.offset),
+            _ => 0,
+        };
+        if let Ok(page) = &result
+            && back > 0
+            && !self.again
+            && !self.joins(page, id)
+        {
+            self.again = true;
+            return Some(now);
+        }
+        self.again = false;
         let told = std::mem::take(&mut self.told);
+        // What leaves the end of the list, or has left it.
         let mut deleted = 0;
+        let mut cut = None;
         if let Ok(page) = &mut result {
+            deleted = back.saturating_sub(page.raw_len as u64);
+            page.raw_len = page.raw_len.saturating_sub(back as usize);
             for item in page.items.extract_if(.., |item| told.contains(id(item))) {
                 deleted += 1;
                 self.removed.insert(id(&item).to_owned());
@@ -169,9 +215,14 @@ impl<T> Paged<T> {
             let mut known: HashSet<String> = self.removed.clone();
             known.extend(self.items.iter().map(|item| id(item).to_owned()));
             page.items.retain(|item| known.insert(id(item).to_owned()));
+            // Nothing past the offset came, but rows that were missing here: the
+            // server gives fewer than were asked for, and this is not the end.
+            cut = (page.raw_len == 0 && !page.items.is_empty()).then_some(page.total);
         }
         self.finish(now, result);
-        // What the page still had has left the server's list since.
+        if let Some(total) = cut {
+            self.total = total.max(self.next_offset);
+        }
         self.next_offset = self.next_offset.saturating_sub(deleted);
         self.total = self.total.saturating_sub(deleted);
         None
@@ -267,7 +318,8 @@ mod tests {
             p.remove(|s| s, &HashSet::from([gone]));
             let next = p.begin_more().unwrap();
             assert_eq!(next.offset, 4);
-            let page = if kept { of(4..10, 10) } else { of(5..10, 9) };
+            let mut page = if kept { of(4..10, 10) } else { of(5..10, 9) };
+            page.as_mut().unwrap().offset = next.offset;
             assert_eq!(p.finish_new(next, page, |s| s), None);
             assert_eq!(p.items, all(gone), "{gone}, {kept}");
             assert!(!p.has_more());
@@ -341,6 +393,179 @@ mod tests {
         let req = p.begin_more().unwrap();
         assert_eq!(p.finish_new(req, served(&all, req.offset), |s| s), None);
         assert_eq!(p.items, all[..9]);
+    }
+
+    /// The answer to `req`, `size` rows a page, at most `limit` rows.
+    /// `joined`: from where the list asks, else from the offset on as if no row
+    /// came twice.
+    fn answer_of(
+        p: &Paged<String>,
+        req: PageReq,
+        ids: &[String],
+        (size, limit): (usize, usize),
+        joined: bool,
+    ) -> Paginated<String> {
+        let (offset, count) = match joined {
+            true => p.span(req),
+            false => (req.offset, PAGE),
+        };
+        let count = limit.min(size + (count - PAGE) as usize);
+        let rest = ids.get(offset as usize..).unwrap_or_default();
+        let items = rest[..rest.len().min(count)].to_vec();
+        Paginated {
+            raw_len: items.len(),
+            count: items.len() as u64,
+            offset,
+            total: ids.len() as u64,
+            items,
+            refused: 0,
+            dropped: 0,
+        }
+    }
+
+    fn answer(
+        p: &Paged<String>,
+        req: PageReq,
+        ids: &[String],
+        size: usize,
+        joined: bool,
+    ) -> Paginated<String> {
+        answer_of(p, req, ids, (size, usize::MAX), joined)
+    }
+
+    fn walk(seed: u64, joined: bool, deletes: bool, total: fn(u64, u64) -> u64) -> (usize, usize) {
+        walk_of(seed, (5, usize::MAX), 30, joined, deletes, total)
+    }
+
+    /// One list of at most `rows` rows read to its end while rows are deleted
+    /// and told of in any order: the rows it lacks or has too many, and the
+    /// requests. `page`: see [`answer_of`].
+    fn walk_of(
+        seed: u64,
+        page: (usize, usize),
+        rows: usize,
+        joined: bool,
+        deletes: bool,
+        total: fn(u64, u64) -> u64,
+    ) -> (usize, usize) {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut random = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % n
+        };
+        let mut server: Vec<String> = (0..random(rows) + 1).map(|i| format!("s{i}")).collect();
+        let mut untold: Vec<String> = Vec::new();
+        let mut p = Paged::<String>::default();
+        let mut asked = Some(p.reset());
+        let mut read: Option<(PageReq, Paginated<String>)> = None;
+        let mut requests = 1;
+        for step in 0..10_000 {
+            let ending = step > 40;
+            match random(4) {
+                0 if deletes && !ending && !server.is_empty() => {
+                    untold.push(server.remove(random(server.len())));
+                }
+                1 if !untold.is_empty() => {
+                    let id = untold.remove(0);
+                    p.remove(|s| s, &HashSet::from([id.as_str()]));
+                }
+                2 if let Some(req) = asked.take() => {
+                    let mut page = answer_of(&p, req, &server, page, joined);
+                    page.total = total(page.total, random(4) as u64);
+                    read = Some((req, page));
+                }
+                3 if let Some((req, page)) = read.take() => {
+                    asked = p.finish_new(req, Ok(page), |s| s);
+                    requests += usize::from(asked.is_some());
+                }
+                _ => {}
+            }
+            if asked.is_none() && read.is_none() {
+                asked = p.begin_more();
+                requests += usize::from(asked.is_some());
+                if asked.is_none() && ending && untold.is_empty() {
+                    let wrong = server.iter().filter(|s| !p.items.contains(s)).count();
+                    let more = p.items.iter().filter(|s| !server.contains(s)).count();
+                    return (wrong + more, requests);
+                }
+            }
+        }
+        panic!("it does not end");
+    }
+
+    /// Whenever a deletion is told, before a page, with it or after it: the list
+    /// ends with every row that is left. Without one there is no request more.
+    #[test]
+    fn no_row_is_lost_when_a_deletion_is_told_late() {
+        let exact = |t, _| t;
+        let run = |joined, deletes| {
+            let all = (1..=15_000).map(|seed| walk(seed, joined, deletes, exact));
+            all.fold((0, 0), |(lists, sum), (wrong, n)| {
+                (lists + usize::from(wrong > 0), sum + n)
+            })
+        };
+        let (before, after) = (run(false, true), run(true, true));
+        println!("lists with a wrong row, requests: {before:?}, {after:?}");
+        assert!(before.0 > 0, "the walk has the case");
+        assert_eq!(after.0, 0);
+        let (before, after) = (run(false, false), run(true, false));
+        println!("nothing deleted: {before:?}, {after:?}");
+        assert_eq!(before, after);
+    }
+
+    /// A total that is missing, too small or too large ends too.
+    #[test]
+    fn a_wrong_total_does_not_ask_for_ever() {
+        for total in [|_, _| 0, |t: u64, r| t.saturating_sub(r), |t, r| t + r] {
+            for seed in 1..=2_000 {
+                let (_, requests) = walk(seed, true, true, total);
+                assert!(requests < 60, "{requests}");
+            }
+        }
+    }
+
+    /// Nothing of a page was here before: it is asked for once more, from
+    /// further up, and then taken as it is.
+    #[test]
+    fn a_page_is_asked_for_again_once() {
+        let ids = |at: std::ops::Range<usize>| at.map(|i| format!("s{i}")).collect::<Vec<_>>();
+        let mut p = Paged::<String>::default();
+        let first = p.reset();
+        assert_eq!(p.span(first), (0, PAGE));
+        let page = answer(&p, first, &ids(0..60), 25, true);
+        assert_eq!(p.finish_new(first, Ok(page), |s| s), None);
+        let req = p.begin_more().unwrap();
+        assert_eq!(p.span(req), (24, 26));
+        let page = answer(&p, req, &ids(100..160), 25, true);
+        assert_eq!(p.finish_new(req, Ok(page.clone()), |s| s), Some(req));
+        assert_eq!(p.span(req), (0, 50));
+        assert_eq!(p.finish_new(req, Ok(page), |s| s), None);
+        assert!(!p.is_busy());
+        // One that cannot be read whole says nothing.
+        let req = p.begin_more().unwrap();
+        let mut page = answer(&p, req, &ids(200..260), 25, true);
+        page.items.pop();
+        assert_eq!(p.finish_new(req, Ok(page), |s| s), None);
+    }
+
+    /// A server that gives no more than a page at once, or little more: a
+    /// deletion told late, or while a page is asked for again, does not end the
+    /// list. With less than a page rows can be missing, but it ends.
+    #[test]
+    fn a_servers_limit_does_not_end_the_list() {
+        let size = PAGE as usize;
+        for limit in [1, 5, 20, 25, 26, 40, 100] {
+            let all = (1..=4_000).map(|seed| {
+                let (wrong, requests) = walk_of(seed, (size, limit), 120, true, true, |t, _| t);
+                assert!(requests < 500, "{requests}");
+                usize::from(wrong > 0)
+            });
+            let lists: usize = all.sum();
+            println!("limit {limit}: {lists} lists with a wrong row");
+            assert!(limit < size || lists == 0, "{limit}: {lists}");
+        }
     }
 
     #[test]

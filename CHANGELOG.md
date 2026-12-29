@@ -267,6 +267,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suspends; before, nothing happened.
 - Desktop app: pressing Enter to confirm the removal of one workspace can no longer
   remove another whose question has just taken its place.
+- Desktop app: lists of files, threads and messages in the side panel no longer miss a
+  row when something is deleted while they load.
 
 ## [0.6.0] - 2026-12-25
 

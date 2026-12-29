@@ -38,6 +38,7 @@ pub async fn threads(
     filter: ThreadFilter,
     text: String,
     offset: u64,
+    count: u64,
 ) -> Result<Paginated<Message>> {
     let text = text.trim().to_owned();
     rest.threads_list(
@@ -45,20 +46,22 @@ pub async fn threads(
         filter.param(),
         (!text.is_empty()).then_some(text.as_str()),
         offset,
-        PAGE,
+        count,
     )
     .await
 }
 
-/// `chat.search` has no total: a full page means there may be more.
+/// `chat.search` has no total: a full page means there may be more, and so do
+/// [`PAGE`] rows of a longer one (the server's own limit may be that low).
 pub async fn search(
     rest: RestClient,
     rid: String,
     text: String,
     offset: u64,
+    count: u64,
 ) -> Result<Paginated<Message>> {
     let page = rest
-        .search_messages_page(&rid, text.trim(), offset, PAGE)
+        .search_messages_page(&rid, text.trim(), offset, count)
         .await?;
     Ok(search_page(page, offset))
 }
@@ -148,6 +151,44 @@ mod tests {
         assert_eq!((p.refused, p.dropped), (1, 1));
         assert!(p.total > 50 + PAGE, "a full page has more");
         assert_eq!(p.items.len(), PAGE as usize - 2);
+    }
+
+    /// A server that gives at most `limit` rows a page, however many are asked
+    /// for: the search is read to its end.
+    #[test]
+    fn a_search_ends_at_its_end_whatever_the_servers_limit() {
+        use crate::room::panel::paged::Paged;
+        for limit in [25, 26, 40, 100] {
+            for rows in [24, 25, 26, 49, 50, 60, 75] {
+                let mut p = Paged::<Message>::default();
+                let mut next = Some(p.reset());
+                let mut requests = 0;
+                while let Some(req) = next {
+                    let (offset, count) = p.span(req);
+                    let ids = offset..rows.min(offset + count.min(limit));
+                    let message = |i: u64| Message {
+                        id: i.to_string().as_str().into(),
+                        ..Default::default()
+                    };
+                    let items: Vec<Message> = ids.map(message).collect();
+                    let sent = Paginated {
+                        raw_len: items.len(),
+                        count: items.len() as u64,
+                        offset,
+                        total: 0,
+                        refused: 0,
+                        dropped: 0,
+                        items,
+                    };
+                    let page = search_page(sent, offset);
+                    next = p.finish_new(req, Ok(page), |m| m.id.as_str());
+                    next = next.or_else(|| p.begin_more());
+                    requests += 1;
+                    assert!(requests < 9, "it ends");
+                }
+                assert_eq!(p.items.len() as u64, rows, "{limit}");
+            }
+        }
     }
 
     /// A client whose server answers `bodies` in turn, one per connection,
@@ -265,6 +306,7 @@ mod tests {
             Some("image"),
             " cat ".into(),
             25,
+            PAGE,
         )
         .await
         .unwrap();
@@ -277,6 +319,7 @@ mod tests {
             None,
             String::new(),
             0,
+            PAGE,
         )
         .await
         .unwrap();

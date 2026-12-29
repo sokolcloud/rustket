@@ -647,17 +647,23 @@ impl Messages {
             self.query.clone()
         };
         let map = move |r| Msg::Page(req, r);
+        let (offset, count) = self.list.span(req);
         let task = match self.mode {
             Mode::Threads => {
                 let f = self.filter;
-                ctx.rest_task(move |rest| api::threads(rest, rid, f, q, req.offset), map)
+                ctx.rest_task(
+                    move |rest| api::threads(rest, rid, f, q, offset, count),
+                    map,
+                )
             }
             Mode::List(which) => ctx.rest_task(
-                move |rest| api::message_list(rest, rid, which, req.offset),
+                move |rest| api::message_list(rest, rid, which, offset, count),
                 map,
             ),
             Mode::Search if blocked => return Action::none(),
-            Mode::Search => ctx.rest_task(move |rest| api::search(rest, rid, q, req.offset), map),
+            Mode::Search => {
+                ctx.rest_task(move |rest| api::search(rest, rid, q, offset, count), map)
+            }
         };
         Action::task(task)
     }

@@ -134,13 +134,13 @@ impl Files {
     }
 
     fn fetch(&self, req: PageReq, ctx: &UpdateCtx<'_>) -> Action<Msg> {
-        self.ask(req.offset, ctx, move |r| Msg::Page(req, r))
+        self.ask(self.list.span(req), ctx, move |r| Msg::Page(req, r))
     }
 
-    /// A page of the list from `offset` on.
+    /// `count` files of the list from `offset` on.
     fn ask(
         &self,
-        offset: u64,
+        (offset, count): (u64, u64),
         ctx: &UpdateCtx<'_>,
         then: impl FnOnce(Res<Paginated<FileItem>>) -> Msg + Send + 'static,
     ) -> Action<Msg> {
@@ -155,7 +155,10 @@ impl Files {
             None => self.query.clone(),
         };
         let (rid, tg) = (ctx.rid.to_owned(), self.type_group);
-        Action::task(ctx.rest_task(move |rest| api::files(rest, t, rid, tg, q, offset), then))
+        Action::task(ctx.rest_task(
+            move |rest| api::files(rest, t, rid, tg, q, offset, count),
+            then,
+        ))
     }
 
     /// A room that turned encrypted loses the name typed. The files of deleted
@@ -202,7 +205,7 @@ impl Files {
         let file = Box::new(self.list.items[at].clone());
         // The middle of a page, as files may have come and gone.
         let offset = (at as u64).saturating_sub(PAGE / 2);
-        self.ask(offset, ctx, move |r| Msg::Checked(file, offset, r))
+        self.ask((offset, PAGE), ctx, move |r| Msg::Checked(file, offset, r))
     }
 
     /// Once the names are not searched any more the field is gone, and what
@@ -600,7 +603,10 @@ mod tests {
         rig.with(|files, ctx| files.update(Msg::More, ctx));
         let seq = req.seq;
         let answer = |rig: &mut Rig, offset: u64, files: &[(&str, i64)], total: u64| {
-            let p = Ok(page(files, total));
+            let p = Ok(Paginated {
+                offset,
+                ..page(files, total)
+            });
             rig.with(|f, ctx| f.update(Msg::Page(PageReq { seq, offset }, p), ctx))
         };
         rig.files.drop_files(&HashSet::from(["b"]));
@@ -612,6 +618,34 @@ mod tests {
         answer(&mut rig, 2, &[("a", 10)], 3);
         let ids: Vec<&str> = rig.files.list.items.iter().map(|f| f.id.as_str()).collect();
         assert_eq!(ids, ["e", "c", "a"]);
+    }
+
+    /// A message that was not held here is deleted, and the next page comes
+    /// before anyone tells of it: no file is left out.
+    #[tokio::test]
+    async fn a_page_that_begins_too_late_is_asked_for_again() {
+        let mut rig = Rig::new();
+        let req = rig.files.list.reset();
+        let first = page(&[("e", 50), ("d", 40)], 5);
+        rig.files.list.finish(req, Ok(first));
+        rig.with(|files, ctx| files.update(Msg::More, ctx));
+        let req = PageReq { offset: 2, ..req };
+        assert_eq!(rig.files.list.span(req), (1, PAGE + 1));
+        let answer = |rig: &mut Rig, offset: u64, files: &[(&str, i64)]| {
+            let p = Paginated {
+                offset,
+                ..page(files, 4)
+            };
+            rig.with(|f, ctx| f.update(Msg::Page(req, Ok(p)), ctx))
+        };
+        // Without "e".
+        answer(&mut rig, 1, &[("b", 20), ("a", 10)]);
+        assert!(rig.files.list.is_busy(), "asked again");
+        assert_eq!(rig.files.list.span(req), (0, PAGE + 2));
+        answer(&mut rig, 0, &[("d", 40), ("c", 30), ("b", 20), ("a", 10)]);
+        let ids: Vec<&str> = rig.files.list.items.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["e", "d", "c", "b", "a"]);
+        assert!(!rig.files.list.is_busy() && !rig.files.list.has_more());
     }
 
     /// Of a message that was not held here the server knows which file was its.
