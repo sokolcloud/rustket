@@ -1,18 +1,19 @@
 //! The messages of the rooms: the pages of `rooms.history` and the other
 //! requests about one room or message (`lib/messages/loadRoomHistory.ts`,
 //! `api/v1/chat.ts`, `api/v1/rooms.ts`, `api/v1/subscriptions.ts`), and the
-//! controls that edit and delete one, mark a room unread from one on or say who
-//! is typing.
+//! controls that edit, delete or react to one, mark a room unread from one on
+//! or say who is typing.
 
+use super::changes::{News, drop_quotes, knows_emoji, reacted, texts};
+use super::sending::came;
 use super::*;
 use crate::answers::failure;
-use crate::mock_rc::fixture;
 
 /// `API_Upper_Count_Limit`.
 const MOST: usize = 100;
 
 /// The time and id of a message; the id breaks a tie.
-fn place(m: &Value) -> Option<(DateTime<Utc>, &str)> {
+pub(super) fn place(m: &Value) -> Option<(DateTime<Utc>, &str)> {
     Some((m["ts"].as_str().and_then(time)?, m["_id"].as_str()?))
 }
 
@@ -22,11 +23,20 @@ fn param(r: &Request, name: &str) -> Option<String> {
 }
 
 /// A refusal of the server's that names a kind.
-fn refused(kind: &str, text: &str) -> Reply {
+pub(super) fn refused(kind: &str, text: &str) -> Reply {
     let error = format!("{text} [{kind}]");
     Reply::json(
         400,
         json!({"success": false, "error": error, "errorType": kind}),
+    )
+}
+
+/// The same with the details that the server gives.
+pub(super) fn thrown(kind: &str, text: &str, details: Value) -> Reply {
+    let error = format!("{text} [{kind}]");
+    Reply::json(
+        400,
+        json!({"success": false, "error": error, "errorType": kind, "details": details}),
     )
 }
 
@@ -140,10 +150,9 @@ impl State {
         let row = self.rows.iter().position(|row| row.rid() == rid);
         let messages = row.map(|row| &self.rows[row].messages);
         let newest = messages.into_iter().flatten().filter_map(place).max();
-        let came = Utc::now() - r.at.elapsed();
         self.reads.push(
             json!({"rid": rid, "readThreads": threads, "newest": newest.map(|(_, id)| id),
-                   "atMs": came.timestamp_millis()}),
+                   "atMs": came(r).timestamp_millis()}),
         );
         match row.filter(|row| self.rows[*row].sub.is_some()) {
             Some(row) => {
@@ -252,29 +261,34 @@ impl State {
         if self.rows[row].messages[i].get("t").is_some() {
             return Err("the second id must be a message with a text to edit");
         }
-        let now = iso(self.now());
-        let r = &mut self.rows[row];
-        let m = &mut r.messages[i];
-        let by = json!({"_id": m["u"]["_id"], "username": m["u"]["username"]});
-        merge(
-            m,
-            &json!({"msg": text, "md": paragraphs(text), "mentions": [], "channels": [],
-                    "urls": [], "editedAt": now, "editedBy": by, "_updatedAt": now}),
-        );
-        // The quotes were links of the old text.
-        if let Some(all) = m["attachments"].as_array_mut() {
-            all.retain(|a| a["message_link"].is_null());
+        let mut m = self.rows[row].messages[i].clone();
+        merge(&mut m, &texts(text));
+        drop_quotes(&mut m);
+        let by = m["u"].clone();
+        let news = self.rewrite((row, i), m, &by);
+        self.tell_all(row, &news);
+        Ok(())
+    }
+
+    /// Somebody else gives a message a reaction or takes it back; what is so
+    /// already stays.
+    pub(super) fn react_as(
+        &mut self,
+        row: usize,
+        id: &str,
+        from: &User,
+        emoji: &str,
+        on: bool,
+    ) -> Result<(), Refused> {
+        let i = self.message_of(row, id)?;
+        let m = &self.rows[row].messages[i];
+        let key = format!(":{}:", emoji.replace(':', ""));
+        if !knows_emoji(&key, m) {
+            return Err("emoji must be the name of an emoji that the server knows");
         }
-        let m = m.clone();
-        let last = r.room["lastMessage"]["_id"] == id;
-        if last {
-            let now = self.now();
-            let room = &mut self.rows[row].room;
-            merge(room, &json!({"lastMessage": m, "_updatedAt": iso(now)}));
-        }
-        self.tell_message(row, &m);
-        if last {
-            self.tell_room("updated", &self.rows[row].room);
+        if reacted(m, &key, from) != on {
+            let news = self.set_reaction((row, i), from, &key, on);
+            self.tell_all(row, &news);
         }
         Ok(())
     }
@@ -287,20 +301,8 @@ impl State {
         if m.get("tmid").is_some() || m.get("tcount").is_some() {
             return Err("the second id must not be a message of a thread");
         }
-        let now = self.now();
-        let r = &mut self.rows[row];
-        let m = r.messages.remove(i);
-        let rid = r.rid().to_owned();
-        if r.room["lastMessage"]["_id"] == id {
-            r.set_last();
-        }
-        r.room["msgs"] = json!(r.room["msgs"].as_u64().unwrap_or(0).saturating_sub(1));
-        r.room["_updatedAt"] = json!(iso(now));
-        let event = format!("{rid}/deleteMessage");
-        let args = json!([{"_id": m["_id"]}]);
-        self.deleted.push((rid, m["_id"].clone(), now));
-        self.mock.stream("stream-notify-room", &event, args);
-        self.tell_room("updated", &self.rows[row].room);
+        let news = self.take_out((row, i), false);
+        self.tell_all(row, &news);
         Ok(())
     }
 
@@ -322,11 +324,13 @@ impl State {
         if sent >= seen {
             return Ok(());
         }
-        let before = iso(sent - TimeDelta::milliseconds(1));
-        let change = json!({"alert": true, "open": true, "unread": 1, "ls": before});
-        let (_, sub) = self.update_sub(row, &change);
-        self.tell_sub("updated", &sub);
+        let news = self.unread_from(row, sent);
+        self.tell_all(row, &[news]);
         Ok(())
+    }
+
+    fn tell_all(&self, row: usize, news: &[News]) {
+        self.tell_news(self.rows[row].rid(), news);
     }
 
     /// `UI_Use_Real_Name` is on, so the event has the real name.

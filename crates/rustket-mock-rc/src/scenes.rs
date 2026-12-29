@@ -11,6 +11,7 @@
 //! | `rooms` | `sign-in` with one room of every kind and mark, below |
 //! | `many-rooms` | `sign-in` with 300 channels and 60 direct messages, below |
 //! | `reading` | `sign-in` with rooms that have a history, below |
+//! | `changes` | `reading` with six rooms more, below, the permissions of the server's roles over messages, a time limit for editing and deleting, and the emoji `:tea_time:` |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
 //! | `two-factor-app` | then a code of the app: `123456` or the backup code `ABCD-1234` |
 //! | `two-factor-mail` | then a mailed code; the first login mails it |
@@ -64,7 +65,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -110,6 +111,30 @@
 //! | `spoiler-link` | a covered spoiler and a link to `<url>/handbook`, an address of the mock that answers 404 |
 //! | `ignored` | by Tomás |
 //!
+//! The rooms of `changes` that `reading` does not have (`changeable.rs`), all
+//! channels but the last and all read. The ids of the messages are
+//! `<rid>-<word>`, the oldest first. What Maya may do follows from the
+//! server's rules and defaults: without a role she edits and deletes what is
+//! her own, and pinning is for an owner. She can react and star everywhere,
+//! but not react in the last read-only room. Editing and deleting are allowed
+//! for ten years (5,256,000 minutes), counted by the scene's clock here and by
+//! the machine's in the app; both agree on every message until December 2036.
+//! The other rooms are those of `reading`, where she has no role either:
+//!
+//! | Id, name | What Maya may do | Messages |
+//! |---|---|---|
+//! | `demo-owner`, "workshop" | everything, to everybody's messages: she owns it | `leo` (`:thumbsup:` by Maya and Sam, `:tea_time:` by Inês), `own`, `quote` (Maya's, a quote of `leo`), `pinned` (Priya's, pinned by Maya, without the server's line about it), `starred` (Inês's), `file` (Maya's, with a caption), `sam` |
+//! | `demo-member`, "kitchen" | nothing to other people's but react and star | `leo` (`:rocket:` by Sam), `own` (`:heart:` by Leo and Inês), `parent` (Maya's) with `reply` by Sam, which the room does not show, `priya`, `own-last` |
+//! | `demo-late`, "cellar" | neither edit nor delete her messages of 4 January 2016 | `own-older`, `leo-old`, `own-old`, all of 2016; `priya`, `own` of the 21st |
+//! | `demo-ro-react`, "bulletin" | read-only with reactions: not edit | `leo` (`:eyes:` by Sam and Tomás), `own`, `priya` |
+//! | `demo-ro`, "house-rules" | read-only: neither edit nor react | the same words |
+//! | `demo-dm-leo`, "Leo Fischer" | as in `demo-member`; nobody can pin in a direct message | `leo`, `own` (`:thumbsup:` by Leo), `leo-last` |
+//!
+//! In the read-only rooms Maya can still delete her own message: with a time
+//! limit the server looks at the time alone. Without one
+//! (`setting?key=Message_AllowDeleting_BlockDeleteInMinutes&value=0`) it
+//! refuses that too.
+//!
 //! What a server with rows of its own answers, that is every scene but
 //! `fixtures` and `wrong-password` (`world.rs`). `/__mock/rooms`,
 //! `/__mock/presence` and `/__mock/avatar` change it and tell the live sockets:
@@ -126,11 +151,14 @@
 //! | `chat.sendMessage` | keeps the message under the client's id as the room's last one, with its mention when it begins with `@maya`; the room is read for the user up to it. Its time is that of the scene's clock; without one the 21st 10:00:00, a second later with each message, so it can stand above older rows of a room. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/sent`. A line `[ ](<address of the server>/…?msg=<id>)` at the start becomes the quote of a message Maya can read. Other markup stays text. A reply in a thread is counted at its parent |
 //! | what it refuses, in the server's order | longer than `Message_MaxAllowedSize` in UTF-16 units (5,000 when it is not set): `error-message-size-exceeded`; an unknown room: `error-invalid-room`; `room_is_archived`; a private room Maya is not in: `error-not-allowed`; `room_is_blocked`; "You can't send messages because the room is readonly."; `You_have_been_muted`; a plain text in an encrypted room while `E2E_Enable` is on (`new-keys`): `error-not-allowed`. All but the first also put a private notice of `rocket.cat` into the room, which nothing stores |
 //! | an `_id` that is there already | nothing is stored or told: 400 "Cannot read properties of undefined (reading 'starred')", without a code |
+//! | `chat.react`, `chat.update`, `chat.delete`, `chat.pinMessage`, `chat.unPinMessage`, `chat.starMessage`, `chat.unStarMessage`, `subscriptions.unread` | change the message, the room and the subscription by the server's rules (`world/changes.rs`) and refuse in its words. Who may do what comes from `permissions.listAll`: outside `changes` that has no permission to pin or to delete, so both are refused there. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/changes` |
+//! | a pin | puts the line `message_pinned` into the room, which is counted but is no last message. As from the server the sockets hear of the line and the room, not of the pinned message |
+//! | a deleted message | goes; with `Message_ShowDeletedStatus` on, and for one with replies, it stays as a row "message removed" |
 //! | `/avatar/<username>`, `/avatar/uid/<id>`, `/avatar/room/<rid>` | the server's SVG with one letter, a discussion's that of its parent. Leo has a PNG, Sam a 404 (but not in `empty`). Unlike the real server's they need no credentials |
 //! | The messages of a room | in the scenes without a history its last one, and those of the controls |
 //! | `rooms.history` | the server's pages: `count` (20 without, at most 100), `previous` or `next` in milliseconds, without the message of that time; `cursor`; `firstUnread` and `unreadNotLoaded` after `lastSeen`; no replies that the room does not show with `showThreadMessages=false`; never a type that the room hides. 404 for an unknown room, 403 for a private one Maya is not in. `aroundId` is refused |
 //! | `subscriptions.read` | reads the room; without `readThreads` unread threads stay, and the mark with them. Told to the sockets; listed by `/__mock/reads`. 400 without a subscription |
-//! | `chat.syncMessages` | what is newer than `lastUpdate`, of any type, and the messages that `do=delete` removed since |
+//! | `chat.syncMessages` | what is newer than `lastUpdate`, of any type, and the messages that were deleted since |
 //! | `chat.getMessage`, `rooms.info` (`roomId`, `roomName`) | also of a channel Maya is not in; 400 for what is unknown or private |
 //! | `subscriptions.getOne` | `null` for a room without a subscription |
 //!
@@ -203,18 +231,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
-use crate::avatars::Look;
+use crate::avatars::{self, Look};
+use crate::changeable;
 use crate::login::{self, Factor, OldMail};
 use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
 use crate::rows::{self, INES, LEO, MAYA, PRIYA, Row, SAM, TOMAS, User};
 use crate::services;
-use crate::world::{Start, Status, World};
+use crate::world::{OWN_EMOJI, Start, Status, World};
 
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 18] = [
+const SCENES: [(&str, Setup); 19] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -244,6 +273,13 @@ const SCENES: [(&str, Setup); 18] = [
     }),
     ("reading", |m| {
         Some(with_history(m, reading::reading(&m.url())))
+    }),
+    ("changes", |m| {
+        let mut rows = reading::reading(&m.url());
+        rows.extend(changeable::rooms(&m.url()));
+        let world = with_history(m, rows);
+        may_change(m, &world);
+        Some(world)
     }),
     ("many-messages", |m| {
         Some(with_history(m, reading::many_messages()))
@@ -422,6 +458,46 @@ fn with_history(mock: &MockRc, rows: Vec<Row>) -> World {
     let world = workspace(mock, rows, statuses(), vec![], false, clock);
     with_form(mock, &world, Factor::None);
     world
+}
+
+/// The permissions of the server's roles over messages, a time limit for
+/// editing and deleting, and an emoji of the workspace's own.
+fn may_change(mock: &MockRc, world: &World) {
+    // The defaults of 8.9.1 (`lib/authorization/constant/permissions.ts`).
+    let moderators: &[&str] = &["admin", "owner", "moderator"];
+    world.allow(&[
+        ("edit-message", moderators),
+        ("delete-message", moderators),
+        ("pin-message", moderators),
+        ("post-readonly", moderators),
+        ("delete-own-message", &["admin", "user"]),
+        ("force-delete-message", &["admin", "owner"]),
+        ("bypass-time-limit-edit-and-delete", &["bot", "app"]),
+    ]);
+    for (id, value) in [
+        ("Message_AllowEditing", json!(true)),
+        ("Message_AllowDeleting", json!(true)),
+        ("Message_AllowPinning", json!(true)),
+        ("Message_AllowStarring", json!(true)),
+        ("Message_ShowDeletedStatus", json!(false)),
+        (
+            "Message_AllowEditing_BlockEditInMinutes",
+            json!(changeable::LIMIT),
+        ),
+        (
+            "Message_AllowDeleting_BlockDeleteInMinutes",
+            json!(changeable::LIMIT),
+        ),
+    ] {
+        mock.set_setting(id, value);
+    }
+    let [name, alias] = OWN_EMOJI;
+    let own = json!([{"_id": "demo-emoji", "name": name, "aliases": [alias], "extension": "png",
+                      "etag": "demo-1", "_updatedAt": "2026-12-01T08:00:00.000Z"}]);
+    let all = json!({"emojis": {"update": own, "remove": []}, "success": true});
+    mock.route("GET", "/api/v1/emoji-custom.list", Reply::json(200, all));
+    let picture = Reply::bytes(200, "image/png", avatars::PICTURE.to_vec());
+    mock.route("GET", &format!("/emoji-custom/{name}.png"), picture);
 }
 
 /// Maya's workspace with these rows, the statuses of those who are not

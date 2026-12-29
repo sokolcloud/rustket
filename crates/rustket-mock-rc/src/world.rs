@@ -4,8 +4,10 @@
 //! (`publications/room`, `publications/subscription`, `users.presence`,
 //! `hooks/messages/notifyUsersOnMessage.ts`, `lib/readMessages.ts`,
 //! `messaging/unread/unreadMessages.ts`, `lib/rooms`). The requests and controls of single messages: `messages`;
-//! what the user sends: `sending`; what a phone is told of: `pushing`.
+//! what the user sends: `sending`; what the user changes: `changes`; what a
+//! phone is told of: `pushing`.
 
+mod changes;
 mod messages;
 mod pushing;
 mod sending;
@@ -18,9 +20,10 @@ use chrono::{DateTime, SubsecRound as _, TimeDelta, Utc};
 use serde_json::{Value, json};
 use url::form_urlencoded;
 
+pub use self::changes::OWN_EMOJI;
 use self::sending::Echo;
 use crate::avatars::{self, Look};
-use crate::mock_rc::{MockRc, Reply, Request};
+use crate::mock_rc::{MockRc, Reply, Request, fixture};
 use crate::rows::{Mention, Row, TOMAS, User, What, iso, mention, merge, message, paragraphs};
 
 /// A `from` of `users.presence` older than this is answered in full.
@@ -91,6 +94,10 @@ struct State {
     reads: Vec<Value>,
     /// The answer of [`World::sent`], each with its request's arrival.
     sent: Vec<(Instant, Value)>,
+    /// The answer of [`World::changes`], each with its request's arrival.
+    changes: Vec<(Instant, Value)>,
+    /// Those of `permissions.listAll`.
+    permissions: Vec<Value>,
     echo: Echo,
     /// How many sent messages were kept.
     kept: u32,
@@ -129,6 +136,8 @@ impl World {
                 user,
             }
         });
+        let permissions = fixture("permissions_list_all.json");
+        let permissions: Value = serde_json::from_str(&permissions).unwrap_or_default();
         let world = Self(Arc::new(Mutex::new(State {
             mock: mock.clone(),
             record: start.record,
@@ -138,6 +147,11 @@ impl World {
             deleted: vec![],
             reads: vec![],
             sent: vec![],
+            changes: vec![],
+            permissions: permissions["update"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
             echo: Echo::default(),
             kept: 0,
             special_names: start.special_names,
@@ -165,6 +179,7 @@ impl World {
         });
         let sender = world.clone();
         mock.route_fn("POST", "/api/v1/chat.sendMessage", move |r| sender.send(r));
+        world.route_changes(mock);
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world
@@ -196,12 +211,12 @@ impl World {
             }
             Some(
                 "message" | "edit" | "delete" | "typing" | "read" | "unread" | "state" | "remove"
-                | "rename",
+                | "rename" | "react",
             ) => {}
             _ => {
                 return Err(
-                    "do must be message, edit, delete, typing, read, unread, state, remove, add \
-                     or rename",
+                    "do must be message, edit, delete, react, typing, read, unread, state, remove, \
+                     add or rename",
                 );
             }
         }
@@ -212,6 +227,11 @@ impl World {
             .position(|row| row.rid() == rid && row.sub.is_some())
             .ok_or("rid must be a room of the user's list")?;
         let text = || param("text").ok_or("text must be the message's text");
+        let on = || match param("on").as_deref() {
+            Some("1") => Ok(true),
+            Some("0") => Ok(false),
+            _ => Err("on must be 1 or 0"),
+        };
         // The first `id` is the server's.
         let id = || {
             let all = form_urlencoded::parse(r.query.as_bytes());
@@ -224,13 +244,18 @@ impl World {
         match param("do").as_deref() {
             Some("edit") => state.edit(row, &id()?, &text()?)?,
             Some("delete") => state.delete(row, &id()?)?,
+            Some("react") => {
+                let from = state.author(row, param("from"))?;
+                if from.id == state.people[0].user.id {
+                    return Err("from must be somebody else");
+                }
+                let emoji = param("emoji").ok_or("emoji must be the name of an emoji")?;
+                let on = param("on").is_none() || on()?;
+                state.react_as(row, &id()?, &from, &emoji, on)?;
+            }
             Some("typing") => {
                 let from = state.author(row, param("from"))?;
-                let on = match param("on").as_deref() {
-                    Some("1") => true,
-                    Some("0") => false,
-                    _ => return Err("on must be 1 or 0"),
-                };
+                let on = on()?;
                 state.typing(row, &from, on);
             }
             Some("read") => state.read(row, true),
@@ -750,7 +775,7 @@ fn in_event(record: &Value) -> Value {
             let field = |(k, v): (&String, &Value)| {
                 let date = matches!(
                     k.as_str(),
-                    "ts" | "ls" | "lm" | "lr" | "tlm" | "editedAt" | "_updatedAt"
+                    "ts" | "ls" | "lm" | "lr" | "tlm" | "editedAt" | "pinnedAt" | "_updatedAt"
                 );
                 let at = v.as_str().filter(|_| date).and_then(time);
                 let v = at.map(|at| json!({"$date": at.timestamp_millis()}));

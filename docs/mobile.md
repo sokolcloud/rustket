@@ -7032,7 +7032,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
   of theirs. The same goes for the messages of `demo-blocks` in `reading`
-  (`example.com`, `example.org`).
+  and `changes` (`example.com`, `example.org`).
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7040,7 +7040,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   of message and block (`demo-blocks`, ids `demo-blocks-<word>`), an empty, a
   read-only and an encrypted one, and two the user is not in: a channel to
   preview and a private room that refuses. `many-messages` has a room of 3,000
-  messages. The two have a clock that shows 21 December 2026 12:00 UTC when the
+  messages, and `changes` is `reading` with six rooms more (below). The three
+  have a clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
   `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
@@ -7078,9 +7079,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|send`
-  with `&how=ok|hold|cut|not-found|error|limit` (for `send` also `lost` and
-  `refused`) sets how these requests are
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|send|change|react|edit|delete|pin|star|unread`
+  with `&how=ok|hold|cut|not-found|error|limit` (for `send` and the changes also
+  `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
   answer with `ok`; let it go within 60 seconds, then the app gives up and the call fails. One that is cut or not
   found changes nothing on the server (no code is counted, no mail goes out).
@@ -7091,8 +7092,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `read` `subscriptions.read`, `sync` `chat.syncMessages`, `info` `rooms.info`,
   `message` `chat.getMessage` and `send` `chat.sendMessage`. `limit` refuses the
   next request only, for 2 seconds; `not-found` is refused for `history`, since
-  the client then asks an older method, and for `send`. A held `read` marks the
-  room at once, only its answer waits.
+  the client then asks an older method, for `send` and for the
+  changes. A held `read` marks the room at once, only its answer waits.
   `reads` lists the `subscriptions.read` that reached the server, with the
   newest message of the room then and the machine's time. What is held is
   answered as it was when it was asked for.
@@ -7120,8 +7121,39 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   - `rooms?do=state&rid=…` with one of `ro`, `archived`, `muted`, `blocked`,
     `blocker` and `encrypted` as `=1` or `=0` changes who may write (`blocked`:
     the partner blocked the user, `blocker`: the user the partner), without the
-    system line a real server writes. `setting?key=Message_MaxAllowedSize&value=…`
-    changes that setting alone.
+    system line a real server writes. `setting?key=…&value=…` changes
+    `Message_MaxAllowedSize` or one of the settings below.
+- **Changing messages against the mock** (`world/changes.rs`, `changeable.rs`).
+  In every scene with rows `chat.react`, `chat.update`, `chat.delete`,
+  `chat.pinMessage`, `chat.unPinMessage`, `chat.starMessage`,
+  `chat.unStarMessage` and `subscriptions.unread` change the message, the room
+  and the subscription as Rocket.Chat 8.9.1 does and refuse in its order, words
+  and codes; what they did is in `rooms.history`, `chat.syncMessages` and
+  `chat.getMessage`. The permissions are those that `permissions.listAll`
+  tells the app. Only the scene `changes` has the server's defaults for
+  messages: elsewhere nobody may pin or delete. The rooms of `changes` (the
+  table at the head of `scenes.rs`) differ in what the user may do: owner, no
+  role, too late to edit and delete, read-only with and without reactions, a
+  direct message; the ids of their messages are `<rid>-<word>`.
+  - As on the server the sockets do not hear of a pinned message itself, only of
+    the line about it; and a room with a time limit for deleting lets the user
+    delete an own message also while it is read-only.
+  - The time limit of `changes` is ten years: the app measures it by the
+    machine's clock, not by the scene's. A `setting` with a shorter one makes
+    the scene's December look too old to an app that runs after it.
+  - `echo` holds for the changes as for a send, and `answer?on=change` for all
+    of them, `react`, `edit`, `delete`, `pin`, `star` and `unread` for one kind,
+    which goes before `change`. `hold` and `lost` do the change, `cut`, `error`,
+    `limit` and `refused` do not.
+  - `changes` lists the requests with the ids and `done`; of an edit the length
+    and a digest of the text, of a reaction only whether it was given or taken
+    back.
+  - `setting?key=…` switches editing, deleting, pinning and starring off
+    (`Message_AllowEditing`, …), sets the two time limits in minutes and
+    `Message_ShowDeletedStatus`.
+  - The emoji that the server knows are those of the apps' small picker with
+    their other names, `:tea_time:` of its own (`changes` tells the app of it)
+    and those a message has already.
 - **The mock's rooms and people** (`rows.rs`, `world.rs`, `avatars.rs`). Every
   scene but `fixtures` and `wrong-password` has one state of rooms,
   subscriptions and people. `rooms` has one room of every kind and mark (the
@@ -7138,20 +7170,21 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   the live sockets (`rooms-changed`, `subscriptions-changed`,
   `__my_messages__`, `deleteMessage`, `user-activity`, `user-status`,
   `updateAvatar`):
-  `rooms?do=message|edit|delete|typing|read|unread|state|remove|add|rename`,
+  `rooms?do=message|edit|delete|react|typing|read|unread|state|remove|add|rename`,
   `presence?user=…&status=…`,
   `avatar?user=…&how=letter|png|not-found`. A change made while the app is
   suspended reaches it only by its catch-up. Unread numbers follow the server's
   defaults: a direct message counts, in a channel only a mention does
-  (`&mention=me|all`). Changes are stamped with the real clock (in `reading` and
-  `many-messages` with the scene's), the scenes' rows with days in December
+  (`&mention=me|all`). Changes are stamped with the real clock (in `reading`,
+  `changes` and `many-messages` with the scene's), the scenes' rows with days in December
   2026; `&at=…` sets only the time a message shows (refused in a scene with a
   clock). The text of `message` and `edit` is taken as it is, a paragraph for
   each line, without markup or mentions, where a real server parses it: only
   `&mention=` makes a mention. `message` answers the id of the message;
   `edit`, `delete` and `unread` (the first unread message from then on, as
   "mark unread" in another client) take it as a second `id` after the server's.
-  A message of a thread cannot be deleted here.
+  `react` (`&from=…&emoji=…`, `&on=0` takes it back) is a reaction of somebody
+  else. `delete` refuses a message of a thread.
   A rename marks the room unread, as on the server.
 - **The mock's push notifications** (`push.rs`, `world/pushing.rs`).
   `pushTokens` lists the tokens the server holds, `pushServer?state=on|off|official|broken`

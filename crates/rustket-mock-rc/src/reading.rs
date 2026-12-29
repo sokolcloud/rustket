@@ -96,7 +96,7 @@ fn end(messages: &[Value]) -> String {
     last.unwrap_or_default().to_owned()
 }
 
-fn read(row: Row, messages: Vec<Value>) -> Row {
+pub fn read(row: Row, messages: Vec<Value>) -> Row {
     let seen = end(&messages);
     row.holds(messages, Some(&seen))
 }

@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 mod answers;
 mod avatars;
+mod changeable;
 mod control;
 mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
@@ -64,25 +65,34 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              info       rooms.info
              message    chat.getMessage
              send       chat.sendMessage
-        how  ok         as the scene does; also lets go what is held. For send, cut and
-                        lost end what is held too: its connection breaks off, and the
-                        message stays in the room
+             change     each of the following:
+             react      chat.react
+             edit       chat.update
+             delete     chat.delete
+             pin        chat.pinMessage and chat.unPinMessage
+             star       chat.starMessage and chat.unStarMessage
+             unread     subscriptions.unread
+                        What is set for one of these six goes before what is set for
+                        change, until it is ok again
+        how  ok         as the scene does; also lets go what is held. For send and the
+                        changes, cut and lost end what is held under the same name too:
+                        its connection breaks off, and what it did stays
              hold       the answer waits for ok (the request is listed at once, and has
                         its effect at once: a held read marks the room and tells the
-                        sockets, a held send is in the room, and echo says when the
-                        sockets hear); the app gives up after 60 seconds, so let it go
-                        before
+                        sockets, a held send is in the room, a held change is done, and
+                        echo says when the sockets hear); the app gives up after 60
+                        seconds, so let it go before
              cut        the connection breaks off without an answer
-             not-found  a 404 that is not the API's; refused for send, and for history,
+             not-found  a 404 that is not the API's; refused for send, the changes and history,
                         where the client then asks an older method
              error      a 500
              limit      the next request only: a 429 that asks for 2 seconds (by the
                         machine's clock); then ok
-             lost       for send only: the server does what it is asked, and the
-                        connection breaks off without an answer
-             refused    for send only: a 400 with error-not-allowed
-                   A send that comes in under cut, error, limit or refused leaves
-                   nothing in the room.
+             lost       for send and the changes only: the server does what it is
+                        asked, and the connection breaks off without an answer
+             refused    for send and the changes only: a 400 with error-not-allowed
+                   A send or a change that comes in under cut, error, limit or refused
+                   does nothing.
     GET  /__mock/reads?id=1            the subscriptions.read that the server handled, in
                                        order: {\"reads\":[{\"rid\",\"readThreads\",\"newest\",
                                        \"atMs\"}]}. newest: the id of the room's newest
@@ -93,15 +103,35 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        stored: whether this request put the message into
                                        the room: false for one cut, failed, limited or
                                        refused, and for an id that is there already
-    POST /__mock/echo?id=1&how=<how>   when the sockets hear of a message the user sent:
+    GET  /__mock/changes?id=1          every request of answer's change that came in whole, in
+                                       order: {\"changes\":[{\"what\",\"rid\",\"id\",\"done\",
+                                       \"atMs\"}]}. what: the last part of the endpoint's name
+                                       (react, update, delete, pinMessage, unPinMessage,
+                                       starMessage, unStarMessage, unread). id: the
+                                       message, null for an unread with the room alone; rid:
+                                       its room, null for an unknown message. done: false for
+                                       one cut, failed, limited or refused, and for one that
+                                       found nothing to change. A react that says so has
+                                       \"on\", but not its emoji; an update instead of the text
+                                       its \"length\" in UTF-16 units and its \"digest\": FNV-1a,
+                                       64 bits, of its UTF-8 bytes in 16 hex digits
+    POST /__mock/echo?id=1&how=<how>   when the sockets hear of what the user sent or changed:
         how  after      once its answer is written, let go or lost, as from the start
              before     at once; the answer comes 300 ms later, or when it is let go
              never      not at all; it is in rooms.history, chat.syncMessages and
                         chat.getMessage all the same
-                   What holds when the message comes in counts for it.
-    POST /__mock/setting?id=1&key=Message_MaxAllowedSize&value=<n>
-                                       the longest message in UTF-16 units, told to the
-                                       sockets; no other key
+                   What holds when the message or change comes in counts for it.
+    POST /__mock/setting?id=1&key=<key>&value=<value>
+                                       a setting of the server, told to the sockets:
+        key   Message_MaxAllowedSize                       the longest message, in UTF-16
+                                                           units
+              Message_AllowEditing, Message_AllowDeleting,
+              Message_AllowPinning, Message_AllowStarring  true or false
+              Message_ShowDeletedStatus                    true: a deleted message stays as
+                                                           a row that says so
+              Message_AllowEditing_BlockEditInMinutes,
+              Message_AllowDeleting_BlockDeleteInMinutes   how old a message may be; 0: any
+                                                           age
     GET  /__mock/pushTokens?id=1       the devices' push tokens the server holds, the oldest
                                        registration first: {\"tokens\":[{\"user\",\"app\",
                                        \"kind\",\"token\"}]}. kind: apn or gcm; token: its first
@@ -119,8 +149,8 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                    another token (not after official) or after a new sign-in; what was
                    Registered or OfficialGateway stays so in a new session.
 
-The next four change what the server holds and tell the live sockets. They, reads, sent
-and echo work in the scenes with rows of their own: all but \"fixtures\" and
+The next four change what the server holds and tell the live sockets. They, reads, sent,
+changes and echo work in the scenes with rows of their own: all but \"fixtures\" and
 \"wrong-password\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
@@ -133,14 +163,19 @@ and echo work in the scenes with rows of their own: all but \"fixtures\" and
                                        line: no markup, no other mention, unlike the
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
-                                       (refused in \"reading\" and \"many-messages\", which
-                                       have a clock of their own)
+                                       (refused in \"reading\", \"changes\" and
+                                       \"many-messages\", which have a clock of their own)
     POST /__mock/rooms?id=1&do=edit&rid=<rid>&id=<message id>&text=<text>
                                        its author gives a message another text, taken as
                                        it is too; its mentions go. The first id is the
                                        server's, the second the message's
     POST /__mock/rooms?id=1&do=delete&rid=<rid>&id=<message id>
                                        a message goes; not one of a thread
+    POST /__mock/rooms?id=1&do=react&rid=<rid>&id=<message id>&from=<username>&emoji=<name>
+                                       somebody else reacts to a message; &on=0: takes it
+                                       back. The name without or with colons, of an emoji
+                                       that the server knows: src/world/changes.rs lists
+                                       them. Nothing changes when it is so already
     POST /__mock/rooms?id=1&do=typing&rid=<rid>&from=<username>&on=1|0
                                        somebody begins or stops typing; the app forgets
                                        it by itself after 15 seconds
@@ -191,7 +226,7 @@ to sign in on: the web app at /home?loginClient=desktop and a page for each serv
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
-messages of \"reading\" (example.com and example.org).
+messages of \"reading\" and \"changes\" (example.com and example.org).
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

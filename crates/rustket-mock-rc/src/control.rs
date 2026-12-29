@@ -103,10 +103,11 @@ pub fn start() -> MockRc {
         let param = |name| r.query_param(name).unwrap_or_default();
         let on = On::named(&param("on")).ok_or(
             "on must be options, login, code, mail, me, rooms, avatars, history, read, sync, \
-             info, message or send",
+             info, message, send, change, react, edit, delete, pin, star or unread",
         )?;
         let how = How::named(&param("how")).ok_or(
-            "how must be ok, hold, cut, not-found, error or limit, for send lost or refused too",
+            "how must be ok, hold, cut, not-found, error or limit, for send and the changes \
+             lost or refused too",
         )?;
         s.answers.set(on, how)?;
         Ok(json!({}))
@@ -121,13 +122,28 @@ pub fn start() -> MockRc {
     });
     on_server(&control, &servers, "POST", "setting", |s, r| {
         let key = r.query_param("key").unwrap_or_default();
-        if key != "Message_MaxAllowedSize" {
-            return Err("key must be Message_MaxAllowedSize");
-        }
-        let value = r.query_param("value").and_then(|v| v.parse::<u32>().ok());
-        let value = value.filter(|v| *v > 0);
-        let value = value.ok_or("value must be a whole number from 1")?;
-        s.mock.set_setting(&key, json!(value));
+        let value = r.query_param("value").unwrap_or_default();
+        let number = value.parse::<u32>().ok();
+        let value = match key.as_str() {
+            "Message_MaxAllowedSize" => {
+                let number = number.filter(|n| *n > 0);
+                json!(number.ok_or("value must be a whole number from 1")?)
+            }
+            "Message_AllowEditing_BlockEditInMinutes"
+            | "Message_AllowDeleting_BlockDeleteInMinutes" => {
+                json!(number.ok_or("value must be a whole number from 0")?)
+            }
+            "Message_AllowEditing"
+            | "Message_AllowDeleting"
+            | "Message_AllowPinning"
+            | "Message_AllowStarring"
+            | "Message_ShowDeletedStatus" => {
+                let on = value.parse::<bool>();
+                json!(on.map_err(|_| "value must be true or false")?)
+            }
+            _ => return Err("key must be a setting that --help names"),
+        };
+        s.mock.set_setting(&key, value.clone());
         let args = json!(["updated", {"_id": key, "value": value}]);
         s.mock
             .stream("stream-notify-all", "public-settings-changed", args);
@@ -139,7 +155,11 @@ pub fn start() -> MockRc {
     on_server(&control, &servers, "POST", "pushServer", |s, r| {
         s.push.set_server(r)
     });
-    let lists: [(&str, List); 2] = [("reads", World::reads), ("sent", World::sent)];
+    let lists: [(&str, List); 3] = [
+        ("reads", World::reads),
+        ("sent", World::sent),
+        ("changes", World::changes),
+    ];
     for (name, list) in lists {
         on_server(&control, &servers, "GET", name, move |s, _| {
             let world = s.world.as_ref();

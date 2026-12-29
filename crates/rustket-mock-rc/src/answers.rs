@@ -1,6 +1,6 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
-//! of the room list, of an open room, of a send and of the pictures from now
-//! on.
+//! of the room list, of an open room, of a send, of the changes of a message
+//! and of the pictures from now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -29,6 +29,16 @@ pub enum On {
     Message,
     /// `chat.sendMessage`.
     Send,
+    /// All of the following.
+    Change,
+    React,
+    Edit,
+    Delete,
+    /// Both ways, as the next one.
+    Pin,
+    Star,
+    /// `subscriptions.unread`.
+    Unread,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -62,7 +72,7 @@ struct Kind {
 pub struct Answers(Arc<Mutex<HashMap<On, Kind>>>);
 
 impl Answers {
-    /// `world` lists every send, also one that its route never sees.
+    /// `world` lists every send and change, also one that its route never sees.
     pub fn install(mock: &MockRc, world: Option<World>) -> Self {
         let answers = Self::default();
         let all = answers.clone();
@@ -70,32 +80,35 @@ impl Answers {
             let Some(on) = On::of(r) else {
                 return Take::Route;
             };
-            if let (On::Send, Some(world)) = (on, &world) {
-                world.send_came(r);
+            match &world {
+                Some(world) if on == On::Send => world.send_came(r),
+                Some(world) if on.is_change() => world.change_came(r),
+                _ => {}
             }
             all.take(on)
         });
         answers
     }
 
-    /// Without `not-found` for a page and a send: the client takes a 404 that
-    /// is not the API's for a server without the endpoint and asks an older
-    /// method for the page instead; no server that the app knows is without
-    /// the send.
+    /// Without `not-found` for a page, a send and a change: the client takes a
+    /// 404 that is not the API's for a server without the endpoint and asks an
+    /// older method for the page instead; no server that the app knows is
+    /// without the others.
     pub fn set(&self, on: On, how: How) -> Result<(), &'static str> {
-        if matches!(on, On::History | On::Send) && how == How::NotFound {
-            return Err("how must not be not-found for history or send");
+        let writes = on == On::Send || on.is_change();
+        if (writes || on == On::History) && how == How::NotFound {
+            return Err("how must not be not-found for history, send or a change");
         }
-        if on != On::Send && matches!(how, How::Lost | How::Refused) {
-            return Err("how must be lost or refused for send only");
+        if !writes && matches!(how, How::Lost | How::Refused) {
+            return Err("how must be lost or refused for send or a change only");
         }
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let kind = all.entry(on).or_default();
         kind.how = how;
         match how {
             How::Ok => std::mem::take(&mut kind.gate).open(),
-            // A held send is in the room already: its answer breaks off.
-            How::Cut | How::Lost if on == On::Send => std::mem::take(&mut kind.gate).cut(),
+            // What is held was done already: its answer breaks off.
+            How::Cut | How::Lost if writes => std::mem::take(&mut kind.gate).cut(),
             _ => {}
         }
         Ok(())
@@ -103,6 +116,13 @@ impl Answers {
 
     fn take(&self, on: On) -> Take {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // What is said of one change goes before what is said of all.
+        let own = all.get(&on).is_some_and(|kind| kind.how != How::Ok);
+        let on = if on.is_change() && !own {
+            On::Change
+        } else {
+            on
+        };
         let Some(kind) = all.get_mut(&on) else {
             return Take::Route;
         };
@@ -129,6 +149,19 @@ pub fn failure(status: u16, error: &str) -> Reply {
 }
 
 impl On {
+    fn is_change(self) -> bool {
+        matches!(
+            self,
+            Self::Change
+                | Self::React
+                | Self::Edit
+                | Self::Delete
+                | Self::Pin
+                | Self::Star
+                | Self::Unread
+        )
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "options" => Self::Options,
@@ -144,6 +177,13 @@ impl On {
             "info" => Self::Info,
             "message" => Self::Message,
             "send" => Self::Send,
+            "change" => Self::Change,
+            "react" => Self::React,
+            "edit" => Self::Edit,
+            "delete" => Self::Delete,
+            "pin" => Self::Pin,
+            "star" => Self::Star,
+            "unread" => Self::Unread,
             _ => return None,
         })
     }
@@ -167,6 +207,12 @@ impl On {
             ("GET", "/api/v1/rooms.info") => Self::Info,
             ("GET", "/api/v1/chat.getMessage") => Self::Message,
             ("POST", "/api/v1/chat.sendMessage") => Self::Send,
+            ("POST", "/api/v1/chat.react") => Self::React,
+            ("POST", "/api/v1/chat.update") => Self::Edit,
+            ("POST", "/api/v1/chat.delete") => Self::Delete,
+            ("POST", "/api/v1/chat.pinMessage" | "/api/v1/chat.unPinMessage") => Self::Pin,
+            ("POST", "/api/v1/chat.starMessage" | "/api/v1/chat.unStarMessage") => Self::Star,
+            ("POST", "/api/v1/subscriptions.unread") => Self::Unread,
             ("GET", path) if path.starts_with("/avatar/") => Self::Avatars,
             _ => return None,
         })

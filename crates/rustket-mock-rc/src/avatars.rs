@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::mock_rc::{Reply, Request};
 
 /// An invented pattern, 88 by 88 pixels.
-const PICTURE: &[u8] = include_bytes!("avatar.png");
+pub const PICTURE: &[u8] = include_bytes!("avatar.png");
 const COLOURS: [&str; 6] = [
     "#158D65", "#7F1B9F", "#B68D00", "#E26D0E", "#10529E", "#6C727A",
 ];

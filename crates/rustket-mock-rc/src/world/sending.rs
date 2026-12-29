@@ -14,7 +14,7 @@ use crate::rows::{self, NOBODYS_KEY, mention_before};
 /// `Message_MaxAllowedSize` where a server does not set it.
 const MOST: u64 = 5_000;
 /// How long the answer comes after the sockets when these hear first.
-const AHEAD: Duration = Duration::from_millis(300);
+pub(super) const AHEAD: Duration = Duration::from_millis(300);
 
 /// When the sockets hear of a sent message.
 #[derive(Clone, Copy, Default)]
@@ -28,9 +28,9 @@ pub enum Echo {
 }
 
 /// Why a message is not taken.
-struct No {
+pub(super) struct No {
     /// The error as the answer has it.
-    error: &'static str,
+    pub(super) error: &'static str,
     /// The text of the private notice in the room.
     notice: &'static str,
     /// Its code, which `error` then ends with.
@@ -52,6 +52,17 @@ fn coded(error: &str, code: &str) -> Reply {
         json!({"success": false, "error": error, "errorType": code,
                "details": {"method": "sendMessage"}}),
     )
+}
+
+/// Whether the body of `r` came whole.
+pub(super) fn whole(r: &Request) -> bool {
+    let length = r.header("content-length").and_then(|l| l.parse().ok());
+    length.is_none_or(|l: usize| l <= r.raw.len())
+}
+
+/// When `r` came, by the machine's clock.
+pub(super) fn came(r: &Request) -> DateTime<Utc> {
+    Utc::now() - r.at.elapsed()
 }
 
 impl World {
@@ -76,14 +87,12 @@ impl World {
     /// Notes a `chat.sendMessage` before anything answers it. One whose body
     /// did not come whole is left out.
     pub fn send_came(&self, r: &Request) {
-        let length = r.header("content-length").and_then(|l| l.parse().ok());
-        if length.is_some_and(|l: usize| l > r.raw.len()) {
+        if !whole(r) {
             return;
         }
-        let came = Utc::now() - r.at.elapsed();
         let m = &r.json()["message"];
         let entry = json!({"rid": m["rid"], "id": m["_id"], "text": m["msg"], "stored": false,
-                           "atMs": came.timestamp_millis()});
+                           "atMs": came(r).timestamp_millis()});
         self.lock().sent.push((r.at, entry));
     }
 
@@ -98,17 +107,7 @@ impl World {
             entry["stored"] = json!(true);
         }
         let reply = Reply::json(200, json!({"message": m, "success": true}));
-        match state.echo {
-            Echo::Before => {
-                state.tell_sent(&m);
-                reply.no_sooner(Instant::now() + AHEAD)
-            }
-            Echo::After => {
-                let world = self.clone();
-                reply.then(move || world.lock().tell_sent(&m))
-            }
-            Echo::Never => reply,
-        }
+        self.echoed(&state, reply, move |state| state.tell_sent(&m))
     }
 }
 
@@ -170,12 +169,7 @@ impl State {
             &mut m,
             &json!({"rid": rid, "ts": ts, "_updatedAt": iso(now)}),
         );
-        if let Some(rest) = text.strip_prefix(&format!("@{}", me.username))
-            && !rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
-            mention_before(&mut m, Mention::Me, &me, rest);
-        }
-        self.quote(&mut m, text);
+        self.marks(&mut m, text);
 
         let alone = tmid.is_some() && sent["tshow"] != true;
         if let Some(tmid) = &tmid {
@@ -200,13 +194,13 @@ impl State {
         Ok(m)
     }
 
-    fn find(&self, id: &str) -> Option<(&Row, &Value)> {
+    pub(super) fn find(&self, id: &str) -> Option<(&Row, &Value)> {
         let mut all = self.rows.iter();
         all.find_map(|row| Some((row, row.messages.iter().find(|m| m["_id"] == id)?)))
     }
 
     /// The room the user may write into.
-    fn writable(&self, rid: &str, encrypted: bool) -> Result<usize, No> {
+    pub(super) fn writable(&self, rid: &str, encrypted: bool) -> Result<usize, No> {
         let row = self.rows.iter().position(|row| row.rid() == rid);
         let Some(i) = row else {
             return Err(no("error-invalid-room", "Invalid room"));
@@ -224,7 +218,7 @@ impl State {
         }
         let me = json!(self.people[0].user.username);
         let lists = |key: &str| room[key].as_array().is_some_and(|all| all.contains(&me));
-        if room["ro"] == true && !lists("unmuted") {
+        if room["ro"] == true && !self.may("post-readonly", i) && !lists("unmuted") {
             let error = "You can't send messages because the room is readonly.";
             return Err(no(error, error));
         }
@@ -243,6 +237,18 @@ impl State {
             });
         }
         Ok(i)
+    }
+
+    /// What of `text` is markup here: the user's mention at the start, and
+    /// quotes.
+    pub(super) fn marks(&self, m: &mut Value, text: &str) {
+        let me = &self.people[0].user;
+        if let Some(rest) = text.strip_prefix(&format!("@{}", me.username))
+            && !rest.starts_with(|c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            mention_before(m, Mention::Me, me, rest);
+        }
+        self.quote(m, text);
     }
 
     /// Lines `[ ](<address of a message>)` at the start of `text` become
@@ -285,7 +291,9 @@ impl State {
         }
         merge(m, &json!({"md": md, "urls": urls}));
         if !quotes.is_empty() {
-            m["attachments"] = json!(quotes);
+            let mut all = m["attachments"].as_array().cloned().unwrap_or_default();
+            all.extend(quotes);
+            m["attachments"] = json!(all);
         }
     }
 

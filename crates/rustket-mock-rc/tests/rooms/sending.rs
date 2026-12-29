@@ -35,7 +35,7 @@ impl Raw {
 }
 
 impl Program {
-    fn echo(&self, id: u64, how: &str) {
+    pub fn echo(&self, id: u64, how: &str) {
         self.ok("POST", &format!("/__mock/echo?id={id}&how={how}"));
     }
 
@@ -62,14 +62,14 @@ impl Program {
 }
 
 /// A live socket with the user's streams.
-struct Socket<'a> {
+pub struct Socket<'a> {
     p: &'a Program,
     id: u64,
-    ws: Ddp,
+    pub ws: Ddp,
 }
 
 impl<'a> Socket<'a> {
-    fn new(p: &'a Program, id: u64, raw: &Raw) -> Self {
+    pub fn new(p: &'a Program, id: u64, raw: &Raw) -> Self {
         let mut ws = open_ddp(&raw.url);
         resume(&mut ws, &raw.who[1].1);
         for (n, (stream, event)) in [
@@ -98,18 +98,18 @@ impl<'a> Socket<'a> {
     }
 
     /// The next event: its description and its arguments.
-    fn event(&mut self) -> (String, Value) {
+    pub fn event(&mut self) -> (String, Value) {
         let frame = self.next();
         (told(&frame), frame["fields"]["args"].clone())
     }
 
     /// The next so many events, which may still be on their way.
-    fn some(&mut self, count: usize) -> Vec<(String, Value)> {
+    pub fn some(&mut self, count: usize) -> Vec<(String, Value)> {
         (0..count).map(|_| self.event()).collect()
     }
 
     /// What was told so far and not read yet.
-    fn heard(&mut self) -> Vec<(String, Value)> {
+    pub fn heard(&mut self) -> Vec<(String, Value)> {
         let mark = format!("/__mock/avatar?id={}&user=ines&how=letter", self.id);
         self.p.ok("POST", &mark);
         let mut all = vec![];
@@ -123,7 +123,7 @@ impl<'a> Socket<'a> {
     }
 }
 
-fn names(events: &[(String, Value)]) -> Vec<&str> {
+pub fn names(events: &[(String, Value)]) -> Vec<&str> {
     events.iter().map(|(name, _)| name.as_str()).collect()
 }
 
