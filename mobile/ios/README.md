@@ -631,6 +631,8 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   `room_composer_cannot_send_too_long`: no text says it better yet. The line with "Cancel" stays all the same. The
   sentence stays until the text is shorter or has gone out, also after a tap that sent nothing. Why a message came back
   takes its place.
+- When "Paste" brings no text, the system says nothing: `composer.line` and VoiceOver do, once for one paste, unless the
+  person has stopped it. The line goes with the next change of the text.
 - The buttons stand under the field at accessibility sizes, but not on a turned phone, where 100 points are left above the
   keyboard. The place of the button that hides the keyboard is always kept.
 - Heights are asked for (`HostedView.size`), not waited for: a line that comes or goes moves the newest message in the
@@ -1504,8 +1506,9 @@ finger was taken away (`cancelled`) and not lifted, and the button still stands 
 within the button in the tree of that name, the app lost the tap; beside it, the page moved between the walk's look and
 the finger. Alerts, menus and a few buttons are tapped directly: there the last finger can be an earlier one. The
 system's "Paste" is one of them: where its menu has gone and nothing has come into the field after 20 seconds, it is
-chosen once more, with a line `paste | chosen again`. That happened once, on GitHub's iOS 26.5, with the finger on the
-right place. A tap on the clock is the system's and not among the fingers: where the rooms have not moved at all after
+chosen once more, with a line `paste | chosen again`. That happened on GitHub's slow Macs, once for both tries, with the
+finger on the right place. The lines have the last steps to and from the pasteboard (`PasteNotes`): without "asked" the
+finger has chosen nothing, "no text" has the pasteboard's error, "loaded" without "put in" is the field's own fault. A tap on the clock is the system's and not among the fingers: where the rooms have not moved at all after
 it there is another, once, with a line `lost tap`. Where a covered message of `testHidden` stays covered after a tap
 that came, the walk taps the same place once more, writes `second tap | answered` or `not answered`, and fails all the
 same. A field that is not empty 5 seconds after as many deletes as its text is long gets more of them for what is left,

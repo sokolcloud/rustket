@@ -14,6 +14,10 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     var sentBlank: (() -> Void)?
     /// Told each time that not all of what somebody put in had room: never cut in silence.
     var wasCut: (() -> Void)?
+    /// Told when somebody has pasted and no text came. The system closes its menu and says nothing.
+    var pasteFailed: (() -> Void)?
+    /// The parts of what is pasted that are still loaded, and whether one of the others was all right.
+    private var parts = (loading: 0, isFine: false)
     /// Something in the field is another than before, whoever has changed it.
     var changed: (() -> Void)?
     /// Its text has other lines now.
@@ -251,8 +255,16 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     func textPasteConfigurationSupporting(
         _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting, transform item: any UITextPasteItem
     ) {
-        let put: @Sendable (String?) -> Void = { text in
-            if let text { item.setResult(string: text) } else { item.setNoResult() }
+        // All parts of one paste are asked for in the same turn.
+        parts.loading += 1
+        let put: @Sendable (String?, (any Error)?) -> Void = { [weak self] text, error in
+            let hasText = text?.isEmpty == false
+            if hasText, let text { item.setResult(string: text) } else { item.setNoResult() }
+            // The person has stopped it themselves, as they can while it comes from another device. The provider hands
+            // on its own error, with that one in it.
+            let errors = error.map { [$0] + ($0 as NSError).underlyingErrors } ?? []
+            let isStopped = errors.contains { ($0 as? CocoaError)?.code == .userCancelled }
+            Task { @MainActor in self?.partEnded(isFine: hasText || isStopped) }
         }
         let (provider, styled) = (item.itemProvider, UTType.rtf.identifier)
         if provider.canLoadObject(ofClass: NSString.self) {
@@ -260,21 +272,28 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
                 #if DEBUG
                     PasteNotes.noteLoaded(text as? String, error)
                 #endif
-                put(text as? String)
+                put(text as? String, error)
             }
         } else if provider.hasItemConformingToTypeIdentifier(styled) {
-            provider.loadDataRepresentation(forTypeIdentifier: styled) { data, _ in
+            provider.loadDataRepresentation(forTypeIdentifier: styled) { data, error in
                 let words = data.flatMap {
                     try? NSAttributedString(
                         data: $0, options: [.documentType: NSAttributedString.DocumentType.rtf],
                         documentAttributes: nil)
                 }
                 // Without the signs that stand for pictures.
-                put(words?.string.replacingOccurrences(of: "\u{FFFC}", with: ""))
+                put(words?.string.replacingOccurrences(of: "\u{FFFC}", with: ""), error)
             }
         } else {
-            item.setNoResult()
+            put(nil, nil)
         }
+    }
+
+    private func partEnded(isFine: Bool) {
+        parts = (parts.loading - 1, parts.isFine || isFine)
+        guard parts.loading == 0 else { return }
+        if !parts.isFine { pasteFailed?() }
+        parts.isFine = false
     }
 
     func textPasteConfigurationSupporting(

@@ -252,6 +252,25 @@ final class RoomComposerTests: XCTestCase {
         XCTAssertNil(part("composer.line"))
     }
 
+    func testAPasteThatBroughtNothingIsToldUntilSomethingIsTyped() async throws {
+        stage = try await RoomStage()
+        let told = listen()
+        try await stage.open(Records.timeline(rows(0..<30)))
+        let sentence = L10n.mobile_composer_paste_failed
+        func paste(_ text: String) { field.paste(itemProviders: [NSItemProvider(object: text as NSString)]) }
+        for next in [{ self.write("b") }, { paste("more") }] {
+            told.sentences = []
+            paste("")
+            try await waitUntil("it is told") { told.sentences == [sentence] }
+            XCTAssertEqual(part("composer.line")?.label, label(sentence))
+            try await settle()
+            XCTAssertNotNil(part("composer.line"), "it goes by itself")
+            next()
+            try await waitUntil("it goes") { self.part("composer.line") == nil }
+            XCTAssertEqual(told.sentences, [sentence])
+        }
+    }
+
     // The page and its list
 
     func testTheFirstMessageOfAnEmptyRoom() async throws {

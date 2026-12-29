@@ -87,7 +87,7 @@ final class RoomKeeper {
     private var tooLong = String()
     private var say: @MainActor (LocalizedText) -> Void = { _ in }
     private var texts: Texts?
-    private var cut: Cut?
+    private var unput: Unput?
     /// What lies over the messages.
     let over: RoomOver
     /// The choice of a quote whose bar has come.
@@ -97,13 +97,16 @@ final class RoomKeeper {
     /// The line of the message whose edit was ended by the button in its bar.
     private var left: String?
 
-    /// Something had no room in the text. The line about it stays until the text is shorter, or until a message comes
-    /// back, which has a line of its own.
-    private struct Cut {
+    /// Something did not get into the text. The line about it stays until a message comes back, which has a line of its
+    /// own, or until the text is shorter: if there was no room; another one: if nothing came to be pasted.
+    private struct Unput {
         /// Of the text, in UTF-16 units.
         let length: Int
         /// Whose text it is, and how many failures there were until then.
         let owner: FieldTap?
+        let isPaste: Bool
+
+        func stands(with length: Int) -> Bool { isPaste ? length == self.length : length >= self.length }
     }
 
     init(_ model: RoomModel) {
@@ -126,7 +129,8 @@ final class RoomKeeper {
             guard let value = self?.page.composer.value, value.edit != nil else { return }
             model?.saveEdit(for: value.tap)
         }
-        field.wasCut = { [weak self] in self?.wasCut() }
+        field.wasCut = { [weak self] in self?.didNotPut(isPaste: false) }
+        field.pasteFailed = { [weak self] in self?.didNotPut(isPaste: true) }
         page.toNewest = { [weak self, weak model] in
             // It comes under a finger that taps once more, too: the place in the list would be lost.
             guard let self, page.timeline?.drawing.acts.isResting != true else { return }
@@ -221,12 +225,13 @@ final class RoomKeeper {
         var value = value
         let old = page.composer.value
         // A message that had to wait for older pages takes the text away without a tap, or says why it does not go.
-        if let cut, page.field.textStorage.length < cut.length || model?.writing.button != cut.owner {
-            self.cut = nil
+        if let unput, !unput.stands(with: page.field.textStorage.length) || model?.writing.button != unput.owner {
+            self.unput = nil
         }
         // What waits for older pages can be stopped only there.
-        if cut != nil, value.hasField, value.line?.cancel == nil {
-            value.line = ComposerValue.Line(kind: .note, text: tooLong)
+        if let unput, value.hasField, value.line?.cancel == nil {
+            let words = unput.isPaste ? texts?.resolve(L10n.mobile_composer_paste_failed) : tooLong
+            value.line = words.map { ComposerValue.Line(kind: .note, text: $0) } ?? value.line
         }
         let isAwaited = value.line?.kind == .error || value.line?.cancel != nil
         let isNew = isAwaited && value.line != old.line
@@ -286,15 +291,15 @@ final class RoomKeeper {
 
     private func typed(_ text: String, _ base: UInt64, _ withWord: String?) {
         link?.typed(text, base: base, withWord: withWord)
-        guard let cut, text.utf16.count < cut.length else { return }
-        self.cut = nil
+        guard let unput, unput.isPaste || !unput.stands(with: text.utf16.count) else { return }
+        self.unput = nil
         show()
     }
 
-    private func wasCut() {
-        cut = Cut(length: page.field.textStorage.length, owner: model?.writing.button)
+    private func didNotPut(isPaste: Bool) {
+        unput = Unput(length: page.field.textStorage.length, owner: model?.writing.button, isPaste: isPaste)
         show()
-        say(L10n.room_composer_cannot_send_too_long)
+        say(isPaste ? L10n.mobile_composer_paste_failed : L10n.room_composer_cannot_send_too_long)
     }
 }
 
