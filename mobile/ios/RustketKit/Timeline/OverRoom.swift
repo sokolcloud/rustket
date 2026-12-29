@@ -80,6 +80,7 @@ extension RoomModel {
         guard isThere, !saysGone(id, atMs: atMs) else { return }
         guard hasRow(id) else { return saysNotLoaded(MessageChange.delete.name) }
         around.goesOn()
+        writing.edit.deletionIsAsked(id)
         lay(.delete, id, atMs: atMs ?? self.atMs(id))
     }
 

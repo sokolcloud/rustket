@@ -168,7 +168,7 @@ final class MessageEditEndTests: EditTestCase {
         leaveRoom()
         gate.open()
         let sentence = try await toldSoon()
-        XCTAssertEqual(sentence, "general (Server a): Edit: \(Self.changedText)")
+        XCTAssertEqual(sentence, "Lounge (Server a): Edit: \(Self.changedText)")
         try await enter()
         shows("new", edit: true)
         XCTAssertEqual(error(), Self.changedText)
@@ -327,7 +327,7 @@ final class MessageEditEndTests: EditTestCase {
         gate.open()
         let sentence = try await toldSoon()
         XCTAssertEqual(
-            sentence, Texts.english.resolve(L10n.mobile_room_left_not_sent(room: "general (Server a)")))
+            sentence, Texts.english.resolve(L10n.mobile_room_left_not_sent(room: "Lounge (Server a)")))
         XCTAssertNil(model.composerNote)
         try await quietWindow(0.02)
         XCTAssertNil(told(), "told twice")
@@ -377,7 +377,7 @@ final class MessageEditEndTests: EditTestCase {
         app.navigator.path = HomePath(server: "a", places: app.places + [.room(rid: "random")])
         gate.open()
         let said = try await toldSoon()
-        XCTAssertTrue(said.hasPrefix("general (Server a): "))
+        XCTAssertTrue(said.hasPrefix("Lounge (Server a): "))
         _ = log.taken()
     }
 }

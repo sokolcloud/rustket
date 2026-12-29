@@ -95,7 +95,6 @@ final class EditFlowTests: WritingFlowTestCase {
         try await ended()
         XCTAssertTrue(edit.isOpen && edit.isChanged)
         try await shows("The bench is oiled now 🪵")
-        // The first base: the core knows its own text there.
         try await save()
         XCTAssertFalse(edit.isOpen)
         try await shows("The bench is oiled now 🪵, twice")
@@ -206,26 +205,54 @@ final class EditFlowTests: WritingFlowTestCase {
 
     // The process
 
+    /// It ends once `text` is on the disk; the next one has the edit with it.
+    private func dies(with text: String, _ meanwhile: () async throws -> Void = {}) async throws {
+        try await waitUntil("on the disk", timeout: 30) { phone.texts.holds(text) }
+        try await needSaved()
+        phone.texts.die()
+        (room, field) = (nil, nil)
+        try await background()
+        account = nil
+        try await phone.stop()
+        try await meanwhile()
+        try await phone.start()
+        account = try XCTUnwrap(phone.app.accounts.first)
+        try await live()
+        try await waitRow("marked", Self.rid) { $0.hasDraft }
+        try await page()
+        XCTAssertTrue(edit.isOpen && field.text == text)
+    }
+
+    /// The next core knows nothing of what this one has saved.
+    func testAnEditThatGoesOnAfterASaveIsNoForeignChangeInTheNextProcess() async throws {
+        try await enterEditing()
+        change("One")
+        try await mock.answer(.edit, .hold)
+        try await rested()
+        field.send()
+        try await waitUntil("asked", timeout: 30) { edit.isSaving }
+        type(" and two")
+        try await mock.answer(.edit, .ok)
+        try await ended()
+        try await shows("One")
+        try await dies(with: "One and two")
+        try await save()
+        XCTAssertNil(edit.error)
+        XCTAssertFalse(edit.isOpen)
+        try await shows("One and two")
+        let all = try await updates()
+        XCTAssertEqual(all, ["3 true", "11 true"])
+    }
+
     func testAnEditOutlivesTheProcessAndKnowsItsMessage() async throws {
         try await enterEditing()
         for isOther in [false, true] {
             let text = isOther ? "Second try" : "First try"
             if !edit.isOpen { try await begin() }
             change(text)
-            try await waitUntil("on the disk", timeout: 30) { phone.texts.holds(text) }
-            try await needSaved()
-            phone.texts.die()
-            (room, field) = (nil, nil)
-            try await background()
-            account = nil
-            try await phone.stop()
-            if isOther { try await mock.edit(Self.own, in: Self.rid, "Theirs") }
-            try await phone.start()
-            account = try XCTUnwrap(phone.app.accounts.first)
-            try await live()
-            try await waitRow("marked", Self.rid) { $0.hasDraft }
-            try await page()
-            XCTAssertTrue(edit.isOpen && field.text == text)
+            try await dies(with: text) {
+                if isOther { try await self.mock.edit(Self.own, in: Self.rid, "Theirs") }
+            }
             if isOther {
                 try await shows("Theirs")
                 try await save()
@@ -246,7 +273,7 @@ final class EditFlowTests: WritingFlowTestCase {
         try await live()
         for (rid, has) in [("demo-owner", true), ("demo-ro", false)] {
             try await openRoom(rid)
-            let opening = room.menu(for: "\(rid)-own")
+            let opening = room.openMenu("\(rid)-own")
             try await waitUntil("filled", timeout: 30) { opening.isWhole }
             XCTAssertEqual(opening.menu.groups.joined().contains(.edit), has, rid)
             leave()

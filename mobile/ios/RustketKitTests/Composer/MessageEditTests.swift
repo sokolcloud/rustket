@@ -249,7 +249,7 @@ final class MessageEditTests: EditTestCase {
         XCTAssertNil(told())
     }
 
-    /// What was typed after the tap is a new change of the same edit, which keeps its first base.
+    /// What was typed after the tap is a new change of the same edit, of the text that was saved.
     func testWhatIsTypedWhileItIsSavedIsANewChange() async throws {
         try await begin()
         change("new")
@@ -265,7 +265,7 @@ final class MessageEditTests: EditTestCase {
         field.type("est")
         try await save()
         XCTAssertEqual(edits.saves.map(\.text), ["new", "newest"])
-        XCTAssertEqual(edits.saves.map(\.base), ["old", "old"])
+        XCTAssertEqual(edits.saves.map(\.base), ["old", "new"])
         shows("", edit: false)
     }
 

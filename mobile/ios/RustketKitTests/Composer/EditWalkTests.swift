@@ -408,10 +408,8 @@ final class EditWalkTests: EditTestCase {
                 close()
             } else {
                 isNews = false
-                if now?.base == nil {
-                    now?.base = one.text.trimmingCharacters(in: .whitespaces)
-                    now?.mayReplace = false
-                }
+                now?.base = one.text.trimmingCharacters(in: .whitespaces)
+                now?.mayReplace = false
             }
         case .changed: (now!.known, now!.base, now!.mayReplace) = (nil, nil, true)
         case .unsureDone, .unsureNot: now?.known = nil

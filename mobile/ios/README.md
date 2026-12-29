@@ -977,16 +977,18 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
   the core then would take the text of now for its beginning. The text of another message is asked for before anything is
   asked about an open edit, which stays when there is none.
 - **A save** is one call through `MessageChanges`, so neither the page nor the background ends it. The text stays in the
-  field, and what is typed since is a new change of the same edit, with its first `base`. "Changed meanwhile" sent nothing:
-  the next save goes without a `base`, as does one of an edit that has none, after the same sentence. That is for one save:
-  an edit that goes on after it has the saved text for its `base`. An end that nobody knows says so. The answer to a save that was given up says nothing of the next edit; only that it may stand there all the
-  same is told.
+  field, and what is typed since is a new change of the same edit, whose `base` is the saved text, trimmed as the core
+  does. The first one would do in this process alone, where the core knows its own texts. "Changed meanwhile" sent
+  nothing: the next save goes without a `base`, as does one of an edit that has none, after the same sentence. After every
+  other end the `base` stays, and an end that nobody knows says so. The answer to a save that was given up says nothing of
+  the next edit; only that it may stand there all the same is told.
 - **A message above the loaded ones** is not known to the core, so a save asks for the older pages first, as a quote does
   (`QuotePages`, one of its own: `RoomWriting.editPages`). When they do not bring it the field says so, nothing was sent,
   and the text stays to be copied.
 - A blank text is never saved: `MessageEdit.question` asks whether the message is to be deleted. The person's own deletion
   of the message ends its edit, also one that waits, but only with the text of when the question was asked: whoever puts
-  that question calls `MessageEdit.deletionIsAsked` first, else the text of the yes counts. One that was deleted by somebody else keeps the text.
+  that question calls `MessageEdit.deletionIsAsked` first, else the text of the yes counts. One that was deleted by
+  somebody else keeps the text.
 - Nothing plain leaves for a room that is encrypted: `ComposerLine.refusesPlainText` is asked directly before the call.
 - An unchanged edit ends with the page. A changed one stays without a question, in the desk and in the file; `question` asks
   only before the person's own cancel, another edit or a quote, which is done after the yes, if

@@ -147,6 +147,25 @@ final class LateEditsTests: EditTestCase {
         XCTAssertTrue(edit.isOpen && edit.text.contains("Pecans"), "a text from before went with the answer")
     }
 
+    /// The same for the question of the menu.
+    func testTheMenusDeletionIsOfTheTextThatWasSeenToo() async throws {
+        for isLate in [false, true] {
+            let edits = kept("m", "old", "Pecans")
+            let gate = try await startLate(edits)
+            if !isLate {
+                gate.open()
+                try await waitUntil("read") { edit.isOpen }
+            }
+            model.askDelete("m")
+            let number = try XCTUnwrap(model.over?.number)
+            gate.open()
+            try await waitUntil("read after the question") { edit.isOpen }
+            model.confirmDelete(number)
+            try await answered()
+            XCTAssertEqual(edit.isOpen, isLate, "late \(isLate)")
+        }
+    }
+
     func testAnEditThatIsReadAfterTheDeletionWasAskedForStays() async throws {
         let file = try await startLate(kept("m", "old", "Pecans"))
         let gate = Gate()
@@ -231,7 +250,7 @@ final class LateEditsTests: EditTestCase {
             if isLeft {
                 leaveRoom()
                 let sentence = try await toldSoon()
-                XCTAssertTrue(sentence.hasPrefix("general (Server a): Edit: "))
+                XCTAssertTrue(sentence.hasPrefix("Lounge (Server a): Edit: "))
                 gate.open()
             } else {
                 model.endEdit()

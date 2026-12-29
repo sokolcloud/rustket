@@ -266,9 +266,9 @@ public final class MessageEdit: FieldOwner {
                 close(then: next.flatMap { room?.mayGoOn(with: $0) == true ? $0 : nil })
                 return true
             }
-            // The first one stays with an edit that goes on: the core knows its own texts. The leave to replace whatever
-            // is there was for this save alone.
-            if base == nil { (base, mayReplace) = (FieldRules.trimmed(save.text), false) }
+            // The message has this text now, also for the next process. The leave to replace whatever is there was for
+            // this save alone.
+            (base, mayReplace) = (FieldRules.trimmed(save.text), false)
         case .refused, .notFound, .notLoaded: known = save.known
         case .changedMeanwhile: (known, base, mayReplace) = (nil, nil, true)
         case .unsure: (known, isUnsure) = (nil, true)
