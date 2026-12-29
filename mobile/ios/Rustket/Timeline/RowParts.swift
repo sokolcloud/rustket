@@ -203,14 +203,15 @@ struct ReactionsView: View, Unprinted {
 
     var body: some View {
         FlowLayout(spacing: 6, rowSpacing: 2 * Self.reach) {
-            ForEach(reactions.chips.indices, id: \.self) { index in
-                let chip = reactions.chips[index]
+            // By its key, not by its place: a finger that lifts after another one has come there would send that.
+            ForEach(Array(reactions.chips.enumerated()), id: \.element.id) { index, chip in
                 let isBusy = state?.isUnderWay(chip) == true
                 #if DEBUG
                     let _ = RowView.heard?(id)
                 #endif
                 button {
-                    tap(chip)
+                    // It keeps the finger: the row under it would uncover a spoiler.
+                    if !isBusy { tap(chip) }
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text(verbatim: chip.emoji.name(40))
@@ -223,7 +224,6 @@ struct ReactionsView: View, Unprinted {
                     .modifier(Chip(isMine: chip.isMine))
                 }
                 .opacity(isBusy ? 0.45 : 1)
-                .allowsHitTesting(!isBusy)
                 .accessibilityIdentifier("row.\(id).reaction.\(index)")
             }
             .comesAtOnce()

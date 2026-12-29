@@ -25,18 +25,20 @@ final class RoomOverTests: RoomReadingTestCase {
     private var over: [UIViewController] { stage.window.rootViewController?.presentedOver ?? [] }
     private var alert: UIAlertController? { over.lazy.compactMap { $0 as? UIAlertController }.first }
 
-    private func openRoom() async throws {
+    private func openRoom(_ size: UIContentSizeCategory = .large) async throws {
         let last = R.row(R.plain("words"), reactions: [R.reaction("👍", key: ":+1:")])
-        try await open(Records.timeline(rows(0..<29) + [last.named("29", atMs: 29_000)]))
+        try await open(Records.timeline(rows(0..<29) + [last.named("29", atMs: 29_000)]), size)
         room.onActions { _ in [.react, .quote, .reactions, .copyLink, .pin, .markUnread, .delete] }
         room.onWho { _ in WhoReacted(reactions: [Self.users("👍", 40)], moreReactions: 0) }
     }
 
-    nonisolated private static func users(_ emoji: String, _ count: Int, mine: Bool = false) -> ReactionUsers {
+    nonisolated private static func users(
+        _ emoji: String, _ count: Int, mine: Bool = false, key: String? = nil, more: UInt32 = 0
+    ) -> ReactionUsers {
         ReactionUsers(
-            key: ":\(emoji):", emoji: emoji, imageUrl: nil, count: UInt32(count), mine: mine,
-            users: (0..<count).map { Reactor(username: "user\($0)", name: "Person \($0)", avatarUrl: "") }, moreUsers: 0
-        )
+            key: key ?? ":\(emoji):", emoji: emoji, imageUrl: nil, count: UInt32(count), mine: mine,
+            users: (0..<count).map { Reactor(username: "user\($0)", name: "Person \($0)", avatarUrl: "") },
+            moreUsers: more)
     }
 
     private func isThere(_ id: String) -> Bool {
@@ -64,6 +66,12 @@ final class RoomOverTests: RoomReadingTestCase {
 
     private func nothing(_ what: String, line: UInt = #line) async throws {
         try await waitUntil("\(what): nothing lies over it", line: line) { self.over.isEmpty }
+    }
+
+    /// Goes on in the turn in which it is so: a wait that sleeps would come too late.
+    private func atOnce(_ isSo: () -> Bool) async {
+        let end = ContinuousClock.now + .seconds(10)
+        while !isSo(), .now < end { await Task.yield() }
     }
 
     private var kinds: [(String, () -> Void, () -> Bool)] {
@@ -117,6 +125,13 @@ final class RoomOverTests: RoomReadingTestCase {
         let ends: [(String, () throws -> Void)] = [
             ("the room is gone", { try self.room.end(.gone) }),
             ("left", { self.stage.app.setPath([], for: "a") }),
+            (
+                "a question about a link",
+                {
+                    self.stage.core.onLink { _ in .otherOrigin(serverId: "a", url: "http://a.example.com") }
+                    self.stage.app.handleLink("rocketchat://x")
+                }
+            ),
         ]
         for (reason, end) in ends {
             for index in 0..<4 {
@@ -129,6 +144,104 @@ final class RoomOverTests: RoomReadingTestCase {
                 try await stage.close()
                 stage = nil
             }
+        }
+    }
+
+    /// The room is left while it is still on its way: it would lie over the rooms.
+    func testNoneComesAfterItsRoomWasLeft() async throws {
+        var count = 3
+        // Before, the system drops the way back while an alert is on its way: the page stays until the next way.
+        if #available(iOS 27, *) { count = 4 }
+        for index in 0..<count {
+            try await openRoom()
+            let (what, show, _) = kinds[index]
+            show()
+            XCTAssertEqual(over.map(\.isBeingPresented), [true], "\(what): it is on its way")
+            stage.app.setPath([], for: "a")
+            try await waitUntil("\(what): the page is gone") { self.stage.page == nil }
+            try await nothing(what)
+            try await Task.sleep(for: .milliseconds(700))
+            XCTAssertTrue(over.isEmpty, "\(what): it has come all the same")
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// Another room takes the place of this one without a slide. An alert that is on its way takes no word to go.
+    func testAQuestionOnItsWayGoesWithARoomThatIsReplaced() async throws {
+        try await openRoom()
+        let page = try XCTUnwrap(stage.page)
+        acts.choose(.delete, "29", atMs: 29_000)
+        let question = try XCTUnwrap(alert)
+        stage.app.navigator.path = HomePath(server: "a", places: [.room(rid: "random")])
+        await atOnce { stage.page !== page }
+        XCTAssertTrue(question.isBeingPresented, "it was there before the room went")
+        try await waitUntil("it is gone") { question.presentingViewController == nil }
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertNil(question.presentingViewController)
+        XCTAssertTrue(over.isEmpty)
+    }
+
+    func testNothingOpensOverSomethingElse() async throws {
+        try await openRoom()
+        acts.pick("29", 29_000)
+        try await waitUntil("the picker") { self.isThere("sheet.picker") }
+        let number = stage.model?.over?.number
+        for (what, show, _) in kinds {
+            show()
+            XCTAssertEqual(stage.model?.over?.number, number, what)
+        }
+        acts.selectText("29", 29_000)
+        acts.chip(ReactionChip(key: ":+1:", emoji: "👍", isCustom: false, count: "1", isMine: false), "29")
+        XCTAssertEqual(stage.model?.over?.number, number)
+        XCTAssertEqual(stage.model?.state(of: "29").changes, [])
+        XCTAssertTrue(isThere("sheet.picker"))
+    }
+
+    /// By ear, without a menu before it. Near its end the list would be moved there without the keyboard.
+    func testTheListKeepsItsPlaceUnderEach() async throws {
+        try await openRoom()
+        try await stage.openKeyboard()
+        controller.scrollViewWillBeginDragging(list)
+        list.contentOffset.y -= 30
+        letGo()
+        try await rest()
+        XCTAssertFalse(controller.followsNewest)
+        let page = try XCTUnwrap(stage.page)
+        func isKeyboardUp() -> Bool {
+            page.view.keyboardLayoutGuide.layoutFrame.height > page.view.safeAreaInsets.bottom + 100
+        }
+        for (what, show, isThere) in kinds {
+            let before = try stage.now().lines
+            show()
+            try await waitUntil(what) { isThere() }
+            try await stage.frames(20)
+            stage.model?.closeOver()
+            try await nothing(what)
+            try await waitUntil("\(what): the keyboard") { isKeyboardUp() && !page.isUnderWay }
+            try await rest()
+            let after = try stage.now().lines
+            let moved = before.compactMap { id, place in after[id].map { abs($0.lowerBound - place.lowerBound) } }
+            XCTAssertGreaterThan(moved.count, 2, what)
+            XCTAssertLessThan(moved.max() ?? 0, 1.5, "\(what): the lines have moved")
+        }
+        page.field.resignFirstResponder()
+    }
+
+    /// Of the largest words half a screen has hardly a line.
+    func testASheetIsHighForLargeWords() async throws {
+        for (size, isWhole) in [(UIContentSizeCategory.large, false), (.accessibilityExtraExtraExtraLarge, true)] {
+            try await openRoom(size)
+            for (what, show, isThere) in kinds.dropLast() {
+                show()
+                try await waitUntil(what) { isThere() }
+                let height = try XCTUnwrap(over.last?.view).bounds.height / stage.window.bounds.height
+                XCTAssertEqual(height > 0.75, isWhole, "\(what), \(size.rawValue)")
+                stage.model?.closeOver()
+                try await nothing(what)
+            }
+            try await stage.close()
+            stage = nil
         }
     }
 
@@ -152,6 +265,92 @@ final class RoomOverTests: RoomReadingTestCase {
         XCTAssertEqual(room.calls.count { $0.hasPrefix("delete") }, 1)
     }
 
+    /// Something else lies over the question meanwhile.
+    func testTheYesWorksOnlyInSight() async throws {
+        try await openRoom()
+        acts.choose(.delete, "29", atMs: 29_000)
+        let question = try XCTUnwrap(alert)
+        try await waitUntil("the question") { question.view.window != nil && !question.isBeingPresented }
+        let yes = try XCTUnwrap(question.actions.last)
+        try await waitUntil("it works") { yes.isEnabled }
+        let other = UIViewController()
+        other.modalPresentationStyle = .overFullScreen
+        question.present(other, animated: false)
+        try await waitUntil("something over it") { question.presentedViewController === other }
+        try await waitUntil("it rests") { !yes.isEnabled }
+        try await Task.sleep(for: QuestionGate.delay + .milliseconds(400))
+        XCTAssertFalse(yes.isEnabled, "nobody has seen it")
+        other.dismiss(animated: false)
+        try await waitUntil("in sight again") { question.presentedViewController == nil }
+        XCTAssertFalse(yes.isEnabled)
+        try await waitUntil("it works again") { yes.isEnabled }
+    }
+
+    // Where VoiceOver goes after "Delete"
+
+    /// As the finger does it.
+    private func sayYes() throws {
+        let yes = try XCTUnwrap(alert?.actions.last)
+        typealias Handler = @convention(block) (UIAlertAction) -> Void
+        let handler = try XCTUnwrap(yes.value(forKey: "handler")) as AnyObject
+        unsafeBitCast(handler, to: Handler.self)(yes)
+    }
+
+    /// The lines that VoiceOver is sent to. `standsOn`: where it is when the message goes; `isQuick`: that goes while
+    /// the question is still on screen; `waits`: longer than VoiceOver needs to arrive where it was sent.
+    private func deletion(standsOn line: String?, isQuick: Bool = false, waits: Bool = true) async throws -> [String] {
+        try await openRoom()
+        let (room, gate, left) = (room!, Gate(), rows(0..<29))
+        defer { gate.open() }
+        room.onChange { call in
+            guard call.hasPrefix("delete") else { return }
+            await gate.pass()
+            try room.publish(Records.timeline(left, version: 60))
+        }
+        var heard: [String] = []
+        Say.heard = { [unowned self] view in
+            heard.append((0..<30).first { view === self.controller.cell("m:\($0)") }.map(String.init) ?? "nothing")
+        }
+        Say.standing = { [unowned self] in line.flatMap { Ear.element("row.\($0)", in: self.stage.window)?.object } }
+        acts.choose(.delete, "29", atMs: 29_000)
+        try await waitUntil("the question") { self.alert.map { !$0.isBeingPresented } ?? false }
+        if isQuick { gate.open() }
+        try sayYes()
+        if isQuick {
+            try await waitUntil("it has gone") { self.controller.cell("m:29") == nil }
+            XCTAssertFalse(over.isEmpty, "not under the question")
+        }
+        try await nothing("the question")
+        if !isQuick {
+            try await waitUntil("back at its row") { heard == ["29"] }
+            if waits { try await Task.sleep(for: .milliseconds(1100)) }
+            gate.open()
+            try await waitUntil("it has gone") { self.controller.cell("m:29") == nil }
+        }
+        try await stage.frames(30)
+        // Whatever comes and goes later.
+        try await stage.publish(Records.timeline(rows(0..<28), version: 61), in: room)
+        try await stage.frames(30)
+        try await stage.close()
+        stage = nil
+        return heard
+    }
+
+    func testAfterADeletionTheEarGoesToTheNeighbour() async throws {
+        let slow = try await deletion(standsOn: "29")
+        XCTAssertEqual(slow, ["29", "28"])
+        let elsewhere = try await deletion(standsOn: "27")
+        XCTAssertEqual(elsewhere, ["29"], "it had gone on")
+        let onItsWay = try await deletion(standsOn: nil, waits: false)
+        XCTAssertEqual(onItsWay, ["29", "28"], "it had not arrived at the row")
+    }
+
+    /// The row goes while the question is still on its way off the screen.
+    func testAfterAQuickDeletionTheEarGoesToTheNeighbour() async throws {
+        let quick = try await deletion(standsOn: nil, isQuick: true)
+        XCTAssertEqual(quick, ["28"])
+    }
+
     // The sheet of the menu
 
     func testTheMoreOfTheRowOpensTheMenuAndAnEntryClosesItFirst() async throws {
@@ -170,6 +369,80 @@ final class RoomOverTests: RoomReadingTestCase {
         XCTAssertEqual(stage.model?.state(of: "29").changes.count, 0, "before the sheet has gone")
         try await waitUntil("pinned") { self.room.calls.contains { $0.hasPrefix("pin") } }
         try await nothing("an entry")
+    }
+
+    /// Something of the app has come over the page just then: what was chosen would be done under it.
+    func testAChoiceIsNotDoneUnderSomethingElse() async throws {
+        try await openRoom()
+        acts.more("29", 29_000, nil)
+        try await waitUntil("the sheet") { self.isThere("sheet.menu") && self.element("quick.0") != nil }
+        let sheet = try XCTUnwrap(over.first)
+        let root = try XCTUnwrap(stage.window.rootViewController)
+        let other = UIViewController()
+        other.modalPresentationStyle = .overFullScreen
+        try await press("menu.pin")
+        // In the same turn in which the sheet has left the screen.
+        await atOnce { sheet.presentingViewController == nil }
+        root.present(other, animated: false)
+        XCTAssertTrue(other.presentingViewController === root)
+        XCTAssertTrue(room.calls.allSatisfy { !$0.hasPrefix("pin") }, "too late")
+        try await Task.sleep(for: .milliseconds(500))
+        other.dismiss(animated: false)
+        try await nothing("the other")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(room.calls.allSatisfy { !$0.hasPrefix("pin") })
+    }
+
+    /// The room begins anew while the sheet closes, and has no list yet.
+    func testAChoiceThatFindsNoListIsNotLostWithoutAWord() async throws {
+        for (entry, said) in [
+            ("menu.pin", "Pin failed"), ("menu.delete", "Delete failed"), ("menu.reactions", "Who reacted failed"),
+            ("menu.copyText", "Copy text failed"), ("menu.selectText", "Select text failed"),
+            ("quick.0", "Add reaction failed"), ("quick.more", "Add reaction failed"),
+        ] {
+            try await openRoom()
+            acts.more("29", 29_000, nil)
+            try await waitUntil("the sheet") { self.isThere("sheet.menu") && self.element("quick.0") != nil }
+            try await press(entry)
+            // The server refuses the first page of the new timeline.
+            try room.publish(
+                Records.timeline(
+                    [], epoch: 2, loaded: false, body: .waitingKeys, version: 90, encrypted: true))
+            try await waitUntil("\(entry): no list") { self.stage.page != nil && self.stage.page?.timeline == nil }
+            try await nothing(entry)
+            try await waitUntil("\(entry): told") { self.stage.app.messages.current != nil }
+            XCTAssertEqual(
+                stage.app.messages.current.map { stage.shown.texts.resolve($0.text) }, said, entry)
+            XCTAssertNil(stage.model?.over, entry)
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// An error is told when it comes, and not once the sheet has gone.
+    func testAnErrorInTheSheetOfTheMenuIsTold() async throws {
+        for isClosed in [false, true] {
+            try await openRoom()
+            let gate = Gate()
+            defer { gate.open() }
+            room.onActions { _ in
+                await gate.pass()
+                throw FfiError.NotConnected
+            }
+            var said: [LocalizedText] = []
+            Say.said = { said.append($0) }
+            acts.more("29", 29_000, nil)
+            try await waitUntil("the sheet") { self.isThere("sheet.menu") }
+            try await stage.frames(10)
+            XCTAssertEqual(said, [])
+            if isClosed { stage.model?.closeOver() }
+            gate.open()
+            if !isClosed { try await waitUntil("told") { !said.isEmpty } }
+            try await stage.frames(30)
+            XCTAssertEqual(said, isClosed ? [] : [Sentences.inRoom(FfiError.NotConnected)])
+            try await stage.close()
+            stage = nil
+        }
     }
 
     func testTheSheetGrowsDownwards() async throws {
@@ -216,6 +489,17 @@ final class RoomOverTests: RoomReadingTestCase {
 
     // The picker
 
+    func testWhatIsGivenIsSelectedInThePicker() async throws {
+        let last = R.row(R.plain("words"), reactions: [R.reaction("😃", mine: true, key: ":smiley:")])
+        try await open(Records.timeline(rows(0..<29) + [last.named("29", atMs: 29_000)]))
+        acts.pick("29", 29_000)
+        try await waitUntil("the picker") { self.isThere("sheet.picker") && self.element("emoji.0.3") != nil }
+        let given = try (0..<4).map {
+            try XCTUnwrap(element("emoji.0.\($0)")).object.accessibilityTraits.contains(.selected)
+        }
+        XCTAssertEqual(given, [false, true, false, false])
+    }
+
     func testOneTapInThePickerReactsAndCloses() async throws {
         try await openRoom()
         acts.pick("29", 29_000)
@@ -256,6 +540,116 @@ final class RoomOverTests: RoomReadingTestCase {
         try await waitUntil("reacted") { self.room.calls.contains { $0.contains("react ") } }
         try await stage.frames(30)
         XCTAssertTrue(isThere("sheet.reacted"), "it closes")
+    }
+
+    /// ":+1:" and ":thumbsup:" are two reactions with one picture, and one person gave both.
+    func testTwoReactionsWithOneEmojiStandThereWithTheirPeople() async throws {
+        try await openRoom()
+        room.onWho { _ in
+            WhoReacted(
+                reactions: [
+                    Self.users("👍", 3, mine: true, key: ":+1:"), Self.users("👍", 2, key: ":thumbsup:"),
+                    Self.users("🎉", 1),
+                ], moreReactions: 0)
+        }
+        acts.showWho("29")
+        try await waitUntil("there") { self.isThere("sheet.reacted") && self.element("reacted.2") != nil }
+        try await stage.frames(20)
+        let all = Ear.elements(try XCTUnwrap(over.last).view)
+            .filter { $0.id.hasPrefix("reacted.") || $0.label.hasPrefix("Person") }
+        XCTAssertEqual(
+            all.map { $0.id.isEmpty ? String($0.label.prefix(8)) : $0.id },
+            [
+                "reacted.0", "Person 0", "Person 1", "Person 2", "reacted.1", "Person 0", "Person 1", "reacted.2",
+                "Person 0",
+            ])
+        let places = all.map(\.object.accessibilityFrame.minY)
+        XCTAssertEqual(places, places.sorted())
+        element("reacted.1")?.activate()
+        try await waitUntil("asked") { self.room.calls.contains { $0.contains("react ") } }
+        XCTAssertEqual(room.calls.filter { $0.contains("react ") }, ["react :thumbsup: 29"])
+    }
+
+    func testThoseWhoAreNotListedAreCounted() async throws {
+        try await openRoom()
+        room.onWho { _ in WhoReacted(reactions: [Self.users("👍", 1, more: 9)], moreReactions: 5) }
+        acts.showWho("29")
+        try await waitUntil("there") { self.isThere("sheet.reacted") && self.element("reacted.0") != nil }
+        let labels = Ear.elements(try XCTUnwrap(over.last).view).map(\.label)
+        XCTAssertEqual(labels.filter { $0.hasPrefix("+") }, ["+9", "+5"])
+    }
+
+    func testAHeadWhoseChangeIsOnItsWayIsOff() async throws {
+        try await openRoom()
+        let gate = Gate()
+        defer { gate.open() }
+        room.onChange { _ in await gate.pass() }
+        room.onWho { _ in WhoReacted(reactions: [Self.users("👍", 1), Self.users("🎉", 1)], moreReactions: 0) }
+        acts.showWho("29")
+        try await waitUntil("there") { self.isThere("sheet.reacted") && self.element("reacted.1") != nil }
+        func isOff(_ id: String) throws -> Bool {
+            try XCTUnwrap(element(id)).object.accessibilityTraits.contains(.notEnabled)
+        }
+        XCTAssertEqual([try isOff("reacted.0"), try isOff("reacted.1")], [false, false])
+        element("reacted.0")?.activate()
+        try await stage.frames(10)
+        XCTAssertEqual([try isOff("reacted.0"), try isOff("reacted.1")], [true, false])
+        gate.open()
+        try await waitUntil("done") { self.stage.model?.state(of: "29").changes.isEmpty == true }
+        try await stage.frames(10)
+        XCTAssertFalse(try isOff("reacted.0"))
+    }
+
+    /// Two taps under one finger, with a server that answers between them.
+    func testADoubleTapOnAHeadIsOneChange() async throws {
+        try await openRoom()
+        let room = room!
+        room.onWho { _ in WhoReacted(reactions: [Self.users("👍", 2, key: ":+1:")], moreReactions: 0) }
+        let row = R.row(R.plain("words"), reactions: [R.reaction("👍", count: 3, mine: true, key: ":+1:")])
+            .named("29", revision: 20, atMs: 29_000)
+        let all = rows(0..<29)
+        room.onChange { _ in
+            room.onWho { _ in WhoReacted(reactions: [Self.users("👍", 3, mine: true, key: ":+1:")], moreReactions: 0) }
+            try room.publish(Records.timeline(all + [row], version: 20))
+        }
+        acts.showWho("29")
+        try await waitUntil("there") { self.isThere("sheet.reacted") && self.element("reacted.0") != nil }
+        let start = ContinuousClock.now
+        element("reacted.0")?.activate()
+        try await waitUntil("it is the person's") { self.element("reacted.0")?.label.contains("you") == true }
+        element("reacted.0")?.activate()
+        let isInTime = ContinuousClock.now - start < .milliseconds(450)
+        try await stage.frames(20)
+        try XCTSkipUnless(isInTime, "a slow machine")
+        XCTAssertEqual(room.calls.filter { $0.contains("react ") }, ["react :+1: 29"])
+    }
+
+    /// Of what comes late, once, and nothing once the sheet has gone.
+    func testWhatComesLateIsTold() async throws {
+        let list = L10n.mobile_room_reaction(count: "2", emoji: "👍")
+        for (isRefused, isClosed) in [(false, false), (true, false), (false, true), (true, true)] {
+            try await openRoom()
+            let gate = Gate()
+            defer { gate.open() }
+            room.onWho { _ in
+                await gate.pass()
+                if isRefused { throw FfiError.NotConnected }
+                return WhoReacted(reactions: [Self.users("👍", 2)], moreReactions: 0)
+            }
+            var said: [LocalizedText] = []
+            Say.said = { said.append($0) }
+            acts.showWho("29")
+            try await waitUntil("the sheet") { self.isThere("sheet.reacted") }
+            try await stage.frames(10)
+            XCTAssertEqual(said, [])
+            if isClosed { stage.model?.closeOver() }
+            gate.open()
+            if !isClosed { try await waitUntil("told") { !said.isEmpty } }
+            try await stage.frames(30)
+            XCTAssertEqual(said, isClosed ? [] : [isRefused ? Sentences.inRoom(FfiError.NotConnected) : list])
+            try await stage.close()
+            stage = nil
+        }
     }
 
     func testAHeadIsNoButtonWhereNobodyCanReact() async throws {

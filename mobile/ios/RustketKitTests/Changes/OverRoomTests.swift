@@ -60,6 +60,26 @@ final class OverRoomTests: WritingAppTestCase {
         }
     }
 
+    /// The question could not be shown, and what lies over a page that is covered would lie over the other one.
+    func testEachGoesForTheQuestionAboutALinkAndUnderAnotherPage() async throws {
+        let (model, _) = try await drawn()
+        core.onLink { _ in .otherOrigin(serverId: "a", url: "http://a.example.com") }
+        for (what, show) in all {
+            show(model)
+            XCTAssertNotNil(model.over, what)
+            app.handleLink("rocketchat://x")
+            try await waitUntil("\(what): the question") { app.warning != nil }
+            XCTAssertNil(model.over, "\(what): under a question")
+            app.dismissWarning()
+            show(model)
+            XCTAssertNotNil(model.over, what)
+            app.navigator.path = HomePath(server: "a", places: [.room(rid: "general"), .account])
+            XCTAssertTrue(app.room("general") === model)
+            XCTAssertNil(model.over, "\(what): under another page")
+            app.setPath([.room(rid: "general")], for: "a")
+        }
+    }
+
     /// By the server's default nothing stays of a deleted message.
     func testEachGoesWithAMessageThatLeavesNoRow() async throws {
         let (model, room) = try await drawn()
@@ -124,6 +144,18 @@ final class OverRoomTests: WritingAppTestCase {
         XCTAssertNil(model.over)
         XCTAssertTrue(room.calls.allSatisfy { !$0.hasSuffix(" m") || $0 == "shown m" }, "something was asked")
         XCTAssertNil(app.account("a")?.lastDone)
+        // The sheet of the menu has closed for these; the list may have none of its lines yet.
+        try await waitUntil("drawn") { model.view.lines.contains { $0.id == "m:z" } }
+        for (entry, said) in [(MenuEntry.copyText, "Copy text failed"), (.selectText, "Select text failed")] {
+            XCTAssertTrue(model.saysLost(entry, "m", atMs: 1000))
+            XCTAssertEqual(told(), said)
+            XCTAssertFalse(model.saysLost(entry, "z", atMs: 9000), "it is there")
+            XCTAssertFalse(model.saysLost(entry, "m", atMs: 9500), "it is deleted")
+        }
+        for entry in MenuEntry.allCases where ![.copyText, .selectText].contains(entry) {
+            XCTAssertFalse(model.saysLost(entry, "m", atMs: 1000), "it says so itself")
+        }
+        XCTAssertNil(told())
         // Of one that is known to be deleted it is said as before.
         model.askDelete("m", atMs: 9500)
         XCTAssertEqual(told(), Texts.english.resolve(L10n.mobile_refusal_message_gone))
@@ -268,6 +300,25 @@ final class OverRoomTests: WritingAppTestCase {
         opening.end(failure: L10n.room_timeline_retry)
         XCTAssertEqual(list.failure, L10n.room_timeline_retry)
         XCTAssertEqual(list.sections, before)
+        XCTAssertFalse(list.isWaiting)
+    }
+
+    /// Late, or ahead of the sheet. That more entries have come is not told.
+    func testAnErrorInTheSheetIsToldOnce() async {
+        for isLate in [true, false] {
+            let opening = opening()
+            let list = MenuList(opening)
+            var told: [LocalizedText] = []
+            if !isLate { opening.end(failure: L10n.room_timeline_retry) }
+            // UIKit tells more than once that a page is there.
+            for _ in 0..<2 { list.seen { told.append($0) } }
+            if isLate { opening.end(failure: L10n.room_timeline_retry) }
+            XCTAssertEqual(told, [L10n.room_timeline_retry], "late: \(isLate)")
+        }
+        let opening = opening()
+        let list = MenuList(opening)
+        list.seen { _ in XCTFail("nothing has failed") }
+        opening.end(whole)
         XCTAssertFalse(list.isWaiting)
     }
 

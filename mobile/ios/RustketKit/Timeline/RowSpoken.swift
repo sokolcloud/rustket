@@ -143,10 +143,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         }
 
         private func reaction(_ chip: ReactionChip) -> String {
-            texts.resolve(
-                chip.isMine
-                    ? L10n.mobile_room_reaction_mine(count: chip.count, emoji: chip.emoji)
-                    : L10n.mobile_room_reaction(count: chip.count, emoji: chip.emoji))
+            texts.resolve(chip.spoken)
         }
 
         private mutating func add(_ node: AttachmentNode) {

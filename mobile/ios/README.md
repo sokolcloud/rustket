@@ -929,12 +929,23 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
   their message, and the sheet of the menu, the emoji and the question also with its row, for without that the core does
   nothing. They go with their room, another page over the room and the question about a link. The list under them counts as
   covered (`TimelineWitness`). Afterwards VoiceOver stands on the message's row.
+- After "Delete" the row goes only with the server's answer. If VoiceOver stands on it still, or was sent to it within the
+  last second, it goes to the neighbour, by the rule of "Discard" (`DiscardedLine`, `TimelineActs.stop`); when the row goes
+  under the question, it goes there once that has closed.
 - What stands in the sheet of the menu stays where it is: what comes once the sheet has arrived stands below
-  (`MenuList`). "Who reacted" keeps the line at its upper edge when another answer comes.
+  (`MenuList`). "Who reacted" keeps the line at its upper edge when another answer comes. VoiceOver is told of what comes
+  late: that "who reacted" has its list, by the first head, and why something has not come, in both sheets. Each once, and
+  nothing when the sheet has gone (`seen` of `ReactedModel` and `MenuList`).
+- What is chosen in the sheet of the menu is done once that has gone, also when the room has begun anew meanwhile and has no
+  list: the model says of a message that is not loaded any more that it was not done (`RoomModel.saysLost` for the two
+  entries that say nothing in the system's menu).
 - **Reactions** are drawn at least 32 points high. Each takes the finger 6 points further up and down, and never beyond its
-  row: the row has that much room under them. The one whose change is on its way is dimmed and takes no tap, and for half a
-  second after a tap no reaction of the message does: a double tap is one change, however quick the server is
-  (`TimelineActs.tap`).
+  row: the row has that much room under them. The one whose change is on its way is dimmed and does nothing, but keeps the
+  finger: the row under it would uncover a spoiler. For half a second after a tap that has asked for something no tap on any
+  reaction of the room does, in a row or in "who reacted": a double tap is one change, however quick the server is, and
+  whatever has come under the finger (`RoomModel.tap`). A choice in the menu or among all emoji is not held back.
+- A reaction is known by its key, never by its emoji or its place: `:+1:` and `:thumbsup:` are two that look the same, and
+  a finger that lifts after the row has changed sends what it has pressed, or nothing.
 - **The ring** of a change that takes longer than half a second (`MessageState.isSlow`) takes no room and moves nothing: at
   the lower corner of the picture; without one in the empty column at the first line; in the largest text, where there is
   no such column, in the row's right margin. A line of the system has none, for nothing can be done with it. VoiceOver
@@ -1568,7 +1579,7 @@ the rules below that can be read there.
   while it is open.
 - "Room list display" is a sheet, not a menu.
 - The menu of a message is the system's and fills no more once it is open; its "More…" opens the whole of it as a sheet.
-- A reaction does not count as tapped again for half a second.
+- For half a second after a tap on a reaction no other tap on one counts.
 - A picture that failed for its server's certificate or TLS is asked for again soon: it may have been the login
   page of a hotel's network.
 - The keychain's sentence stands above the rooms, whatever the list shows.

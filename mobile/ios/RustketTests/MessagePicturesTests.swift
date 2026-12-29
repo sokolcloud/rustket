@@ -65,6 +65,37 @@ final class MessagePicturesTests: XCTestCase {
         }
     }
 
+    /// Two reactions with one emoji, each with its people.
+    func testWhoReactedWithTwoAlike() async throws {
+        guard let folder = ProcessInfo.processInfo.environment["RUSTKET_ROW_PICTURES"], !folder.isEmpty else {
+            throw XCTSkip("no folder for the pictures")
+        }
+        for look in looks where look.style == .light {
+            stage = try await RoomStage(look.language, size: look.size, style: look.style)
+            let row = R.row(
+                R.plain(look.words), author: R.author(look.person),
+                reactions: [R.reaction("👍", count: 2, mine: true, key: ":+1:"), R.reaction("👍", key: ":thumbsup:")])
+            let room = try await stage.open(Records.timeline([row.named("1", atMs: R.at)]))
+            room.onWho { _ in
+                func users(_ key: String, _ names: [String], mine: Bool = false) -> ReactionUsers {
+                    ReactionUsers(
+                        key: key, emoji: "👍", imageUrl: nil, count: UInt32(names.count), mine: mine,
+                        users: names.map { Reactor(username: $0.lowercased(), name: $0, avatarUrl: "") }, moreUsers: 0)
+                }
+                return WhoReacted(
+                    reactions: [users(":+1:", ["Leo", "Priya"], mine: true), users(":thumbsup:", ["Tom"])],
+                    moreReactions: 0)
+            }
+            stage.model?.showWho("1")
+            try await Task.sleep(for: .seconds(1.5))
+            try XCTUnwrap(stage.picture().pngData()).write(
+                to: URL(fileURLWithPath: folder).appendingPathComponent("who-alike-\(look.name).png"))
+            try await close()
+            try await stage.close()
+            stage = nil
+        }
+    }
+
     private func pictures(_ look: Look) async throws -> [UIImage] {
         stage = try await RoomStage(look.language, size: look.size, style: look.style)
         var pictures: [UIImage] = []

@@ -86,6 +86,20 @@ extension RoomModel {
         if let text = copy(id, atMs: atMs) { lay(.text(text), id, atMs: text.atMs) } else { over = nil }
     }
 
+    /// "Copy text" or "Select text…" in the sheet of the menu, which is done only once that has gone. True: the message is
+    /// only not loaded any more by then, and it is said that this was not done.
+    public func saysLost(_ entry: MenuEntry, _ id: String, atMs: Int64?) -> Bool {
+        let name: LocalizedText
+        switch entry {
+        case .copyText: name = entry.name
+        case .selectText: name = L10n.mobile_room_select_text_title
+        default: return false
+        }
+        guard let newest, drawnRow(id) == nil, newest.standing(id, atMs: atMs) == .notLoaded else { return false }
+        saysNotLoaded(name)
+        return true
+    }
+
     /// The message was deleted since it was drawn, and that is said.
     public func saysGone(_ id: String, atMs: Int64?) -> Bool {
         guard isDeleted(id, atMs: atMs) else { return false }

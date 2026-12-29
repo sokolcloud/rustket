@@ -202,6 +202,10 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         let isNew = view.epoch != old?.epoch
         // A tap holds its line once, not whenever the same lines are drawn again.
         let tapped = view.number != old?.number ? view.tapped : nil
+        // While the line's cell is still there.
+        let next = self.drawing.acts.stop(from: old?.lines, to: lines, isOver: isPresentedOver) { [unowned self] in
+            cell($0).map(Say.stands) ?? false
+        }
         UIView.performWithoutAnimation {
             let old = self.old
             var hold = isNew ? .bottom : TimelineAnchor.hold(old.standing, new: lines, tapped: tapped) ?? .bottom
@@ -237,7 +241,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
                 put(hold, pull: pull)
             }
         }
-        let stop = tapped ?? self.drawing.acts.stop(from: old?.lines, to: lines)
+        let stop = tapped ?? self.drawing.acts.stop(from: old?.lines, to: lines) ?? next
         if let stop, let cell = cell(stop) { Say.changed(cell) }
         menu?.linesChanged()
         tellTop()

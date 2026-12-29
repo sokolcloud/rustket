@@ -17,6 +17,7 @@ public final class MenuList {
     /// Why nothing more has come.
     public private(set) var failure: LocalizedText?
     @ObservationIgnored private var isSeen = false
+    @ObservationIgnored private var tell: @MainActor (LocalizedText) -> Void = { _ in }
 
     public init(_ opening: MenuOpening) {
         sections = Self.sections(opening.menu)
@@ -26,12 +27,17 @@ public final class MenuList {
         opening.whole { [weak self, weak opening] in self?.take($0, opening?.failure) }
     }
 
-    /// The sheet has arrived: from now on nothing moves.
-    public func seen() { isSeen = true }
+    /// The sheet has arrived: from now on nothing moves. `tell`: why nothing more has come is told by ear, once.
+    public func seen(_ tell: @escaping @MainActor (LocalizedText) -> Void = { _ in }) {
+        guard !isSeen else { return }
+        isSeen = true
+        if let failure { tell(failure) } else { self.tell = tell }
+    }
 
     private func take(_ menu: MessageMenu, _ failure: LocalizedText?) {
         isWaiting = false
         self.failure = failure
+        if let failure { tell(failure) }
         guard isSeen else {
             sections = Self.sections(menu)
             return

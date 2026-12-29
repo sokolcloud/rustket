@@ -45,18 +45,29 @@ public final class ReactedModel: Identifiable {
     /// Nil once closed.
     @ObservationIgnored private var calls: (any RoomCalls)?
     @ObservationIgnored private var revision: UInt64?
+    @ObservationIgnored private let atMs: Int64?
     /// Of the last question: an older answer counts no more.
     @ObservationIgnored private var number = 0
+    /// Tells by ear, while the sheet is on screen.
+    @ObservationIgnored private var tell: (@MainActor (LocalizedText) -> Void)?
 
     init(
-        _ row: (id: String, revision: UInt64?), calls: any RoomCalls, tracker: CallTracker,
+        _ row: (id: String, revision: UInt64?, atMs: Int64?), calls: any RoomCalls, tracker: CallTracker,
         log: @escaping @Sendable (String) -> Void
     ) {
-        (message, revision) = row
+        (message, revision, atMs) = row
         self.calls = calls
         self.tracker = tracker
         self.log = log
         ask()
+    }
+
+    /// The sheet is on screen: from now on it is told by ear that the list has come, by its first head, and each failure,
+    /// also one that was ahead of the sheet.
+    public func seen(_ tell: @escaping @MainActor (LocalizedText) -> Void) {
+        guard self.tell == nil, calls != nil else { return }
+        self.tell = tell
+        if case .failed(let why) = phase { tell(why) }
     }
 
     /// After a failure.
@@ -76,6 +87,7 @@ public final class ReactedModel: Identifiable {
     func close() {
         number += 1
         calls = nil
+        tell = nil
     }
 
     private func ask() {
@@ -86,22 +98,32 @@ public final class ReactedModel: Identifiable {
                 let who = try await tracker.run { try await calls.whoReacted(message) }
                 self?.show(.ready(who.reactions.map(ReactedGroup.init), more: Int(who.moreReactions)), number)
             } catch {
-                self?.failed(error, send: calls.snapshot().header.send, number)
+                self?.failed(error, now: calls.snapshot(), number)
             }
         }
     }
 
     private func show(_ next: Phase, _ number: Int) {
         guard number == self.number else { return }
+        let hasWaited = phase == .loading
         if phase != next { phase = next }
+        guard hasWaited, case .ready(let groups, _) = next else { return }
+        tell?(groups.first?.chip.spoken ?? L10n.room_timeline_reactions_empty)
     }
 
-    private func failed(_ error: any Error, send: SendAvailability, _ number: Int) {
+    private func failed(_ error: any Error, now: TimelineSnapshot, _ number: Int) {
         guard number == self.number else { return }
         log("reactions not known: \(ErrorName.of(error))")
         // An older copy stays.
         if case .ready = phase { return }
-        phase = .failed(ChangeFailure.why(error, send: send))
+        // The core calls gone what is only not loaded, too.
+        let isNotLoaded = ChangeFailure.isGone(error) && now.standing(message, atMs: atMs) == .notLoaded
+        let why =
+            isNotLoaded
+            ? L10n.room_timeline_action_failed(action: L10n.room_timeline_act_reactions)
+            : ChangeFailure.why(error, send: now.header.send)
+        phase = .failed(why)
+        tell?(why)
     }
 }
 

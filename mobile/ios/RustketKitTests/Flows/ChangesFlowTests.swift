@@ -34,9 +34,9 @@ final class ChangesFlowTests: TimelineFlowTestCase {
     func testEachChangeIsMadeOnce() async throws {
         let room = try await enterChanges()
         let (leo, starred, sam) = ("demo-owner-leo", "demo-owner-starred", "demo-owner-sam")
-        room.pick("🎉", for: leo)
+        for one in room.picks(["🎉"], for: leo) { room.react(one, to: leo) }
         try await waitUntil("a reaction", timeout: 30) { mine(leo).count == 2 }
-        room.pick("🎉", for: leo)
+        for one in room.picks(["🎉"], for: leo) { room.react(one, to: leo) }
         try await waitUntil("taken back", timeout: 30) { mine(leo).count == 1 }
         XCTAssertTrue(room.change(sam, .pin(true)))
         XCTAssertTrue(room.change(sam, .star(true)))
@@ -143,7 +143,7 @@ final class ChangesFlowTests: TimelineFlowTestCase {
         try await ScreenList(room).stand()
         try await quietWindow(0.5)
         try await mock.answer(.react, .hold)
-        room.pick("🎉", for: "demo-owner-leo")
+        for one in room.picks(["🎉"], for: "demo-owner-leo") { room.react(one, to: "demo-owner-leo") }
         try await waitUntil("asked", timeout: 30) { phone.core.calls.contains("react") }
         phone.app.navigator.path = nil
         return room

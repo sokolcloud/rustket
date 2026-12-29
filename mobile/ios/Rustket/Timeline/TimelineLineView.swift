@@ -32,7 +32,7 @@ final class TimelineActs {
     var offers: (String) -> MenuOpening? = { _ in nil }
     /// What is on its way of a message. Its row holds it.
     var state: (String) -> MessageState? = { _ in nil }
-    /// A tap on one of its reactions, and on "+3" behind them. See `tap`.
+    /// A tap on one of its reactions, and on "+3" behind them.
     var chip: (ReactionChip, String) -> Void = { _, _ in }
     var showWho: (String) -> Void = { _ in }
     /// The same two of a message whose line has gone: whether it was deleted, or is only not loaded any more.
@@ -48,8 +48,12 @@ final class TimelineActs {
     /// When "Discard" was taken last. The message before stands in that one's place then, with its "Discard" under a
     /// finger that taps once more.
     private var discardedAt: ContinuousClock.Instant?
-    /// The last tap on a reaction.
-    private var reacted: (id: String, at: ContinuousClock.Instant)?
+    /// Those whose deletion was asked for on this page, until their lines have gone.
+    private var deleted: [DiscardedLine] = []
+    /// The line that VoiceOver was sent to last, when something over the list had closed.
+    private var sent: (line: String, at: ContinuousClock.Instant)?
+    /// A line that went while something lay over the list, and the one that VoiceOver goes to in its place.
+    private var heir: (of: String, line: String)?
     /// When a button beside the lines was tapped last that moves them or goes from over them.
     private var movedAt: ContinuousClock.Instant?
 
@@ -67,17 +71,6 @@ final class TimelineActs {
         case .selectText: selectText(id, atMs)
         default: does(entry, id, atMs)
         }
-    }
-
-    /// A finger that taps twice means one change: where the server is quick, the second tap would take it back, or
-    /// find the reaction that has come in the place of one that is gone.
-    static let doubleTap = Duration.milliseconds(500)
-
-    func tap(_ chip: ReactionChip, of id: String) {
-        let now = now()
-        if let reacted, reacted.id == id, now - reacted.at < Self.doubleTap { return }
-        reacted = (id, now)
-        self.chip(chip, id)
     }
 
     func act(_ kind: FailedAction.Kind, on row: RowValue) {
@@ -98,6 +91,42 @@ final class TimelineActs {
         guard let next = discarded?.next(from: old ?? [], to: new), next != .notYet else { return nil }
         discarded = nil
         if case .line(let id) = next { return id } else { return nil }
+    }
+
+    // After a deletion
+
+    /// The person has said yes to it.
+    func deletes(_ id: String) { deleted.append(DiscardedLine(deleted: id)) }
+
+    /// The list is about to take new lines: where VoiceOver goes with them, since a message goes that was deleted here.
+    /// Only when it stands on that one still (`stands`). `isOver`: it is in something over the list, and comes back to
+    /// the line afterwards: `back`.
+    func stop(
+        from old: [TimelineLine]?, to new: [TimelineLine], isOver: Bool, stands: (String) -> Bool
+    ) -> String? {
+        var stop: String?
+        deleted.removeAll { one in
+            let next = one.next(from: old ?? [], to: new)
+            if case .line(let line) = next {
+                if isOver { heir = (one.line, line) } else if stands(one.line) || isOnItsWay(one.line) { stop = line }
+            }
+            return next != .notYet
+        }
+        return stop
+    }
+
+    /// So long VoiceOver may need to arrive where it was sent.
+    private func isOnItsWay(_ line: String) -> Bool {
+        guard let sent, sent.line == line else { return false }
+        return now() - sent.at < .seconds(1)
+    }
+
+    /// What lay over the list belonged to this line and has gone: where VoiceOver goes.
+    func back(to line: String) -> String {
+        let line = heir.flatMap { $0.of == line ? $0.line : nil } ?? line
+        heir = nil
+        sent = (line, now())
+        return line
     }
 }
 

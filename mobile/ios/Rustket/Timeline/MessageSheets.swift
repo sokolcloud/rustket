@@ -113,13 +113,13 @@ struct ReactedSheet: View, Unprinted {
 
     private enum Line: Identifiable, Unprinted {
         case head(Int, ReactedGroup)
-        /// `id`: the same person can be listed twice.
+        /// `id`: the same person can be listed twice, and two reactions can show one emoji.
         case person(ReactedGroup.Person, id: String)
         case more(Int, id: String)
 
         var id: String {
             switch self {
-            case .head(_, let group): "h \(group.chip.emoji.name(400))"
+            case .head(_, let group): "h \(group.chip.id)"
             case .person(_, let id), .more(_, let id): id
             }
         }
@@ -198,10 +198,6 @@ struct ReactedSheet: View, Unprinted {
     private func head(_ group: ReactedGroup, _ index: Int) -> some View {
         let chip = group.chip
         let isBusy = state?.isUnderWay(chip) == true
-        let label = texts.resolve(
-            chip.isMine
-                ? L10n.mobile_room_reaction_mine(count: chip.count, emoji: chip.emoji)
-                : L10n.mobile_room_reaction(count: chip.count, emoji: chip.emoji))
         let words = HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(verbatim: chip.emoji.name(40)).font(.title2).whole()
             Text(verbatim: chip.count).font(.headline.monospacedDigit())
@@ -237,7 +233,7 @@ struct ReactedSheet: View, Unprinted {
                     .accessibilityElement(children: .ignore)
             }
         }
-        .accessibilityLabel(Text(verbatim: label))
+        .accessibilityLabel(Text(verbatim: texts.resolve(chip.spoken)))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("reacted.\(index)")
         .padding(.top, 12)

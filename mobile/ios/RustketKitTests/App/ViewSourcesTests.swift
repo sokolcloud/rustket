@@ -598,6 +598,15 @@ final class ViewSourcesTests: XCTestCase {
         XCTAssertEqual(breaches, [], "\n" + breaches.joined(separator: "\n"))
     }
 
+    /// Its time would run out unseen. The windows of the tests have another root.
+    func testAShortMessageWaitsUnderWhatLiesOverTheApp() throws {
+        let root = try XCTUnwrap(sources("Rustket").first { $0.file == "Rustket/App/RootView.swift" })
+        let code = root.text.filter { !$0.isWhitespace }
+        XCTAssertEqual(code.ranges(of: "MessageBar(").count, 1)
+        XCTAssertTrue(
+            code.contains(".modifier(MessageBar(messages:app.messages,covered:app.browser.isUp||app.isRoomCovered))"))
+    }
+
     // The rules themselves, on invented sources
 
     private func lines(_ source: String, file: String = "Rustket/A.swift") -> [String] {

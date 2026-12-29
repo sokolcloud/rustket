@@ -740,7 +740,7 @@ final class KeptTextTests: XCTestCase {
             gate.open()
             try await waitUntil("the error") { composer.error != nil }
             let error = label(L10n.room_composer_too_long(count: 5))
-            let short = label(L10n.mobile_room_left_not_sent(room: RoomStage.rid))
+            let short = label(L10n.mobile_room_left_not_sent(room: "Lounge"))
             if isCovered { try await waitUntil("the short message") { told.all == [short] } }
             try await Task.sleep(for: Self.moment)
             let before = isCovered ? [short] : []
@@ -793,7 +793,7 @@ final class KeptTextTests: XCTestCase {
             try await waitUntil("no page") { model.failures == 1 }
             gate.open()
             try await waitUntil("the error") { model.writing.composer.error != nil }
-            let before = isCovered ? [label(L10n.mobile_room_left_not_sent(room: RoomStage.rid))] : []
+            let before = isCovered ? [label(L10n.mobile_room_left_not_sent(room: "Lounge"))] : []
             if isCovered { try await waitUntil("the short message") { told.all == before } }
             try await Task.sleep(for: Self.moment)
             XCTAssertEqual(told.all, before, "said where nobody sees it")

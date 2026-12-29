@@ -34,6 +34,17 @@ final class DiscardedLineTests: XCTestCase {
         XCTAssertEqual(next("b", Self.lines()), .nowhere)
     }
 
+    /// The server takes its time, and somebody reacts to it meanwhile.
+    func testOneThatIsToBeDeletedMayChangeBeforeItGoes() {
+        let one = DiscardedLine(deleted: "b")
+        XCTAssertEqual(one.next(from: old, to: old), .notYet)
+        let changed = Self.lines("a", "b", "c", revision: 8)
+        XCTAssertEqual(one.next(from: old, to: changed), .notYet)
+        XCTAssertEqual(one.next(from: changed, to: Self.lines("a", "c")), .line("m:c"))
+        XCTAssertEqual(one.next(from: changed, to: Self.lines("a")), .line("m:a"))
+        XCTAssertEqual(one.next(from: Self.lines("a", "c"), to: Self.lines("a")), .nowhere)
+    }
+
     func testOnlyOnceItHasGone() {
         XCTAssertEqual(next("b", old), .notYet)
         // It was sent before the tap: it stays, and VoiceOver on it.

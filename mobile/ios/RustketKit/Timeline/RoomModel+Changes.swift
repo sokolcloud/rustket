@@ -38,15 +38,17 @@ extension RoomModel {
 
     public var canReact: Bool { newest?.header.canReact == true }
 
-    /// A tap on a chip: sets or takes back the person's own, or shows who where nobody can react.
+    /// A finger that taps twice means one change: where the server is quick, the second tap would take it back, or find
+    /// another reaction in the place of the first, also one of another message.
+    static let doubleTap = Duration.milliseconds(500)
+
+    /// A tap on a chip, of a row or in "who reacted": sets or takes back the person's own, or shows who where nobody can
+    /// react. For a moment after one that has asked for something no other does anything.
     public func tap(_ chip: ReactionChip, of id: String) {
         guard canReact else { return showWho(id) }
-        change(id, chip.change)
-    }
-
-    /// An emoji of the picker: a second time it is taken back.
-    public func pick(_ emoji: String, for id: String) {
-        for one in QuickRules.row(reactions(id), of: [emoji]) { change(id, one.change) }
+        let now = around.clock.now()
+        if let tappedAt, now - tappedAt < Self.doubleTap { return }
+        if change(id, chip.change) { tappedAt = now }
     }
 
     /// Before the page goes, which it does at once: nothing of the room counts as seen from now on. False: it stays.
@@ -112,13 +114,14 @@ extension RoomModel {
     }
 
     /// Opens "who reacted".
-    public func showWho(_ id: String) {
+    public func showWho(_ id: String, atMs: Int64? = nil) {
         guard let calls else { return }
         around.goesOn()
-        let row = newest?.rows.first { $0.id == id }
+        let atMs = atMs ?? time(of: id)
+        if newest?.standing(id, atMs: atMs) == .notLoaded { return saysNotLoaded(L10n.room_timeline_act_reactions) }
+        let revision = newest?.rows.first { $0.id == id }?.revision
         lay(
-            .reacted(ReactedModel((id, row?.revision), calls: calls, tracker: tracker, log: log)), id,
-            atMs: time(of: id))
+            .reacted(ReactedModel((id, revision, atMs), calls: calls, tracker: tracker, log: log)), id, atMs: atMs)
     }
 
     /// With each timeline that has rows.

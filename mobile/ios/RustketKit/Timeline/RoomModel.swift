@@ -85,6 +85,9 @@ public final class RoomModel {
     /// What the core has answered to it, for the next opening: that one's answer may come too late for it.
     @ObservationIgnored var known: KnownActions?
 
+    /// When a tap on a reaction has asked for something last.
+    @ObservationIgnored var tappedAt: ContinuousClock.Instant?
+
     /// How the list stood when it went off the screen, for `view.epoch`; nil: at its end.
     @ObservationIgnored public private(set) var place: TimelineHold?
 

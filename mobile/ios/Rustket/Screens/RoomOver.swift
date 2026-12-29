@@ -48,7 +48,7 @@ final class RoomOver {
         open { $0.showMenu(id, atMs: atMs, with: opening) }
     }
     func picker(_ id: String, _ atMs: Int64) { open { $0.showPicker(id, atMs: atMs) } }
-    func who(_ id: String) { open { $0.showWho(id) } }
+    func who(_ id: String, _ atMs: Int64? = nil) { open { $0.showWho(id, atMs: atMs) } }
     func tap(_ chip: ReactionChip, _ id: String) { open { $0.tap(chip, of: id) } }
 
     func react(_ reaction: QuickReaction, _ id: String, _ atMs: Int64) {
@@ -60,7 +60,7 @@ final class RoomOver {
     func does(_ entry: MenuEntry, _ id: String, _ atMs: Int64) {
         guard let model, !model.saysGone(id, atMs: atMs) else { return }
         switch entry {
-        case .reactions: who(id)
+        case .reactions: who(id, atMs)
         case .copyLink: model.copyLink(id) { Clipboard.put($0, staysHere: false) }
         case .pin: model.change(id, .pin(true), atMs: atMs)
         case .unpin: model.change(id, .pin(false), atMs: atMs)
@@ -120,7 +120,8 @@ final class RoomOver {
         // The question about a link may have taken it away.
         guard !page.isPresentedOver else { return }
         chosen?()
-        guard model?.over == nil, let cell = page.timeline?.cell(old.line) else { return }
+        guard model?.over == nil, let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: old.line))
+        else { return }
         Say.changed(cell)
     }
 
@@ -137,7 +138,6 @@ final class RoomOver {
 
     /// The room's page goes for good.
     func goes() {
-        chosen = nil
         watch?.cancel()
         model?.closeOver()
         if let shown { Self.leave(shown.page, keepsAsking: true) }
@@ -166,15 +166,20 @@ final class RoomOver {
         let isWanted = { [weak model] in model?.over?.number == number }
         let closed: () -> Void = { [weak model] in model?.closeOver(number) }
         let id = over.message
+        let tell: @MainActor (LocalizedText) -> Void = { if isWanted() { Say.sentence($0, in: drawing.texts) } }
         switch over.kind {
         case .text(let text): return TextPage(text, in: drawing.texts, isWanted: isWanted, closed: closed)
         case .entries(let opening):
             let (list, atMs) = (MenuList(opening), over.atMs ?? 0)
             let sheet = MenuSheet(list: list) { [weak self] choice in
                 self?.choose(number) {
-                    guard let self, let acts = self.page?.timeline?.drawing.acts else { return }
+                    // Not by the list, which a room that begins anew may not have yet: the model says what it cannot do.
+                    guard let self else { return }
                     switch choice {
-                    case .entry(let entry): acts.choose(entry, id, atMs: atMs)
+                    case .entry(let entry):
+                        if self.model?.saysLost(entry, id, atMs: atMs) != true {
+                            drawing.acts.choose(entry, id, atMs: atMs)
+                        }
                     case .quick(let reaction): self.react(reaction, id, atMs)
                     case .picker: self.picker(id, atMs)
                     }
@@ -183,7 +188,7 @@ final class RoomOver {
                 self?.close(number)
             }
             let next = hosted(sheet, "sheet.menu", drawing, isWanted, closed)
-            next.hasCome = { list.seen() }
+            next.hasCome = { list.seen(tell) }
             return next
         case .picker:
             let sheet = PickerSheet(
@@ -202,8 +207,10 @@ final class RoomOver {
             } close: { [weak self] in
                 self?.close(number)
             }
-            return hosted(sheet, "sheet.reacted", drawing, isWanted, closed)
-        case .delete: return question(number, drawing.texts)
+            let next = hosted(sheet, "sheet.reacted", drawing, isWanted, closed)
+            next.hasCome = { [weak who] in who?.seen(tell) }
+            return next
+        case .delete: return question(over, drawing)
         }
     }
 
@@ -227,7 +234,8 @@ final class RoomOver {
     private func choose(_ number: Int, _ act: @escaping () -> Void) { close(number) { chosen = act } }
 
     /// Its yes works once it was before the person's eyes for a while: a second tap on "Delete" is not the yes.
-    private func question(_ number: Int, _ texts: Texts) -> UIAlertController {
+    private func question(_ over: OverRoom, _ drawing: TimelineDrawing) -> UIAlertController {
+        let (number, texts) = (over.number, drawing.texts)
         let alert = UIAlertController(
             title: texts.resolve(L10n.room_timeline_delete_title),
             message: texts.resolve(L10n.room_timeline_delete_body), preferredStyle: .alert)
@@ -237,7 +245,10 @@ final class RoomOver {
                 && window.windowScene?.activationState == .foregroundActive
         }
         let yes = UIAlertAction(title: texts.resolve(L10n.room_timeline_delete_confirm), style: .destructive) {
-            [weak self] _ in self?.model?.confirmDelete(number)
+            [weak self] _ in
+            guard let model = self?.model, model.over?.number == number else { return }
+            drawing.acts.deletes(over.message)
+            model.confirmDelete(number)
         }
         yes.isEnabled = false
         let no = UIAlertAction(title: texts.resolve(L10n.room_timeline_cancel), style: .cancel) { [weak self] _ in

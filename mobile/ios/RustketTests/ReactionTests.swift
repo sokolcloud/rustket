@@ -38,22 +38,12 @@ final class ReactionTests: RoomReadingTestCase {
         return cell.convert(cell.bounds, to: nil)
     }
 
-    /// Each touch is a new one, not the second half of a double tap.
-    private func eachTapCounts() {
-        var now = ContinuousClock.now
-        acts.now = {
-            now += .seconds(1)
-            return now
-        }
-    }
-
     /// From the lower edge of its row upwards: which points at `x` do something, and what.
     private func column(_ id: String, x: CGFloat, below: CGFloat, height: CGFloat) async throws -> [CGFloat: String] {
         var hits: [CGFloat: String] = [:]
         var last: String?
         acts.chip = { last = "\($1) \($0.emoji.name(9))" }
         acts.showWho = { last = "who \($0)" }
-        eachTapCounts()
         let row = try frame(id)
         var y = -below
         while y < height {
@@ -84,7 +74,6 @@ final class ReactionTests: RoomReadingTestCase {
         try await openRoom([reacted("20"), reacted("21")])
         var taps = 0
         acts.chip = { _, _ in taps += 1 }
-        eachTapCounts()
         let end = try frame("20").maxY - ReactionsView.reach - 2
         try await TestFinger.tap(CGPoint(x: 80, y: end + 8.5), in: stage.window)
         XCTAssertEqual(taps, 0)
@@ -154,7 +143,6 @@ final class ReactionTests: RoomReadingTestCase {
         let gate = Gate()
         defer { gate.open() }
         room.onChange { _ in await gate.pass() }
-        eachTapCounts()
         let state = try XCTUnwrap(stage.model).state(of: "20")
         let place = CGPoint(x: 80, y: try frame("20").maxY - 24)
         try await TestFinger.tap(place, in: stage.window)
@@ -166,6 +154,86 @@ final class ReactionTests: RoomReadingTestCase {
         XCTAssertEqual(taps, 0)
         try await TestFinger.tap(CGPoint(x: place.x + 56, y: place.y), in: stage.window)
         XCTAssertEqual(taps, 1, "the one beside it")
+    }
+
+    /// The tap is not the row's either, which would uncover it.
+    func testADoubleTapOnAReactionUncoversNothing() async throws {
+        let body = R.rich(R.block(.paragraph, R.span("it is "), R.span("the end", spoiler: true)))
+        let row = R.row(body, reactions: [R.reaction("👍", key: ":+1:")]).named("20", atMs: 20_000)
+        try await openRoom([row])
+        let gate = Gate()
+        defer { gate.open() }
+        room.onChange { _ in await gate.pass() }
+        var uncovered = 0
+        acts.uncover = { _ in uncovered += 1 }
+        let place = CGPoint(x: 80, y: try frame("20").maxY - 24)
+        try await TestFinger.tap(place, in: stage.window)
+        try await stage.frames(5)
+        XCTAssertEqual(stage.model?.state(of: "20").changes.count, 1)
+        try await TestFinger.tap(place, in: stage.window)
+        try await stage.frames(5)
+        XCTAssertEqual(uncovered, 0)
+        try await TestFinger.tap(CGPoint(x: 300, y: place.y), in: stage.window)
+        XCTAssertEqual(uncovered, 1, "a tap beside it")
+    }
+
+    /// While the finger is down somebody takes back what it is on, or gives one that stands before it.
+    func testAFingerSendsWhatItHasPressedOrNothing() async throws {
+        let (thumb, party) = (R.reaction("👍", key: ":+1:"), R.reaction("🎉", key: ":tada:"))
+        for (what, before, after, asked) in [
+            ("nothing changes", [thumb, party], [thumb, party], ["react :+1: 20"]),
+            ("it goes", [thumb, party], [party], []),
+            ("one comes before it", [party], [thumb, party], ["react :tada: 20"]),
+        ] {
+            func row(_ stubs: [ReactionStub], _ revision: UInt64) -> MessageRow {
+                R.row(R.plain("some words"), reactions: stubs).named("20", revision: revision, atMs: 20_000)
+            }
+            try await openRoom([row(before, 7)])
+            let place = CGPoint(x: 80, y: try frame("20").maxY - 24)
+            try await TestFinger.tap(place, in: stage.window) {
+                let next = Records.timeline(self.rows(0..<20) + [row(after, 8)], version: 9)
+                try self.room.publish(next)
+                // Not as long as a long press.
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            try await stage.frames(20)
+            XCTAssertEqual(try reactionsDrawn("20"), after.count, "\(what): not drawn")
+            XCTAssertEqual(room.calls.filter { $0.contains("react ") }, asked, what)
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    private func reactionsDrawn(_ id: String) throws -> Int {
+        guard case .message(let row)? = stage.model?.view.item("m:\(id)") else { return 0 }
+        return row.face(startsGroup: true).parts.reduce(0) {
+            if case .reactions(let all) = $1 { $0 + all.chips.count } else { $0 }
+        }
+    }
+
+    /// One's own goes, the row loses its line, and the message above comes under the second tap.
+    func testADoubleTapReactsToNoOtherMessage() async throws {
+        func row(_ id: String, _ stubs: [ReactionStub], _ revision: UInt64 = 7) -> MessageRow {
+            R.row(R.plain("some words"), reactions: stubs)
+                .named(id, revision: revision, atMs: Int64(id)! * 1000, followsPrevious: true)
+        }
+        let above = row("19", [R.reaction("👏", key: ":clap:")])
+        let all = rows(0..<19)
+        for up in [CGFloat(14), 22, 30] {
+            try await open(Records.timeline(all + [above, row("20", [R.reaction("👍", mine: true, key: ":+1:")])]))
+            let room = room!
+            let bare = row("20", [], 8)
+            room.onChange { _ in try room.publish(Records.timeline(all + [above, bare], version: 9)) }
+            let place = CGPoint(x: 80, y: try frame("20").maxY - up)
+            try await TestFinger.tap(place, in: stage.window)
+            try await waitUntil("its row is lower") { self.stage.model?.newest?.version == 9 }
+            try await stage.frames(5)
+            try await TestFinger.tap(place, in: stage.window)
+            try await stage.frames(10)
+            XCTAssertEqual(room.calls.filter { $0.contains("react ") }, ["unreact :+1: 20"], "\(up) up")
+            try await stage.close()
+            stage = nil
+        }
     }
 
     func testOneWhoMayNotReactSeesWho() async throws {
@@ -185,6 +253,18 @@ final class ReactionTests: RoomReadingTestCase {
 
     private func value(_ id: String) -> String? {
         Ear.element("row.\(id)", in: stage.window)?.object.accessibilityValue
+    }
+
+    /// Those that are drawn within the row.
+    private func rings(_ id: String) throws -> Int {
+        let cell = try XCTUnwrap(controller.cell("m:\(id)"), "it is not on screen")
+        func all(_ view: UIView) -> [UIView] {
+            view is UIActivityIndicatorView ? [view] : view.subviews.flatMap(all)
+        }
+        return all(cell).filter { ring in
+            let frame = ring.convert(ring.bounds, to: cell)
+            return frame.width > 5 && cell.bounds.insetBy(dx: -1, dy: -1).contains(frame)
+        }.count
     }
 
     func testTheRingMovesNothingAndOnlyItsRowIsDrawnAnew() async throws {
@@ -207,6 +287,7 @@ final class ReactionTests: RoomReadingTestCase {
                 try await waitUntil("the ring") { state.isSlow }
                 try await stage.frames(10)
                 XCTAssertEqual(value(id), stage.shown.texts.resolve(L10n.mobile_details_busy))
+                XCTAssertEqual(try rings(id), 1, "\(id), \(size.rawValue)")
                 XCTAssertEqual(try stage.now().lines, before)
                 XCTAssertEqual(stage.model?.view.number, version)
                 XCTAssertTrue(drawn.isSubset(of: [id]), "\(drawn.count) rows")
@@ -214,6 +295,7 @@ final class ReactionTests: RoomReadingTestCase {
                 try await waitUntil("done") { !state.isSlow }
                 try await stage.frames(10)
                 XCTAssertEqual(value(id) ?? "", "")
+                XCTAssertEqual(try rings(id), 0)
                 XCTAssertEqual(try stage.now().lines, before)
                 XCTAssertTrue(drawn.isSubset(of: [id]), "\(drawn.count) rows")
                 try await stage.close()
@@ -252,7 +334,7 @@ final class ReactionTests: RoomReadingTestCase {
         acts.choose(.star, "19", atMs: 19_000)
         try await waitUntil("refused") { self.stage.app.messages.current != nil }
         try await stage.frames(20)
-        XCTAssertLessThanOrEqual(said.count, 1)
+        XCTAssertEqual(said, [try XCTUnwrap(stage.app.messages.current).text])
     }
 
     func testTwoThatEndInOneTurnAreBothSaid() async throws {

@@ -13,6 +13,8 @@ enum Say {
         static var said: ((LocalizedText) -> Void)?
         /// What was made of several texts.
         static var told: ((String) -> Void)?
+        /// What VoiceOver stands on.
+        static var standing: (() -> NSObject?)?
     #endif
 
     /// Another screen has taken the place of the last one, without a navigation push that VoiceOver
@@ -28,6 +30,24 @@ enum Say {
             heard?(place)
         #endif
         AccessibilityNotification.LayoutChanged(place).post()
+    }
+
+    /// VoiceOver stands on it, or on something in it.
+    static func stands(on place: UIView) -> Bool {
+        var next = UIAccessibility.focusedElement(using: .notificationVoiceOver) as? NSObject
+        #if DEBUG
+            if let standing { next = standing() }
+        #endif
+        // An element of SwiftUI is neither a view nor one of UIKit's, and knows what holds it all the same.
+        for _ in 0..<100 {
+            guard let one = next else { return false }
+            if one === place { return true }
+            let holder = #selector(getter: UIAccessibilityElement.accessibilityContainer)
+            next =
+                (one as? UIView)?.superview
+                ?? (one.responds(to: holder) ? one.perform(holder)?.takeUnretainedValue() as? NSObject : nil)
+        }
+        return false
     }
 
     /// Announces a sentence once, with the voice of the language the app shows.

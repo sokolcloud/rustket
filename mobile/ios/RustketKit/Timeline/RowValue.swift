@@ -137,8 +137,8 @@ public struct RowPlaceholder: Equatable, Sendable, Unprinted {
     public let symbol: Symbol?
 }
 
-public struct ReactionChip: Equatable, Sendable, Unprinted {
-    /// The server's name of the reaction, by which it is set and taken back.
+public struct ReactionChip: Equatable, Identifiable, Sendable, Unprinted {
+    /// The server's name of the reaction, by which it is set and taken back. Two can show the same emoji.
     let key: String
     /// `:code:` for one of the server's own.
     public let emoji: String
@@ -148,8 +148,17 @@ public struct ReactionChip: Equatable, Sendable, Unprinted {
     /// The reader is among them: marked by a border.
     public let isMine: Bool
 
+    public var id: String { key }
+
     /// What a tap asks.
     public var change: MessageChange { .react(key: key, emoji: isCustom ? nil : emoji, on: !isMine) }
+
+    /// For the ear.
+    public var spoken: LocalizedText {
+        isMine
+            ? L10n.mobile_room_reaction_mine(count: count, emoji: emoji)
+            : L10n.mobile_room_reaction(count: count, emoji: emoji)
+    }
 }
 
 public struct RowReactions: Equatable, Sendable, Unprinted {

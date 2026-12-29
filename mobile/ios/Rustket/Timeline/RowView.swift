@@ -164,7 +164,7 @@ struct RowView: View, Unprinted {
 
     private func reactions(_ reactions: RowReactions) -> some View {
         ReactionsView(reactions: reactions, id: row.id, state: state) {
-            acts.tap($0, of: row.id)
+            acts.chip($0, row.id)
         } showWho: {
             acts.showWho(row.id)
         }

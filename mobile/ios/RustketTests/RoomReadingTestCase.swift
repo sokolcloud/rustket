@@ -16,7 +16,7 @@ class RoomReadingTestCase: XCTestCase {
     override func setUp() async throws { try Ear.listen() }
 
     override func tearDown() async throws {
-        (Say.heard, Say.said) = (nil, nil)
+        (Say.heard, Say.said, Say.standing) = (nil, nil, nil)
         try await stage?.close()
         (stage, room) = (nil, nil)
     }

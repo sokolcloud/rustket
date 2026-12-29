@@ -5,7 +5,10 @@ import XCTest
 /// are the system's private ones, for the tests alone.
 @MainActor
 enum TestFinger {
-    static func tap(_ place: CGPoint, in window: UIWindow) async throws {
+    /// `between`: while it is down.
+    static func tap(
+        _ place: CGPoint, in window: UIWindow, between: (() async throws -> Void)? = nil
+    ) async throws {
         let touch = try XCTUnwrap((NSClassFromString("UITouch") as? NSObject.Type)?.init() as? UITouch)
         try send(touch, "setWindow:", window)
         let view = try XCTUnwrap(window.hitTest(place, with: nil), "nothing is there")
@@ -21,6 +24,7 @@ enum TestFinger {
         }
         try await go(touch, .began, place)
         try await Task.sleep(for: .milliseconds(30))
+        try await between?()
         try await go(touch, .ended, place)
         // A list holds a finger back until it knows that it does not scroll.
         try await Task.sleep(for: .milliseconds(50))

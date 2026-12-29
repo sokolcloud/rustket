@@ -195,7 +195,10 @@ final class MenuTests: WritingAppTestCase {
         try await waitUntil("drawn") { chips(model)?.chips.count == 2 }
         let all = try XCTUnwrap(chips(model))
         XCTAssertTrue(all.canReact)
-        for chip in all.chips + all.chips { model.tap(chip, of: "m") }
+        for chip in all.chips + all.chips {
+            model.tap(chip, of: "m")
+            clock.advance(by: RoomModel.doubleTap)
+        }
         let state = model.state(of: "m")
         XCTAssertEqual(all.chips.map(state.isUnderWay), [true, true])
         try await waitUntil("asked") { ["unreact :+1: m", "react :parrot: m"].allSatisfy(room.calls.contains) }
@@ -204,6 +207,66 @@ final class MenuTests: WritingAppTestCase {
         XCTAssertEqual(room.calls.filter { $0.contains("react ") }.count, 2)
         XCTAssertEqual(all.chips.map(state.isUnderWay), [false, false])
         XCTAssertNil(model.who)
+    }
+
+    /// The server is quick: the change is done, and its row is another one, before the second tap.
+    func testForAMomentAfterATapNoReactionTakesAnother() async throws {
+        let (model, room) = try await drawn(words)
+        let stubs = [R.reaction("👍", key: ":+1:"), R.reaction("🎉", key: ":tada:")]
+        let rows = ["m", "n"].map { Records.message($0, revision: 7, body: R.plain("words"), reactions: stubs) }
+        try room.publish(Records.timeline(rows, more: true, version: 60, from: 1000))
+        try await waitUntil("drawn") { model.view.lines.filter(\.isMessage).count == 2 && chips(model) != nil }
+        room.onWho { _ in WhoReacted(reactions: [Self.users("a", key: ":a:")], moreReactions: 0) }
+        func asked() -> [String] { room.calls.filter { $0.contains("react ") } }
+        func done() async throws {
+            try await waitUntil("done") {
+                ["m", "n"].allSatisfy { model.state(of: $0).changes.isEmpty }
+            }
+        }
+        let all = try XCTUnwrap(chips(model)).chips
+        // What asks nothing holds back nothing.
+        model.tap(all[0], of: "nosuch")
+        XCTAssertNotNil(app.messages.current)
+        if let message = app.messages.current { app.messages.close(message.id) }
+        model.tap(all[0], of: "m")
+        try await done()
+        XCTAssertEqual(asked(), ["react :+1: m"])
+        clock.advance(by: RoomModel.doubleTap - .milliseconds(1))
+        for (chip, id) in [(all[0], "m"), (all[1], "m"), (all[0], "n")] { model.tap(chip, of: id) }
+        model.showWho("m")
+        let who = try XCTUnwrap(model.who)
+        try await waitUntil("who") { who.phase != .loading }
+        guard case .ready(let groups, _) = who.phase else { return XCTFail("not there") }
+        model.tap(groups[0].chip, of: "m")
+        try await done()
+        try await quietWindow(0.05)
+        XCTAssertEqual(asked(), ["react :+1: m"])
+        XCTAssertNil(app.messages.current)
+        // A choice in the menu or among all emoji is no tap on a chip.
+        for one in model.picks(["😀"], for: "m") { model.react(one, to: "m") }
+        try await done()
+        XCTAssertEqual(asked(), ["react :+1: m", "react 😀 m"])
+        clock.advance(by: .milliseconds(1))
+        model.tap(all[1], of: "n")
+        try await done()
+        XCTAssertEqual(asked().last, "react :tada: n")
+        clock.advance(by: .milliseconds(499))
+        model.tap(groups[0].chip, of: "m")
+        XCTAssertEqual(model.state(of: "m").changes, [])
+        clock.advance(by: .milliseconds(1))
+        model.tap(groups[0].chip, of: "m")
+        try await done()
+        XCTAssertEqual(asked().count, 4)
+    }
+
+    /// ":+1:" and ":thumbsup:" are two reactions with one picture.
+    func testTwoReactionsWithOneEmojiAreTwo() async throws {
+        let (model, room) = try await drawn(words)
+        try room.publish(reacted(R.reaction("👍", key: ":+1:"), R.reaction("👍", key: ":thumbsup:")))
+        try await waitUntil("drawn") { chips(model) != nil }
+        let all = try XCTUnwrap(chips(model)).chips
+        XCTAssertEqual(Set(all.map(\.id)).count, 2)
+        XCTAssertEqual(all.map(\.emoji), ["👍", "👍"])
     }
 
     func testAChipShowsWhoWhereNobodyCanReact() async throws {
@@ -253,8 +316,7 @@ final class MenuTests: WritingAppTestCase {
         let opening = model.openMenu("m")
         try await waitUntil("filled") { opening.isWhole }
         XCTAssertEqual(opening.menu.quick.filter(\.isGiven).map(\.emoji), ["👍"])
-        model.pick("👍", for: "m")
-        model.pick("🎉", for: "m")
+        for one in model.picks(["👍", "🎉"], for: "m") { model.react(one, to: "m") }
         try await waitUntil("asked") { ["unreact :+1: m", "react 🎉 m"].allSatisfy(room.calls.contains) }
     }
 
@@ -393,6 +455,100 @@ final class MenuTests: WritingAppTestCase {
         XCTAssertEqual(room.count("who m"), 2)
     }
 
+    /// The timeline has begun anew without the message meanwhile. The core says that it is gone.
+    func testWhoReactedOfAMessageThatIsNotLoadedDoesNotCallItGone() async throws {
+        let (model, room) = try await drawn(words)
+        room.onWho { _ in throw FfiError.NotConnected }
+        model.showWho("m", atMs: 1000)
+        let who = try XCTUnwrap(model.who)
+        try await waitUntil("refused") { who.phase != .loading }
+        room.onWho { _ in throw FfiError.Refused(refusal: .messageGone) }
+        try room.publish(
+            Records.timeline([Records.message("z", at: 9000)], epoch: 2, more: true, version: 60, from: 9000))
+        try await waitUntil("begun anew") { model.newest?.epoch == 2 }
+        XCTAssertTrue(model.who === who)
+        who.retry()
+        try await waitUntil("refused again") { who.phase != .loading }
+        guard case .failed(let why) = who.phase else { return XCTFail("not refused") }
+        XCTAssertEqual(Texts.english.resolve(why), "Who reacted failed")
+        model.closeOver()
+        // Nor is it opened for such a one.
+        model.showWho("m", atMs: 1000)
+        XCTAssertNil(model.over)
+        let said = try await told()
+        XCTAssertEqual(said, "Who reacted failed")
+    }
+
+    // What is told by ear of what comes late
+
+    func testThatWhoReactedHasComeIsToldOnce() async throws {
+        let (model, room) = try await drawn(words)
+        func open(_ seen: Bool = true) throws -> (ReactedModel, Heard) {
+            let heard = Heard()
+            model.showWho("m")
+            let who = try XCTUnwrap(model.who)
+            if seen { who.seen(heard.tell) }
+            return (who, heard)
+        }
+        for (users, words) in [
+            ([Self.users("a", mine: true), Self.users("b")], "a: 3, including you"), ([], "No reactions"),
+        ] {
+            let gate = Gate()
+            room.onWho { _ in
+                await gate.pass()
+                return WhoReacted(reactions: users, moreReactions: 0)
+            }
+            let (who, heard) = try open()
+            // UIKit tells more than once that a page is there.
+            who.seen(heard.tell)
+            XCTAssertEqual(heard.words, [])
+            gate.open()
+            try await waitUntil("there") { who.phase != .loading }
+            XCTAssertEqual(heard.words, [words])
+            // Another answer is no news.
+            room.onWho { _ in WhoReacted(reactions: [Self.users("c")], moreReactions: 0) }
+            let old = who.phase
+            who.take(revision: 1234)
+            try await waitUntil("the new ones") { who.phase != old }
+            XCTAssertEqual(heard.words, [words])
+        }
+        // One that is there before the sheet is read with it.
+        let (who, heard) = try open(false)
+        try await waitUntil("there") { who.phase != .loading }
+        who.seen(heard.tell)
+        XCTAssertEqual(heard.words, [])
+    }
+
+    func testAFailureOfWhoReactedIsToldOnceAndNeverOfOneThatIsClosed() async throws {
+        let (model, room) = try await drawn(words)
+        room.onWho { _ in throw FfiError.Refused(refusal: .notAllowed) }
+        let why = Texts.english.resolve(Sentences.text(FfiError.Refused(refusal: .notAllowed)))
+        let heard = Heard()
+        model.showWho("m")
+        let who = try XCTUnwrap(model.who)
+        try await waitUntil("refused") { who.phase != .loading }
+        for _ in 0..<2 { who.seen(heard.tell) }
+        XCTAssertEqual(heard.words, [why], "it was ahead of the sheet")
+        who.retry()
+        try await waitUntil("refused again") { who.phase != .loading }
+        XCTAssertEqual(heard.words, [why, why])
+        for refuses in [false, true] {
+            let gate = Gate()
+            room.onWho { _ in
+                await gate.pass()
+                if refuses { throw FfiError.Timeout }
+                return WhoReacted(reactions: [Self.users("a")], moreReactions: 0)
+            }
+            model.showWho("m")
+            let closed = Heard()
+            try XCTUnwrap(model.who).seen(closed.tell)
+            model.closeOver()
+            gate.open()
+            try await quietWindow(0.05)
+            XCTAssertEqual(closed.words, [])
+        }
+    }
+
     /// An answer that comes after the room was left changes nothing, and holds neither the room nor the model.
     func testNothingOfTheMenuLivesAfterTheRoom() async throws {
         let gate = Gate()
@@ -510,6 +666,13 @@ final class MenuTests: WritingAppTestCase {
             }
         }
     }
+}
+
+/// What is told by ear.
+@MainActor
+private final class Heard {
+    private(set) var words: [String] = []
+    func tell(_ text: LocalizedText) { words.append(Texts.english.resolve(text)) }
 }
 
 private final class Count: @unchecked Sendable {
