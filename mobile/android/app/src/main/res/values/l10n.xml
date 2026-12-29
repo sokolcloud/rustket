@@ -416,6 +416,7 @@
     <string name="mobile_composer_command_may_have_run">The command may have run. Check before you send it again.</string>
     <string name="mobile_composer_command_not_connected">Not connected to the server: the command was not sent. Send it again when the connection is back.</string>
     <string name="mobile_composer_command_with_quotes">Commands cannot be sent with quotes. Remove the quotes to run it.</string>
+    <string name="mobile_composer_edit_catching_up">The newest messages are still being loaded: nothing was changed. Save again in a moment.</string>
     <string name="mobile_composer_edit_changed">This message was changed elsewhere meanwhile. Saving again replaces that text.</string>
     <string name="mobile_composer_edit_maybe_saved">No answer came: the change may have been saved. Saving it again does no harm.</string>
     <string name="mobile_composer_hide_keyboard">Hide the keyboard</string>

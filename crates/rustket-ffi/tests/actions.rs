@@ -1049,7 +1049,7 @@ fn an_edit_that_goes_on_replaces_its_own_text() {
 }
 
 /// Back after a lost connection, with what was missed still on its way: a
-/// save that names its base waits (`NotConnected`, nothing sent), and is
+/// save that names its base waits (`CatchingUp`, nothing sent), and is
 /// compared with what came. Seen red without `is_catching_up` in
 /// `is_current`: it went out over the change.
 #[test]
@@ -1069,15 +1069,13 @@ fn a_base_waits_for_the_catch_up() {
     }
     w.s.mock.kill();
     w.s.mock.wait_request(|r| r.path.contains("syncMessages"));
-    assert_eq!(
-        edit_of(&w.room, &id, "mine", Some(&base)),
-        Err(FfiError::NotConnected)
-    );
+    let r = edit_of(&w.room, &id, "mine", Some(&base));
+    assert_eq!(refused(r), Refusal::CatchingUp);
     gate.open();
     w._obs
         .wait_timeline("the change", |t| row(t, &id).is_some_and(|r| r.edited));
     support::account::wait_until("the end of the catch-up", || {
-        edit_of(&w.room, &id, "mine", Some(&base)) != Err(FfiError::NotConnected)
+        refused(edit_of(&w.room, &id, "mine", Some(&base))) != Refusal::CatchingUp
     });
     let r = edit_of(&w.room, &id, "mine", Some(&base));
     assert_eq!(refused(r), Refusal::ChangedMeanwhile);

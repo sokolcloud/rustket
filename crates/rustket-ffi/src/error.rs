@@ -310,6 +310,14 @@ pub enum Refusal {
     /// is there now. Sentence: "This message was changed elsewhere meanwhile.
     /// Saving again replaces that text." (`mobile.composer.edit_changed`).
     ChangedMeanwhile,
+    /// Only from `edit`: connected, but this device's copy of the message may
+    /// still be an old one (the account's first load, the room's saved rows, or
+    /// what a lost connection missed is on its way), so the edit cannot be
+    /// judged yet. Nothing was sent: keep the text and the `base`, and let the
+    /// person save again. Sentence: "The newest messages are still being
+    /// loaded: nothing was changed. Save again in a moment."
+    /// (`mobile.composer.edit_catching_up`).
+    CatchingUp,
     /// `edit`, `edit_source`: a message sent unencrypted, in a room that
     /// must stay encrypted (it cannot become an encrypted one). Sentence:
     /// "This message was sent unencrypted and cannot be edited in an

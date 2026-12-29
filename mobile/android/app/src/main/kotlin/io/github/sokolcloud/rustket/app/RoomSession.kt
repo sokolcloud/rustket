@@ -611,7 +611,11 @@ class RoomSession(
             val h = synchronized(lock) { handle.takeUnless { closed } } ?: throw FfiException.UnknownRoom()
             h.sendFile(copy.file.absolutePath, copy.name, copy.mime, text, copy.sides, readable)
         },
-        taken = { id, copy -> staged.sent(id, place, copy.dir) },
+        taken = { id, copy ->
+            staged.sent(id, place, copy.dir)
+            // As for an own text: its row shows below the list, the message comes at the list's end.
+            request(ScrollTarget.Bottom)
+        },
         problemOf = { e ->
             val header = flows.timeline.value?.header
             UploadText.of(ErrorText.info(e), header?.send, header?.uploadMaxBytes?.toSafeLong())

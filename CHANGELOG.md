@@ -27,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could not be kept, says that saving it replaces a newer text.
 - Desktop app: pressing Return twice while saving an edit no longer sends the draft that
   was waiting behind it.
+- Android app: a file or picture you send now shows the newest messages, as a text does.
+- Android app: a thread with an answer of yours that was not sent says so, in the room
+  beside its count of replies and on the Threads page.
+- Android app: saving an edit while the newest messages are still loading says so,
+  instead of "Not connected".
+- Android app: a text that is cut at a field's limit no longer breaks an emoji, a flag
+  or a letter with its accent.
 
 ## [0.7.0] - 2026-12-30
 

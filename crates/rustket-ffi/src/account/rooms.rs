@@ -65,6 +65,7 @@ mod walk;
 
 use crate::dto::encryption::UnencryptedReason;
 use crate::dto::letter_avatar::LetterAvatar;
+use crate::dto::room_list::{ThreadsUnsent, threads_unsent};
 use crate::dto::text::{MAX_ID_LEN, cut_at};
 use crate::dto::thread_list::ThreadFilter;
 use crate::dto::timeline::{
@@ -671,6 +672,7 @@ struct Key {
     e2e_rev: u64,
     /// `CallsState::rev`: the rows' call cards.
     calls_rev: u64,
+    threads_unsent: ThreadsUnsent,
 }
 
 /// An open room. One with no room handle is "kept": it stays open for its
@@ -4140,6 +4142,7 @@ fn publish(actor: &mut Actor) {
     let ws = &actor.ws;
     let unsent = &actor.cache.unsent;
     let on_disk = |id: &str| unsent.holds(id);
+    let mut threads_unsent = threads_unsent(ws);
     let rs = &mut actor.rooms;
     for (rid, room) in &mut rs.rooms {
         let direct = ws
@@ -4160,7 +4163,8 @@ fn publish(actor: &mut Actor) {
             now,
         };
         threads::publish(ws, &actor.url, rid, room, failed, &common);
-        lists::publish(ws, rid, room, scheme, list_names);
+        let unsent_here = threads_unsent.remove(rid).unwrap_or_default();
+        lists::publish(ws, rid, room, scheme, list_names, &unsent_here.all);
         if room.handles.is_empty() {
             // Kept for its threads: no snapshot; the next room handle gets a
             // fresh one.
@@ -4188,6 +4192,7 @@ fn publish(actor: &mut Actor) {
             threads_rev: room.threads_rev,
             e2e_rev,
             calls_rev,
+            threads_unsent: unsent_here.hidden,
         };
         if room.key.as_ref() != Some(&key) {
             let snapshot = dto::snapshot(
@@ -4206,6 +4211,7 @@ fn publish(actor: &mut Actor) {
                     shown: &actor.e2e.shown,
                     calls: &actor.calls.cards,
                     on_disk: &on_disk,
+                    threads_unsent: &key.threads_unsent,
                 },
                 &mut room.excerpts,
             );

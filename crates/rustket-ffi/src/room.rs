@@ -827,8 +827,9 @@ impl Room {
     /// CommandNotSent }` for a slash command (also after a quote reply's
     /// links: an edit never posts a command), `MessageTooLong` (as for
     /// `send`, also above 1 MiB of UTF-8), and the refusals of `edit_source`,
-    /// checked again now. `NotConnected`, with nothing sent, before the first
-    /// load is in: saved rooms do not say whether a room was encrypted since.
+    /// checked again now. `Refused { CatchingUp }` (`NotConnected` without a
+    /// connection), with nothing sent, before the first load is in: saved
+    /// rooms do not say whether a room was encrypted since.
     /// `FfiError.may_have_happened` says whether a failed call may have changed
     /// something.
     ///
@@ -839,7 +840,8 @@ impl Room {
     /// A text this account's own edit gave the message since `edit_source` (in
     /// this process) is no other one: an edit that goes on after a save may keep
     /// its first `base`; better is the text that was saved, trimmed (after the
-    /// end of the process no text counts as its own). `NotConnected`, nothing sent, while the copy of this
+    /// end of the process no text counts as its own). `Refused { CatchingUp }`
+    /// (`NotConnected` without a connection), nothing sent, while the copy of this
     /// device may be an old one (saved rows, a catch-up): keep `base` then.
     /// Without `base` the text replaces whatever is there. It is compared with
     /// the copy of this device: a change that has not arrived here is not seen,

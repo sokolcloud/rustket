@@ -5,7 +5,6 @@ import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
-import java.text.BreakIterator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -85,41 +84,20 @@ object SelectRules {
                 if (next != OWN) shaped += if (next != font || next == SYMBOL) CHANGE else if (next == IDEOGRAPH) 0 else 1
                 font = next
             }
-            if (shaped > MAX_SHAPED) return whole(text, i)
+            if (shaped > MAX_SHAPED) return TextLimits.whole(text, i)
             if (parts(c)) {
                 spent += run * run
                 run = 0
             } else {
                 run++
-                if (spent + run * run > MAX_RUN.toLong() * MAX_RUN) return whole(text, i)
+                if (spent + run * run > MAX_RUN.toLong() * MAX_RUN) return TextLimits.whole(text, i)
             }
         }
         return text.length
     }
 
-    /**
-     * [at], or a little before it where a cut there would part what is drawn as one. Asked both
-     * ways, since each misses some: the iterator of the tests' Java parts emoji and flags, `\X`
-     * the joined letters of Devanagari. Never between the halves of a pair.
-     */
-    private fun whole(text: String, at: Int): Int {
-        var from = maxOf(0, at - MAX_BACK)
-        // Flags are pairs of letters, counted from where their row begins.
-        while (from > 0 && (text[from] == '\uD83C' || text[from] in '\uDDE6'..'\uDDFF')) from--
-        val near = text.substring(from, minOf(at + 2, text.length))
-        val starts = CHARACTER.findAll(near).mapTo(HashSet()) { it.range.first }
-        val breaks = BreakIterator.getCharacterInstance().apply { setText(near) }
-        for (i in at downTo maxOf(from, at - MAX_BACK) + 1) if (i - from in starts && breaks.isBoundary(i - from) && !inPair(text, i)) return i
-        return if (inPair(text, at)) at - 1 else at
-    }
-
-    private fun inPair(text: String, i: Int): Boolean = text[i].isLowSurrogate() && text[i - 1].isHighSurrogate()
-
     /** Whether [c] belongs to the character before it: a combining mark, a joiner, a variation selector. */
     private fun joins(c: Char): Boolean = c in '\u200c'..'\u200d' || c.category in MARKS
-
-    private const val MAX_BACK = 64
-    private val CHARACTER = Regex("\\X")
 
     /** What splits a line into more runs: a tab, the direction marks the core keeps (`is_direction_mark`). */
     private const val SPLITS = "\t\u200e\u200f\u061c"

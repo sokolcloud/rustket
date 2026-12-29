@@ -177,7 +177,8 @@ class ComposerRulesTest {
         // The two apps' sentences differ for these.
         val apart = setOf("NotConnected", "NotSignedIn", "UnknownRoom")
         assertEquals(names(ErrorKind::class.java) - apart, held.map { it.kind.javaClass.simpleName }.toSet())
-        assertEquals(refusals.values.toSet(), held.mapNotNull { (it.kind as? ErrorKind.Refused)?.refusal }.toSet())
+        // Only an edit is refused so, never a send; the iPhone's words of the table do not have it.
+        assertEquals(refusals.values.toSet() - Refusal.CATCHING_UP, held.mapNotNull { (it.kind as? ErrorKind.Refused)?.refusal }.toSet())
         assertEquals(
             names(SendAvailability::class.java),
             (sends.values + SendAvailability.EncryptionRequired(EncryptionBlock.LOCKED) + SendAvailability.AskUnencrypted(UnencryptedReason.ROOM_OFF, false)).map { it.javaClass.simpleName }.toSet(),

@@ -14,8 +14,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rustket_ffi::{
-    FfiError, FollowState, MessageAction, MessageBody, Refusal, RoomClosedReason, SignedOutReason,
-    TextValue, ThreadFilter, ThreadListSnapshot, TimelineSnapshot,
+    Delivery, FfiError, FollowState, MessageAction, MessageBody, Refusal, RoomClosedReason,
+    SignedOutReason, TextValue, ThreadFilter, ThreadListSnapshot, TimelineSnapshot, UnsentMark,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -150,6 +150,89 @@ fn has_follow(a: &[MessageAction]) -> (bool, bool) {
         a.contains(&MessageAction::Follow),
         a.contains(&MessageAction::Unfollow),
     )
+}
+
+// --- unsent -----------------------------------------------------------------
+
+/// A thread that holds an unsent reply says so on its parent's row in the
+/// room and on its row of the list, also when the reply would be its first,
+/// and no longer once the reply went or was discarded; no other row does. One
+/// also sent to the room has its own row there: only the list says it.
+#[test]
+fn an_unsent_reply_marks_its_thread() {
+    let (s, _t) = thread_setup("tl-unsent");
+    add_thread(&s, "p1", 2, T0 + 200_000, &[BOB]);
+    add_thread(&s, "p2", 0, T0 + 300_000, &[]);
+    let room_obs = RoomRec::new();
+    let room = open(&s.account, THREADS, &room_obs).unwrap();
+    room_obs.wait_timeline("the room's page", |t| row(t, "p2").is_some());
+    let list_obs = ListRec::new();
+    let _list = thread_list(&room, ThreadFilter::All, "", &list_obs).unwrap();
+    list_obs.wait_list("the list", |l| l.rows.iter().any(|r| r.id == "p1"));
+    let marks = |t: &TimelineSnapshot| -> Vec<(String, UnsentMark)> {
+        let of = |r: &rustket_ffi::MessageRow| r.thread_unsent.map(|m| (r.id.clone(), m));
+        t.rows.iter().filter_map(of).collect()
+    };
+    for (parent, listed) in [("p1", true), ("p2", false)] {
+        let obs = RoomRec::new();
+        let th = open_thread(&s.account, THREADS, parent, &obs).unwrap();
+        obs.wait_timeline("the thread's page", loaded_thread);
+        for retried in [true, false] {
+            s.rooms.send_fail.store(1, Ordering::SeqCst);
+            let id = reply(&th, "a reply", false).unwrap();
+            let failed = [(parent.to_owned(), UnsentMark::Failed)];
+            room_obs.wait_timeline("the parent's mark", |t| marks(t) == failed);
+            let mark = |l: &ThreadListSnapshot| list_row(l, "p1").unsent;
+            if listed {
+                list_obs.wait_list("the list's mark", |l| mark(l) == Some(UnsentMark::Failed));
+            }
+            // Its thread shows the reply itself.
+            assert_eq!(marks(&th.snapshot()), []);
+            assert_eq!(
+                th.snapshot().thread.unwrap().parent.unwrap().thread_unsent,
+                None
+            );
+            if retried {
+                assert_eq!(retry(&th, &id), Ok(()));
+                obs.wait_timeline("sent", |t| is_sent(t, &id));
+            } else {
+                th.discard(id);
+            }
+            room_obs.wait_timeline("no mark", |t| marks(t).is_empty());
+            list_obs.wait_list("no mark", |l| mark(l).is_none());
+        }
+    }
+    let list_mark = |l: &ThreadListSnapshot| list_row(l, "p1").unsent;
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    obs.wait_timeline("the thread's page", loaded_thread);
+    s.rooms.send_fail.store(1, Ordering::SeqCst);
+    let shown = reply(&th, "in the room too", true).unwrap();
+    let failed = room_obs.wait_timeline("its own row", |t| {
+        row(t, &shown).is_some_and(|r| matches!(r.delivery, Delivery::Failed { .. }))
+    });
+    assert_eq!(marks(&failed), []);
+    list_obs.wait_list("the list's mark", |l| {
+        list_mark(l) == Some(UnsentMark::Failed)
+    });
+    th.discard(shown);
+    list_obs.wait_list("no mark", |l| list_mark(l).is_none());
+
+    s.mock.shut();
+    s.rec.wait("offline", |seen| {
+        seen.states.last().filter(|s| !online(s)).map(|_| ())
+    });
+    let id = reply(&th, "later", false).unwrap();
+    let waiting = [("p1".to_owned(), UnsentMark::Waiting)];
+    room_obs.wait_timeline("the parent waits", |t| marks(t) == waiting);
+    list_obs.wait_list("the list waits", |l| {
+        list_mark(l) == Some(UnsentMark::Waiting)
+    });
+    s.mock.reopen();
+    s.account.reconnect();
+    obs.wait_timeline("sent", |t| is_sent(t, &id));
+    room_obs.wait_timeline("no mark", |t| marks(t).is_empty());
+    list_obs.wait_list("no mark", |l| list_mark(l).is_none());
 }
 
 // --- follow -----------------------------------------------------------------

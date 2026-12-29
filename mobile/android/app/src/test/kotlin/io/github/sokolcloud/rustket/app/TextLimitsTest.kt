@@ -6,7 +6,7 @@ import org.junit.Test
 
 /**
  * [TextLimits.fit]: an edit past a text's limit keeps only what fits of what it put in, where it was
- * put, and never cuts the rest of the text; never inside a surrogate pair.
+ * put, and never cuts the rest of the text; never inside a surrogate pair or an emoji of several.
  */
 class TextLimitsTest {
     private fun fit(old: String, new: String, max: Int): String {
@@ -60,6 +60,20 @@ class TextLimitsTest {
         assertEquals("abx${grin}cd", fit("abcd", "abx${grin}ycd", 6))
         assertEquals("abxycd", fit("abcd", "abxy${grin}cd", 6))
         assertEquals("ab${grin}${grin}", fit("ab$grin", "ab$grin$grin$grin", 4))
+    }
+
+    @Test
+    fun whatIsDrawnAsOneIsKeptOrDroppedWhole() {
+        val family = "👨‍👩‍👧"
+        for (max in 0..4) assertEquals("$max", "", TextLimits.cut(family, max))
+        assertEquals(family, TextLimits.cut(family + "x", 5))
+        assertEquals("x", TextLimits.cut("x$family", 5))
+        assertEquals("🇷🇸", TextLimits.cut("🇷🇸🇷🇸", 3))
+        assertEquals("a", fit("a", "a👍🏽", 2))
+        // What the user had stays, also where the insertion joins it.
+        assertEquals("👨", fit("👨", "👨\u200d👩", 2))
+        // More than an emoji can be, joined to one: cut where it must.
+        assertEquals(100, TextLimits.cut("e" + "\u0301".repeat(200), 100).length)
     }
 
     @Test

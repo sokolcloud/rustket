@@ -37,6 +37,7 @@ import io.github.sokolcloud.rustket.ffi.ThreadInfo
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
 import io.github.sokolcloud.rustket.ffi.TimelineSnapshot
 import io.github.sokolcloud.rustket.ffi.UnencryptedReason
+import io.github.sokolcloud.rustket.ffi.UnsentMark
 import io.github.sokolcloud.rustket.ffi.UploadAvailability
 import io.github.sokolcloud.rustket.ffi.VideoCallCard
 import io.github.sokolcloud.rustket.ffi.VideoCallOffer
@@ -94,6 +95,7 @@ fun message(
     inThread: String? = null,
     call: VideoCallCard? = null,
     maybeSent: Boolean = false,
+    threadUnsent: UnsentMark? = null,
 ) = MessageRow(
     id = id,
     revision = revision,
@@ -113,6 +115,7 @@ fun message(
     ephemeral = ephemeral,
     call = call,
     maybeSent = maybeSent,
+    threadUnsent = threadUnsent,
 )
 
 fun header(

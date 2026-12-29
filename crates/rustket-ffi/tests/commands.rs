@@ -294,7 +294,7 @@ fn nothing_typed_leaves_over_saved_rooms() {
         assert_eq!(posted(&mock, "/api/v1/chat.update"), 0);
     };
     assert_eq!(run(&room, "/shrug at home"), Err(FfiError::NotConnected));
-    assert_eq!(edit("other words"), Err(FfiError::NotConnected));
+    assert_eq!(edit("other words"), refused(Refusal::CatchingUp));
     nothing_left();
     gate.open();
     rec.wait_list("the loaded rooms", |l| l.loaded);
@@ -309,7 +309,7 @@ fn nothing_typed_leaves_over_saved_rooms() {
 
 /// An edit kept over the end of the process, in front of rows saved here: its
 /// base is compared with none of them, neither before the load nor while the
-/// first page is on its way (`NotConnected`, nothing sent), and then with what
+/// first page is on its way (`CatchingUp`, nothing sent), and then with what
 /// the server has. Seen red without `is_current`: a base newer than the saved
 /// row was refused as changed, and one equal to it went out over the change.
 #[test]
@@ -371,12 +371,12 @@ fn a_base_is_not_compared_with_saved_rows() {
             r.edit("mine".into(), "typed".into(), b).await
         })
     };
-    assert_eq!(edit("my newer words"), Err(FfiError::NotConnected));
-    assert_eq!(edit("my words"), Err(FfiError::NotConnected));
+    assert_eq!(edit("my newer words"), refused(Refusal::CatchingUp));
+    assert_eq!(edit("my words"), refused(Refusal::CatchingUp));
     gate.open();
     rec.wait_list("the caught up rooms", |l| l.caught_up);
     assert!(current(&room).saved_rows);
-    assert_eq!(edit("my words"), Err(FfiError::NotConnected));
+    assert_eq!(edit("my words"), refused(Refusal::CatchingUp));
     page_gate.open();
     obs.wait_timeline("the first page", |t| {
         !t.saved_rows && row(t, "mine").is_some_and(|r| r.edited)

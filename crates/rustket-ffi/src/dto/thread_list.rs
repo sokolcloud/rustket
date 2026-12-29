@@ -3,7 +3,7 @@
 //!
 //! A row is built once per stored version of its parent ([`list_row`]) and
 //! kept without the message; a publish copies the rows and adds each one's
-//! unread mark ([`unread`]).
+//! unread mark ([`unread`]) and unsent mark.
 
 use rocketchat::ServerUrl;
 use rocketchat::models::{Message, RoomType};
@@ -12,7 +12,7 @@ use rustket_core::e2e::shown::Shown;
 use rustket_core::indicators::{IndicatorScheme, ThreadMarks};
 use rustket_core::room_list::{self as core_list, PreviewKind as CorePreview};
 
-use super::room_list::{AVATAR_PX, RoomPreview};
+use super::room_list::{AVATAR_PX, RoomPreview, UnsentMark};
 use super::text::{MAX_ID_LEN, line};
 use super::timeline::{Author, FollowState, Participant, ThreadMark, author_of, ts_ms};
 use crate::error::ErrorInfo;
@@ -107,9 +107,14 @@ pub struct ThreadListRow {
     pub following: FollowState,
     /// As `ThreadSummary.unread`.
     pub unread: Option<ThreadMark>,
+    /// The thread holds a reply of the user's that was not sent, also one that
+    /// was to be shown in the room (unlike `MessageRow.thread_unsent`).
+    #[uniffi(default)]
+    pub unsent: Option<UnsentMark>,
 }
 
-/// The row of parent `m`, without its unread mark (added at each publish).
+/// The row of parent `m`, without its unread and unsent marks (added at each
+/// publish).
 /// `real_names` as the workspace resolves it: it names the author and the
 /// users mentioned in the preview (which names nobody else: no
 /// `preview.author`, a system text is the message's own); an encrypted parent `shown` has not decrypted is the
@@ -156,6 +161,7 @@ pub(crate) fn list_row(
         follower_count: count,
         following: FollowState::of(m, ws.user_id()),
         unread: None,
+        unsent: None,
     }
 }
 

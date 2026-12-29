@@ -226,7 +226,12 @@
     {"name": "at the start", "old": "abc", "new": "123abc", "max": 4, "text": "1abc", "cursor": "1"},
     {"name": "a selection replaced", "old": "abcd", "new": "a1234d", "max": 4, "text": "a12d", "cursor": "a12"},
     {"name": "after an emoji that begins alike", "old": "😀", "new": "😀😁", "max": 1, "text": "😀", "cursor": "😀"},
-    {"name": "white space counts", "old": "", "new": "    a", "max": 4, "text": "    ", "cursor": "    "}
+    {"name": "white space counts", "old": "", "new": "    a", "max": 4, "text": "    ", "cursor": "    "},
+    {"name": "a family that does not fit whole", "old": "abcd", "new": "ab1👨‍👩‍👧2cd", "max": 8, "text": "ab1cd", "cursor": "ab1"},
+    {"name": "a family that fits", "old": "abcd", "new": "ab👨‍👩‍👧2cd", "max": 9, "text": "ab👨‍👩‍👧cd", "cursor": "ab👨‍👩‍👧"},
+    {"name": "a flag and a half", "old": "", "new": "🇷🇸🇷🇸", "max": 3, "text": "🇷🇸", "cursor": "🇷🇸"},
+    {"name": "a hand without its tone", "old": "a", "new": "a👍🏽", "max": 2, "text": "a", "cursor": "a"},
+    {"name": "a letter without its accent", "old": "", "new": "e\u0301e\u0301", "max": 3, "text": "e\u0301", "cursor": "e\u0301"}
   ],
   "left": [
     {"name": "an empty field", "text": "", "times": 1, "max": 2000, "left": null},

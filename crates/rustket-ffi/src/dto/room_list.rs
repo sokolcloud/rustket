@@ -11,7 +11,7 @@ use rustket_core::room_list::{
     self as core, Avatar, Badge, BadgeVariant as CoreVariant, Preview, PreviewKind as CorePreview,
     RoomKind as CoreKind, RoomListItem, Section, SectionKind as CoreSection,
 };
-use rustket_core::timeline::WaitFor;
+use rustket_core::timeline::{TimelineItem, WaitFor};
 
 use super::account::PresenceStatus;
 use super::text::{
@@ -303,8 +303,9 @@ pub struct RoomRow {
     pub unsent: Option<UnsentMark>,
 }
 
-/// What of a room was not sent (`RoomRow.unsent`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+/// What of a room was not sent (`RoomRow.unsent`), or of a thread
+/// (`MessageRow.thread_unsent`, `ThreadListRow.unsent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, uniffi::Enum)]
 pub enum UnsentMark {
     /// Only messages that are sent by themselves (`Delivery::Waiting`).
     Waiting,
@@ -317,17 +318,51 @@ pub enum UnsentMark {
 pub(crate) fn unsent_marks(ws: &Workspace) -> BTreeMap<String, UnsentMark> {
     let mut marks = BTreeMap::new();
     for i in ws.outbox_items() {
-        let mark = if i.needs_user() {
-            UnsentMark::Failed
-        } else if i.waiting().is_some_and(|w| w != WaitFor::InFlight) {
-            UnsentMark::Waiting
-        } else {
-            continue;
-        };
-        let of = marks.entry(i.message.rid.clone()).or_insert(mark);
-        *of = mark.max(*of);
+        if let Some(mark) = unsent_mark(i) {
+            let of = marks.entry(i.message.rid.clone()).or_insert(mark);
+            *of = mark.max(*of);
+        }
     }
     marks
+}
+
+fn unsent_mark(i: &TimelineItem) -> Option<UnsentMark> {
+    if i.needs_user() {
+        Some(UnsentMark::Failed)
+    } else {
+        i.waiting()
+            .is_some_and(|w| w != WaitFor::InFlight)
+            .then_some(UnsentMark::Waiting)
+    }
+}
+
+/// The marks of a room's threads that hold an unsent reply, by `tmid`.
+pub(crate) type ThreadsUnsent = BTreeMap<String, UnsentMark>;
+
+/// The [`ThreadsUnsent`] of one room.
+#[derive(Default)]
+pub(crate) struct RoomThreadsUnsent {
+    /// Of every unsent reply (`ThreadListRow.unsent`).
+    pub all: ThreadsUnsent,
+    /// Without the replies also sent to the room, which have a row of their
+    /// own there (`MessageRow.thread_unsent`).
+    pub hidden: ThreadsUnsent,
+}
+
+/// [`unsent_marks`] of the threads, by room.
+pub(crate) fn threads_unsent(ws: &Workspace) -> BTreeMap<String, RoomThreadsUnsent> {
+    let mut rooms: BTreeMap<String, RoomThreadsUnsent> = BTreeMap::new();
+    for i in ws.outbox_items() {
+        if let (Some(tmid), Some(mark)) = (&i.message.tmid, unsent_mark(i)) {
+            let room = rooms.entry(i.message.rid.clone()).or_default();
+            let hidden = (i.message.tshow != Some(true)).then_some(&mut room.hidden);
+            for threads in [Some(&mut room.all), hidden].into_iter().flatten() {
+                let of = threads.entry(tmid.clone()).or_insert(mark);
+                *of = mark.max(*of);
+            }
+        }
+    }
+    rooms
 }
 
 /// What kind of room a row is (the host draws its icon).

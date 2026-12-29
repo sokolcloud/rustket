@@ -118,8 +118,16 @@ class RoomNotifyScreenTest {
         val seen = linkedMapOf<AccessibilityNodeInfo, String>()
         // Each is measured and tapped as it comes into view: what is below the fold comes with the scroll.
         var scrolled = false
+        var places = emptyList<Pair<AccessibilityNodeInfo, Int>>()
         waitFor {
-            for (c in controls()) if (c.isVisibleToUser && seen.putIfAbsent(c, words(c)) == null) {
+            // In the page's order: by their places, once two looks agree that nothing scrolls.
+            val now = controls().sortedBy(::top)
+            val rest = now.map { it to top(it) }
+            if (rest != places) {
+                places = rest
+                return@waitFor false
+            }
+            for (c in now) if (c.isVisibleToUser && seen.putIfAbsent(c, words(c)) == null) {
                 measure(case, c, row, width)
                 if (case.online) c.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
@@ -148,6 +156,8 @@ class RoomNotifyScreenTest {
         val screen = Rect().also { instrumentation.uiAutomation.rootInActiveWindow.getBoundsInScreen(it) }
         if (at.top > screen.top && at.bottom < screen.bottom - row) assertTrue("${case.name}: ${words(node)} $at", at.height() >= row - 1)
     }
+
+    private fun top(node: AccessibilityNodeInfo): Int = Rect().also(node::getBoundsInScreen).top
 
     private fun controls(): List<AccessibilityNodeInfo> = nodes().filter { it.isCheckable }
 

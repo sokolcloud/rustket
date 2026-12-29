@@ -126,6 +126,7 @@ import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.ffi.SendEncryption
 import io.github.sokolcloud.rustket.ffi.ThreadMark
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
+import io.github.sokolcloud.rustket.ffi.UnsentMark
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
@@ -480,7 +481,7 @@ fun MessageLine(
                         Reactions(serverId, row, canReact, busy, actions)
                     }
                     if (RowPart.THREAD in parts) {
-                        row.thread?.let { ThreadLine(serverId, it, formats, core.clock) { session.openThread(row.id, row.id, ThreadFocus.None) } }
+                        ThreadLine(serverId, row.thread, row.threadUnsent, formats, core.clock) { session.openThread(row.id, row.id, ThreadFocus.None) }
                     }
                     row.discussion?.let { DiscussionStubLine(it, DiscussionRules.named(row.body) ?: resolver.resolve(text("teams.discussion")), formats) { core.openFrom(session.key, it.rid, resolver.resolve(text("teams.discussion"))) } }
                     if (RowPart.FAILED in parts) Failed(session, row, toRow, toField)
@@ -1145,10 +1146,12 @@ private val EMOJI_SIZE = 18.sp
 
 /**
  * A parent's thread summary: up to three participants' faces, "%{count} reply", "Last reply …"
- * and the unread mark, as the desktop's; the whole line (48 dp high) opens the thread.
+ * and the unread mark, as the desktop's; the whole line (48 dp high) opens the thread. [unsent]:
+ * the user's own reply that was not sent, in the place of "Last reply …", also where it would be
+ * the first ([summary] null): "0 replies" says that the mark is not the message's own.
  */
 @Composable
-private fun ThreadLine(serverId: String, summary: ThreadSummary, formats: RoomFormats, clock: () -> Long, onOpen: () -> Unit) {
+private fun ThreadLine(serverId: String, summary: ThreadSummary?, unsent: UnsentMark?, formats: RoomFormats, clock: () -> Long, onOpen: () -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1160,7 +1163,7 @@ private fun ThreadLine(serverId: String, summary: ThreadSummary, formats: RoomFo
         Icon(AppIcons.Thread, contentDescription = null, tint = primary, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         // Faces only: a participant has no name here, and the count says the rest.
-        val faces = ThreadRules.faces(summary)
+        val faces = summary?.let(ThreadRules::faces).orEmpty()
         for (p in faces) {
             Avatar(serverId, p.avatarUrl, "", KindIcon.DIRECT, FACE, clock)
             Spacer(Modifier.width(2.dp))
@@ -1168,12 +1171,13 @@ private fun ThreadLine(serverId: String, summary: ThreadSummary, formats: RoomFo
         if (faces.isNotEmpty()) Spacer(Modifier.width(4.dp))
         WrappingLine(gap = 8.dp, modifier = Modifier.weight(1f, fill = false)) { givesWay ->
             Text(
-                tr(RowTexts.replies(summary.replies)),
+                tr(RowTexts.replies(summary?.replies ?: 0uL)),
                 style = MaterialTheme.typography.labelLarge,
                 color = primary,
                 maxLines = 1,
             )
-            summary.lastReplyMs?.let { ms ->
+            unsent?.let { UnsentReply(it, givesWay) }
+            summary?.lastReplyMs?.takeIf { unsent == null }?.let { ms ->
                 Text(
                     tr(ThreadRules.lastReply(ThreadRules.lastReplyTime(ms, formats.today, formats.zone, formats.time, formats.stamp))),
                     style = MaterialTheme.typography.labelSmall,
@@ -1184,10 +1188,23 @@ private fun ThreadLine(serverId: String, summary: ThreadSummary, formats: RoomFo
                 )
             }
         }
-        summary.unread?.let { mark ->
+        summary?.unread?.let { mark ->
             Spacer(Modifier.width(8.dp))
             ThreadMarkDot(mark)
         }
+    }
+}
+
+/** "Not sent" (or "Waiting…") beside a thread's count of replies: the room list's mark, in words. */
+@Composable
+fun UnsentReply(unsent: UnsentMark, modifier: Modifier = Modifier) {
+    val mark = RowRules.typedMark(unsent, draft = false) ?: return
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Icon(AppIcons.mark(mark), contentDescription = null, tint = quiet, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(4.dp))
+        // Two lines: beside three faces and a dot a narrow phone has no room for the words on one.
+        Text(tr(RowRules.markText(mark)), style = MaterialTheme.typography.labelMedium, color = quiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

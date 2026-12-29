@@ -408,6 +408,7 @@ private fun ThreadRow(
                     Spacer(Modifier.width(4.dp))
                     Text(tr(ThreadListRules.replies(row.replies)), style = MaterialTheme.typography.labelMedium, color = primary, maxLines = 1)
                 }
+                row.unsent?.let { UnsentReply(it) }
                 row.lastReplyMs?.let { ms ->
                     Text(
                         tr(ThreadListRules.lastReply(time(ms))),

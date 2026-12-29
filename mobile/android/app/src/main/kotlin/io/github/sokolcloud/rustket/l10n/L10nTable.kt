@@ -423,6 +423,7 @@ object L10nTable {
         "mobile.composer.command_may_have_run" to L10nEntry(R.string.mobile_composer_command_may_have_run, false, listOf()),
         "mobile.composer.command_not_connected" to L10nEntry(R.string.mobile_composer_command_not_connected, false, listOf()),
         "mobile.composer.command_with_quotes" to L10nEntry(R.string.mobile_composer_command_with_quotes, false, listOf()),
+        "mobile.composer.edit_catching_up" to L10nEntry(R.string.mobile_composer_edit_catching_up, false, listOf()),
         "mobile.composer.edit_changed" to L10nEntry(R.string.mobile_composer_edit_changed, false, listOf()),
         "mobile.composer.edit_maybe_saved" to L10nEntry(R.string.mobile_composer_edit_maybe_saved, false, listOf()),
         "mobile.composer.hide_keyboard" to L10nEntry(R.string.mobile_composer_hide_keyboard, false, listOf()),

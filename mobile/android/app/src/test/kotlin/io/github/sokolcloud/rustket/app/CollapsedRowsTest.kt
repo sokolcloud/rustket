@@ -8,6 +8,7 @@ import io.github.sokolcloud.rustket.ffi.FollowState
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.ReactionStub
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
+import io.github.sokolcloud.rustket.ffi.UnsentMark
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -68,6 +69,13 @@ class CollapsedRowsTest {
             setOf(RowPart.HEADER, RowPart.BODY, RowPart.NOTES, RowPart.ATTACHMENTS, RowPart.REACTIONS),
             CollapseRules.parts(plain, shown = false, grouped = false, inRoom = false),
         )
+        // An unsent reply that would be a thread's first: its line, though there is no summary; none in a thread.
+        for (mark in UnsentMark.entries) {
+            val first = message("f", 1, threadUnsent = mark)
+            assertTrue(RowPart.THREAD in CollapseRules.parts(first, shown = false, grouped = false, inRoom = true))
+            assertFalse(RowPart.THREAD in CollapseRules.parts(first, shown = false, grouped = false, inRoom = false))
+        }
+        assertFalse(RowPart.THREAD in CollapseRules.parts(message("n", 1), shown = false, grouped = false, inRoom = true))
         // A system message is never collapsed, whatever the mark.
         val system = message("s", 2, body = io.github.sokolcloud.rustket.ffi.MessageBody.System(text("room_render.sys.rm")))
             .copy(collapsed = Collapsed.IGNORED_AUTHOR)
@@ -116,6 +124,14 @@ class CollapsedRowsTest {
         }
         assertTrue(line.contains("if (RowPart.IN_THREAD in parts) row.inThread?.let {"))
         assertTrue(line.contains("if (RowPart.HEADER in parts) Header("))
+        // An unsent reply is said beside the replies, there and on the row of the Threads page.
+        assertTrue(line.contains("ThreadLine(serverId, row.thread, row.threadUnsent, "))
+        val threadLine = code.substringAfter("private fun ThreadLine(").substringBefore("\n}\n")
+        assertTrue(threadLine.contains("unsent?.let { UnsentReply(it, givesWay) }"))
+        // Never the mark alone, which would read as the message's own: "0 replies" where there is no summary.
+        assertTrue(threadLine.contains("tr(RowTexts.replies(summary?.replies ?: 0uL))"))
+        assertTrue(threadLine.contains("takeIf { unsent == null }"))
+        assertTrue(java.io.File(file.parentFile, "ThreadListScreen.kt").readText().contains("row.unsent?.let { UnsentReply(it) }"))
         // Nothing of it is copied or read out either.
         assertTrue(line.contains("is MessageBody.Rich -> collapsed == null && "))
         assertTrue(line.contains("else -> collapsed?.let { resolver.resolve(CollapseRules.line(it)) }"))

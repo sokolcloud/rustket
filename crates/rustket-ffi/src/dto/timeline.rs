@@ -36,7 +36,9 @@ use super::encryption::{
 };
 use super::letter_avatar::LetterAvatar;
 use super::rich::{MAX_TEXT_WEIGHT, MAX_URL_LEN, RichContext, RichText, rich_text_charged};
-use super::room_list::{AVATAR_PX, BadgeVariant, Indicator, RoomKind, avatar_url};
+use super::room_list::{
+    AVATAR_PX, BadgeVariant, Indicator, RoomKind, ThreadsUnsent, UnsentMark, avatar_url,
+};
 use super::text::{
     LocalizedText, MAX_ID_LEN, MAX_LABEL, MAX_LINE, TextValue, cut_at, label, line, shown_label,
 };
@@ -446,6 +448,16 @@ pub struct MessageRow {
     /// stand on the disk, which can refuse it (a full disk).
     #[uniffi(default = false)]
     pub lost_with_app: bool,
+    /// In a room's rows: the thread this message starts holds a reply of the
+    /// user's that was not sent (`RoomRow.unsent` of this one thread) and has
+    /// no row in the room; one also sent to the room says it itself there.
+    /// Also beside `thread` `None`: the reply would be the thread's first. Say
+    /// it on the thread's line, beside the count of replies ("0 replies" too:
+    /// alone it would read as if this message was not sent); a tap opens the
+    /// thread, where the reply stands with its retry. `None` in a thread's
+    /// rows and while threads are off.
+    #[uniffi(default)]
+    pub thread_unsent: Option<UnsentMark>,
 }
 
 /// Why a row is collapsed for its author (`MessageRow.collapsed`).
@@ -804,6 +816,8 @@ pub(crate) struct TimelineInput<'a> {
     pub calls: &'a CallCards,
     /// Whether an unsent message stands on the disk, by its id.
     pub on_disk: &'a dyn Fn(&str) -> bool,
+    /// The room's threads with an unsent reply that has no row in the room.
+    pub threads_unsent: &'a ThreadsUnsent,
 }
 
 /// The `in_thread` excerpts of a room's `tshow` rows by parent id. Kept by
@@ -908,6 +922,7 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
     let shown = shown_filter(ws, input.rid);
     let items: Vec<&TimelineItem> = t.iter().filter(|i| shown(&i.message)).collect();
     let threads_on = ws.settings().threads_enabled();
+    let no_unsent = ThreadsUnsent::new();
     *kept = if threads_on {
         excerpts(
             ws,
@@ -930,6 +945,11 @@ pub(crate) fn snapshot(input: &TimelineInput<'_>, kept: &mut Excerpts) -> Option
         me: ws.user_id(),
         threads_on,
         room_view: true,
+        threads_unsent: if threads_on {
+            input.threads_unsent
+        } else {
+            &no_unsent
+        },
         excerpts: kept,
         shown: input.shown,
         calls: input.calls,
@@ -1006,6 +1026,7 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
     let real_names = ws.use_real_names(input.real_names);
     let shown = shown_filter(ws, input.rid);
     let none = Excerpts::new();
+    let no_unsent = ThreadsUnsent::new();
     let cx = RowContext {
         ws,
         url: input.url,
@@ -1016,6 +1037,7 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
         me: ws.user_id(),
         threads_on: ws.settings().threads_enabled(),
         room_view: false,
+        threads_unsent: &no_unsent,
         excerpts: &none,
         shown: input.shown,
         calls: input.calls,
@@ -1392,6 +1414,8 @@ struct RowContext<'a> {
     /// The rows of a room (not of a thread): `thread` and `in_thread` are
     /// filled only there.
     room_view: bool,
+    /// The room's threads with an unsent reply; empty as `thread` is `None`.
+    threads_unsent: &'a ThreadsUnsent,
     excerpts: &'a Excerpts,
     /// The account's decryption: whether a row is decrypted.
     shown: &'a Shown,
@@ -1501,6 +1525,7 @@ fn row_of(
         author: author(m, cx),
         edited: m.is_edited() && cx.ws.settings().show_edited_status(),
         thread: thread_summary(m, cx),
+        thread_unsent: cx.threads_unsent.get(&m.id).copied(),
         tmid: tmid.map(str::to_owned),
         in_thread,
         attachments: attachment::fill(shells, &actx.rich, &budget),
@@ -1993,6 +2018,7 @@ mod tests {
         ws: &'a Workspace,
         shown: Shown,
         calls: CallCards,
+        threads_unsent: ThreadsUnsent,
     }
 
     impl<'a> Snap<'a> {
@@ -2006,6 +2032,7 @@ mod tests {
                 ws,
                 shown: Shown::new(),
                 calls: CallCards::default(),
+                threads_unsent: ThreadsUnsent::new(),
             }
         }
 
@@ -2027,6 +2054,7 @@ mod tests {
                     shown: &self.shown,
                     calls: &self.calls,
                     on_disk: &|_| false,
+                    threads_unsent: &self.threads_unsent,
                 },
                 &mut self.excerpts.borrow_mut(),
             )

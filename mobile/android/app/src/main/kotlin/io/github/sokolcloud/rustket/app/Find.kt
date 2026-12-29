@@ -8,6 +8,7 @@ import io.github.sokolcloud.rustket.ffi.FoundRoom
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.PresenceStatus
 import io.github.sokolcloud.rustket.ffi.RoomKind
+import java.text.BreakIterator
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -86,17 +87,42 @@ object TextLimits {
         return head + "…" + text.substring(text.offsetByCodePoints(text.length, -tail)).trimStart()
     }
 
-    /** [text] cut to at most [max] characters (code points), never inside a surrogate pair. */
+    /** [text] cut to at most [max] characters (code points), never inside what is drawn as one ([whole]). */
     fun cut(text: String, max: Int): String =
-        if (text.length <= max || text.codePointCount(0, text.length) <= max) text else text.substring(0, text.offsetByCodePoints(0, max))
+        if (text.length <= max || text.codePointCount(0, text.length) <= max) text else text.substring(0, whole(text, text.offsetByCodePoints(0, max.coerceAtLeast(0))))
+
+    /**
+     * [at], or a little before it where a cut there would part what is drawn as one. Asked both
+     * ways, since each misses some: the iterator of the tests' Java parts emoji and flags, `\X`
+     * the joined letters of Devanagari. Never between the halves of a pair.
+     */
+    fun whole(text: String, at: Int): Int {
+        var from = maxOf(0, at - MAX_BACK)
+        // Flags are pairs of letters, counted from where their row begins.
+        while (from > 0 && (text[from] == '\uD83C' || text[from] in '\uDDE6'..'\uDDFF')) from--
+        val near = text.substring(from, minOf(at + 2, text.length))
+        val starts = CHARACTER.findAll(near).mapTo(HashSet()) { it.range.first }
+        val breaks = BreakIterator.getCharacterInstance().apply { setText(near) }
+        val last = if (at <= MAX_BACK) 0 else at - MAX_BACK + 1
+        for (i in at downTo last) if (i - from in starts && breaks.isBoundary(i - from) && !inPair(text, i)) return i
+        return if (inPair(text, at)) at - 1 else at
+    }
+
+    private fun inPair(text: String, i: Int): Boolean = i > 0 && i < text.length && text[i].isLowSurrogate() && text[i - 1].isHighSurrogate()
 
     /**
      * [new] as an edit of [old], within [max] characters (code points): what the edit put in (between
      * the longest common prefix and suffix of the two) is cut so the whole fits, and the rest of the
-     * text is kept whole; never inside a surrogate pair. An [old] already over [max]: [cut].
+     * text is kept whole; never inside what is drawn as one ([whole]). An [old] already over [max]: [cut].
      */
-    fun fit(old: String, new: String, max: Int): String {
-        if (new.length <= max || new.codePointCount(0, new.length) <= max) return new
+    fun fit(old: String, new: String, max: Int): String = fitted(old, new, max).first
+
+    /**
+     * [fit], with where the cursor goes when the edit was cut: right after what was kept of the
+     * insertion (null: nothing was cut, the field keeps its own selection).
+     */
+    fun fitted(old: String, new: String, max: Int): Pair<String, Int?> {
+        if (new.length <= max || new.codePointCount(0, new.length) <= max) return new to null
         var p = 0
         while (p < old.length && p < new.length && old[p] == new[p]) p++
         var s = 0
@@ -106,8 +132,13 @@ object TextLimits {
         if (s > 0 && Character.isLowSurrogate(new[new.length - s])) s--
         val end = new.length - s
         val room = max - new.codePointCount(0, p) - new.codePointCount(end, new.length)
-        return if (room < 0) cut(new, max) else new.substring(0, p) + cut(new.substring(p, end), room) + new.substring(end)
+        if (room < 0) return cut(new, max).let { it to it.length }
+        val kept = maxOf(p, whole(new, new.offsetByCodePoints(p, room)))
+        return (new.substring(0, kept) + new.substring(end)) to kept
     }
+
+    private const val MAX_BACK = 64
+    private val CHARACTER = Regex("\\X")
 }
 
 object FindRules {

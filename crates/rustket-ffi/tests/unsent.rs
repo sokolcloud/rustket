@@ -1804,7 +1804,8 @@ fn a_message_whose_room_went_is_named_until_the_server_has_it() {
 /// A thread's message is named with its thread, one shown in the room too as
 /// well, whatever became of it: on its way, waiting, failed, read by the next
 /// process, over, and with its room gone; one of the room itself with none.
-/// Seen red with the `tmid` of each kind left out of `tell_kept`.
+/// Seen red with the `tmid` of each kind left out of `tell_kept`. The parent's
+/// row tells of a failed one without a row in the room, also in the next process.
 #[test]
 fn a_kept_message_of_a_thread_names_the_thread() {
     let mut w = world("unsent-kept-thread");
@@ -1851,6 +1852,10 @@ fn a_kept_message_of_a_thread_names_the_thread() {
     let id = reply(&thread, "saved-marker", true).unwrap();
     wait_until("failed", || failure(&thread, &id).is_some());
     w.wait_failed(&id);
+    w.rooms.send_fail.store(1, SeqCst);
+    let quiet = reply(&thread, "thread-only-marker", false).unwrap();
+    wait_until("failed", || failure(&thread, &quiet).is_some());
+    w.wait_failed(&quiet);
     w.killed();
     drop((room, thread, r));
     let r = w.run();
@@ -1862,6 +1867,10 @@ fn a_kept_message_of_a_thread_names_the_thread() {
         })
     };
     wait_until("read", || there(false));
+    // The room says where it is, before its thread is opened.
+    wait_until("on the parent's row", || {
+        row(&room.snapshot(), &tmid).unwrap().thread_unsent == Some(UnsentMark::Failed)
+    });
     let thread = open_thread(&r.account, QUIET, &tmid, &RoomRec::new()).unwrap();
     wait_until("in its thread", || failure(&thread, &id).is_some());
     thread.discard(id.clone());

@@ -93,36 +93,13 @@ object ReportRules {
 
     /**
      * [new] as an edit of [old] within [max] characters (code points, as the facade counts): what
-     * the edit put in is cut so that the whole fits, never inside a surrogate pair. Counting the
+     * the edit put in is cut so that the whole fits ([TextLimits.fitted]). Counting the
      * text before it is trimmed, the field never holds what the facade would refuse as too long.
      */
     fun fit(old: String, new: String, max: Int): String = fitted(old, new, max).first
 
-    /**
-     * [fit], with where the cursor goes when the edit was cut: right after what was kept of the
-     * insertion (null: nothing was cut, the field keeps its own selection).
-     */
-    fun fitted(old: String, new: String, max: Int): Pair<String, Int?> {
-        if (new.length <= max || count(new) <= max) return new to null
-        var p = 0
-        while (p < old.length && p < new.length && old[p] == new[p]) p++
-        var s = 0
-        while (s < old.length - p && s < new.length - p && old[old.length - 1 - s] == new[new.length - 1 - s]) s++
-        if (p > 0 && Character.isHighSurrogate(new[p - 1])) p--
-        if (s > 0 && Character.isLowSurrogate(new[new.length - s])) s--
-        val end = new.length - s
-        val room = max - count(new.substring(0, p)) - count(new.substring(end))
-        if (room < 0) return cut(new, max).let { it to it.length }
-        val kept = cut(new.substring(p, end), room)
-        return (new.substring(0, p) + kept + new.substring(end)) to p + kept.length
-    }
-
-    /** The first [max] characters (code points) of [text]. */
-    fun cut(text: String, max: Int): String {
-        val n = max.coerceAtLeast(0)
-        if (count(text) <= n) return text
-        return text.substring(0, text.offsetByCodePoints(0, n))
-    }
+    /** [fit], with where the cursor goes when the edit was cut. */
+    fun fitted(old: String, new: String, max: Int): Pair<String, Int?> = TextLimits.fitted(old, new, max)
 
     /** The target of menu entry [item] for [row] of [room] (thread [thread]); null for the other entries. */
     fun ofMenu(item: MenuItem, room: OpenRoom, thread: OpenThread?, row: MessageRow): ReportTarget? = when (item) {
@@ -363,7 +340,7 @@ object CollapseRules {
             out += RowPart.NOTES
             if (row.attachments.isNotEmpty()) out += RowPart.ATTACHMENTS
             if (row.reactions.isNotEmpty() || row.moreReactions > 0u) out += RowPart.REACTIONS
-            if (inRoom && row.thread != null) out += RowPart.THREAD
+            if (inRoom && (row.thread != null || row.threadUnsent != null)) out += RowPart.THREAD
         }
         if (row.delivery is Delivery.Failed || row.delivery is Delivery.Waiting) out += RowPart.FAILED
         return out

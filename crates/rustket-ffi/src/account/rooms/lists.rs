@@ -6,7 +6,7 @@
 //! parents' new copies. It keeps rows, not messages: each row is built once
 //! per version of its parent, when its page arrives or when a newer copy
 //! comes through `Changes::parents` (T2); a publish copies the rows and adds
-//! the unread marks of the room's subscription (T3). No row is added or
+//! the unread marks of the room's subscription (T3) and the unsent marks. No row is added or
 //! moved after its page. A page and a new copy are decrypted with the
 //! account's `Shown` before their rows are built; a row whose parent is
 //! encrypted and not decrypted keeps that parent, read again when the
@@ -57,6 +57,8 @@ pub(in crate::account) struct OpenList {
     /// scheme and the real-names preference), and their unread marks.
     marks_from: Option<(u64, IndicatorScheme, bool)>,
     marks: Vec<Option<ThreadMark>>,
+    /// The room's threads with an unsent reply at the last publish.
+    unsent: ThreadsUnsent,
 }
 
 /// A row and what it was built from.
@@ -235,6 +237,7 @@ pub(super) fn open(
             dirty: true,
             marks_from: None,
             marks: Vec::new(),
+            unsent: ThreadsUnsent::new(),
         },
     );
     actor.rooms.lists.insert(handle, rid.clone());
@@ -470,8 +473,8 @@ pub(super) fn followed(
     }
 }
 
-/// Publishes the lists of `room` whose rows, state, unread marks or shown
-/// names (`real_names` as the workspace resolves it) changed. The marks come
+/// Publishes the lists of `room` whose rows, state, unread marks, unsent
+/// marks (`unsent`) or shown names (`real_names` as the workspace resolves it) changed. The marks come
 /// from one pass over the subscription's thread lists per room
 /// ([`ThreadMarks`]), only when a list needs them.
 pub(super) fn publish(
@@ -480,17 +483,22 @@ pub(super) fn publish(
     room: &mut OpenRoom,
     scheme: IndicatorScheme,
     real_names: bool,
+    unsent: &ThreadsUnsent,
 ) {
     let from = (room.room_rev, scheme, real_names);
     if room
         .lists
         .values()
-        .all(|l| !l.dirty && l.marks_from == Some(from))
+        .all(|l| !l.dirty && l.marks_from == Some(from) && l.unsent == *unsent)
     {
         return;
     }
     let marks = ws.subscription(rid).map(ThreadMarks::of);
     for l in room.lists.values_mut() {
+        if l.unsent != *unsent {
+            l.dirty |= l.index.keys().any(|id| l.unsent.get(id) != unsent.get(id));
+            l.unsent.clone_from(unsent);
+        }
         if !l.dirty && l.marks_from == Some(from) {
             continue;
         }
@@ -513,6 +521,7 @@ pub(super) fn publish(
             .zip(&l.marks)
             .map(|(e, m)| ThreadListRow {
                 unread: *m,
+                unsent: unsent.get(&e.row.id).copied(),
                 ..e.shown(real_names)
             })
             .collect();

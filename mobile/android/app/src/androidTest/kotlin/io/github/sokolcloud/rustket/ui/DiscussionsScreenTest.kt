@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.LocaleList
 import android.view.KeyEvent
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -204,6 +205,8 @@ class DiscussionsScreenTest {
         val opened = CopyOnWriteArrayList<String>()
         val case = Case("en")
         val m = Discussions(room, scope, 0, { rows() }, {})
+        // The keys go to the page alone: an on-screen keyboard on its way out after the search field keeps an Enter to itself.
+        scenario.onActivity { it.window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) }
         show(scenario, case) { DiscussionsScreen(m, { opened += "start" }, { rid, _ -> opened += rid }, PaddingValues()) }
         find(case, long)
         for (wanted in listOf("start", "a", "b")) {

@@ -416,6 +416,7 @@
     <string name="mobile_composer_command_may_have_run">คำสั่งอาจทำงานไปแล้ว โปรดตรวจสอบก่อนส่งอีกครั้ง</string>
     <string name="mobile_composer_command_not_connected">ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ คำสั่งยังไม่ถูกส่ง โปรดส่งอีกครั้งเมื่อการเชื่อมต่อกลับมา</string>
     <string name="mobile_composer_command_with_quotes">ไม่สามารถส่งคำสั่งพร้อมข้อความอ้างอิงได้ นำข้อความอ้างอิงออกเพื่อเรียกใช้คำสั่ง</string>
+    <string name="mobile_composer_edit_catching_up">ยังโหลดข้อความล่าสุดไม่เสร็จ ไม่มีการเปลี่ยนแปลงใด ๆ โปรดบันทึกอีกครั้งในอีกสักครู่</string>
     <string name="mobile_composer_edit_changed">ระหว่างนี้ข้อความนี้ถูกแก้ไขจากที่อื่น หากบันทึกอีกครั้งจะแทนที่ข้อความนั้น</string>
     <string name="mobile_composer_edit_maybe_saved">ไม่ได้รับคำตอบ: การเปลี่ยนแปลงอาจถูกบันทึกแล้ว บันทึกอีกครั้งได้โดยไม่เกิดผลเสีย</string>
     <string name="mobile_composer_hide_keyboard">ซ่อนแป้นพิมพ์</string>

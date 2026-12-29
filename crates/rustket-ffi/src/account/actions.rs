@@ -26,8 +26,9 @@ use rustket_core::timeline::{DeliveryState, Timeline};
 
 use super::actor::{Actor, Done, Reply};
 use super::rooms::{self, RoomDone};
-use super::view;
+use super::{session, view};
 use crate::FfiError;
+use crate::dto::account::Connection;
 use crate::dto::actions::{MessageAction, WhoReacted, who_reacted};
 use crate::dto::find::TargetRooms;
 use crate::dto::rich::{MAX_TEXT_WEIGHT, without_quote_lines};
@@ -1236,7 +1237,7 @@ fn edit(
     if let Some(base) = base {
         // An older copy says nothing about what the base has become.
         if !is_current(actor, at, id) {
-            return Err(FfiError::NotConnected);
+            return Err(not_current(actor));
         }
         let now = source(m);
         if base != now && !actor.rooms.edits.is_own(id, now) {
@@ -1253,7 +1254,7 @@ fn edit(
     })?;
     // Saved rooms do not say whether the room was encrypted since.
     if !view::is_loaded(actor) {
-        return Err(FfiError::NotConnected);
+        return Err(not_current(actor));
     }
     // An encrypted message is edited encrypted (`chat.update` with
     // `content` only, its files' keys kept), never with plain text.
@@ -1288,6 +1289,16 @@ fn is_current(actor: &Actor, at: &At, id: &str) -> bool {
         Some(tmid) => (None, ws.thread(tmid)),
     };
     !room.into_iter().chain(thread).any(Timeline::has_seeded)
+}
+
+/// Why an edit waits for the server's copy: it is on its way, or there is no
+/// connection that brings it.
+fn not_current(actor: &Actor) -> FfiError {
+    if actor.rest.is_some() && session::connection(actor) == Connection::Online {
+        refused(Refusal::CatchingUp)
+    } else {
+        FfiError::NotConnected
+    }
 }
 
 /// The most begun edits remembered, and the most messages whose texts of this

@@ -53,6 +53,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -781,6 +782,59 @@ class RoomSessionTest {
         // Typing again clears the reason.
         c.type("long tex")
         assertNull(c.state.value.error)
+    }
+
+    /** An own file, taken by the facade, shows the end of the list as an own text does; nothing else of an upload does. */
+    @Test
+    fun anOwnFileGoesToTheBottomOnceWhenItsRowAppears() = runBlocking<Unit> {
+        val copies = java.nio.file.Files.createTempDirectory("copies").toFile()
+        for (thread in listOf(null, OpenThread("S", "R", "t1"))) {
+            val s = RoomSession(
+                OpenRoom("S", "R"),
+                CoroutineScope(scope.coroutineContext + SupervisorJob()),
+                scope,
+                { room.also { r -> r.observer = it } },
+                { ZoneId.of("UTC") },
+                { posted += it },
+                {},
+                thread = thread,
+                stage = { item, max, active -> Staging.stage(copies, item, max, { null }, active) },
+            )
+            s.start { true }
+            s.phase.await("open") { it == RoomPhase.Open }
+            val file = object : PickedItem {
+                override fun describe() = PickedMeta("a.pdf", "application/pdf", 3)
+
+                override fun open() = ByteArray(3).inputStream()
+            }
+            s.sheet.add(listOf(file), null)
+            s.sheet.state.await("staged") { st -> st.items.singleOrNull()?.copying == false }
+            // Refused: no row, the list stays.
+            room.fileAnswer = { _, _ -> throw FfiException.Refused(Refusal.FILE_EMPTY) }
+            s.sheet.send()
+            s.sheet.state.await("refused") { !it.sending && it.items.singleOrNull()?.problem != null }
+            assertNull(s.scroll.value)
+            room.fileAnswer = { _, _ -> "u1" }
+            s.sheet.send()
+            s.sheet.state.await("taken") { !it.open }
+            val asked = s.scroll.await("to the bottom") { it != null }
+            assertEquals(ScrollTarget.Bottom, asked?.target)
+            // It fails, is tried again and ends; somebody else's message comes: the list is where the user left it.
+            val row = UploadRow("u1", "a.pdf", 3u, 0u, UploadState.Waiting)
+            room.observer!!.onUploads(listOf(row))
+            s.retryUpload("u1")
+            s.uploadTries.await("tried") { it["u1"] == 1 }
+            room.observer!!.onUploads(emptyList())
+            room.observer!!.onTimeline(timeline(message("x", 1)))
+            s.timeline.await("the message") { t -> t?.rows?.any { it.id == "x" } == true }
+            // A window in which nothing may ask again.
+            repeat(30) {
+                assertTrue(asked === s.scroll.value)
+                delay(10)
+            }
+            s.close()
+        }
+        copies.deleteRecursively()
     }
 
     @Test

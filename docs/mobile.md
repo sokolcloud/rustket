@@ -1619,7 +1619,8 @@ the notice.
     sent; a slash command, also as the first line after a quote reply's
     links (blank lines between them included), is
     `Refused { CommandNotSent }` and never posted (the desktop posts it as
-    the new text); before the first load is in it is `NotConnected`, since
+    the new text); before the first load is in it is
+    `Refused { CatchingUp }` (`NotConnected` without a connection), since
     saved rooms do not say whether a room was encrypted since. Otherwise the call answers once the server
     saved it, with the edited row (`edited`) already in the timeline.
     `base` (optional) is what `edit_source` gave when the edit began. When
@@ -1636,10 +1637,11 @@ the notice.
     trimmed. What the account wrote is not kept over the end of the process:
     with its first `base` such an edit may then be answered `ChangedMeanwhile`
     once though nobody else touched the message. With a
-    `base` the call is `NotConnected`, nothing sent, while this device's copy
-    may be an old one: before the first load, while the room or thread shows
-    saved rows (`saved_rows`) and while what a lost connection missed is on its
-    way. Keep the `base` then and save again. Beyond that it is compared with
+    `base` the call is `Refused { CatchingUp }`, nothing sent, while this
+    device's copy may be an old one: before the first load, while the room or
+    thread shows saved rows (`saved_rows`) and while what a lost connection
+    missed is on its way; `NotConnected` where no connection brings it. Keep the
+    `base` then and save again. Beyond that it is compared with
     this device's copy: a change that has not reached it is not seen, and the
     server has no such check.
   - `delete_message(id)` deletes the message (ask the user first): the
@@ -2226,8 +2228,9 @@ the notice.
   the parent's id, author, time and preview (`RoomPreview`, up to 400
   characters, never with "you:" or the author), `replies`,
   `last_reply_ms`, the first two followers (`Participant`), `follower_count`,
-  `following` and the unread mark (`unread`, from the room's subscription,
-  as `ThreadSummary.unread`). Rows change while the list is open (a new
+  `following`, the unread mark (`unread`, from the room's subscription,
+  as `ThreadSummary.unread`) and `unsent`: the thread holds a reply of the
+  user's that was not sent, also one that was to be shown in the room. Rows change while the list is open (a new
   reply, a follow, the subscription's unread threads) but are never added
   or reordered: a new search or filter is a new list. A list keeps its
   room watched (also with no room handle) and never makes it visible or
@@ -5292,6 +5295,7 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 | `EditStartUnknown` | `edit` of a message that is not shown decrypted, whose beginning is not known (the app was restarted under it), in a room that was encrypted | "The app was restarted during this edit. Copy your text, cancel, and edit the message again." |
 | `EncryptionChanged` | `Room.write_unencrypted`: the question the person answered is not the open one any more; `send_file`, `retry_upload`, an upload's start: the file would go out readable in an encrypted room and `FileOptions.readable` was not set; before the confirm of a file that went as it is: the room encrypts by then (`retry_upload` sends it encrypted) | "The encryption has just changed. Look at what the room says now." |
 | `ChangedMeanwhile` | `edit` alone: the message's text is another than `base` says | "This message was changed elsewhere meanwhile. Saving again replaces that text." (then call without `base`) |
+| `CatchingUp` | `edit` alone: connected, but the newest messages are still on their way, so the edit cannot be judged yet | "The newest messages are still being loaded: nothing was changed. Save again in a moment." (keep the text and the `base`) |
 | `EditPlaintextRefused` | `edit`, `edit_source`: a plaintext message in an encrypted room where new messages do not go out unencrypted | the desktop's "This message was sent unencrypted and cannot be edited in an encrypted room" |
 | `FileHashMismatch` | `download`, `fetch_asset`: a decrypted encrypted file does not match its hash; nothing kept | the desktop's "The decrypted file does not match its checksum" |
 | `FileKeyMissing` | `download`, `fetch_asset`: an encrypted file's address whose key this account does not hold; no request | the desktop's "The key of this encrypted file is not available" |
@@ -5526,6 +5530,12 @@ to 12; the read rule of item 9, the follow call and the thread list, items
    `room_timeline.rc_thread_dot_all` for `GroupMention`,
    `room_timeline.rc_thread_dot_unread` otherwise; else a dot in that
    colour, no label). A tap opens `Account.open_thread(rid, row.id)`.
+   `MessageRow.thread_unsent` (an `UnsentMark`, as `RoomRow.unsent`): the
+   thread holds a reply of the user's that was not sent and has no row in the
+   room (one also sent to the room says it itself there). Say it beside the
+   count, beside "0 replies" where `thread` is `None` (the reply would be the
+   thread's first): alone it would read as if the message itself was not sent.
+   `None` inside a thread and while threads are off.
 2. `MessageRow.tmid` and `MessageRow.in_thread`: a reply also sent to the
    room shows "Replied in a thread: %{text}" (`room_timeline.in_thread_of`)
    or "Replied in a thread" (`room_timeline.in_thread`, when `in_thread` is
@@ -9077,9 +9087,10 @@ of `rows` once it is there and also when it failed to load: no page brings it):
 - Not in the table, because the two apps say something else there:
   `notConnected`, `notSignedIn`, `unknownRoom`, and `commandNotSent` with a
   quote.
-- `ComposerRulesTest` demands every other kind and every refusal, every `send`
-  for `encryptionRequired` and `roomNotWritable`, and the four combinations of
-  a quote for `invalidArgument`.
+- `ComposerRulesTest` demands every other kind and every refusal except
+  `catchingUp` (only an edit gets it, and `ComposerTable.swift` has no word for
+  it), every `send` for `encryptionRequired` and `roomNotWritable`, and the four
+  combinations of a quote for `invalidArgument`.
 
 `push.json` has five lists. `switch` is always the app's own switch
 (`AppSettings.notifications`), `allowed` whether the system lets the app show
@@ -9326,7 +9337,8 @@ is the thing itself, every `MemberAction`.
   closes, else it stays with the text; `unsure`: it may have been sent; `later`:
   what is said when the sheet was closed before the end.
 - `fit`, the field after an edit (`ReportRules.fitted`): `old`, `new` as edited,
-  `max` characters; `text`: what stays; `cursor`: the text before the cursor, or
+  `max` characters; `text`: what stays, cut before an emoji, a flag or a letter
+  with its marks that does not fit whole; `cursor`: the text before the cursor, or
   null: nothing was cut, and it stays where it is. `left`: the characters left
   for `text` repeated `times` times, null while more than 100 are. `sendable`:
   whether "Report" takes the text. A character is a Unicode scalar value; white

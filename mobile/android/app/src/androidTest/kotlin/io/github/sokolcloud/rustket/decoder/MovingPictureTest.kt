@@ -1,10 +1,13 @@
 package io.github.sokolcloud.rustket.decoder
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.provider.Settings
 import android.os.SystemClock
 import androidx.core.graphics.createBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -35,6 +38,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
+private const val SCALE = Settings.Global.ANIMATOR_DURATION_SCALE
+
 /** What moves, played by its real process ([MovingPictureService]). The files are small ones made here. */
 @RunWith(AndroidJUnit4::class)
 class MovingPictureTest {
@@ -43,11 +48,30 @@ class MovingPictureTest {
     private val made = ArrayList<PictureDecoder<Bitmap>>()
     private val files = ArrayList<File>()
 
+    /** The device's own animator scale; null: this test changed nothing. */
+    private var scale: String? = null
+
+    /** Moving pictures are played only where the system's animations are on. */
     @Before
-    fun plays() = assumeTrue("played from Android 9 on", Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+    fun plays() {
+        assumeTrue("played from Android 9 on", Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+        if (ValueAnimator.areAnimatorsEnabled()) return
+        scale = shell("settings get global $SCALE")
+        shell("settings put global $SCALE 1")
+        val end = SystemClock.uptimeMillis() + 20_000
+        while (!ValueAnimator.areAnimatorsEnabled()) {
+            assertTrue("animations on", SystemClock.uptimeMillis() < end)
+            Thread.sleep(20)
+        }
+    }
+
+    private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command),
+    ).use { it.readBytes().decodeToString().trim() }
 
     @After
     fun stop() {
+        scale?.let { shell(if (it == "null") "settings delete global $SCALE" else "settings put global $SCALE $it") }
         scope.cancel()
         made.forEach { it.hidden() }
         files.forEach { it.delete() }
