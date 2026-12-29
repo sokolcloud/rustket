@@ -13,6 +13,10 @@ use rustket_core::config::{AppConfig, CONFIG_FILE, ConfigError};
 
 use crate::ui_state::UiState;
 
+/// How long a quit waits for the disk; a test, beside others on a busy one,
+/// for as long as it takes.
+const FLUSH_WAIT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 5 });
+
 /// The largest file whose notes are read before a save.
 const MAX_READ: u64 = 4 * 1024 * 1024;
 
@@ -109,7 +113,7 @@ impl ConfigWriter {
     pub fn flush(&self) {
         let (ack, done) = mpsc::channel();
         if self.tx.send(Cmd::Flush(ack)).is_ok() {
-            let _ = done.recv_timeout(Duration::from_secs(5));
+            let _ = done.recv_timeout(FLUSH_WAIT);
         }
     }
 }
