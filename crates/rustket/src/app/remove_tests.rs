@@ -598,10 +598,16 @@ async fn the_server_of_a_removed_suspended_workspace_is_told() {
         run.tasks.add(task);
         run.tasks.until(&mut run.app, gone(&sid)).await;
         run.settle().await;
+        if suspended {
+            // The first round finds the server suspended; the next one would
+            // come after `FIRST_PAUSE`.
+            run.a_while().await;
+            server.nothing_more().await;
+        }
         let task = run.app.set_policy(Arc::default());
         run.tasks.add(task);
         let heard = async {
-            let limit = std::time::Duration::from_secs(5);
+            let limit = crate::app::owed::FIRST_PAUSE / 2;
             tokio::time::timeout(limit, server.next()).await.ok()
         };
         let heard = run.tasks.during(&mut run.app, heard).await;
@@ -650,8 +656,7 @@ async fn a_token_in_the_file_is_owed_too() {
         server.nothing_more().await;
         let task = run.app.set_policy(Arc::default());
         run.tasks.add(task);
-        run.owed_pause_ends();
-        let limit = std::time::Duration::from_secs(5);
+        let limit = crate::app::owed::FIRST_PAUSE / 2;
         let heard = tokio::time::timeout(limit, server.next());
         let heard = run.tasks.during(&mut run.app, heard).await.ok();
         let seen = ("logout".to_owned(), "U1".to_owned(), "T1".to_owned());

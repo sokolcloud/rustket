@@ -1,8 +1,8 @@
 //! Sign-outs the server has not confirmed. The token of one waits in the
 //! secret store under a key of its own, the config names the key
 //! (`AppConfig::owed_revocations`), and the server is told again: at the next
-//! start, when a workspace connects, and after a pause that doubles from
-//! [`FIRST_PAUSE`] to [`LAST_PAUSE`].
+//! start, when a workspace connects, when the policy changes, and after a pause
+//! that doubles from [`FIRST_PAUSE`] to [`LAST_PAUSE`].
 //!
 //! - It is written before the server is told and before the purge deletes the
 //!   account's own token. Where the store did not take it, that token stays for

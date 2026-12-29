@@ -993,7 +993,6 @@ async fn the_policy_of_now_decides() {
     server.nothing_more().await;
     let task = run.app.set_policy(Arc::default());
     run.tasks.add(task);
-    run.owed_pause_ends();
     run.owes_nothing().await;
     assert_eq!(run.next(&mut server).await, seen(TOKEN));
 

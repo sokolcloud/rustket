@@ -849,6 +849,8 @@ impl App {
             tasks.push(self.enter_blocked());
         }
         tasks.push(self.apply_server_policy());
+        // A sign-out may have waited for a server that is allowed again.
+        self.owed.at_once();
         if was_blocked && !self.policy.is_blocked() {
             self.policy_block_ended();
         }
