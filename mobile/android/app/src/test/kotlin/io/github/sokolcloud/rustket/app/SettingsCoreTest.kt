@@ -106,6 +106,8 @@ class SettingsCoreTest {
         entry.timed.await("options") { it.snapshot.phase is AccountPhase.SignedOut && it.snapshot.login?.options != null }
         core.loginPassword(entry.serverId, "alice", "alicepass")
         entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
+        // What the core does with a sign-in comes after its state: only then a saved form is this user's.
+        waitUntil("whose forms") { core.draftsOwner(entry.serverId) != null }
         return entry.serverId
     }
 

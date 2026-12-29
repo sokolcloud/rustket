@@ -337,8 +337,13 @@ class FakeRoom : RoomHandle {
         return quoteTargetAnswer(id, quotedId)
     }
 
+    /** What `detach` does before it returns (on the caller's thread). */
+    @Volatile
+    var detachAnswer: () -> Unit = {}
+
     override fun detach() {
         calls += "detach"
+        detachAnswer()
     }
 
     /** What `reveal` answers (each call; may throw or wait); every call is recorded as "reveal:<id>|<ts or ->". */

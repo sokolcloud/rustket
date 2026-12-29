@@ -269,6 +269,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remove another whose question has just taken its place.
 - Desktop app: lists of files, threads and messages in the side panel no longer miss a
   row when something is deleted while they load.
+- Android app: leaving or deleting a room from the room list while it is open beside the
+  list no longer says first that the room is no longer available.
 
 ## [0.6.0] - 2026-12-25
 

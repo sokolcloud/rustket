@@ -2,6 +2,7 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.HostLibrary
 import io.github.sokolcloud.rustket.RestStub
+import io.github.sokolcloud.rustket.WAIT_MS
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.ffi.Account
 import io.github.sokolcloud.rustket.ffi.AccountPhase
@@ -22,6 +23,8 @@ import io.github.sokolcloud.rustket.ffi.StartedDiscussion
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
@@ -117,6 +120,8 @@ class DetailsCoreTest {
         entry.timed.await("options") { it.snapshot.phase is AccountPhase.SignedOut && it.snapshot.login?.options != null }
         core.loginPassword(entry.serverId, "alice", "alicepass")
         entry.timed.await("signed in") { it.snapshot.phase == AccountPhase.SignedIn }
+        // What the core does with a sign-in comes after its state: only then a saved form is this user's.
+        waitUntil("whose forms") { core.draftsOwner(entry.serverId) != null }
         return entry.serverId
     }
 
@@ -220,6 +225,37 @@ class DetailsCoreTest {
         waitUntil("the removal said") { said(text("mobile.room.closed_gone")) == 1 }
     }
 
+    /** Once a left room's screens are closed its next end is said, also while the rest of the leave still runs. */
+    @Test
+    fun aRemovalIsSaidWhileTheLeaveBeforeItStillClosesTheSheet() = runBlocking<Unit> {
+        val id = signedIn()
+        val key = OpenRoom(id, "A")
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        onScreen(id, "A")
+        core.openDetails(key)
+        details(key).state.await("read") { it.details != null }
+        core.openRoomSheet(id, row("A"))
+        core.roomSheet.await("the sheet") { it != null }!!.model.state.await("read") { it.details != null }
+        // The leave's own thread stops where it closes the room list's sheet of the room.
+        val closing = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        sheetRooms["A"]!!.detachAnswer = {
+            closing.countDown()
+            go.await(WAIT_MS, TimeUnit.MILLISECONDS)
+        }
+        try {
+            details(key).run(RoomAction.LEAVE)
+            core.nav.await("closed") { it.room == null }
+            assertTrue(closing.await(WAIT_MS, TimeUnit.MILLISECONDS))
+            core.openTarget(id, AppTarget.Room("A"), "A")
+            onScreen(id, "A")
+            room("A").observer!!.onClosed(RoomClosedReason.GONE)
+            waitUntil("the removal said") { said(text("mobile.room.closed_gone")) == 1 }
+        } finally {
+            go.countDown()
+        }
+    }
+
     @Test
     fun aLeaveIsSaidAlsoWhenTheRoomsEndClosedItsScreenFirst() = runBlocking<Unit> {
         val id = signedIn()
@@ -239,6 +275,35 @@ class DetailsCoreTest {
         waitUntil("left said") { said(text("room_panel.left_ok")) == 1 }
         assertNull(core.nav.value.room)
         assertEquals(0, said(text("mobile.room.closed_gone")))
+    }
+
+    /** The room list beside an open room: its sheet leaves or deletes that room as the room's own details do. */
+    @Test
+    fun aRoomEndedFromTheListsSheetIsNotSaidAsGoneButALaterRemovalIs() = runBlocking<Unit> {
+        val id = signedIn()
+        for ((n, action) in listOf(RoomAction.LEAVE, RoomAction.DELETE).withIndex()) {
+            val rid = "S$n"
+            core.openTarget(id, AppTarget.Room(rid), rid)
+            onScreen(id, rid)
+            core.openRoomSheet(id, row(rid))
+            val sheet = core.roomSheet.await("the sheet") { it != null }!!
+            sheet.model.state.await("read") { it.details != null }
+            // The room's end is handled before the answer.
+            sheetRooms[rid]!!.actionAnswer = {
+                room(rid).observer!!.onClosed(RoomClosedReason.GONE)
+                core.nav.await("closed") { it.room == null }
+            }
+            sheet.model.run(action)
+            waitUntil("$action said") { said(DetailsRules.done(action)!!) == 1 }
+            core.roomSheet.await("the sheet closed") { it == null }
+            assertEquals("$action", n, said(text("mobile.room.closed_gone")))
+            // The user is in the room again and someone removes them.
+            core.openTarget(id, AppTarget.Room(rid), rid)
+            onScreen(id, rid)
+            room(rid).observer!!.onClosed(RoomClosedReason.GONE)
+            waitUntil("the removal said") { said(text("mobile.room.closed_gone")) == n + 1 }
+            core.nav.await("closed again") { it.room == null }
+        }
     }
 
     @Test

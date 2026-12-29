@@ -1986,12 +1986,12 @@ class AppCore(
 
     /**
      * Carries out [action] of [room] on a handle ([on]); a room being left or deleted says so
-     * itself when it ends. A delete whose outcome is not known may still end the room a moment
+     * itself when it ends, also from the room list's sheet: the room may be open beside the list. A delete whose outcome is not known may still end the room a moment
      * later: as after a slash command's `Ok`, an end within [RoomSession.COMMAND_END_MS] is the
      * delete's own and says nothing either (the screens close as after one that answered).
      */
-    private suspend fun roomAction(room: OpenRoom, action: RoomAction, onScreen: Boolean = true, on: suspend (suspend (RoomHandle) -> Unit) -> Unit) {
-        val track = onScreen && (action == RoomAction.LEAVE || action == RoomAction.DELETE)
+    private suspend fun roomAction(room: OpenRoom, action: RoomAction, on: suspend (suspend (RoomHandle) -> Unit) -> Unit) {
+        val track = action == RoomAction.LEAVE || action == RoomAction.DELETE
         val session = if (track) liveSession(room) else null
         if (track) synchronized(leaving) { leaving += room }
         try {
@@ -2074,19 +2074,26 @@ class AppCore(
     /**
      * The facade carried out [action] of [room]: a hidden, left or deleted room's screens close (the
      * room under it on the stack shows, else the room list; after a leave or a delete the facade
-     * ends its handles too), the room list's sheet of it closes; then the room's end is no longer one's own leave.
+     * ends its handles too), the room list's sheet of it closes; the room's end is no longer one's own leave.
      * Nothing on screen changes when the account was signed out meanwhile (its rooms are gone).
      */
     private fun roomActionDone(room: OpenRoom, action: RoomAction) {
         if (action != RoomAction.HIDE && action != RoomAction.LEAVE && action != RoomAction.DELETE) return
-        if (signedIn(room.serverId)) {
-            updateNav { if (ScreenRules.stacked(it, room)) ScreenRules.dropRoom(it, room) else it }
-            roomSheetFlow.value?.takeIf { it.key == room }?.let { closeRoomSheet() }
+        val shown = signedIn(room.serverId)
+        // In one step for [endSaid]: an end of the room handled before it was not said as a
+        // removal, one after the screens closed (the user back in the room) is.
+        synchronized(leaving) {
+            if (shown) updateNav { if (ScreenRules.stacked(it, room)) ScreenRules.dropRoom(it, room) else it }
+            leaving -= room
         }
-        // After the room's screens left the navigation: an end of the room handled meanwhile
-        // was not said as a removal, a later one (the user back in the room) is.
-        synchronized(leaving) { leaving -= room }
+        if (shown) roomSheetFlow.value?.takeIf { it.key == room }?.let { closeRoomSheet() }
     }
+
+    /**
+     * Whether the end of [room] is to be said: the room is on screen and the user is not leaving it. Read
+     * only: the leave's own end removes the mark ([roomActionDone]), whichever comes first.
+     */
+    private fun endSaid(room: OpenRoom): Boolean = synchronized(leaving) { navFlow.value.room == room && room !in leaving }
 
     /**
      * A command of [room] runs: marked as a leave is, so that the room's end it brings (`/leave`)
@@ -2143,7 +2150,7 @@ class AppCore(
             CoroutineScope(sheetScope.coroutineContext + SupervisorJob(sheetScope.coroutineContext[Job])),
             digests = flows.timeline.map { it?.header?.detailsDigest },
             read = { handle.get().details() },
-            act = { action -> handle.use { h -> roomAction(room, action, onScreen = false) { block -> block(h) } } },
+            act = { action -> handle.use { h -> roomAction(room, action) { block -> block(h) } } },
             post = { postFor(room, it) },
             done = { action -> roomActionDone(room, action) },
             log = log,
@@ -2612,11 +2619,8 @@ class AppCore(
             // The facade ended it (deleted, left, signed out) or it could not be opened: on
             // screen it says why and the room under it comes back; under it, it leaves the stack.
             // A sign-out closes every room of the stack: it is said once.
-            val nav = navFlow.value
-            // Read only: the leave's own end removes the mark ([roomActionDone]), whichever comes first.
-            val left = synchronized(leaving) { room in leaving }
-            if (nav.room == room && !left && firstSaid(room.serverId, closed.why)) post(closed.why)
-            if (ScreenRules.stacked(nav, room)) updateNav { ScreenRules.dropRoom(it, room) }
+            if (endSaid(room) && firstSaid(room.serverId, closed.why)) post(closed.why)
+            if (ScreenRules.stacked(navFlow.value, room)) updateNav { ScreenRules.dropRoom(it, room) }
         }
     }
 
