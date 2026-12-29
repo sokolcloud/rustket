@@ -706,7 +706,6 @@
     "mobile.report.sending": "Sending the report…",
     "mobile.report.write_first": "Write what happened first.",
     "mobile.room.add_this_reaction": "Add this reaction",
-    "mobile.room.change_failed_why": "%{action}: %{why}",
     "mobile.room.closed_gone": "The room is no longer available: it was deleted, or you are no longer a member.",
     "mobile.room.closed_signed_out": "The room was closed because you were signed out.",
     "mobile.room.discarded": "Message discarded",

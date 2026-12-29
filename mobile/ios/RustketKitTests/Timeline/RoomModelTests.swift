@@ -62,7 +62,7 @@ final class RoomModelTests: XCTestCase {
         try await waitUntil("asked") { account.asked == ["general"] }
         gate.open()
         try await waitUntil("open") { model.phase == .open }
-        try await waitUntil("the first timeline") { model.header?.name == "general" }
+        try await waitUntil("the first timeline") { model.header?.name == "Lounge" }
         XCTAssertEqual(model.content, .loading)
         let room = try XCTUnwrap(account.opened.first)
         try await publish(room, Records.timeline(rows("a", "b")), on: model)
@@ -363,7 +363,7 @@ final class RoomModelTests: XCTestCase {
             try await waitUntil("the old lines again") { model.view.number > number }
             XCTAssertEqual(messages(model), ["a", "b"], what)
             XCTAssertEqual(model.view.epoch, 1, what)
-            XCTAssertEqual(model.header?.name, "general", what)
+            XCTAssertEqual(model.header?.name, "Lounge", what)
             // Nothing of the old timeline can be asked for.
             XCTAssertEqual(model.top, .loading, what)
             XCTAssertEqual(model.content, .lines, what)

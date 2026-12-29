@@ -73,7 +73,7 @@ final class ComposerLineTests: XCTestCase {
     }
 
     func testTheEmptyFieldSaysThatNothingIsEncryptedAfterAYes() async {
-        let readable = L10n.room_composer_placeholder_room_readable(room: "general")
+        let readable = L10n.room_composer_placeholder_room_readable(room: "Lounge")
         XCTAssertEqual(ComposerLine.placeholder(Records.header(sending: .agreed)), readable)
         for sending in [SendEncryption.off, .encrypted, .notEncrypted] {
             XCTAssertEqual(

@@ -706,7 +706,6 @@
     "mobile.report.sending": "Enviando la denuncia…",
     "mobile.report.write_first": "Primero escribe qué ocurrió.",
     "mobile.room.add_this_reaction": "Añadir esta reacción",
-    "mobile.room.change_failed_why": "%{action}: %{why}",
     "mobile.room.closed_gone": "La sala ya no está disponible: se eliminó o ya no eres miembro.",
     "mobile.room.closed_signed_out": "La sala se cerró porque se cerró tu sesión.",
     "mobile.room.discarded": "Mensaje descartado",

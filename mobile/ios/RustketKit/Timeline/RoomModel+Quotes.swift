@@ -13,6 +13,17 @@ public struct MessageText: Equatable, Sendable, Unprinted {
     public let isCut: Bool
 }
 
+/// What a timeline knows of a message.
+enum MessageStanding { case there, deleted, notLoaded }
+
+extension TimelineSnapshot {
+    /// `atMs`: the message's time, by whoever knows it. One that may only stand above the loaded ones is not deleted.
+    func standing(_ id: String, atMs: Int64?) -> MessageStanding {
+        if let row = rows.first(where: { $0.id == id }) { return row.body == .removed ? .deleted : .there }
+        return QuoteRules.place(Quote(id: id, atMs: atMs, words: nil), in: self) == .gone ? .deleted : .notLoaded
+    }
+}
+
 extension RoomModel {
     /// The person's choice "Quote" on a row. `atMs`: the message's time, by whoever offered the choice: the row may be
     /// drawn no more. Nil: nothing was chosen, and the page or a message says why.
@@ -83,10 +94,12 @@ extension RoomModel {
     }
 
     /// Not when it may only stand above the loaded messages: a timeline that begins anew has not lost it.
-    public func isDeleted(_ id: String, atMs: Int64?) -> Bool {
-        guard let newest else { return false }
-        if let row = newest.rows.first(where: { $0.id == id }) { return row.body == .removed }
-        return QuoteRules.place(Quote(id: id, atMs: atMs, words: nil), in: newest) == .gone
+    public func isDeleted(_ id: String, atMs: Int64?) -> Bool { newest?.standing(id, atMs: atMs) == .deleted }
+
+    /// Of the message, by whoever knows it: also of one that has no row any more.
+    func time(of id: String) -> Int64? {
+        newest?.rows.first { $0.id == id }?.tsMs ?? drawnRow(id)?.atMs
+            ?? over.flatMap { $0.message == id ? $0.atMs : nil }
     }
 
     private func drawnRow(_ id: String) -> RowValue? {

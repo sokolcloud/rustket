@@ -53,7 +53,7 @@ final class RoomOver {
 
     func react(_ reaction: QuickReaction, _ id: String, _ atMs: Int64) {
         guard let model, !model.saysGone(id, atMs: atMs) else { return }
-        model.react(reaction, to: id)
+        model.react(reaction, to: id, atMs: atMs)
     }
 
     /// What the row does not do by itself.
@@ -62,10 +62,10 @@ final class RoomOver {
         switch entry {
         case .reactions: who(id)
         case .copyLink: model.copyLink(id) { Clipboard.put($0, staysHere: false) }
-        case .pin: model.change(id, .pin(true))
-        case .unpin: model.change(id, .pin(false))
-        case .star: model.change(id, .star(true))
-        case .unstar: model.change(id, .star(false))
+        case .pin: model.change(id, .pin(true), atMs: atMs)
+        case .unpin: model.change(id, .pin(false), atMs: atMs)
+        case .star: model.change(id, .star(true), atMs: atMs)
+        case .unstar: model.change(id, .star(false), atMs: atMs)
         case .markUnread: markUnread(id)
         case .delete: open { $0.askDelete(id, atMs: atMs) }
         case .quote, .copyText, .selectText: break

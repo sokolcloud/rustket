@@ -722,7 +722,6 @@ object L10nTable {
         "mobile.report.sending" to L10nEntry(R.string.mobile_report_sending, false, listOf()),
         "mobile.report.write_first" to L10nEntry(R.string.mobile_report_write_first, false, listOf()),
         "mobile.room.add_this_reaction" to L10nEntry(R.string.mobile_room_add_this_reaction, false, listOf()),
-        "mobile.room.change_failed_why" to L10nEntry(R.string.mobile_room_change_failed_why, false, listOf("action", "why")),
         "mobile.room.closed_gone" to L10nEntry(R.string.mobile_room_closed_gone, false, listOf()),
         "mobile.room.closed_signed_out" to L10nEntry(R.string.mobile_room_closed_signed_out, false, listOf()),
         "mobile.room.discarded" to L10nEntry(R.string.mobile_room_discarded, false, listOf()),

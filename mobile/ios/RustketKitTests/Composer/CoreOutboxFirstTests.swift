@@ -141,7 +141,7 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
     func testARoomThatIsGoneBeforeTheFileIsRead() async throws {
         let reads = try await startUnread(Core([lost("m1")]))
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
         reads.open()
         try await waitUntil("nothing is kept") { !account.hasTexts() && disk.names.isEmpty }
         XCTAssertNil(app.messages.current)
@@ -233,7 +233,7 @@ final class CoreOutboxFirstTests: CoreOutboxTestCase {
         prepares = { account in account.answerKept { try core.answer() } }
         try await restart()
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
         XCTAssertEqual(account.lostTexts(), [])
         for (revision, isBack) in [(UInt64(3), false), (4, true)] {
             a.set(isBack ? list(revision, "general", "random") : list(revision, "random"))

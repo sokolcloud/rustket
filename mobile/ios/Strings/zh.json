@@ -706,7 +706,6 @@
     "mobile.report.sending": "正在发送举报…",
     "mobile.report.write_first": "请先写下发生了什么。",
     "mobile.room.add_this_reaction": "添加此回应",
-    "mobile.room.change_failed_why": "%{action}：%{why}",
     "mobile.room.closed_gone": "该聊天室已不可用：它已被删除，或你已不再是成员。",
     "mobile.room.closed_signed_out": "由于你已退出登录，聊天室已关闭。",
     "mobile.room.discarded": "消息已丢弃",

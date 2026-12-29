@@ -733,7 +733,6 @@
     <string name="mobile_report_sending">กำลังส่งรายงาน…</string>
     <string name="mobile_report_write_first">โปรดเขียนสิ่งที่เกิดขึ้นก่อน</string>
     <string name="mobile_room_add_this_reaction">แสดงความรู้สึกนี้</string>
-    <string name="mobile_room_change_failed_why">%1$s: %2$s</string>
     <string name="mobile_room_closed_gone">ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว</string>
     <string name="mobile_room_closed_signed_out">ห้องถูกปิดเพราะคุณออกจากระบบแล้ว</string>
     <string name="mobile_room_discarded">ทิ้งข้อความแล้ว</string>

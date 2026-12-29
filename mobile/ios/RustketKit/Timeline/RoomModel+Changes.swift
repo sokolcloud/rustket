@@ -12,14 +12,29 @@ extension RoomModel {
     /// What is on its way of the message. Its row holds it.
     public func state(of id: String) -> MessageState { changes.state(rid, id) }
 
-    /// False: nothing was asked for, since the room is not open or the same is on its way.
+    /// False: nothing was asked for, since the room is not open, the same is on its way, or the message is not loaded,
+    /// which is said. Nor is `.markUnread`, for which the page has to go: `AppModel.markUnread`. `atMs`: the message's
+    /// time, by whoever offered the choice.
     @discardableResult
-    public func change(_ id: String, _ change: MessageChange) -> Bool {
+    public func change(_ id: String, _ change: MessageChange, atMs: Int64? = nil) -> Bool {
+        change != .markUnread && begin(change, of: id, atMs: atMs)
+    }
+
+    private func begin(_ change: MessageChange, of id: String, atMs: Int64? = nil) -> Bool {
         guard let calls, let newest else { return false }
         around.goesOn()
         known = nil
-        return changes.begin(change, of: id, in: calls, named: newest.header.name)
+        let atMs = atMs ?? time(of: id)
+        // The core would call it gone. "Mark unread" has a sentence of its own.
+        if change != .markUnread, newest.standing(id, atMs: atMs) == .notLoaded {
+            saysNotLoaded(change.name)
+            return false
+        }
+        return changes.begin(change, of: id, atMs: atMs, in: calls, named: newest.header.name)
     }
+
+    /// The message is there and only not loaded: this was not done.
+    func saysNotLoaded(_ action: LocalizedText) { around.tell(L10n.room_timeline_action_failed(action: action)) }
 
     public var canReact: Bool { newest?.header.canReact == true }
 
@@ -39,14 +54,16 @@ extension RoomModel {
         guard phase == .open, newest != nil else { return false }
         reading.leaves()
         around.unseen()
-        change(id, .markUnread)
+        _ = begin(.markUnread, of: id)
         return true
     }
 
-    /// Gives the message's link to the pasteboard, `put`, and says so.
+    /// Gives the message's link to the pasteboard, `put`, and says so. Not once the room was left: the person may have
+    /// copied something else by then. That there is no link is said wherever they are, unless the session has ended.
     public func copyLink(_ id: String, put: @escaping @MainActor (String) -> Void) {
-        guard let calls else { return }
-        Task { [weak self, tracker, log] in
+        guard let calls, let newest else { return }
+        let (atMs, name, session) = (time(of: id), newest.header.name, changes.session)
+        Task { [weak self, weak changes, around, tracker, log] in
             do {
                 let link = try await tracker.run { try await calls.messageLink(id) }
                 guard let self, self.calls != nil else { return }
@@ -54,12 +71,13 @@ extension RoomModel {
                 around.tell(L10n.room_timeline_link_copied)
             } catch {
                 log("link not made: \(ErrorName.of(error))")
-                guard let self, self.calls != nil, !ChangeFailure.isEnd(error) else { return }
-                let action = L10n.room_timeline_act_copy_link
+                guard let session, changes?.session == session, !ChangeFailure.isEnd(error) else { return }
+                let (action, now) = (L10n.room_timeline_act_copy_link, calls.snapshot())
+                let isNotLoaded = ChangeFailure.isGone(error) && now.standing(id, atMs: atMs) == .notLoaded
                 around.tell(
-                    error is FfiError
-                        ? ChangeFailure.text(action, ChangeFailure.why(error, send: newest?.header.send))
-                        : L10n.room_timeline_action_failed(action: action))
+                    error is FfiError && !isNotLoaded
+                        ? ChangeFailure.text(action, ChangeFailure.why(error, send: now.header.send))
+                        : L10n.room_timeline_action_failed(action: action), of: name)
             }
         }
     }
@@ -100,7 +118,7 @@ extension RoomModel {
         let row = newest?.rows.first { $0.id == id }
         lay(
             .reacted(ReactedModel((id, row?.revision), calls: calls, tracker: tracker, log: log)), id,
-            atMs: row?.tsMs)
+            atMs: time(of: id))
     }
 
     /// With each timeline that has rows.
@@ -112,8 +130,10 @@ extension RoomModel {
     /// The emoji of the picker, with those marked that the person has given.
     public func picks(_ emoji: [String], for id: String) -> [QuickReaction] { QuickRules.row(reactions(id), of: emoji) }
 
-    /// A tap on one of the menu or the picker.
-    public func react(_ reaction: QuickReaction, to id: String) { change(id, reaction.change) }
+    /// A tap on one of the menu or the picker: what its mark showed when it was drawn, whatever has come since.
+    public func react(_ reaction: QuickReaction, to id: String, atMs: Int64? = nil) {
+        change(id, reaction.change, atMs: atMs)
+    }
 
     private func reactions(_ id: String) -> [ReactionStub] { newest?.rows.first { $0.id == id }?.reactions ?? [] }
 }

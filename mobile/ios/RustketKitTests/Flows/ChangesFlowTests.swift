@@ -101,6 +101,90 @@ final class ChangesFlowTests: TimelineFlowTestCase {
         XCTAssertNil(phone.app.messages.current)
     }
 
+    /// Left in one step with a reaction under way, under the setting "mark rooms as read when they are opened": nobody
+    /// sees what comes then, and nothing of it is marked read.
+    func testWhatComesAfterTheRoomWasLeftStaysUnread() async throws {
+        let room = try await leaveWithAReaction()
+        let before = try await mock.reads().count
+        try await mock.message(in: room.rid, from: "leo", "Later words")
+        try await waitRow("unread", room.rid) { $0.indicator.marked }
+        try await quietWindow(1)
+        let after = try await mock.reads().count
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(rooms.shown.row(room.rid)?.indicator.marked, true)
+        try await mock.answer(.react, .ok)
+        try await ended()
+    }
+
+    /// The old handle is hidden before the new one is shown, and its detach comes long after that.
+    func testARoomThatIsOpenedAgainAtOnceStaysVisible() async throws {
+        let old = try await leaveWithAReaction()
+        let room = try await read(old.rid)
+        XCTAssertFalse(room === old)
+        try await ScreenList(room).stand()
+        let told = phone.core.calls.filter { ["visible", "hidden"].contains($0) }
+        XCTAssertEqual(told, ["visible", "hidden", "visible"])
+        let before = try await mock.reads().count
+        try await mock.answer(.react, .ok)
+        try await ended()
+        let id = try await mock.message(in: room.rid, from: "leo", "Later words")
+        try await waitUntil("it has come", timeout: 30) { messages(room).contains(id) }
+        // Seen: the core marks it read by itself.
+        for _ in 0..<300 where try await mock.reads().count == before { try await quietWindow(0.1) }
+        let after = try await mock.reads().count
+        XCTAssertGreaterThan(after, before)
+    }
+
+    private func leaveWithAReaction() async throws -> RoomModel {
+        try await enter("changes")
+        phone.marksOnOpen(true)
+        try await live()
+        let room = try await read("demo-owner")
+        try await ScreenList(room).stand()
+        try await quietWindow(0.5)
+        try await mock.answer(.react, .hold)
+        room.pick("🎉", for: "demo-owner-leo")
+        try await waitUntil("asked", timeout: 30) { phone.core.calls.contains("react") }
+        phone.app.navigator.path = nil
+        return room
+    }
+
+    /// Slow server: marked unread, opened again, which reads it, and marked unread again.
+    func testMarkedUnreadTwiceStaysUnread() async throws {
+        let room = try await enterChanges()
+        let (rid, id) = (room.rid, "demo-owner-leo")
+        try await ScreenList(room).stand()
+        try await mock.answer(.unread, .hold)
+        phone.app.markUnread(id, in: rid)
+        try await waitUntil("asked", timeout: 30) { phone.core.calls.contains("unread") }
+        try await waitRow("unread", rid) { !$0.read }
+        let again = try await read(rid)
+        try await ScreenList(again).stand()
+        try await quietWindow(1)
+        phone.app.markUnread(id, in: rid)
+        try await waitUntil("asked again", timeout: 30) { phone.core.count("unread") == 2 }
+        try await mock.answer(.unread, .ok)
+        try await ended()
+        try await quietWindow(1)
+        try await waitRow("unread at the end", rid) { !$0.read }
+        XCTAssertNil(phone.app.messages.current)
+    }
+
+    /// The server has it, and the timeline has not.
+    func testADeletionOfWhatIsNotLoadedAsksNothingAndSaysSo() async throws {
+        try await enter("changes")
+        try await live()
+        let room = try await read("demo-long")
+        let id = "demo-long-h001"
+        XCTAssertFalse(messages(room).contains(id))
+        XCTAssertFalse(room.change(id, .delete, atMs: 1))
+        let said = try await text()
+        XCTAssertEqual(said, "Delete failed")
+        let asked = try await mock.changes()
+        XCTAssertEqual(asked.count, 0)
+        XCTAssertNil(account.lastDone)
+    }
+
     /// What the core lists for a message of somebody else, without the network.
     func testTheMenuOfARealMessage() async throws {
         try await start()

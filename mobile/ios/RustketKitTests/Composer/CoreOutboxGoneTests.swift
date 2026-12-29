@@ -210,7 +210,7 @@ final class CoreOutboxGoneTests: CoreOutboxTestCase {
 
     /// The person was let in again, and the room ends a second time.
     func testARoomThatCameBackIsToldAgain() async throws {
-        let core = try await startWithLost("general")
+        let core = try await startWithLost("Lounge")
         XCTAssertEqual(try said(), Self.left)
         for (revision, isBack) in [(UInt64(3), false), (4, true)] {
             a.set(isBack ? list(revision, "general", "random") : list(revision, "random"))

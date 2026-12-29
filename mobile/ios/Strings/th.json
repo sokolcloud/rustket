@@ -706,7 +706,6 @@
     "mobile.report.sending": "กำลังส่งรายงาน…",
     "mobile.report.write_first": "โปรดเขียนสิ่งที่เกิดขึ้นก่อน",
     "mobile.room.add_this_reaction": "แสดงความรู้สึกนี้",
-    "mobile.room.change_failed_why": "%{action}: %{why}",
     "mobile.room.closed_gone": "ห้องนี้ใช้งานไม่ได้แล้ว: ถูกลบ หรือคุณไม่ได้เป็นสมาชิกแล้ว",
     "mobile.room.closed_signed_out": "ห้องถูกปิดเพราะคุณออกจากระบบแล้ว",
     "mobile.room.discarded": "ทิ้งข้อความแล้ว",

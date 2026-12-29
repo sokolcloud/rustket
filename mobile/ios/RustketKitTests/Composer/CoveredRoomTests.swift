@@ -44,7 +44,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
         gate.open()
         try await waitUntil("back") { model.writing.composer.text == "Hazelnuts" }
         try await quietWindow(0.05)
-        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "general (Server a)")])
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "Lounge (Server a)")])
         leave()
         try await quietWindow(0.05)
         XCTAssertEqual(messages(), [], "once")
@@ -61,7 +61,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
         try room.settle("own-1", Self.failure)
         try await quietWindow(0.05)
         XCTAssertEqual(model.writing.said, said)
-        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "general (Server a)")])
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "Lounge (Server a)")])
         app.select("b")
         try await quietWindow(0.05)
         XCTAssertEqual(messages(), [], "once")
@@ -78,7 +78,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
         XCTAssertEqual(messages(), [])
         try room.settle("own-1", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "general (Server a)")])
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "Lounge (Server a)")])
     }
 
     /// It is left while its message is at its call: told once, by whoever has it then.
@@ -94,7 +94,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
         gate.open()
         try await waitUntil("told") { app.messages.current != nil }
         try await quietWindow(0.05)
-        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "general (Server a)")])
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "Lounge (Server a)")])
         _ = log.taken()
     }
 
@@ -112,7 +112,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
         XCTAssertEqual(messages(), [])
     }
 
-    private let notSent = L10n.mobile_room_left_not_sent(room: "general (Server a)")
+    private let notSent = L10n.mobile_room_left_not_sent(room: "Lounge (Server a)")
 
     /// The core knows the end of the retry before its call has returned, and the timeline between is skipped.
     func testARetryFailsBeforeItsCallReturns() async throws {
@@ -167,7 +167,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
             try room.settle("m")
             try await waitUntil("told") { app.messages.current != nil }
             XCTAssertEqual(room.count("retry x"), 0)
-            let maybeSent = L10n.mobile_room_left_maybe_sent(room: "general (Server a)")
+            let maybeSent = L10n.mobile_room_left_maybe_sent(room: "Lounge (Server a)")
             XCTAssertEqual(messages(), [isMaybe ? maybeSent : notSent])
             leave()
         }
@@ -313,7 +313,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
         _ = try await enter("random", over: true)
         try room.settle("own-1", Self.failure, maybeSent: true)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(messages(), [L10n.mobile_room_left_maybe_sent(room: "general (Server a)")])
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_maybe_sent(room: "Lounge (Server a)")])
     }
 
     private func remove(_ id: String) async throws {
@@ -335,7 +335,7 @@ final class CoveredRoomTests: KeptTextsTestCase {
         _ = try await enter("random", over: true)
         try room.settle("own-1", Self.failure)
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "general")])
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: "Lounge")])
     }
 
     /// What the workspace says then is of no use, also when the removal fails.

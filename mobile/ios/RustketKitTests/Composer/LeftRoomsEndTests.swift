@@ -26,7 +26,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
         try room.settle("a")
         try await waitUntil("let go of") { room.count("detach") == 1 }
         XCTAssertEqual(retries(room), ["retry a"])
-        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "Lounge (Server a)"))
     }
 
     /// The line does not take it any more, and nobody is there to see it.
@@ -40,7 +40,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
             try room.settle("a")
             try await waitUntil("let go of") { room.count("detach") == 1 }
             XCTAssertEqual(retries(room), ["retry a"])
-            XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "general (Server a)"))
+            XCTAssertEqual(try said(), L10n.mobile_room_left_not_sent(room: "Lounge (Server a)"))
         }
     }
 
@@ -68,11 +68,11 @@ final class LeftRoomsEndTests: WritingAppTestCase {
             try await waitUntil("let go of") { second.count("detach") == 1 }
             XCTAssertEqual(
                 try said(),
-                isShown ? L10n.mobile_room_closed_gone : L10n.mobile_room_left_gone(room: "general (Server a)"))
+                isShown ? L10n.mobile_room_closed_gone : L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
             detached(room, 0)
             try room.end(.gone)
             try await waitUntil("let go of") { room.count("detach") == 1 }
-            XCTAssertEqual(app.messages.current?.text, L10n.mobile_room_left_gone(room: "general (Server a)"))
+            XCTAssertEqual(app.messages.current?.text, L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
             app.messages.current.map { app.messages.close($0.id) }
         }
     }
@@ -91,7 +91,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
         new.set(Records.changed(now, rows: [failed("x")]))
         try new.end(.gone)
         try await waitUntil("let go of") { new.count("detach") == 1 && old.count("detach") == 1 }
-        XCTAssertEqual(app.messages.current?.text, L10n.mobile_room_left_gone(room: "general (Server a)"))
+        XCTAssertEqual(app.messages.current?.text, L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
     }
 
     /// The page has said that the room is gone, but it was only out of the list: it comes back, and then ends while
@@ -117,7 +117,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
         try a.publish()
         for room in [room, second] { try room.end(.gone) }
         try await waitUntil("let go of") { room.count("detach") == 1 && second.count("detach") == 1 }
-        XCTAssertEqual(app.messages.current?.text, L10n.mobile_room_left_gone(room: "general (Server a)"))
+        XCTAssertEqual(app.messages.current?.text, L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
     }
 
     // The call learns of the end first
@@ -132,7 +132,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
         leave()
         gate.open()
         try await waitUntil("told") { app.messages.current != nil }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
         detached(room)
         XCTAssertTrue(composer.text == "hello")
         try room.end(.gone)
@@ -147,7 +147,7 @@ final class LeftRoomsEndTests: WritingAppTestCase {
         model.writing.retry("x")
         leave()
         try await waitUntil("let go of") { room.count("detach") == 1 }
-        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "general (Server a)"))
+        XCTAssertEqual(try said(), L10n.mobile_room_left_gone(room: "Lounge (Server a)"))
         XCTAssertEqual(log.taken(), ["retry refused: unknownRoom"])
     }
 }

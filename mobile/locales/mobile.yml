@@ -1222,13 +1222,6 @@ mobile.room.add_this_reaction:
   es: "Añadir esta reacción"
   th: "แสดงความรู้สึกนี้"
   zh: "添加此回应"
-# What the person did with a message was not done (`action`: the menu's word for it), or nobody knows whether it was.
-mobile.room.change_failed_why:
-  en: "%{action}: %{why}"
-  ru: "%{action}: %{why}"
-  es: "%{action}: %{why}"
-  th: "%{action}: %{why}"
-  zh: "%{action}：%{why}"
 mobile.composer.cancel_edit:
   en: "Cancel editing"
   ru: "Отменить редактирование"

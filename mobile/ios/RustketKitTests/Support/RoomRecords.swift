@@ -4,8 +4,9 @@ import RustketCore
 @testable import RustketKit
 
 extension Records {
+    /// The name is not the id: a test sees which of the two is shown.
     static func header(
-        _ name: String = "general", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
+        _ name: String = "Lounge", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
         join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off, marked: Bool = false,
         canReact: Bool = true
     ) -> RoomHeader {
@@ -37,7 +38,7 @@ extension Records {
     }
 
     static func timeline(
-        _ rows: [MessageRow] = [], rid: String = "general", epoch: UInt64 = 1, name: String = "general",
+        _ rows: [MessageRow] = [], rid: String = "general", epoch: UInt64 = 1, name: String = "Lounge",
         more: Bool = false, loading: Bool = false, loaded: Bool = true, error: ErrorInfo? = nil,
         divider: String? = nil, typing: LocalizedText? = nil, saved: Bool = false, body: EncryptedBody? = nil,
         reading: RoomReading = .notWaiting, first: String? = nil, version: UInt64 = 1, viewing: UInt64 = 1,

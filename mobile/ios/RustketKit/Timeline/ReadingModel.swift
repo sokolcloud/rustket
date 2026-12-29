@@ -300,10 +300,10 @@ public final class ReadingModel {
         showSeek()
     }
 
-    /// Nothing is told afterwards. `isGivenAway`: the room goes on in another model, whose person has not seen
-    /// anything yet.
-    func end(isGivenAway: Bool = false) {
-        if isGivenAway { reporter.show(false) }
+    /// Nothing is told afterwards. The handle may live on, in another model or until a change is answered, and nobody
+    /// sees what comes for it then.
+    func end() {
+        reporter.show(false)
         reporter.end()
         calls = nil
         stopJump()

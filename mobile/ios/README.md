@@ -904,9 +904,15 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 - A change (a reaction, a pin, a star, "Delete", "Mark unread") belongs to its account: `AccountModel.changes`. The page,
   the background and another room end none. It is asked for once for each tap, one of a kind at a time for a message, a
   reaction by its key or its emoji. Its failure is told once, with the room's name when that room is not on top; a session
-  that has ended tells nothing.
+  that has ended tells nothing. A sign-out keeps the ends back until its answer, and tells them if it is refused. "Mark
+  unread" is asked for each time, since the room was read again in between.
+- **"Gone" is believed only of a message that is gone.** The core answers `MessageGone` for every message that its
+  timeline does not hold, also for one that is only not loaded, as after a gap in the connection. The timeline tells the
+  two apart (`TimelineSnapshot.standing`): a deletion of a deleted message is done; of one that is not loaded nothing is
+  asked, and the person is told that it was not done.
 - **A handle is not detached while a change of it is under way** (`HeldDetach`). The core refuses what is asked after
   `detach()`, and a Swift task that asks need not have run when the page goes: `beginChange()` comes before the task.
+  The core is told all the same that the room is hidden (`ReadingModel.end`).
 - Whether a failed change may have been made is asked only of `ChangeFailure.mayHaveHappened`.
 - What is on its way of a message is a small object of its own, `MessageState`. The row holds it: all who ask for the same
   message get the same one, and only what reads it is drawn anew. The account keeps no strong reference but for a change.
@@ -920,7 +926,8 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 - **One thing lies over the messages at a time** (`RoomModel.over`): the sheet of the menu, the emoji, "who reacted", the
   question before a message is deleted, or the page of "Select text…". `RoomOver` shows it with the room's page as its
   owner, and shows the next one once the last has left the screen: an entry of the sheet closes that first. All go with
-  their message, their room, another page over the room and the question about a link. The list under them counts as
+  their message, and the sheet of the menu, the emoji and the question also with its row, for without that the core does
+  nothing. They go with their room, another page over the room and the question about a link. The list under them counts as
   covered (`TimelineWitness`). Afterwards VoiceOver stands on the message's row.
 - What stands in the sheet of the menu stays where it is: what comes once the sheet has arrived stands below
   (`MenuList`). "Who reacted" keeps the line at its upper edge when another answer comes.
@@ -932,11 +939,12 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
   the lower corner of the picture; without one in the empty column at the first line; in the largest text, where there is
   no such column, in the row's right margin. A line of the system has none, for nothing can be done with it. VoiceOver
   hears it as the row's value.
-- The end of a change that worked is only said (`ChangeDone.said`, once, in `HomeStack`); one that failed is a short
+- The end of a change that worked is only said (`ChangeDone.said`, once, in `HomeStack`; two that end in one turn in one sentence); one that failed is a short
   message. "Delete" in the question works once that was in sight for 0.8 s, as the question before a message is sent.
 - "Mark unread" goes through `AppModel.markUnread`: nothing of the room counts as seen before the call is begun, so none of
   its notifications is taken away.
-- A link goes from the core to the pasteboard and nowhere else.
+- A link goes from the core to the pasteboard and nowhere else, and not once its room was left. That there is none is told
+  wherever the person is.
 
 ### What was typed survives
 

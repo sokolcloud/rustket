@@ -62,7 +62,10 @@ class WritingAppTestCase: XCTestCase {
         try await waitUntil("open") { model.phase == .open && a.opened.count == before + 1 }
         let room = try XCTUnwrap(a.opened.last)
         if lacks { room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
-        try room.publish(Records.timeline(rows, version: version ?? 2 + UInt64(before) * 100))
+        let version = version ?? 2 + UInt64(before) * 100
+        try room.publish(Records.timeline(rows, version: version))
+        // Nobody does anything with a message before its row is there.
+        try await waitUntil("its timeline") { model.newest.map { $0.version >= version } ?? false }
         // Else a text from before is at its call.
         if model.writing.composer.state != .taking {
             try await waitUntil("its rows") { model.writing.composer.state == (rows.sending ? .waiting : .ready) }

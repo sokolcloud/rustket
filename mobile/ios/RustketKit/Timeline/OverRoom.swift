@@ -11,6 +11,13 @@ public struct OverRoom: Sendable, Unprinted {
         case reacted(ReactedModel)
         /// The question before it is deleted.
         case delete
+
+        fileprivate var needsRow: Bool {
+            switch self {
+            case .text, .reacted: false
+            case .entries, .picker, .delete: true
+            }
+        }
     }
 
     /// Another one each time, also for the same message.
@@ -41,15 +48,21 @@ extension RoomModel {
         if let over, number == nil || over.number == number { self.over = nil }
     }
 
-    /// It stays as it was opened, whatever comes, but not longer than its message.
-    func dropDeletedOver() {
-        if let over, isDeleted(over.message, atMs: over.atMs) { self.over = nil }
+    /// With each timeline that has rows. It stays as it was opened, whatever comes, but not longer than its message;
+    /// what asks something of the message not longer than its row, for without that the core does nothing.
+    func dropOver() {
+        guard let over, let newest else { return }
+        switch newest.standing(over.message, atMs: over.atMs) {
+        case .there: break
+        case .deleted: self.over = nil
+        case .notLoaded: if over.kind.needsRow { self.over = nil }
+        }
     }
 
     /// The menu of a message as a sheet. `opening`: the one that its system's menu was opened with, whose answer may
     /// have come late, or is still to come.
     public func showMenu(_ id: String, atMs: Int64? = nil, with opening: MenuOpening? = nil) {
-        guard isThere, !saysGone(id, atMs: atMs) else { return }
+        guard isThere, !saysGone(id, atMs: atMs), hasRow(id) else { return }
         let old = opening.flatMap { $0.message == id && $0.mayFill ? $0 : nil }
         lay(.entries(old ?? openMenu(id)), id, atMs: atMs ?? self.atMs(id))
     }
@@ -57,6 +70,7 @@ extension RoomModel {
     /// All emoji to react with.
     public func showPicker(_ id: String, atMs: Int64? = nil) {
         guard isThere, !saysGone(id, atMs: atMs) else { return }
+        guard hasRow(id) else { return saysNotLoaded(L10n.room_timeline_act_react) }
         around.goesOn()
         lay(.picker, id, atMs: atMs ?? self.atMs(id))
     }
@@ -64,6 +78,7 @@ extension RoomModel {
     /// The question before a message is deleted.
     public func askDelete(_ id: String, atMs: Int64? = nil) {
         guard isThere, !saysGone(id, atMs: atMs) else { return }
+        guard hasRow(id) else { return saysNotLoaded(MessageChange.delete.name) }
         around.goesOn()
         lay(.delete, id, atMs: atMs ?? self.atMs(id))
     }
@@ -72,11 +87,13 @@ extension RoomModel {
     public func confirmDelete(_ number: Int) {
         guard let over, over.number == number, case .delete = over.kind else { return }
         self.over = nil
-        change(over.message, .delete)
+        change(over.message, .delete, atMs: over.atMs)
     }
 
     /// A page that is left keeps its phase.
     private var isThere: Bool { calls != nil && phase == .open }
+
+    private func hasRow(_ id: String) -> Bool { newest?.rows.contains { $0.id == id } == true }
 
     /// Of the row that the core has now.
     func atMs(_ id: String) -> Int64? { newest?.rows.first { $0.id == id }?.tsMs }

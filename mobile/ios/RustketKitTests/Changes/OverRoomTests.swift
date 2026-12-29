@@ -60,6 +60,75 @@ final class OverRoomTests: WritingAppTestCase {
         }
     }
 
+    /// By the server's default nothing stays of a deleted message.
+    func testEachGoesWithAMessageThatLeavesNoRow() async throws {
+        let (model, room) = try await drawn()
+        let row = Records.message("m", at: 1000, body: R.plain("words"))
+        for (index, (what, show)) in all.enumerated() {
+            show(model)
+            XCTAssertNotNil(model.over, what)
+            let version = UInt64(100 + index * 10)
+            try room.publish(Records.timeline([Records.message("n", at: 2000)], version: version))
+            try await waitUntil("\(what): gone") { model.newest?.version == version }
+            XCTAssertNil(model.over, what)
+            try room.publish(Records.timeline([row], version: version + 1))
+            try await waitUntil("\(what): back") { model.newest?.version == version + 1 }
+        }
+    }
+
+    /// After a gap in the connection the timeline begins anew without it. The core does nothing with it then.
+    func testWhatAsksSomethingGoesWithTheRowAlone() async throws {
+        let (model, room) = try await drawn()
+        let stays: Set = ["the text", "who reacted"]
+        for (index, (what, show)) in all.enumerated() {
+            show(model)
+            let version = UInt64(100 + index * 10)
+            try room.publish(notLoaded(version))
+            try await waitUntil("\(what): begun anew") { model.newest?.version == version }
+            XCTAssertFalse(model.isDeleted("m", atMs: 1000))
+            XCTAssertEqual(model.over != nil, stays.contains(what), what)
+            model.closeOver()
+            let row = Records.message("m", at: 1000, revision: version, body: R.plain("words"))
+            try room.publish(Records.timeline([row], epoch: version, version: version + 1))
+            try await waitUntil("\(what): back") { model.newest?.version == version + 1 }
+            try await waitUntil("\(what): drawn") { model.view.epoch == version }
+        }
+    }
+
+    private func notLoaded(_ version: UInt64) -> TimelineSnapshot {
+        Records.timeline(
+            [Records.message("z", at: 9000)], epoch: version, more: true, version: version, from: 9000)
+    }
+
+    func testNothingIsAskedOfAMessageThatIsNotLoaded() async throws {
+        let (model, room) = try await drawn()
+        try room.publish(notLoaded(60))
+        try await waitUntil("begun anew") { model.newest?.version == 60 }
+        func told() -> String? {
+            defer { app.messages.current.map { app.messages.close($0.id) } }
+            return app.messages.current.map { Texts.english.resolve($0.text) }
+        }
+        let changes: [(MessageChange, String)] = [
+            (.delete, "Delete failed"), (.pin(true), "Pin failed"), (.star(false), "Remove star failed"),
+            (.react(key: "x", emoji: nil, on: true), "Add reaction failed"),
+        ]
+        for (index, (change, said)) in changes.enumerated() {
+            XCTAssertFalse(model.change("m", change, atMs: 1000), "change \(index)")
+            XCTAssertEqual(told(), said, "change \(index)")
+        }
+        model.askDelete("m", atMs: 1000)
+        XCTAssertEqual(told(), "Delete failed")
+        model.showPicker("m", atMs: 1000)
+        XCTAssertEqual(told(), "Add reaction failed")
+        model.showMenu("m", atMs: 1000)
+        XCTAssertNil(model.over)
+        XCTAssertTrue(room.calls.allSatisfy { !$0.hasSuffix(" m") || $0 == "shown m" }, "something was asked")
+        XCTAssertNil(app.account("a")?.lastDone)
+        // Of one that is known to be deleted it is said as before.
+        model.askDelete("m", atMs: 9500)
+        XCTAssertEqual(told(), Texts.english.resolve(L10n.mobile_refusal_message_gone))
+    }
+
     func testTheYesIsTakenOnceAndOnlyForItsOwnQuestion() async throws {
         let (model, room) = try await drawn()
         let gate = Gate()
@@ -95,6 +164,13 @@ final class OverRoomTests: WritingAppTestCase {
         who.take(revision: 1234)
         try await quietWindow(0.05)
         XCTAssertEqual(room.count("who m"), 1, "nobody sees it any more")
+        model.showWho("m")
+        let last = try XCTUnwrap(model.who)
+        try await waitUntil("there") { last.phase != .loading }
+        leave()
+        last.take(revision: 1234)
+        try await quietWindow(0.05)
+        XCTAssertEqual(room.count("who m"), 2, "its room is gone")
     }
 
     func testNothingOfItIsPrinted() async throws {
@@ -199,7 +275,7 @@ final class OverRoomTests: WritingAppTestCase {
 
     func testWhatIsSaidOfAChange() async {
         func said(_ change: MessageChange) -> String {
-            Texts.english.resolve(ChangeDone(number: 1, rid: "r", change: change).said)
+            Texts.english.resolve(ChangeDone(number: 1, rid: "r", message: "m", change: change).said)
         }
         XCTAssertEqual(said(.pin(true)), Texts.english.resolve(L10n.room_timeline_act_pin))
         XCTAssertEqual(said(.delete), Texts.english.resolve(L10n.room_timeline_act_delete))

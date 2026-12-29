@@ -124,7 +124,7 @@ final class StaysTests: WritingAppTestCase {
         try await waitUntil("said") { app.messages.current != nil }
         let account = try XCTUnwrap(app.accounts.first { $0.id == "a" })
         XCTAssertEqual(
-            app.messages.current?.text, L10n.mobile_room_left_not_sent(room: "general (\(app.label(account)))"))
+            app.messages.current?.text, L10n.mobile_room_left_not_sent(room: "Lounge (\(app.label(account)))"))
     }
 
     /// The page "Select text…": the time of a message stands while it is there.

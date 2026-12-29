@@ -287,7 +287,7 @@ public final class RoomModel {
     /// Gives the open room away instead of closing it, and is closed itself. Nil: it is not open.
     func handOver() -> OpenedRoom? {
         guard let calls, let feed else { return nil }
-        reading.end(isGivenAway: true)
+        reading.end()
         let exit = writing.handOver()
         feed.pause()
         self.feed = nil
@@ -378,7 +378,7 @@ public final class RoomModel {
         divider = DividerRules.drawn(
             snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
         newest = snapshot
-        dropDeletedOver()
+        dropOver()
         followWho()
         reading.take(snapshot)
         writing.timelineChanged()

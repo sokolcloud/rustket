@@ -26,7 +26,8 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
     /// It takes something away for good.
     public var isDestructive: Bool { self == .delete }
 
-    fileprivate var group: Int {
+    /// A line stands between two groups.
+    var group: Int {
         switch self {
         case .quote, .reactions: return 0
         case .copyText, .selectText, .copyLink: return 1
@@ -45,7 +46,7 @@ public struct MessageMenu: Equatable, Sendable, Unprinted {
     public var isEmpty: Bool { groups.isEmpty && quick.isEmpty }
 }
 
-/// The menu of a message, in the order that Android has.
+/// The menu of a message, in the order that Android has (`mobile/rules/message-actions.json`).
 public enum MenuRules {
     /// Whether the core may list anything for the message: it is the server's, and it is no line of the system and none
     /// that stands for a removed one.
@@ -64,10 +65,20 @@ public enum MenuRules {
         // Whether the row can be quoted here it knows itself: the core knows nothing of a covered text.
         if !own.quote { entries.removeAll { $0 == .quote } }
         if own.quote, !entries.contains(.quote) { entries.insert(.quote, at: 0) }
-        if own.copy { entries.insert(contentsOf: [.copyText, .selectText], at: 0) }
-        let groups = (0...3).map { group in entries.filter { $0.group == group } }
+        if own.copy {
+            let place = entries.firstIndex { $0.group >= MenuEntry.copyText.group } ?? entries.endIndex
+            entries.insert(contentsOf: [.copyText, .selectText], at: place)
+        }
+        var groups: [[MenuEntry]] = []
+        for entry in entries {
+            if groups.last?.last?.group == entry.group {
+                groups[groups.count - 1].append(entry)
+            } else {
+                groups.append([entry])
+            }
+        }
         return MessageMenu(
-            groups: groups.filter { !$0.isEmpty }, quick: actions.contains(.react) ? QuickRules.row(reactions) : [])
+            groups: groups, quick: actions.contains(.react) ? QuickRules.row(reactions) : [])
     }
 
     /// Nil: it is no entry, or nothing here can do it yet.

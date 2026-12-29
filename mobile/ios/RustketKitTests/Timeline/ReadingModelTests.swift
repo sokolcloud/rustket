@@ -180,7 +180,7 @@ final class ReadingModelTests: XCTestCase {
         reading.goToNewest()
         let number = try XCTUnwrap(reading.target?.number)
         model.close()
-        XCTAssertEqual(new(), ["detach"])
+        XCTAssertEqual(new(), ["hidden", "detach"])
         try await list.stand()
         reading.moved(number)
         reading.refresh()

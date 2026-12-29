@@ -84,7 +84,7 @@ final class RoomInFrontTests: XCTestCase {
 
     func testAnotherPage() async throws {
         app.openAddServer()
-        XCTAssertEqual(new(), ["detach"])
+        XCTAssertEqual(new(), ["hidden", "detach"])
         try await list.stand()
         XCTAssertEqual(new(), [])
         XCTAssertNil(app.roomInFront)
@@ -114,6 +114,6 @@ final class RoomInFrontTests: XCTestCase {
         app.scene(.inactive)
         app.scene(.active)
         try await list.stand()
-        XCTAssertEqual(new(), ["detach"])
+        XCTAssertEqual(new(), ["hidden", "detach"])
     }
 }

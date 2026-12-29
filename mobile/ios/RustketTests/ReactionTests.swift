@@ -254,4 +254,18 @@ final class ReactionTests: RoomReadingTestCase {
         try await stage.frames(20)
         XCTAssertLessThanOrEqual(said.count, 1)
     }
+
+    func testTwoThatEndInOneTurnAreBothSaid() async throws {
+        try await openRoom([])
+        var told: [String] = []
+        Say.told = { told.append($0) }
+        defer { Say.told = nil }
+        let changes = try XCTUnwrap(stage.app.accounts.first).changes
+        for (message, change) in [("18", MessageChange.pin(true)), ("19", .star(true))] {
+            changes.told(ChangeTold(rid: RoomStage.rid, room: "", message: message, change: change, end: .done))
+        }
+        try await waitUntil("said") { !told.isEmpty }
+        try await stage.frames(20)
+        XCTAssertEqual(told, ["Pin, Star"])
+    }
 }

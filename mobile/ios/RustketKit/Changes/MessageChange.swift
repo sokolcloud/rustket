@@ -73,6 +73,8 @@ struct ChangeTold: Sendable, Unprinted {
 public struct ChangeDone: Equatable, Sendable, Unprinted {
     public let number: Int
     public let rid: String
+    /// Whose row it was.
+    public let message: String
     public let change: MessageChange
 
     /// What is said by ear.
@@ -98,17 +100,21 @@ enum ChangeFailure {
     }
 
     static func text(_ action: LocalizedText, _ why: LocalizedText) -> LocalizedText {
-        L10n.mobile_room_change_failed_why(action: action, why: why)
+        L10n.mobile_report_failed_why(failed: action, why: why)
     }
 
-    static func text(_ change: MessageChange, _ error: any Error, send: SendAvailability?) -> LocalizedText {
+    /// `isNotLoaded`: the message has no row, and is not known to be deleted.
+    static func text(
+        _ change: MessageChange, _ error: any Error, send: SendAvailability?, isNotLoaded: Bool = false
+    ) -> LocalizedText {
         let isOpen = mayHaveHappened(error)
         // The page is gone with the choice: it has sentences of its own.
         if change == .markUnread { return isOpen ? L10n.mobile_action_maybe_unread : L10n.app_mark_unread_failed }
+        if isNotLoaded, isGone(error) { return L10n.room_timeline_action_failed(action: change.name) }
         return text(change.name, isOpen ? L10n.mobile_action_maybe_done : why(error, send: send))
     }
 
-    /// The message is not there any more.
+    /// The core has no row of the message. Whether it was deleted the timeline knows.
     static func isGone(_ error: any Error) -> Bool {
         (error as? FfiError)?.info().kind == .refused(refusal: .messageGone)
     }

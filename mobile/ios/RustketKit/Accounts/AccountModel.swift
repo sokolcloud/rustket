@@ -20,8 +20,11 @@ public final class AccountModel: Identifiable {
 
     /// The changes of messages that are on their way.
     public let changes: MessageChanges
-    /// The last one that is done, to be told by ear. That it failed is told here.
-    public private(set) var lastDone: ChangeDone?
+    /// The last ones that are done, oldest first, to be told by ear: two can end before anybody looks. That one failed
+    /// is told here.
+    public private(set) var lastDones: [ChangeDone] = []
+    public var lastDone: ChangeDone? { lastDones.last }
+    static let mostDones = 8
 
     @ObservationIgnored private let composers: Composers
     @ObservationIgnored private let leftRooms: LeftRooms
@@ -181,6 +184,9 @@ public final class AccountModel: Identifiable {
         if number == signOuts, Self.isIn(state) {
             composers.entered()
             if let user = state.me?.userId { composers.signedIn(user) }
+            changes.release()
+        } else if number == signOuts {
+            changes.drop()
         }
         if let failure {
             isUnsaid = false
@@ -314,7 +320,10 @@ public final class AccountModel: Identifiable {
     /// The room's name stands before the sentence wherever the message is not on screen.
     private func changed(_ told: ChangeTold) {
         switch told.end {
-        case .done: lastDone = ChangeDone(number: (lastDone?.number ?? 0) + 1, rid: told.rid, change: told.change)
+        case .done:
+            let number = (lastDone?.number ?? 0) + 1
+            let one = ChangeDone(number: number, rid: told.rid, message: told.message, change: told.change)
+            lastDones = lastDones.suffix(Self.mostDones - 1) + [one]
         case .failed(_, let sentence):
             tell(isOnTop(told.rid) ? sentence : L10n.mobile_notice_in_room(room: named(told.room), text: sentence))
         }
@@ -334,7 +343,8 @@ public final class AccountModel: Identifiable {
 
     private func end(_ end: End) {
         switch end {
-        case .signedOut, .sessionEnded: changes.drop()
+        case .signedOut: changes.hold()
+        case .sessionEnded: changes.drop()
         case .removed, .closed: changes.close()
         }
         switch end {

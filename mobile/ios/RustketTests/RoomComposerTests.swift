@@ -624,7 +624,7 @@ final class RoomComposerTests: XCTestCase {
         try await settle()
         XCTAssertFalse(isKeyboardUp || field.isFirstResponder, "the keyboard opens unasked")
         XCTAssertEqual(
-            field.accessibilityLabel, label(L10n.room_composer_placeholder_room_readable(room: "general")))
+            field.accessibilityLabel, label(L10n.room_composer_placeholder_room_readable(room: "Lounge")))
     }
 
     func testNoYesRightAfterSomethingStoodOverTheQuestion() async throws {

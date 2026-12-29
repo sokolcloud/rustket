@@ -706,7 +706,6 @@
     "mobile.report.sending": "Отправка жалобы…",
     "mobile.report.write_first": "Сначала опишите, что произошло.",
     "mobile.room.add_this_reaction": "Поставить эту реакцию",
-    "mobile.room.change_failed_why": "%{action}: %{why}",
     "mobile.room.closed_gone": "Комната недоступна: её удалили или вас в ней больше нет.",
     "mobile.room.closed_signed_out": "Комната закрыта: выполнен выход из аккаунта.",
     "mobile.room.discarded": "Сообщение удалено",

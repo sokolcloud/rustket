@@ -60,6 +60,7 @@ public final class MessageChanges {
     private struct Failure: Sendable, Unprinted {
         let error: any Error
         let send: SendAvailability
+        let isNotLoaded: Bool
     }
 
     /// Of each change that has ended.
@@ -72,12 +73,18 @@ public final class MessageChanges {
     private var states: [Place: Held] = [:]
     private var most = 256
     private var isClosed = false
+    /// While a sign-out is asked for: what has ended since then.
+    private var kept: [ChangeTold]?
+    private var sessions = 0
 
     init(tracker: CallTracker, clock: ModelClock, log: @escaping @Sendable (String) -> Void) {
         self.tracker = tracker
         self.clock = clock
         self.log = log
     }
+
+    /// Another one once the session has ended. Nil: it may be ending.
+    var session: Int? { kept == nil ? sessions : nil }
 
     /// How many are on their way.
     var count: Int { running.count }
@@ -100,19 +107,22 @@ public final class MessageChanges {
     private func sweep() { states = states.filter { $0.value.state != nil } }
 
     /// False: the same is on its way already, and nothing is said. Once this returns the room may be detached: the
-    /// change is asked for all the same. `named`: the room's name.
+    /// change is asked for all the same. `named`: the room's name. "Mark unread" is asked for each time: its page went
+    /// with it, so the person has opened the room again since, and the core has marked it read after the first.
     @discardableResult
-    func begin(_ change: MessageChange, of message: String, in room: any RoomCalls, named name: String) -> Bool {
+    func begin(
+        _ change: MessageChange, of message: String, atMs: Int64? = nil, in room: any RoomCalls, named name: String
+    ) -> Bool {
         let rid = room.rid()
         let state = state(rid, message)
-        guard !isClosed, !state.changes.contains(where: change.isSame) else { return false }
+        guard !isClosed, change == .markUnread || !state.changes.contains(where: change.isSame) else { return false }
         let one = Running(Place(rid: rid, message: message), room: name, change, state)
         running.append(one)
         show(state)
         time(one)
         room.beginChange()
         Task { [weak self, tracker] in
-            let failure = await Self.ask(change, message, room, tracker)
+            let failure = await Self.ask(change, message, atMs, room, tracker)
             self?.ended(one, failure)
         }
         return true
@@ -120,7 +130,7 @@ public final class MessageChanges {
 
     /// Nil: it is done.
     private static func ask(
-        _ change: MessageChange, _ message: String, _ room: any RoomCalls, _ tracker: CallTracker
+        _ change: MessageChange, _ message: String, _ atMs: Int64?, _ room: any RoomCalls, _ tracker: CallTracker
     ) async -> Failure? {
         try? await tracker.run { () -> Failure? in
             defer { room.endChange() }
@@ -128,7 +138,10 @@ public final class MessageChanges {
                 try await change.ask(room, message)
                 return nil
             } catch {
-                return Failure(error: error, send: room.snapshot().header.send)
+                let now = room.snapshot()
+                return Failure(
+                    error: error, send: now.header.send,
+                    isNotLoaded: now.standing(message, atMs: atMs) == .notLoaded)
             }
         }
     }
@@ -155,22 +168,36 @@ public final class MessageChanges {
         one.timer?.cancel()
         show(one.state)
         var end = ChangeTold.End.done
-        if let failure, !(one.change == .delete && ChangeFailure.isGone(failure.error)) {
+        // To be gone is what a deletion wants. Of a message that is only not loaded the core says the same.
+        if let failure, !(one.change == .delete && ChangeFailure.isGone(failure.error) && !failure.isNotLoaded) {
             log("message not changed: \(ErrorName.of(failure.error))")
             if ChangeFailure.isEnd(failure.error) { return }
             end = .failed(
                 isCertain: !ChangeFailure.mayHaveHappened(failure.error),
-                ChangeFailure.text(one.change, failure.error, send: failure.send))
+                ChangeFailure.text(
+                    one.change, failure.error, send: failure.send, isNotLoaded: failure.isNotLoaded))
         }
-        told(
-            ChangeTold(
-                rid: one.place.rid, room: one.room, message: one.place.message, change: one.change, end: end))
+        let ended = ChangeTold(
+            rid: one.place.rid, room: one.room, message: one.place.message, change: one.change, end: end)
+        if kept == nil { told(ended) } else { kept?.append(ended) }
+    }
+
+    /// A sign-out is asked for. Until its answer, which is `drop()` or `release()`, nothing is told.
+    func hold() { if kept == nil { kept = [] } }
+
+    /// The sign-out was refused, and the person is signed in still: they hear what has ended meanwhile.
+    func release() {
+        let all = kept ?? []
+        kept = nil
+        for one in all { told(one) }
     }
 
     /// Whoever asked is not signed in any more. The calls go on to their end, and nobody hears of it.
     func drop() {
         let all = running
         running = []
+        kept = nil
+        sessions += 1
         for one in all {
             one.timer?.cancel()
             show(one.state)

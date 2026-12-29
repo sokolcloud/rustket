@@ -55,4 +55,10 @@ struct RoomSurroundings {
     var tell: @MainActor (LocalizedText) -> Void = { _ in }
     /// The person writes in the room, or does something with one of its messages. To scroll is not that.
     var goesOn: @MainActor () -> Void = {}
+
+    /// The room's name stands before the sentence wherever its page is not on top.
+    @MainActor
+    func tell(_ sentence: LocalizedText, of room: String) {
+        tell(isOnTop() ? sentence : L10n.mobile_notice_in_room(room: named(room), text: sentence))
+    }
 }

@@ -760,7 +760,6 @@
     <string name="mobile_report_sending">Отправка жалобы…</string>
     <string name="mobile_report_write_first">Сначала опишите, что произошло.</string>
     <string name="mobile_room_add_this_reaction">Поставить эту реакцию</string>
-    <string name="mobile_room_change_failed_why">%1$s: %2$s</string>
     <string name="mobile_room_closed_gone">Комната недоступна: её удалили или вас в ней больше нет.</string>
     <string name="mobile_room_closed_signed_out">Комната закрыта: выполнен выход из аккаунта.</string>
     <string name="mobile_room_discarded">Сообщение удалено</string>

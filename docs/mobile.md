@@ -8897,7 +8897,7 @@ rule changes, change the table and both rules.
 | `read-elsewhere.json` | When a notification goes because its room was read elsewhere, in Kotlin and in Swift | `ReadElsewhereTest`, `ReadElsewhereTableTests` |
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 | `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
-| `message-actions.json` | The menu of a message, its quick reactions and the picker, in Kotlin (`MenuRules`, `QuickRules`, `PickerEmoji`) | `MessageActionsTableTest`; written for the iPhone's menu as well |
+| `message-actions.json` | The menu of a message, its quick reactions and the picker, in Kotlin (`MenuRules`, `QuickRules`, `PickerEmoji`) and in Swift (`MenuRules`, `QuickRules`, `PickerRules`) | `MessageActionsTableTest`, `MessageActionsTableTests` |
 | `threads.json` | Threads and their list, in Kotlin (`ThreadRules`, `AlsoSendBox`, `ThreadListRules`) | `ThreadsTableTest`; written for the iPhone's threads as well |
 | `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) | `SaveButtonTest`; written for the iPhone's composer as well |
 | `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) | `PeopleTableTest`; written for the iPhone's card as well |
@@ -9238,7 +9238,8 @@ U+FE0F; the file writes it as an escape.
   `message_actions` answered; `text`: the row has a text to copy; `quick`: the
   quick row is there; `entries`: the names of the entries in their order. The
   app's own two stand together before the first entry of group 1 or higher, else
-  at the end.
+  at the end. The iPhone's test names the entries that its menu has not yet
+  (`MessageActionsTableTests.later`).
 
 `threads.json`. `follow`, `filters` and `closed` are the thing itself, every
 entry of it, `filters` in its order.

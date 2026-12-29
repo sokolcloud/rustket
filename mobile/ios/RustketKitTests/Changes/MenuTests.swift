@@ -52,8 +52,8 @@ final class MenuTests: WritingAppTestCase {
         XCTAssertEqual(
             menu.groups.joined().map { Texts.english.resolve($0.name) }.prefix(5),
             ["Quote", "Who reacted", "Copy text", "Select text…", "Copy link"])
-        // Wherever the core lists it.
-        XCTAssertEqual(MenuRules.menu([.delete, .pin], own: .none).groups, [[.pin], [.delete]])
+        // Where the core lists it.
+        XCTAssertEqual(MenuRules.menu([.delete, .pin], own: .none).groups, [[.delete], [.pin]])
         XCTAssertEqual(MenuRules.menu([.delete, .pin], own: .none).quick, [])
     }
 
@@ -258,6 +258,21 @@ final class MenuTests: WritingAppTestCase {
         try await waitUntil("asked") { ["unreact :+1: m", "react 🎉 m"].allSatisfy(room.calls.contains) }
     }
 
+    /// The same is given on another device while the menu stands there.
+    func testATapDoesWhatItsMarkShowed() async throws {
+        let (model, room) = try await drawn(words)
+        room.onActions { _ in [.react] }
+        let opening = model.openMenu("m")
+        try await waitUntil("filled") { opening.isWhole }
+        let shown = opening.menu.quick[1]
+        XCTAssertFalse(shown.isGiven)
+        try room.publish(reacted(R.reaction("👍", mine: true, key: ":+1:")))
+        try await waitUntil("drawn") { chips(model) != nil }
+        model.react(shown, to: "m")
+        try await waitUntil("asked") { room.calls.contains { $0.contains("react ") } }
+        XCTAssertEqual(room.calls.filter { $0.contains("react ") }, ["react 👍 m"])
+    }
+
     /// The repository, where the tests run from its sources.
     private static func file(_ path: String) throws -> String {
         // <repo>/mobile/ios/RustketKitTests/Changes/MenuTests.swift
@@ -277,19 +292,6 @@ final class MenuTests: WritingAppTestCase {
         }
         let ours = PickerRules.groups.flatMap(\.emoji) + QuickRules.emoji
         XCTAssertEqual(ours.filter { !known.contains(QuickRules.bare($0)) }, [])
-    }
-
-    /// Until `mobile/rules/message-actions.json` holds both.
-    func testThePickerAndTheQuickRowAreThoseOfAndroid() async throws {
-        let source = try Self.file("mobile/android/app/src/main/kotlin/io/github/sokolcloud/rustket/app/Actions.kt")
-        func quoted(_ text: Substring) -> [String] { text.matches(of: #/"([^"]*)"/#).map { String($0.output.1) } }
-        let quick = try XCTUnwrap(source.firstMatch(of: #/val DEFAULT = listOf\(([^)]*)\)/#)?.output.1)
-        XCTAssertEqual(quoted(quick), QuickRules.emoji)
-        let start = try XCTUnwrap(source.range(of: "val GROUPS")).upperBound
-        let end = try XCTUnwrap(source.range(of: "\n}", range: start..<source.endIndex)).lowerBound
-        let ours = PickerRules.groups.flatMap { [$0.title.key] + $0.emoji }
-        XCTAssertEqual(quoted(source[start..<end]), ours)
-        XCTAssertEqual(PickerRules.groups.count, 7)
     }
 
     // Who reacted
@@ -348,6 +350,33 @@ final class MenuTests: WritingAppTestCase {
         // Its message is deleted.
         try room.publish(Records.timeline([Records.message("m", revision: 99, body: .removed)], version: 62))
         try await waitUntil("closed") { model.who == nil }
+    }
+
+    /// The answer to the older question comes last, a list or a refusal.
+    func testAnOlderAnswerOfWhoReactedChangesNothing() async throws {
+        let (model, room) = try await drawn(words)
+        for refuses in [false, true] {
+            let gates = [Gate(), Gate()]
+            let count = Count()
+            room.onWho { _ in
+                let number = count.next()
+                await gates[number].pass()
+                // The newer one too, or a refusal would find a list that it leaves.
+                if refuses { throw number == 0 ? FfiError.Timeout : FfiError.Refused(refusal: .notAllowed) }
+                return WhoReacted(reactions: [Self.users("\(number)")], moreReactions: 0)
+            }
+            model.showWho("m")
+            let who = try XCTUnwrap(model.who)
+            try await waitUntil("asked") { count.value == 1 }
+            try room.publish(reacted(R.reaction("👍"), version: refuses ? 71 : 70))
+            try await waitUntil("asked anew") { count.value == 2 }
+            gates[1].open()
+            try await waitUntil("the newer") { who.phase != .loading }
+            let newer = who.phase
+            gates[0].open()
+            try await quietWindow(0.05)
+            XCTAssertEqual(who.phase, newer, "refuses: \(refuses)")
+        }
     }
 
     func testWhoReactedCanBeAskedAgainAfterAFailure() async throws {
@@ -422,12 +451,22 @@ final class MenuTests: WritingAppTestCase {
         let why = Texts.english.resolve(Sentences.text(FfiError.Refused(refusal: .notAllowed)))
         let refused = try await told()
         XCTAssertEqual(refused, "Copy link: \(why)")
+        // The core calls also that gone which is only not loaded.
+        room.onLink { _ in throw FfiError.Refused(refusal: .messageGone) }
+        model.copyLink("m") { put.append($0) }
+        let gone = try await told()
+        XCTAssertEqual(gone, "Copy link: \(Texts.english.resolve(L10n.mobile_refusal_message_gone))")
+        room.set(Records.timeline([Records.message("z", at: 1000)], epoch: 2, more: true, version: 60, from: 1000))
+        model.copyLink("m") { put.append($0) }
+        let notLoaded = try await told()
+        XCTAssertEqual(notLoaded, "Copy link failed")
         room.onLink { _ in throw NoFfiError() }
         model.copyLink("m") { put.append($0) }
         let failed = try await told()
         XCTAssertEqual(failed, "Copy link failed")
         XCTAssertEqual(put.count, 1)
-        XCTAssertEqual(log.lines, ["link not made: refused", "link not made: NoFfiError"])
+        let refusals = Array(repeating: "link not made: refused", count: 3)
+        XCTAssertEqual(log.lines, refusals + ["link not made: NoFfiError"])
     }
 
     func testALinkThatComesAfterTheRoomWasLeftGoesNowhere() async throws {
@@ -445,6 +484,31 @@ final class MenuTests: WritingAppTestCase {
         try await quietWindow(0.05)
         XCTAssertEqual(put, 0)
         XCTAssertNil(app.messages.current)
+    }
+
+    /// Wherever the person is, but not once they have signed out.
+    func testThatThereIsNoLinkIsToldAfterTheRoomWasLeft() async throws {
+        for signsOut in [false, true] {
+            let (model, room) = try await drawn(words)
+            let gate = Gate()
+            room.onLink { _ in
+                await gate.pass()
+                throw FfiError.Timeout
+            }
+            model.copyLink("m") { _ in XCTFail("a link") }
+            try await waitUntil("asked") { room.calls.contains("link m") }
+            leave()
+            if signsOut { await app.account("a")?.signOut() }
+            gate.open()
+            if signsOut {
+                try await waitUntil("refused") { log.lines.count == 2 }
+                XCTAssertNil(app.messages.current)
+            } else {
+                let said = try await told()
+                let why = Texts.english.resolve(Sentences.inRoom(FfiError.Timeout))
+                XCTAssertEqual(said, "Lounge (Server a): Copy link: \(why)")
+            }
+        }
     }
 }
 

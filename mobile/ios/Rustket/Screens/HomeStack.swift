@@ -30,8 +30,11 @@ struct HomeStack: View {
         }
         .background { WayVoice(app: app, account: account) }
         // On screen it is seen where it was done, by ear nowhere: also when the room has gone meanwhile.
-        .onChange(of: account.lastDone?.number) {
-            if let done = account.lastDone { Say.sentence(done.said, in: texts) }
+        .onChange(of: account.lastDone?.number) { heard, _ in
+            let new = account.lastDones.filter { $0.number > heard ?? 0 }
+            if new.count == 1 { return Say.sentence(new[0].said, in: texts) }
+            // Of two announcements in one turn only one may be spoken.
+            Say.words(new.map { texts.resolve($0.said) }.joined(separator: ", "), in: texts)
         }
         // A new screen begins at its title, which stands behind the menu in the bar. Once: after a page
         // VoiceOver goes back to the row by itself.
