@@ -835,6 +835,7 @@
     "mobile.text": "%{text}",
     "mobile.thread.closed_gone": "Este hilo ya no existe.",
     "mobile.thread.follow_bell": "Seguimiento del hilo",
+    "mobile.thread.unsent": "No enviado: %{text}",
     "mobile.thread_list.failed": "No se pudieron cargar los hilos",
     "mobile.uploads.cancel": "Cancelar el envío de %{name}",
     "mobile.uploads.cut_file": "Es posible que «%{file}» no se haya enviado a %{room}: la aplicación se cerró antes de confirmarse el envío.",

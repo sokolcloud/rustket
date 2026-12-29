@@ -1278,6 +1278,13 @@ mobile.thread.closed_gone:
   es: "Este hilo ya no existe."
   th: "เธรดนี้ไม่มีอยู่แล้ว"
   zh: "此讨论串已不存在。"
+# A thread in the list of threads, by the text of the person's that waits in it unsent.
+mobile.thread.unsent:
+  en: "Not sent: %{text}"
+  ru: "Не отправлено: %{text}"
+  es: "No enviado: %{text}"
+  th: "ไม่ได้ส่ง: %{text}"
+  zh: "未发送：%{text}"
 mobile.thread.follow_bell:
   en: "Thread following"
   ru: "Подписка на тред"

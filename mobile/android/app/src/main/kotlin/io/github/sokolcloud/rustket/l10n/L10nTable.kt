@@ -858,6 +858,7 @@ object L10nTable {
         "mobile.text" to L10nEntry(R.string.mobile_text, false, listOf("text")),
         "mobile.thread.closed_gone" to L10nEntry(R.string.mobile_thread_closed_gone, false, listOf()),
         "mobile.thread.follow_bell" to L10nEntry(R.string.mobile_thread_follow_bell, false, listOf()),
+        "mobile.thread.unsent" to L10nEntry(R.string.mobile_thread_unsent, false, listOf("text")),
         "mobile.thread_list.failed" to L10nEntry(R.string.mobile_thread_list_failed, false, listOf()),
         "mobile.uploads.cancel" to L10nEntry(R.string.mobile_uploads_cancel, false, listOf("name")),
         "mobile.uploads.cut" to L10nEntry(R.plurals.mobile_uploads_cut, true, listOf("count", "rooms")),

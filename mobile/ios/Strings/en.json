@@ -835,6 +835,7 @@
     "mobile.text": "%{text}",
     "mobile.thread.closed_gone": "This thread no longer exists.",
     "mobile.thread.follow_bell": "Thread following",
+    "mobile.thread.unsent": "Not sent: %{text}",
     "mobile.thread_list.failed": "Couldn't load threads",
     "mobile.uploads.cancel": "Cancel sending %{name}",
     "mobile.uploads.cut_file": "“%{file}” may not have been sent to %{room}: the app ended before that was confirmed.",

@@ -883,6 +883,7 @@
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">此讨论串已不存在。</string>
     <string name="mobile_thread_follow_bell">讨论串关注</string>
+    <string name="mobile_thread_unsent">未发送：%1$s</string>
     <string name="mobile_thread_list_failed">无法加载讨论串</string>
     <string name="mobile_uploads_cancel">取消发送 %1$s</string>
     <plurals name="mobile_uploads_cut">

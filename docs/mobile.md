@@ -8879,6 +8879,8 @@ rule changes, change the table and both rules.
 | `letter-avatar.json` | The server's letter avatars, in Kotlin (`LetterAvatars.parse`) and in the facade (`dto/letter_avatar.rs`), whose result the iPhone app draws | `LetterAvatarTest`, `the_rule_table_holds` in `letter_avatar.rs` |
 | `seen.json` | What of a moving list counts as seen, in Kotlin (`SettledRule`, `ReportGap`) | `SeenTest`; written for the iPhone's rules of the same names as well |
 | `message-actions.json` | The menu of a message, its quick reactions and the picker, in Kotlin (`MenuRules`, `QuickRules`, `PickerEmoji`) | `MessageActionsTableTest`; written for the iPhone's menu as well |
+| `threads.json` | Threads and their list, in Kotlin (`ThreadRules`, `AlsoSendBox`, `ThreadListRules`) | `ThreadsTableTest`; written for the iPhone's threads as well |
+| `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) | `PeopleTableTest`; written for the iPhone's card as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
@@ -9216,6 +9218,94 @@ U+FE0F; the file writes it as an escape.
   quick row is there; `entries`: the names of the entries in their order. The
   app's own two stand together before the first entry of group 1 or higher, else
   at the end.
+
+`threads.json`. `follow`, `filters` and `closed` are the thing itself, every
+entry of it, `filters` in its order.
+
+- `opening`, what a tap on the line of a thread opens (`ThreadRules.opening`):
+  the row's `id`, `tmid` (null for a parent) and `delivery` (`"sent"`,
+  `"sending"`, `"waiting"`, `"failed"`); `opens`: the `thread` and the `id` that
+  names it to `Account.open_thread` (the list then goes to that message).
+- `follow`: the `key` of the words of following and of leaving a thread.
+- `bell` (`ThreadRules.bell`): `following`, the facade's state (null: it offers
+  none), and `busy`, the threads whose call has not answered; the thread is
+  `p1`. `shows`: null without a bell, else the `label` of its state (null: not
+  known), whether it is `busy` (it takes no tap), and what it `offers`: one, and
+  a tap asks for it; two, and a tap opens a menu of them.
+- `alsoSend`, the box "Also send to channel" (`AlsoSendBox`): `steps`, each with
+  one member: `says`, the thread's `also_send_default` (null, true or false) in a
+  snapshot; `set`, the person ticks or clears the box; `sent`, a send returned,
+  with the value of that moment. `checked`: the box after each step.
+- `button`, the room's button of its threads (`ThreadListRules.button` and
+  `startQuery`): `threads` of the header, `unread`, how many threads its
+  `unread_threads` holds, and `indicator`, its `threads_unread` (`count`,
+  `variant`, `dot`; null for none). `shows`: null without a button, else the
+  `badge` (its number and `tone`) or the `dot` (its tone) and the filter it
+  `opens`.
+- `filters`: each filter's `key`.
+- `list`, the state of the list (`ThreadListRules`): `failed`, it could not be
+  opened; `paging`, a `load_more` has not answered; `list`, the newest snapshot
+  (`rows`: how many it holds) or null before the first. `rows`: the rows are
+  drawn; `footer`: what stands after them, or alone in their place (`"none"`,
+  `"loading"`, `"error"`, `"empty"`, `"failed"`); `asksMore`: the next page is
+  asked for once the end of the list is in view, and never before; `spoken`: what
+  a screen reader hears of how it ended, the text's `key` and its `count` (null
+  for a text without one), or null.
+- `closed`, by the `RoomClosedReason`: the `key` of what a closed thread or list
+  says; `room`: its room has ended too, whose page says it, so that it is said
+  once.
+
+`people.json`. The `key`s, `says`, `why` and the like are keys of texts. `actions`
+is the thing itself, every `MemberAction`.
+
+- `rows`, what a card shows, in its order: `card`, the parts of `UserCard`
+  that decide (`name`, `username`, `statusText`, `roles`, `roomRoles`,
+  `offsetMin`, `bio`), and whether it offers `message`, any of the `actions` and
+  `report`. `shows`: `"name"` is the user name where there is no name; `"status"`
+  the presence and, behind it, the status text; `"message"`, `"actions"` and
+  `"report"` are buttons. How the last action ended stands above the actions.
+- `roles` (`CardRules.roles`): the role's `id` and the `key` of its word; null:
+  the id itself is shown.
+- `time` (`CardRules.localTime`): `now`, written as in `room-list.json`;
+  `offsetMin`, the person's minutes from UTC, or null; `shows`: the 24-hour
+  clock there, or null.
+- `message`, what "Message" opens (`CardRules.action`): `{"room": id}`, `{"user":
+  name}` (`Account.open_target`), or null: it is not offered.
+- `actions`: `label`, the same `inTeam`, a team's main room; `destructive`: drawn
+  in the colour of errors; `done`: the sentence once it was done.
+- `offered` (`UserCardModel.actions`): `room`: the card was opened from one;
+  `gone`: the member or the room was found gone; `member`, `block` and
+  `blocking` (its `action`) of `UserCard`; `actions`, in their order.
+- `question`, what is asked before `action`: `direct`: the card's room is the
+  direct message with the person (`UserCard.block` offers it); `ignores` of
+  `UserCard.blocking`; `asks`: null, nothing is asked; `noName`: what stands for
+  the room's name in the question when it has none, or null.
+- `memberEnd`, `blockEnd` and `reportEnd`: how a call ended. `errors`: one end
+  for each of them, the same for all; none: it was done. An error is an
+  `ErrorKind` (`"timeout"`), `{"refused": refusal}` or `{"rateLimited":
+  milliseconds or null}`. Those whose write may have happened by the facade's
+  word (`may_have_happened`) stand together, all of them.
+- `memberEnd` (`MemberRules.outcome`): `says`; `error`: in the colour of errors,
+  and said by the room's page when the card is gone; `readAgain`: the card is
+  read again; `actionsGone`: the member's actions leave the card;
+  `membersChanged`: the list of members is read again.
+- `blockEnd` (`MemberRules.blockOutcome`): `outcome`, null when the call answered
+  an error, else `ignore` and the errors of `failed` (one end for each; none:
+  null). `why`: the second sentence inside the first; `shown`: what is said
+  instead once the card read again shows the change; `tell`: said by the room's
+  page too when the card is gone, although nothing failed.
+- `reportEnd` (`ReportRules.end` and `notice`): `about`: a message, its author or
+  a person (`"user"`); `sendable`: the text was one the facade takes. `failed`
+  and `why`: the two parts of `mobile.report.failed_why`; `closes`: the sheet
+  closes, else it stays with the text; `unsure`: it may have been sent; `later`:
+  what is said when the sheet was closed before the end.
+- `fit`, the field after an edit (`ReportRules.fitted`): `old`, `new` as edited,
+  `max` characters; `text`: what stays; `cursor`: the text before the cursor, or
+  null: nothing was cut, and it stays where it is. `left`: the characters left
+  for `text` repeated `times` times, null while more than 100 are. `sendable`:
+  whether "Report" takes the text. A character is a Unicode scalar value; white
+  space is Unicode's `White_Space`, trimmed at the ends before a text is counted
+  for `sendable`, never for the other two.
 
 `row-texts.json` has one member, `texts`, how much of a text is drawn
 (`RichRules.bounded`, `TextBudget`):

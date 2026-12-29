@@ -835,6 +835,7 @@
     "mobile.text": "%{text}",
     "mobile.thread.closed_gone": "此讨论串已不存在。",
     "mobile.thread.follow_bell": "讨论串关注",
+    "mobile.thread.unsent": "未发送：%{text}",
     "mobile.thread_list.failed": "无法加载讨论串",
     "mobile.uploads.cancel": "取消发送 %{name}",
     "mobile.uploads.cut_file": "“%{file}”可能未发送到 %{room}：应用在确认发送前关闭了。",

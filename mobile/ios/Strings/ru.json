@@ -835,6 +835,7 @@
     "mobile.text": "%{text}",
     "mobile.thread.closed_gone": "Этого треда больше нет.",
     "mobile.thread.follow_bell": "Подписка на тред",
+    "mobile.thread.unsent": "Не отправлено: %{text}",
     "mobile.thread_list.failed": "Не удалось загрузить треды",
     "mobile.uploads.cancel": "Отменить отправку %{name}",
     "mobile.uploads.cut_file": "Возможно, файл «%{file}» не отправлен в %{room}: приложение закрылось до подтверждения отправки.",

@@ -12,16 +12,9 @@ import org.junit.Test
 class MessageActionsTableTest {
     private val table by lazy { RuleTable("message-actions.json", "quick", "picker", "given", "tap", "menu", "entries") }
 
-    /** `REPLY_THREAD` as the table writes it: `replyThread`. */
-    private fun word(name: String): String =
-        name.split('_').joinToString("") { it.lowercase().replaceFirstChar(Char::uppercase) }.replaceFirstChar(Char::lowercase)
+    private fun action(word: String): MessageAction = RuleTable.entry(word)
 
-    private val actions = MessageAction.entries.associateBy { word(it.name) }
-    private val items = MenuItem.entries.associateBy { word(it.name) }
-
-    private fun action(word: String): MessageAction = actions[word] ?: RuleTable.unknown("action", word)
-
-    private fun item(word: String): MenuItem = items[word] ?: RuleTable.unknown("entry", word)
+    private fun item(word: String): MenuItem = RuleTable.entry(word)
 
     private fun JsonMembers.texts(name: String): List<String> =
         list(name).map { (it as? Json.Text ?: RuleTable.unknown(name, it)).value }

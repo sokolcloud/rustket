@@ -50,6 +50,15 @@ class RuleTable(file: String, vararg lists: String) {
         /** A word the readers do not know. */
         fun unknown(what: String, word: Any?): Nothing = throw JsonException("unknown $what: $word")
 
+        /** `REPLY_THREAD`, or `ReplyThread`, as the tables write it: `replyThread`. */
+        fun word(name: String): String =
+            if (name.any(Char::isLowerCase)) name.replaceFirstChar(Char::lowercase)
+            else name.lowercase().replace(Regex("_(.)")) { it.groupValues[1].uppercase() }
+
+        /** The entry of an enum that the tables write as [word]. */
+        inline fun <reified E : Enum<E>> entry(word: String): E =
+            enumValues<E>().firstOrNull { word(it.name) == word } ?: unknown(E::class.java.simpleName, word)
+
         /** An object with one member: the member's name and its value. */
         fun tagged(json: Json, what: String): Pair<String, Json> =
             (json as? Json.Object)?.members?.entries?.singleOrNull()?.toPair() ?: unknown(what, json)

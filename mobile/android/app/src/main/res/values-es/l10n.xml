@@ -915,6 +915,7 @@
     <string name="mobile_text">%1$s</string>
     <string name="mobile_thread_closed_gone">Este hilo ya no existe.</string>
     <string name="mobile_thread_follow_bell">Seguimiento del hilo</string>
+    <string name="mobile_thread_unsent">No enviado: %1$s</string>
     <string name="mobile_thread_list_failed">No se pudieron cargar los hilos</string>
     <string name="mobile_uploads_cancel">Cancelar el envío de %1$s</string>
     <plurals name="mobile_uploads_cut">

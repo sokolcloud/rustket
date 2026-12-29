@@ -2845,6 +2845,11 @@ public enum L10n {
     /// Thread following
     public static let mobile_thread_follow_bell = LocalizedText(key: "mobile.thread.follow_bell", args: [])
 
+    /// Not sent: %{text}
+    public static func mobile_thread_unsent(text: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.thread.unsent", args: [TextArg(name: "text", value: text.textValue)])
+    }
+
     /// Couldn't load threads
     public static let mobile_thread_list_failed = LocalizedText(key: "mobile.thread_list.failed", args: [])
 

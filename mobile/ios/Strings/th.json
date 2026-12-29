@@ -835,6 +835,7 @@
     "mobile.text": "%{text}",
     "mobile.thread.closed_gone": "เธรดนี้ไม่มีอยู่แล้ว",
     "mobile.thread.follow_bell": "การติดตามเธรด",
+    "mobile.thread.unsent": "ไม่ได้ส่ง: %{text}",
     "mobile.thread_list.failed": "ไม่สามารถโหลดเธรดได้",
     "mobile.uploads.cancel": "ยกเลิกการส่ง %{name}",
     "mobile.uploads.cut_file": "“%{file}” อาจยังไม่ได้ส่งไปยัง %{room}: แอปปิดลงก่อนยืนยันการส่ง",
