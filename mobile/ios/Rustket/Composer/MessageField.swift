@@ -227,6 +227,13 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
 
     // Only plain text goes in
 
+    #if DEBUG
+        override func paste(_ sender: Any?) {
+            PasteNotes.noteBoard("asked")
+            super.paste(sender)
+        }
+    #endif
+
     func textPasteConfigurationSupporting(
         _ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting, transform item: any UITextPasteItem
     ) {
@@ -235,7 +242,12 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         }
         let (provider, styled) = (item.itemProvider, UTType.rtf.identifier)
         if provider.canLoadObject(ofClass: NSString.self) {
-            provider.loadObject(ofClass: NSString.self) { text, _ in put(text as? String) }
+            provider.loadObject(ofClass: NSString.self) { text, error in
+                #if DEBUG
+                    PasteNotes.noteLoaded(text as? String, error)
+                #endif
+                put(text as? String)
+            }
         } else if provider.hasItemConformingToTypeIdentifier(styled) {
             provider.loadDataRepresentation(forTypeIdentifier: styled) { data, _ in
                 let words = data.flatMap {
@@ -270,6 +282,9 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         // After `replace` the next key would take twice as long.
         if left?.isEmpty != true { insertText(left ?? text) }
         if left != nil { wasCut?() }
+        #if DEBUG
+            PasteNotes.note("put in \((left ?? text).utf16.count)")
+        #endif
         return selectedTextRange ?? textRange
     }
 

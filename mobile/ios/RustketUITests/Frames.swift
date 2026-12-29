@@ -22,6 +22,8 @@ final class FrameLog {
             let length: Int
             let selected: [Int]
             let marked: [Int]?
+            /// The last steps to and from the pasteboard.
+            let pastes: [String]
             let isActive: Bool
             let isInKeyWindow: Bool
             let hasAppeared: Bool

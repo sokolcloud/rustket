@@ -129,10 +129,12 @@ extension Walk {
             try await restingFrame(of: paste, "\"Paste\"")
             paste.tap()
         }
+        func steps() -> String { frames?.last?.writing?.pastes.joined(separator: "; ") ?? "-" }
         try await choose()
         if try await !wait(20, { !typed.isEmpty }), !paste.exists {
-            try note("paste", "chosen again", "nothing came after the finger at \(fingers.last ?? "-")")
+            try note("paste", "chosen again", "nothing came after the finger at \(fingers.last ?? "-")", steps())
             try await choose()
+            if try await !wait(20, { !typed.isEmpty }) { try note("paste", "nothing came again", steps()) }
         }
         try await need("nothing is pasted") { !typed.isEmpty }
         return typed

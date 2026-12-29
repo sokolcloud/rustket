@@ -26,7 +26,7 @@ private enum ViewSourceRules {
     static let notifications = "Rustket/App/PushCenter.swift"
     /// The only other file that names a registration with Apple: the system answers there.
     static let delegate = "Rustket/App/AppDelegate.swift"
-    /// The only file that writes the pasteboard. None reads it.
+    /// The only file that writes the pasteboard, and asks it for its numbers. None reads what is there.
     static let clipboard = "Rustket/App/Clipboard.swift"
     /// The only other file with a text view of UIKit: one in which nobody types.
     static let textPage = "Rustket/Timeline/TextPage.swift"
@@ -85,8 +85,9 @@ private enum ViewSourceRules {
         // Another app could read there what belongs to a sign-in, and what lies there is not for this one; and nothing
         // goes over plain HTTP.
         let writes = #/UIPasteboard\s*\.\s*general\s*\.\s*(?:string\s*=(?!=)|setItems\s*\()/#
+        let numbers = #/UIPasteboard\s*\.\s*general\s*\.\s*(?:numberOfItems|changeCount)\b/#
         for place in places(#/\bUIPasteboard\b/#)
-        where file != clipboard || code[place...].prefixMatch(of: writes) == nil {
+        where file != clipboard || [writes, numbers].allSatisfy({ code[place...].prefixMatch(of: $0) == nil }) {
             report(place, "the pasteboard")
         }
         forbid(#/\bsetAllowCleartext\b/#, "cleartext allowed")
@@ -1011,6 +1012,9 @@ final class ViewSourcesTests: XCTestCase {
                 XCTAssertEqual(lines(source, file: file), ["\(file):1: the pasteboard"], source)
             }
         }
+        let numbers = "let a = (UIPasteboard.general.numberOfItems, UIPasteboard.general.changeCount)"
+        XCTAssertEqual(lines(numbers, file: clipboard), [])
+        XCTAssertEqual(lines(numbers, file: "Rustket/A.swift").count, 2)
         for source in [
             "let a = UIPasteboard.general.string", "let a = UIPasteboard.general",
             "if UIPasteboard.general.hasStrings {}",

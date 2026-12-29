@@ -27,6 +27,8 @@
                 let length: Int
                 let selected: [Int]
                 let marked: [Int]?
+                /// `PasteNotes`.
+                let pastes: [String]
                 /// The parts of `RoomOnScreen`.
                 let isActive: Bool
                 let isInKeyWindow: Bool
@@ -128,7 +130,7 @@
                         field.offset(from: $0.start, to: $0.end),
                     ]
                 },
-                isActive: page.view.window?.windowScene?.activationState == .foregroundActive,
+                pastes: PasteNotes.steps, isActive: page.view.window?.windowScene?.activationState == .foregroundActive,
                 isInKeyWindow: place?.isInKeyWindow ?? false, hasAppeared: place?.hasAppeared ?? false,
                 isInTransition: place?.isInTransition ?? false, isPresentedOver: place?.isPresentedOver ?? false)
         }
