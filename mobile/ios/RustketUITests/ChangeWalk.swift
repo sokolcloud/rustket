@@ -368,17 +368,21 @@ final class ChangeWalk: WalkCase {
     /// it does so, and what an entry there does, is held by `MessageMenuTests`: XCTest cannot do an action.
     @MainActor
     func testActionsByEar() async throws {
-        guard #available(iOS 27, *) else { throw XCTSkip("XCTest moves VoiceOver only since iOS 27") }
-        let room = Walk.Place.workshop
-        let (walk, server) = try await Walk.inTalk(self, room)
-        let keys = [Walk.Choice.quote, .copy, .select, .more].map(\.rawValue)
-        let actions = try await walk.byEar {
-            try await walk.hear(room.id("sam"))
-            var actions: [String] = []
-            for _ in keys { actions.append(try await walk.nextAction()) }
-            return actions
-        }
-        XCTAssertEqual(actions, try keys.map { try walk.words($0) }, "the actions that VoiceOver has")
-        try await walk.expectChanges(server, [])
+        #if compiler(>=6.4)
+            guard #available(iOS 27, *) else { throw XCTSkip("XCTest moves VoiceOver only since iOS 27") }
+            let room = Walk.Place.workshop
+            let (walk, server) = try await Walk.inTalk(self, room)
+            let keys = [Walk.Choice.quote, .copy, .select, .more].map(\.rawValue)
+            let actions = try await walk.byEar {
+                try await walk.hear(room.id("sam"))
+                var actions: [String] = []
+                for _ in keys { actions.append(try await walk.nextAction()) }
+                return actions
+            }
+            XCTAssertEqual(actions, try keys.map { try walk.words($0) }, "the actions that VoiceOver has")
+            try await walk.expectChanges(server, [])
+        #else
+            throw XCTSkip("XCTest moves VoiceOver only since Xcode 27")
+        #endif
     }
 }

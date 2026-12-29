@@ -84,7 +84,9 @@ it does on a Mac and on Linux, where Swift runs in a container.
 Rules:
 
 - iOS 17 is the minimum and Linux knows no iOS versions: run `ios` after a change. CI compiles
-  with Swift 6.3, so nothing that only a newer compiler takes.
+  with Swift 6.3 and the SDK of Xcode 26, so nothing that only a newer compiler takes. A call that
+  only a newer SDK has stands behind `#if compiler(>=6.4)` (Xcode 27); `#available` asks when the
+  app runs, not when it is built.
 - No facade object leaves the package. The models make their calls through the protocols of
   `Core/Calls.swift`, which tests answer with fakes.
 - Rust calls an observer on its own thread: the observer only yields into a stream, and the
