@@ -831,9 +831,33 @@ impl Room {
     /// load is in: saved rooms do not say whether a room was encrypted since.
     /// `FfiError.may_have_happened` says whether a failed call may have changed
     /// something.
-    pub async fn edit(&self, message_id: String, text: String) -> Result<(), FfiError> {
+    ///
+    /// `base`: what `edit_source` gave when the edit began. When the message's
+    /// source is another one now (an edit on another device, a moderator's),
+    /// `Refused { ChangedMeanwhile }`, with nothing sent; compared as it is,
+    /// not trimmed. An unchanged text answers `Ok` first, whatever `base` says.
+    /// A text this account's own edit gave the message since `edit_source` (in
+    /// this process) is no other one: an edit that goes on after a save keeps
+    /// its first `base`. `NotConnected`, nothing sent, while the copy of this
+    /// device may be an old one (saved rows, a catch-up): keep `base` then.
+    /// Without `base` the text replaces whatever is there. It is compared with
+    /// the copy of this device: a change that has not arrived here is not seen,
+    /// and the server checks nothing of the kind.
+    #[uniffi::method(default(base = None))]
+    pub async fn edit(
+        &self,
+        message_id: String,
+        text: String,
+        base: Option<String>,
+    ) -> Result<(), FfiError> {
         let id = message_id;
-        self.act(|reply| ActCmd::Edit { id, text, reply }).await
+        self.act(|reply| ActCmd::Edit {
+            id,
+            text,
+            base,
+            reply,
+        })
+        .await
     }
 
     /// Deletes message `message_id`. Answers once the server deleted it,

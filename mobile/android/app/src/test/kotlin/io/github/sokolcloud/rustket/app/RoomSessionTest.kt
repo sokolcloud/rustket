@@ -447,7 +447,11 @@ class FakeRoom : RoomHandle {
         return sourceAnswer(id)
     }
 
-    override suspend fun edit(id: String, text: String) {
+    /** What each [edit] was to replace. */
+    val bases = CopyOnWriteArrayList<String?>()
+
+    override suspend fun edit(id: String, text: String, base: String?) {
+        bases += base
         calls += "edit:$id|$text"
         check()
         editAnswer(id, text)

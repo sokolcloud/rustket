@@ -2299,7 +2299,7 @@ fn live_message_edited_and_deleted() {
     assert_eq!(source, "first words");
     let edit = |text: &str| {
         let (r, i, t) = (alice_room.clone(), id.clone(), text.to_owned());
-        call("edit", async move { r.edit(i, t).await })
+        call("edit", async move { r.edit(i, t, None).await })
     };
     assert_eq!(
         edit("/leave"),

@@ -1012,7 +1012,12 @@ fn the_app_changes_messages() {
         })
     });
     wait("the reaction", || reactions(own) == 1);
-    act(|r| Box::pin(async move { r.edit("demo-owner-own".into(), "Blue paint".into()).await }));
+    act(|r| {
+        Box::pin(async move {
+            r.edit("demo-owner-own".into(), "Blue paint".into(), None)
+                .await
+        })
+    });
     wait("the edit", || row(own).unwrap().edited);
     act(|r| Box::pin(async move { r.pin_message("demo-owner-own".into(), true).await }));
     assert_eq!(offered(&room, own), "r e d P s -");

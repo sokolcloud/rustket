@@ -285,6 +285,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   star, following a thread or "Mark unread" is lost, the app says that it may have been
   done all the same, instead of that it failed. Deleting a message that is already gone
   closes the question.
+- Android app: when a message you are editing was changed elsewhere meanwhile, on another
+  device or by a moderator, the app says so and keeps your text instead of replacing that
+  change without a word. Saving again replaces it.
 
 ## [0.6.0] - 2026-12-25
 

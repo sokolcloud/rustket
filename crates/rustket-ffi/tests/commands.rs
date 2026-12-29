@@ -287,7 +287,7 @@ fn nothing_typed_leaves_over_saved_rooms() {
     obs.wait_timeline("the saved row", |t| row(t, "mine").is_some());
     let edit = |text: &str| {
         let (r, t) = (room.clone(), text.to_owned());
-        call("edit", async move { r.edit("mine".into(), t).await })
+        call("edit", async move { r.edit("mine".into(), t, None).await })
     };
     let nothing_left = || {
         assert_eq!(posted(&mock, RUN_PATH), 0);
@@ -305,6 +305,84 @@ fn nothing_typed_leaves_over_saved_rooms() {
     assert!(edit("other words").is_err());
     nothing_left();
     drop(routes);
+}
+
+/// An edit kept over the end of the process, in front of rows saved here: its
+/// base is compared with none of them, neither before the load nor while the
+/// first page is on its way (`NotConnected`, nothing sent), and then with what
+/// the server has. Seen red without `is_current`: a base newer than the saved
+/// row was refused as changed, and one equal to it went out over the change.
+#[test]
+fn a_base_is_not_compared_with_saved_rows() {
+    let mock = MockRc::start();
+    let rooms_mock = RoomsMock::install(&mock);
+    permissions(&mock);
+    mock.set_setting("Message_AllowEditing", json!(true));
+    let ts = T0 + 200_000;
+    let mine = message(MAIN, "mine", ts, (UID, "alice"), "my words");
+    let mut history = rooms_mock.history.lock().unwrap();
+    history.get_mut(MAIN).unwrap().push((ts, mine));
+    drop(history);
+    let store = Arc::new(HostStore::default());
+    let (rk, account, dirs) = account_with_store(&mock, "edit-base-saved", &store);
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    sign_in(&account, &rec);
+    let sid = account.server_id();
+    wait_until("the stored token", || {
+        store.entries().contains_key(&token_entry(&sid))
+    });
+    let obs = RoomRec::new();
+    let room = open(&account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the own message", |t| row(t, "mine").is_some());
+    wait_saved_rows(&dirs, &sid, &TimelineKey::room(MAIN), "mine");
+    drop((room, rk, account));
+
+    // Changed elsewhere while nothing ran; the load and then the page wait.
+    for (_, m) in rooms_mock.history.lock().unwrap().get_mut(MAIN).unwrap() {
+        if m["_id"] == "mine" {
+            m["msg"] = json!("of the moderator");
+            m["_updatedAt"] = json!(iso(T0 + 500_000));
+            m["editedAt"] = json!(iso(T0 + 500_000));
+            m["editedBy"] = json!({"_id": "mod", "username": "mod"});
+        }
+    }
+    let gate = Gate::new();
+    let subs = json!({"update": subscriptions(), "remove": [], "success": true});
+    let held = Reply::json(200, subs).held(&gate);
+    mock.route("GET", "/api/v1/subscriptions.get", held);
+    let page_gate = Gate::new();
+    *rooms_mock.history_gate.lock().unwrap() = Some(page_gate.clone());
+    let rk = start_with_store(&dirs, &store);
+    let account = rk.account(sid).unwrap();
+    let rec = Recorder::new();
+    account.set_observer(Some(rec.clone()));
+    rec.wait_state("the live connection", |s| {
+        s.connection == Connection::Online
+    });
+    mock.wait_request(|r| r.is("GET", "/api/v1/subscriptions.get"));
+    rec.wait_list("the saved rooms", |l| !l.sections.is_empty());
+    let obs = RoomRec::new();
+    let room = open(&account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the saved row", |t| row(t, "mine").is_some());
+    let edit = |base: &str| {
+        let (r, b) = (room.clone(), Some(base.to_owned()));
+        call("edit", async move {
+            r.edit("mine".into(), "typed".into(), b).await
+        })
+    };
+    assert_eq!(edit("my newer words"), Err(FfiError::NotConnected));
+    assert_eq!(edit("my words"), Err(FfiError::NotConnected));
+    gate.open();
+    rec.wait_list("the caught up rooms", |l| l.caught_up);
+    assert!(current(&room).saved_rows);
+    assert_eq!(edit("my words"), Err(FfiError::NotConnected));
+    page_gate.open();
+    obs.wait_timeline("the first page", |t| {
+        !t.saved_rows && row(t, "mine").is_some_and(|r| r.edited)
+    });
+    assert_eq!(edit("my words"), refused(Refusal::ChangedMeanwhile));
+    assert_eq!(posted(&mock, "/api/v1/chat.update"), 0);
 }
 
 /// An end-to-end encrypted room whose server allows unencrypted messages

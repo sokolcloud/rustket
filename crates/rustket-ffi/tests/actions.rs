@@ -183,8 +183,14 @@ fn edit_source(room: &Arc<Room>, id: &str) -> Result<String, FfiError> {
 }
 
 fn edit(room: &Arc<Room>, id: &str, text: &str) -> Result<(), FfiError> {
+    edit_of(room, id, text, None)
+}
+
+/// `edit` with what the edit began with.
+fn edit_of(room: &Arc<Room>, id: &str, text: &str, base: Option<&str>) -> Result<(), FfiError> {
     let (r, id, text) = (room.clone(), id.to_owned(), text.to_owned());
-    call("edit", async move { r.edit(id, text).await })
+    let base = base.map(str::to_owned);
+    call("edit", async move { r.edit(id, text, base).await })
 }
 
 fn delete(room: &Arc<Room>, id: &str) -> Result<(), FfiError> {
@@ -587,18 +593,27 @@ fn who_empty(room: &Arc<Room>, id: &str) -> bool {
     who(room, id).unwrap().reactions.is_empty()
 }
 
-/// Neither the user's text (an edit), nor a reaction, nor the server's
+/// Neither the user's text (an edit), nor its base, nor a reaction, nor the server's
 /// refusal text reaches an error or a log line.
 #[test]
 fn no_edit_text_or_server_text_in_errors_or_logs() {
     let logs = support::account::logs();
     let w = world("actions-logs");
     const TYPED: &str = "edit-body-3f9a";
+    const BASE: &str = "edit-base-5d2b";
     const SERVER: &str = "server-text-c0de";
     const EMOJI: &str = "emoji-name-77e1";
     let mut errors = Vec::new();
     errors.push(edit(&w.room, &own(0), &format!("/{TYPED}")).unwrap_err());
     errors.push(edit(&w.room, &own(0), &TYPED.repeat(1000)).unwrap_err());
+    let r = edit_of(&w.room, &own(0), TYPED, Some(BASE));
+    assert_eq!(
+        r,
+        Err(FfiError::Refused {
+            refusal: Refusal::ChangedMeanwhile
+        })
+    );
+    errors.push(r.unwrap_err());
     errors.push(edit(&w.room, &mid(MAIN, 119), TYPED).unwrap_err());
     errors.push(react(&w.room, &own(0), EMOJI, true).unwrap_err());
     errors.push(edit(&w.room, TYPED, TYPED).unwrap_err());
@@ -617,7 +632,7 @@ fn no_edit_text_or_server_text_in_errors_or_logs() {
     errors.push(delete(&w.room, &own(0)).unwrap_err());
     for e in &errors {
         for text in [format!("{e}"), format!("{e:?}")] {
-            for secret in [TYPED, SERVER, EMOJI] {
+            for secret in [TYPED, BASE, SERVER, EMOJI] {
                 assert!(!text.contains(secret), "{secret} in {text}");
             }
         }
@@ -629,7 +644,7 @@ fn no_edit_text_or_server_text_in_errors_or_logs() {
     let _ = send(&w.room, "fails");
     support::account::wait_log(&logs, &w.s.account.server_id(), "sending a message failed");
     for out in logs.flushed() {
-        for secret in [TYPED, SERVER, EMOJI, support::mock_rc::TOKEN] {
+        for secret in [TYPED, BASE, SERVER, EMOJI, support::mock_rc::TOKEN] {
             assert!(!out.contains(secret), "{secret} in {out}");
         }
     }
@@ -922,6 +937,192 @@ fn edit_sources_are_what_was_typed() {
         updates()[0].json(),
         json!({"roomId": MAIN, "msgId": "captioned", "text": "new caption"})
     );
+}
+
+/// `m` as the server sends it after an edit made elsewhere.
+fn edited_elsewhere(mut m: Value) -> Value {
+    let now = iso(RcDate::now().timestamp_millis());
+    m["_updatedAt"] = json!(now);
+    m["editedAt"] = json!(now);
+    m["editedBy"] = json!({"_id": UID, "username": "alice"});
+    m
+}
+
+/// A text changed elsewhere while it is edited here: the save that names the
+/// text it began with is refused, nothing is sent and the timeline stays; the
+/// text of now is no change, whatever the save names; without a base, or with
+/// the text of now as one, it is sent. The checks of before come first. Seen
+/// red without the comparison (the save went out), and with it before the one
+/// for an unchanged text.
+#[test]
+fn an_edit_that_names_its_base_replaces_nothing_newer() {
+    let w = world("actions-edit-base");
+    let id = own(1);
+    let updates = || w.s.mock.requests_to("POST", "/api/v1/chat.update");
+    let base = edit_source(&w.room, &id).unwrap();
+    let m = message(MAIN, &id, T0 + 201_000, (UID, "alice"), "of elsewhere\n");
+    push_message(&w.s.mock, edited_elsewhere(m));
+    w._obs.wait_timeline("the change made elsewhere", |t| {
+        row(t, &id).is_some_and(|r| r.edited)
+    });
+    let before = w.room.snapshot();
+    let r = edit_of(&w.room, &id, "of here", Some(&base));
+    assert!(!r.as_ref().unwrap_err().may_have_happened());
+    assert_eq!(refused(r), Refusal::ChangedMeanwhile);
+    // An edit that was not changed here is one too.
+    assert_eq!(
+        refused(edit_of(&w.room, &id, &base, Some(&base))),
+        Refusal::ChangedMeanwhile
+    );
+    // Compared as it is.
+    assert_eq!(
+        refused(edit_of(&w.room, &id, "of here", Some("of elsewhere"))),
+        Refusal::ChangedMeanwhile
+    );
+    assert_eq!(edit_of(&w.room, &id, "of elsewhere", Some(&base)), Ok(()));
+    assert!(matches!(
+        edit_of(&w.room, &id, " ", Some(&base)),
+        Err(FfiError::InvalidArgument { .. })
+    ));
+    assert_eq!(
+        refused(edit_of(&w.room, &id, "/leave", Some(&base))),
+        Refusal::CommandNotSent
+    );
+    assert_eq!(
+        refused(edit_of(&w.room, &mid(MAIN, 119), "x", Some("y"))),
+        Refusal::NotAllowed
+    );
+    assert!(updates().is_empty());
+    assert_eq!(w.room.snapshot(), before);
+    assert_eq!(edit(&w.room, &id, "of here"), Ok(()));
+    assert_eq!(edit_of(&w.room, &id, "again", Some("of here")), Ok(()));
+    let sent: Vec<Value> = updates().iter().map(|r| r.json()["text"].clone()).collect();
+    assert_eq!(sent, ["of here", "again"]);
+}
+
+/// An edit that goes on after a save of its own replaces its own text: after
+/// a lost answer whose edit arrived, after an answer that says the message is
+/// stored in another way, and after a save that found nothing to change. A
+/// change by somebody else is refused then too, and a new edit begins without
+/// any of it. Seen red without `Edits::is_own`.
+#[test]
+fn an_edit_that_goes_on_replaces_its_own_text() {
+    let w = world("actions-edit-goes-on");
+    let id = own(1);
+    let updates = || w.s.mock.requests_to("POST", "/api/v1/chat.update");
+    let elsewhere = |text: &str| {
+        let m = message(MAIN, &id, T0 + 201_000, (UID, "alice"), text);
+        push_message(&w.s.mock, edited_elsewhere(m));
+        w._obs.wait_timeline("the change", |t| {
+            row(t, &id).is_some_and(|r| format!("{:?}", r.body).contains(text))
+        });
+    };
+    let base = edit_source(&w.room, &id).unwrap();
+    let save = |text: &str| edit_of(&w.room, &id, text, Some(&base));
+    let (routes, before) = (w.routes.clone(), updates().len());
+    w.s.mock.route("POST", "/api/v1/chat.update", Reply::cut());
+    assert!(save("lost-one").unwrap_err().may_have_happened());
+    install(&w.s.mock, &routes);
+    elsewhere("lost-one");
+    assert_eq!(save("lost-one goes on"), Ok(()));
+    assert_eq!(save("lost-one goes on again"), Ok(()));
+    elsewhere("of-the-moderator");
+    assert_eq!(refused(save("mine")), Refusal::ChangedMeanwhile);
+    // The person's own text by now.
+    assert_eq!(save("of-the-moderator"), Ok(()));
+    assert_eq!(save("mine"), Ok(()));
+    // The server answers with another text than was sent.
+    let stored = message(MAIN, &id, T0 + 201_000, (UID, "alice"), "as-stored");
+    let answer = json!({"message": edited_elsewhere(stored), "success": true});
+    w.s.mock
+        .route("POST", "/api/v1/chat.update", Reply::json(200, answer));
+    assert_eq!(save("as sent"), Ok(()));
+    install(&w.s.mock, &routes);
+    assert_eq!(save("and on"), Ok(()));
+    assert_eq!(updates().len() - before, 6);
+    // An edit begun anew knows nothing of the one before.
+    assert_eq!(edit_source(&w.room, &id).unwrap(), "and on");
+    elsewhere("as-stored");
+    let r = edit_of(&w.room, &id, "new", Some("and on"));
+    assert_eq!(refused(r), Refusal::ChangedMeanwhile);
+    assert_eq!(updates().len() - before, 6);
+}
+
+/// Back after a lost connection, with what was missed still on its way: a
+/// save that names its base waits (`NotConnected`, nothing sent), and is
+/// compared with what came. Seen red without `is_catching_up` in
+/// `is_current`: it went out over the change.
+#[test]
+fn a_base_waits_for_the_catch_up() {
+    let w = world("actions-edit-catch-up");
+    w.s.rooms.answer_syncs(&w.s.mock);
+    let id = own(1);
+    let base = edit_source(&w.room, &id).unwrap();
+    let gate = Gate::new();
+    *w.s.rooms.sync_gate.lock().unwrap() = Some(gate.clone());
+    for (ts, m) in w.s.rooms.history.lock().unwrap().get_mut(MAIN).unwrap() {
+        if m["_id"] == id.as_str() {
+            *m = edited_elsewhere(m.take());
+            m["msg"] = json!("of-the-moderator");
+            *ts = RcDate::now().timestamp_millis();
+        }
+    }
+    w.s.mock.kill();
+    w.s.mock.wait_request(|r| r.path.contains("syncMessages"));
+    assert_eq!(
+        edit_of(&w.room, &id, "mine", Some(&base)),
+        Err(FfiError::NotConnected)
+    );
+    gate.open();
+    w._obs
+        .wait_timeline("the change", |t| row(t, &id).is_some_and(|r| r.edited));
+    support::account::wait_until("the end of the catch-up", || {
+        edit_of(&w.room, &id, "mine", Some(&base)) != Err(FfiError::NotConnected)
+    });
+    let r = edit_of(&w.room, &id, "mine", Some(&base));
+    assert_eq!(refused(r), Refusal::ChangedMeanwhile);
+    let updates = w.s.mock.requests_to("POST", "/api/v1/chat.update");
+    assert!(updates.is_empty());
+}
+
+/// The base of a file's edit is its caption, not the message's text.
+#[test]
+fn an_edit_of_a_caption_names_the_caption() {
+    let file = |caption: &str| {
+        let mut m = message(MAIN, "captioned", T0 + 213_000, (UID, "alice"), "");
+        m["file"] = json!({"_id": "f1", "name": "notes.txt", "type": "text/plain"});
+        m["attachments"] = json!([{
+            "title": "notes.txt", "type": "file", "description": caption,
+            "title_link": "/file-upload/f1/notes.txt"
+        }]);
+        m
+    };
+    let first = file("the caption");
+    let w = world_with(
+        "actions-edit-base-caption",
+        |_| {},
+        |main| main.push((T0 + 213_000, first)),
+    );
+    w._obs
+        .wait_timeline("the file", |t| row(t, "captioned").is_some());
+    let base = edit_source(&w.room, "captioned").unwrap();
+    push_message(&w.s.mock, edited_elsewhere(file("another caption")));
+    w._obs.wait_timeline("the change made elsewhere", |t| {
+        row(t, "captioned").is_some_and(|r| r.edited)
+    });
+    let updates = || w.s.mock.requests_to("POST", "/api/v1/chat.update");
+    assert_eq!(
+        refused(edit_of(&w.room, "captioned", "mine", Some(&base))),
+        Refusal::ChangedMeanwhile
+    );
+    assert_eq!(
+        edit_of(&w.room, "captioned", "another caption", Some(&base)),
+        Ok(())
+    );
+    assert!(updates().is_empty());
+    let now = Some("another caption");
+    assert_eq!(edit_of(&w.room, "captioned", "mine", now), Ok(()));
+    assert_eq!(updates().len(), 1);
 }
 
 /// The react answer comes after a newer

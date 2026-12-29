@@ -204,13 +204,13 @@ data class ComposerState(
         "ComposerState(version=$version, sending=$sending, length=${text.length}, quotes=${quotes.size}, editing=$editing)"
 }
 
-/** What a save takes out of the composer: the message and its new text. */
-data class EditOut(val id: String, val text: String, val save: Long = 0) {
+/** What a save takes out of the composer: the message, its new text and what it replaces ([base]; null: whatever is there). */
+data class EditOut(val id: String, val text: String, val save: Long = 0, val base: String? = null) {
     override fun toString(): String = "EditOut(length=${text.length})"
 }
 
-/** An edit kept in the activity's saved state ([Composer.savedEdit]). */
-data class SavedEdit(val id: String, val text: String, val changed: Boolean, val excerpt: String) {
+/** An edit kept in the activity's saved state ([Composer.savedEdit]). [base]: what its save replaces; null: not known. */
+data class SavedEdit(val id: String, val text: String, val changed: Boolean, val excerpt: String, val base: String? = null) {
     override fun toString(): String = "SavedEdit(changed=$changed, length=${text.length})"
 }
 
@@ -244,6 +244,12 @@ class Composer {
 
     /** The text the edit replaces (null: not known after a restore, the edit counts as changed). */
     private var editSource: String? = null
+
+    /**
+     * The text a save may replace (`edit_source` as the edit began). Null: whatever is there, after a save was
+     * refused because of a change made elsewhere, or when it is not known after a restore.
+     */
+    private var editBase: String? = null
 
     /** The text a saved state put here that the core had been told of ([restore]). */
     private var restored: String? = null
@@ -378,6 +384,7 @@ class Composer {
         inFlight = null
         inFlightQuotes = emptyList()
         editSource = null
+        editBase = null
         restored = null
         added = null
         told = null
@@ -449,6 +456,7 @@ class Composer {
         val editing = e?.copy(id = id, excerpt = excerpt, changed = false, begun = begun)
             ?: Editing(id, excerpt, begun = begun, asideText = s.text, asideQuotes = s.quotes, asideError = s.error)
         editSource = source
+        editBase = source
         replace(source, s.copy(error = null, quotes = emptyList(), editing = editing))
         true
     }
@@ -460,7 +468,7 @@ class Composer {
         if (e.saving) return null
         val n = ++saves
         flow.value = s.copy(editing = e.copy(saving = true, save = n), error = null)
-        EditOut(e.id, s.text, n)
+        EditOut(e.id, s.text, n, editBase)
     }
 
     /** Under the lock: [out] is the save the open edit waits for (a later edit of the same message is not). */
@@ -471,9 +479,13 @@ class Composer {
         if (waitsFor(out)) leaveEdit()
     }
 
-    /** The save [out] did not go through: the text stays, with why ([reason]; null: nothing to say). */
-    fun editRefused(out: EditOut, reason: LocalizedText?) = synchronized(this) {
+    /**
+     * The save [out] did not go through: the text stays, with why ([reason]; null: nothing to say).
+     * [changedElsewhere]: the message has another text by now; [reason] says it, and every later save replaces it.
+     */
+    fun editRefused(out: EditOut, reason: LocalizedText?, changedElsewhere: Boolean = false) = synchronized(this) {
         if (!waitsFor(out)) return@synchronized
+        if (changedElsewhere) editBase = null
         val s = flow.value
         val e = s.editing ?: return@synchronized
         flow.value = s.copy(editing = e.copy(saving = false), error = reason)
@@ -491,24 +503,26 @@ class Composer {
 
     /**
      * The edit for the activity's saved state: kept only when its text fits whole (a cut text
-     * saved would cut the message); null otherwise.
+     * saved would cut the message), with its base where both fit together; null otherwise.
      */
-    fun savedEdit(): SavedEdit? {
+    fun savedEdit(): SavedEdit? = synchronized(this) {
         val s = flow.value
         val e = s.editing ?: return null
         if (s.text.length > DraftRules.MAX_SAVED) return null
-        return SavedEdit(e.id, s.text, e.changed, e.excerpt)
+        val base = editBase?.takeIf { it.length <= DraftRules.MAX_SAVED - s.text.length }
+        SavedEdit(e.id, s.text, e.changed, e.excerpt, base)
     }
 
     /**
      * An edit after a restore (the process was killed while it was open), unless the user began
-     * something meanwhile; the draft and quotes restored before it go aside. Its source is not
-     * known then: unchanged, it is taken for the source.
+     * something meanwhile; the draft and quotes restored before it go aside. Without a base its
+     * source is not known: unchanged, it is taken for the source.
      */
     fun restoreEdit(saved: SavedEdit) = synchronized(this) {
         val s = flow.value
         if (s.editing != null || s.sending) return@synchronized
-        editSource = if (saved.changed) null else saved.text
+        editSource = saved.base ?: if (saved.changed) null else saved.text
+        editBase = saved.base
         val editing = Editing(saved.id, saved.excerpt, changed = saved.changed, asideText = s.text, asideQuotes = s.quotes, asideError = s.error)
         replace(saved.text, s.copy(error = null, quotes = emptyList(), editing = editing))
     }
@@ -518,6 +532,7 @@ class Composer {
         val s = flow.value
         val e = s.editing ?: return
         editSource = null
+        editBase = null
         replace(e.asideText, s.copy(quotes = e.asideQuotes, error = e.asideError, editing = null))
     }
 
@@ -691,7 +706,7 @@ object DraftRules {
 
     /**
      * Worst case in the saved state: four texts of this size (the room's draft and edit, the
-     * thread's draft and edit), about 256 KB as UTF-16, besides the quotes' excerpts.
+     * thread's draft and edit, an edit with its base), about 256 KB as UTF-16, besides the quotes' excerpts.
      */
     const val MAX_SAVED = 32_000
 

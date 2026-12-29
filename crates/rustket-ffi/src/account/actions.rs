@@ -10,6 +10,8 @@
 //! through that the list would no longer offer. Calls that change the
 //! message answer after the timeline that shows the change is published.
 
+use std::collections::VecDeque;
+
 use rocketchat::models::{IdRef, Message, Reaction, RoomType};
 use rocketchat::{RestClient, ServerUrl};
 use rustket_core::Workspace;
@@ -20,7 +22,7 @@ use rustket_core::compose;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::own_state::{self, OwnState};
 use rustket_core::permissions::{self, ActionBlock};
-use rustket_core::timeline::DeliveryState;
+use rustket_core::timeline::{DeliveryState, Timeline};
 
 use super::actor::{Actor, Done, Reply};
 use super::rooms::{self, RoomDone};
@@ -55,6 +57,7 @@ pub(crate) enum ActCmd {
     Edit {
         id: String,
         text: String,
+        base: Option<String>,
         reply: Reply<()>,
     },
     Delete {
@@ -140,6 +143,9 @@ pub(crate) enum ActDone {
     },
     Edited {
         epoch: u64,
+        id: String,
+        /// The text sent (of an encrypted message the readable one).
+        text: String,
         result: Box<rocketchat::Result<Message>>,
         reply: Reply<()>,
     },
@@ -206,8 +212,15 @@ pub(super) fn handle(actor: &mut Actor, handle: u64, cmd: ActCmd) {
             });
             rooms::answer(actor, reply, r);
         }
-        ActCmd::Edit { id, text, reply } => {
-            match in_room(actor, handle).and_then(|at| edit(actor, &at, &id, &text)) {
+        ActCmd::Edit {
+            id,
+            text,
+            base,
+            reply,
+        } => {
+            let r =
+                in_room(actor, handle).and_then(|at| edit(actor, &at, &id, &text, base.as_deref()));
+            match r {
                 Ok(Some(start)) => start(actor, reply),
                 Ok(None) => rooms::answer(actor, reply, Ok(())),
                 Err(e) => rooms::answer(actor, reply, Err(e)),
@@ -330,12 +343,18 @@ pub(super) fn done(actor: &mut Actor, done: ActDone) {
         }
         ActDone::Edited {
             epoch,
+            id,
+            text,
             result,
             reply,
         } => {
             let r = match *result {
                 Ok(m) => {
                     if epoch == actor.epoch {
+                        // The server may store it in its own way. What an
+                        // encrypted one holds is what was sent.
+                        let now = if is_e2e(&m) { &text } else { source(&m) };
+                        actor.rooms.edits.saved(&id, &text, now);
                         actor.ws.apply_message(m);
                     }
                     Ok(())
@@ -1184,7 +1203,14 @@ fn edit_refused(r: outgoing::EditRefusal) -> FfiError {
     }
 }
 
-fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>, FfiError> {
+/// `base`: what the edit replaces, as the caller knows it (`Room.edit`).
+fn edit(
+    actor: &mut Actor,
+    at: &At,
+    id: &str,
+    raw: &str,
+    base: Option<&str>,
+) -> Result<Option<Start>, FfiError> {
     let typed = compose::typed(raw);
     if typed.is_empty() {
         return Err(FfiError::invalid_argument(
@@ -1201,8 +1227,21 @@ fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>
         let edits = &actor.rooms.edits;
         edits.check_plain(&actor.ws, &at.rid, id).map_err(refused)?;
     }
+    // Also with an old `base`: the edit whose answer was lost did arrive.
     if typed == source(m).trim() {
+        let now = source(m).to_owned();
+        actor.rooms.edits.unchanged(id, now);
         return Ok(None);
+    }
+    if let Some(base) = base {
+        // An older copy says nothing about what the base has become.
+        if !is_current(actor, at, id) {
+            return Err(FfiError::NotConnected);
+        }
+        let now = source(m);
+        if base != now && !actor.rooms.edits.is_own(id, now) {
+            return Err(refused(Refusal::ChangedMeanwhile));
+        }
     }
     let max = actor.ws.settings().max_message_size();
     let text = compose::message_text(raw, &[], max).map_err(|r| match r {
@@ -1220,7 +1259,7 @@ fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>
     // `content` only, its files' keys kept), never with plain text.
     let decrypted = readable(&actor.e2e.shown, m);
     let body = match outgoing::prepare_edit(&actor.ws, &at.rid, m, &text, decrypted) {
-        None => EditBody::Plain(text),
+        None => EditBody::Plain,
         Some(Ok(enc)) => EditBody::Encrypted(enc),
         Some(Err(r)) => return Err(edit_refused(r)),
     };
@@ -1229,36 +1268,110 @@ fn edit(actor: &mut Actor, at: &At, id: &str, raw: &str) -> Result<Option<Start>
     };
     let (rid, id) = (at.rid.clone(), id.to_owned());
     Ok(Some(Box::new(move |actor: &mut Actor, reply| {
-        spawn_edit(actor, rest, rid, id, body, reply);
+        actor.rooms.edits.sent(&id, &text);
+        spawn_edit(actor, rest, rid, id, text, body, reply);
     })))
 }
 
-/// The most begun edits remembered; the oldest goes first.
+/// Whether the row of `id` shows what the server has, as far as this device
+/// can know: not one saved here or from before a reload that a page has yet to
+/// replace, and no catch-up that may bring a change is under way.
+fn is_current(actor: &Actor, at: &At, id: &str) -> bool {
+    if !view::is_loaded(actor) || rooms::is_catching_up(actor) {
+        return false;
+    }
+    let ws = &actor.ws;
+    let (room, thread) = match at.tmid.as_deref() {
+        None => (ws.timeline(&at.rid), None),
+        // The thread's parent is a row of the room.
+        Some(tmid) if tmid == id => (ws.timeline(&at.rid), ws.thread(tmid)),
+        Some(tmid) => (None, ws.thread(tmid)),
+    };
+    !room.into_iter().chain(thread).any(Timeline::has_seeded)
+}
+
+/// The most begun edits remembered, and the most messages whose texts of this
+/// account's edits are; the oldest goes first.
 const MAX_EDITS: usize = 64;
 
-/// The edits `edit_source` began, by message, each with whether the message
-/// was an encrypted one then (shown decrypted, or `edit_source` refuses it).
-/// Such an edit goes out encrypted or not at all, whatever copy of the message
-/// is held when it is saved. Of the account, not of a handle: a room may be
-/// opened anew under an edit. An edit saved or given up stays until another
+/// The most texts remembered of one message's edits; the oldest goes first.
+const MAX_OWN_TEXTS: usize = 4;
+
+/// The edits `edit_source` began. Of the account, not of a handle: a room may
+/// be opened anew under an edit. An edit saved or given up stays until another
 /// takes its place.
 #[derive(Default)]
-pub(super) struct Edits(std::collections::VecDeque<(String, bool)>);
+pub(super) struct Edits {
+    /// By message, each with whether the message was an encrypted one then
+    /// (shown decrypted, or `edit_source` refuses it). Such an edit goes out
+    /// encrypted or not at all, whatever copy of the message is held when it is
+    /// saved.
+    begun: VecDeque<(String, bool)>,
+    /// By message, the texts this account's edits here gave it since its edit
+    /// began: the one the last answer confirmed, then those sent since, whose
+    /// answers are not known. An edit that goes on after a save replaces its
+    /// own text, not somebody's. In memory only.
+    own: VecDeque<(String, Vec<String>)>,
+}
 
 impl Edits {
     fn begun(&mut self, id: String, encrypted: bool) {
-        self.0.retain(|(i, _)| *i != id);
-        if self.0.len() >= MAX_EDITS {
-            self.0.pop_front();
+        self.own.retain(|(i, _)| *i != id);
+        self.begun.retain(|(i, _)| *i != id);
+        if self.begun.len() >= MAX_EDITS {
+            self.begun.pop_front();
         }
-        self.0.push_back((id, encrypted));
+        self.begun.push_back((id, encrypted));
+    }
+
+    fn set_own(&mut self, id: &str, texts: Vec<String>) {
+        self.own.retain(|(i, _)| i != id);
+        if self.own.len() >= MAX_EDITS {
+            self.own.pop_front();
+        }
+        self.own.push_back((id.to_owned(), texts));
+    }
+
+    /// An edit of `id` to `text` goes out.
+    fn sent(&mut self, id: &str, text: &str) {
+        let held = self.own.iter_mut().find(|(i, _)| i == id);
+        let mut texts = held.map(|(_, t)| std::mem::take(t)).unwrap_or_default();
+        if texts.len() >= MAX_OWN_TEXTS {
+            texts.remove(0);
+        }
+        texts.push(text.to_owned());
+        self.set_own(id, texts);
+    }
+
+    /// The server took the edit of `id` to `text`; the message's source is
+    /// `now`. Nothing for an edit from before the one begun last.
+    fn saved(&mut self, id: &str, text: &str, now: &str) {
+        let Some((_, texts)) = self.own.iter_mut().find(|(i, _)| i == id) else {
+            return;
+        };
+        if let Some(at) = texts.iter().position(|t| t == text) {
+            texts.splice(..=at, [now.to_owned()]);
+        }
+    }
+
+    /// `id` was saved with the text it has, `now`.
+    fn unchanged(&mut self, id: &str, now: String) {
+        self.set_own(id, vec![now]);
+    }
+
+    /// Whether `now`, the source of `id`, came from an edit of this account
+    /// here since the edit began.
+    fn is_own(&self, id: &str, now: &str) -> bool {
+        self.own
+            .iter()
+            .any(|(i, texts)| i == id && texts.iter().any(|t| t == now))
     }
 
     /// Whether the edit of `id`, a plaintext message as it is held now, may
     /// be saved. One whose beginning is not known (the process ended
     /// meanwhile) only in a room that never was encrypted as far as is known.
     fn check_plain(&self, ws: &Workspace, rid: &str, id: &str) -> Result<(), Refusal> {
-        match self.0.iter().find(|(i, _)| i == id) {
+        match self.begun.iter().find(|(i, _)| i == id) {
             Some((_, true)) => Err(Refusal::EditUnavailable),
             None if ws.encryption_memory().asks(rid) => Err(Refusal::EditStartUnknown),
             _ => Ok(()),
@@ -1269,7 +1382,7 @@ impl Edits {
 /// What an edit sends.
 enum EditBody {
     /// `chat.update` with `text`.
-    Plain(String),
+    Plain,
     /// `chat.update` with `content` (and the plaintext mentions), no `text`.
     Encrypted(rustket_core::e2e::OutgoingEncrypted),
 }
@@ -1279,13 +1392,14 @@ fn spawn_edit(
     rest: RestClient,
     rid: String,
     id: String,
+    text: String,
     body: EditBody,
     reply: Reply<()>,
 ) {
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     tokio::spawn(async move {
         let result = Box::new(match body {
-            EditBody::Plain(text) => rest.update_message(&rid, &id, &text).await,
+            EditBody::Plain => rest.update_message(&rid, &id, &text).await,
             EditBody::Encrypted(e) => {
                 rest.e2e_update_message(&rid, &id, &e.content, e.mentions.as_ref())
                     .await
@@ -1293,6 +1407,8 @@ fn spawn_edit(
         });
         let _ = tx.send(Done::Room(RoomDone::Act(ActDone::Edited {
             epoch,
+            id,
+            text,
             result,
             reply,
         })));
@@ -1342,6 +1458,93 @@ mod tests {
     use serde_json::{Value, json};
 
     const NOW: i64 = 1_800_000_000_000;
+
+    /// When a base may be compared with a row: after the load, with no
+    /// catch-up under way, and not in front of rows a page has yet to replace;
+    /// for a thread's parent those of the room count too, for a reply only the
+    /// thread's.
+    #[test]
+    fn a_base_is_compared_with_current_rows_only() {
+        let (_rk, app, _listener) = crate::account::actor::tests::app();
+        let mut a = crate::account::cache::tests::signed_in(&app, "edit-current");
+        let m = |v: Value| -> Message { serde_json::from_value(v).unwrap() };
+        let row = |id: &str| m(json!({"_id": id, "rid": "r1", "msg": "x", "ts": {"$date": 1}}));
+        let reply =
+            m(json!({"_id": "a1", "rid": "r1", "tmid": "p1", "msg": "x", "ts": {"$date": 2}}));
+        a.ws = ws(&World::default());
+        a.ws.open_room("r1");
+        let cursor = a.ws.begin_load_older("r1").unwrap();
+        a.ws.finish_load_older("r1", cursor, Ok(vec![row("p1")]));
+        a.ws.open_thread("r1", "p1");
+        a.ws.seed_cached_messages("r1", Some("p1"), None, vec![reply.clone()]);
+        let at = |tmid: Option<&str>| At {
+            rid: "r1".into(),
+            tmid: tmid.map(str::to_owned),
+        };
+        let rows = |a: &Actor| {
+            [
+                is_current(a, &at(None), "p1"),
+                is_current(a, &at(Some("p1")), "p1"),
+                is_current(a, &at(Some("p1")), "a1"),
+            ]
+        };
+        assert_eq!(rows(&a), [false; 3], "before the load");
+        view::first_load_applied(&mut a);
+        assert_eq!(rows(&a), [true, false, false], "a saved reply");
+        a.ws.begin_load_thread("p1").unwrap();
+        let page = |reply: &Message| rocketchat::models::Paginated {
+            items: vec![reply.clone()],
+            count: 1,
+            offset: 0,
+            total: 1,
+            raw_len: 1,
+            refused: 0,
+            dropped: 0,
+        };
+        a.ws.finish_load_thread("p1", Ok(page(&reply)));
+        assert_eq!(rows(&a), [true; 3]);
+        rooms::start_catch_up(&mut a);
+        assert_eq!(rows(&a), [false; 3], "a catch-up");
+        let started = rooms::sync_started(&mut a);
+        let before = rooms::before_sync(&a, &[], &[], started);
+        rooms::sync_filled(&mut a, before);
+        assert_eq!(rows(&a), [true; 3]);
+        a.ws.reset_room_timelines("r1");
+        a.ws.begin_load_thread("p1").unwrap();
+        a.ws.finish_load_thread("p1", Ok(page(&reply)));
+        assert_eq!(rows(&a), [false, false, true], "the room loads again");
+    }
+
+    /// Which texts count as an edit's own: each sent since the last answer,
+    /// as any of them may have arrived, and what the answer said; none of an
+    /// edit before, nor of another message.
+    #[test]
+    fn the_own_texts_of_an_edit() {
+        let mut e = Edits::default();
+        e.sent("m", "one");
+        e.sent("m", "two");
+        assert!(e.is_own("m", "one") && e.is_own("m", "two"));
+        assert!(!e.is_own("m", "three") && !e.is_own("n", "one"));
+        e.sent("m", "three");
+        e.saved("m", "two", "two, as stored");
+        assert!(!e.is_own("m", "one") && !e.is_own("m", "two"));
+        assert!(e.is_own("m", "two, as stored") && e.is_own("m", "three"));
+        e.unchanged("m", "four".into());
+        assert!(e.is_own("m", "four") && !e.is_own("m", "three"));
+        // A new edit has none, also when an answer of the one before comes.
+        e.sent("m", "five");
+        e.begun("m".into(), false);
+        e.saved("m", "five", "five");
+        assert!(!e.is_own("m", "four") && !e.is_own("m", "five"));
+        for i in 0..=MAX_OWN_TEXTS {
+            e.sent("m", &i.to_string());
+        }
+        assert!(!e.is_own("m", "0") && e.is_own("m", "1"));
+        for i in 0..MAX_EDITS {
+            e.sent(&format!("n{i}"), "x");
+        }
+        assert!(!e.is_own("m", "1") && e.is_own("n0", "x"));
+    }
 
     /// A room `r1` of type `t` named `name` the user `me` is subscribed to
     /// with `room_roles`, with `extra` merged into the room document.

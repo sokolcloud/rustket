@@ -2201,8 +2201,19 @@ fn actions(room: &Arc<rustket_ffi::Room>, id: &str) -> Vec<rustket_ffi::MessageA
 }
 
 fn edit(room: &Arc<rustket_ffi::Room>, id: &str, text: &str) -> Result<(), FfiError> {
+    edit_of(room, id, text, None)
+}
+
+/// `edit` with what the edit began with.
+fn edit_of(
+    room: &Arc<rustket_ffi::Room>,
+    id: &str,
+    text: &str,
+    base: Option<&str>,
+) -> Result<(), FfiError> {
     let (r, id, text) = (room.clone(), id.to_owned(), text.to_owned());
-    support::rooms::call("edit", async move { r.edit(id, text).await })
+    let base = base.map(str::to_owned);
+    support::rooms::call("edit", async move { r.edit(id, text, base).await })
 }
 
 fn edit_source(room: &Arc<rustket_ffi::Room>, id: &str) -> Result<String, FfiError> {
@@ -2623,6 +2634,41 @@ fn edits_in_an_encrypted_room() {
         Refusal::EditPlaintextRefused
     );
     assert_eq!(w.mock.requests_to("POST", "/api/v1/chat.update").len(), 1);
+    w.room.detach();
+}
+
+/// The base of an encrypted message's edit is its decrypted text: another one
+/// by now is not replaced, and neither text leaves the device. Seen red without
+/// the comparison in `actions::edit`.
+#[test]
+fn an_edit_of_an_encrypted_message_names_its_decrypted_text() {
+    use support::rooms::{T0, iso, push_message};
+
+    let w = writer("e2e-edit-base", |_| {});
+    let base = edit_source(&w.room, "o-1").unwrap();
+    let mut m = own_encrypted_with(&room_key(), "o-1", T0 + 2_000, "of elsewhere");
+    let now = iso(rocketchat::RcDate::now().timestamp_millis());
+    m["_updatedAt"] = json!(now);
+    m["editedAt"] = json!(now);
+    m["editedBy"] = json!({"_id": UID, "username": "alice"});
+    push_message(&w.mock, m);
+    w.obs.wait_timeline("the change made elsewhere", |t| {
+        shows_decrypted(t, "o-1", "of elsewhere")
+    });
+    assert_eq!(
+        refused(edit_of(&w.room, "o-1", "larch-7741", Some(&base))),
+        Refusal::ChangedMeanwhile
+    );
+    assert_eq!(edit_of(&w.room, "o-1", "of elsewhere", Some(&base)), Ok(()));
+    assert!(w.mock.requests_to("POST", "/api/v1/chat.update").is_empty());
+    let now = Some("of elsewhere");
+    assert_eq!(edit_of(&w.room, "o-1", "larch-7741", now), Ok(()));
+    assert!(shows_decrypted(&w.room.snapshot(), "o-1", "larch-7741"));
+    // The edit goes on: its own text is there now.
+    assert_eq!(edit_of(&w.room, "o-1", "larch-7742", now), Ok(()));
+    assert_eq!(w.mock.requests_to("POST", "/api/v1/chat.update").len(), 2);
+    let traffic = all_traffic(&w.mock);
+    assert!(!traffic.contains("larch-774") && !traffic.contains(&base));
     w.room.detach();
 }
 

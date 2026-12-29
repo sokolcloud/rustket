@@ -477,12 +477,14 @@ class MainActivity : ComponentActivity() {
         outState.putString("$prefix$EDIT_TEXT", edit.text)
         outState.putBoolean("$prefix$EDIT_CHANGED", edit.changed)
         outState.putString("$prefix$EDIT_EXCERPT", edit.excerpt)
+        edit.base?.let { outState.putString("$prefix$EDIT_BASE", it) }
     }
 
     private fun readEdit(state: Bundle, prefix: String): SavedEdit? {
         val id = state.getString("$prefix$EDIT_ID") ?: return null
         val text = state.getString("$prefix$EDIT_TEXT") ?: return null
-        return SavedEdit(id, text, state.getBoolean("$prefix$EDIT_CHANGED"), state.getString("$prefix$EDIT_EXCERPT").orEmpty())
+        val excerpt = state.getString("$prefix$EDIT_EXCERPT").orEmpty()
+        return SavedEdit(id, text, state.getBoolean("$prefix$EDIT_CHANGED"), excerpt, state.getString("$prefix$EDIT_BASE"))
     }
 
     private fun readNav(state: Bundle): SavedNav {
@@ -862,3 +864,4 @@ private const val EDIT_ID = "edit_id"
 private const val EDIT_TEXT = "edit_text"
 private const val EDIT_CHANGED = "edit_changed"
 private const val EDIT_EXCERPT = "edit_excerpt"
+private const val EDIT_BASE = "edit_base"

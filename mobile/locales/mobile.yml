@@ -1234,6 +1234,13 @@ mobile.composer.keep_editing:
   es: "Seguir editando"
   th: "แก้ไขต่อ"
   zh: "继续编辑"
+# A save refused because the message has another text by now (`Refusal::ChangedMeanwhile`).
+mobile.composer.edit_changed:
+  en: "This message was changed elsewhere meanwhile. Saving again replaces that text."
+  ru: "Тем временем это сообщение изменили в другом месте. Повторное сохранение заменит тот текст."
+  es: "Mientras tanto, este mensaje se cambió en otro lugar. Si vuelves a guardar, se reemplazará ese texto."
+  th: "ระหว่างนี้ข้อความนี้ถูกแก้ไขจากที่อื่น หากบันทึกอีกครั้งจะแทนที่ข้อความนั้น"
+  zh: "在此期间，此消息已在别处被修改。再次保存将替换那段文字。"
 mobile.composer.suggested:
   en: "%{kind}: %{count}"
   ru: "%{kind}: %{count}"

@@ -1612,7 +1612,7 @@ the notice.
     text saved replaces what the row shows (the server parses it again, a
     client-made `md` is replaced); an empty one is `InvalidArgument`
     (offer delete).
-  - `edit(id, text)` saves the text with the rules of `send`: trimmed, an
+  - `edit(id, text, base)` saves the text with the rules of `send`: trimmed, an
     unclosed code block closed, the limit checked. An empty text is
     `InvalidArgument` (offer to delete the message instead); an unchanged
     one (equal to the trimmed source) answers `Ok` at once with nothing
@@ -1621,8 +1621,26 @@ the notice.
     `Refused { CommandNotSent }` and never posted (the desktop posts it as
     the new text); before the first load is in it is `NotConnected`, since
     saved rooms do not say whether a room was encrypted since. Otherwise the call answers once the server
-    saved it, with the edited row (`edited`) already in the timeline. A
-    newer edit made elsewhere meanwhile is overwritten, as on the desktop.
+    saved it, with the edited row (`edited`) already in the timeline.
+    `base` (optional) is what `edit_source` gave when the edit began. When
+    the message has another source now, somebody changed it meanwhile:
+    `Refused { ChangedMeanwhile }`, nothing is sent and nothing changes. Say
+    so, keep the text, and save without `base` when the person saves again:
+    that replaces what is there, as every `edit` without `base` does (and
+    the desktop). The two are compared as they are, not trimmed, an encrypted
+    message by its decrypted source. An unchanged text answers `Ok` before
+    that, also with an old `base`: so does the second save of an edit whose
+    lost answer had arrived. A text this account's own edit gave the message
+    since `edit_source` is no change by somebody else: an edit that goes on
+    after a save (`Ok`, or an answer that was lost) keeps its first `base`.
+    That is not kept over the end of the process: such an edit may be answered
+    `ChangedMeanwhile` once though nobody else touched the message. With a
+    `base` the call is `NotConnected`, nothing sent, while this device's copy
+    may be an old one: before the first load, while the room or thread shows
+    saved rows (`saved_rows`) and while what a lost connection missed is on its
+    way. Keep the `base` then and save again. Beyond that it is compared with
+    this device's copy: a change that has not reached it is not seen, and the
+    server has no such check.
   - `delete_message(id)` deletes the message (ask the user first): the
     call answers once the server deleted it, with the timeline already
     published that shows the row gone, or showing `MessageBody::Removed`
@@ -5250,6 +5268,7 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 | `EditUnavailable` | `edit`, `edit_source`: the room's key is not usable for an edit; `edit` of a message that was shown decrypted when its edit began and is not any more | the desktop's "Encrypted messages can't be edited until the room's encryption key is available" |
 | `EditStartUnknown` | `edit` of a message that is not shown decrypted, whose beginning is not known (the app was restarted under it), in a room that was encrypted | "The app was restarted during this edit. Copy your text, cancel, and edit the message again." |
 | `EncryptionChanged` | `Room.write_unencrypted`: the question the person answered is not the open one any more; `send_file`, `retry_upload`, an upload's start: the file would go out readable in an encrypted room and `FileOptions.readable` was not set; before the confirm of a file that went as it is: the room encrypts by then (`retry_upload` sends it encrypted) | "The encryption has just changed. Look at what the room says now." |
+| `ChangedMeanwhile` | `edit` alone: the message's text is another than `base` says | "This message was changed elsewhere meanwhile. Saving again replaces that text." (then call without `base`) |
 | `EditPlaintextRefused` | `edit`, `edit_source`: a plaintext message in an encrypted room where new messages do not go out unencrypted | the desktop's "This message was sent unencrypted and cannot be edited in an encrypted room" |
 | `FileHashMismatch` | `download`, `fetch_asset`: a decrypted encrypted file does not match its hash; nothing kept | the desktop's "The decrypted file does not match its checksum" |
 | `FileKeyMissing` | `download`, `fetch_asset`: an encrypted file's address whose key this account does not hold; no request | the desktop's "The key of this encrypted file is not available" |
@@ -5457,6 +5476,10 @@ What a host adapts to after the slice that added the message actions:
    already: say `mobile.action.maybe_unread`, with the room's name. A delete
    tried again may answer `MessageGone`: the message is gone, so the question
    closes.
+10. `edit` takes `base`, what `edit_source` gave (`None` by default: as
+    before). Keep it with the edit, also where the edit is saved over the end
+    of the process, and drop it after `Refused { ChangedMeanwhile }` (new),
+    which exhaustive `when`/`switch` need a branch for.
 
 #### Changes for hosts in the threads slice (F4)
 

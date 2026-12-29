@@ -572,7 +572,8 @@ class MessageActions(
      * The send button while a message is edited: saves the field with `edit`. Saved (or
      * unchanged): the draft comes back. An emptied text asks to delete the message instead.
      * Anything else keeps the text and the edit, with why (also that it may have been saved: the
-     * same text again is no second change). Runs on [appScope]: the facade
+     * same text again is no second change). A text changed elsewhere since the edit began is
+     * said and not replaced; the next save replaces it. Runs on [appScope]: the facade
      * finishes a save when the room is left meanwhile, and its answer still ends the edit.
      */
     fun save() {
@@ -580,7 +581,7 @@ class MessageActions(
         val out = composer.beginSave() ?: return
         appScope.launch {
             try {
-                h.edit(out.id, out.text)
+                h.edit(out.id, out.text, out.base)
                 composer.editSaved(out)
             } catch (e: CancellationException) {
                 composer.editRefused(out, null)
@@ -591,7 +592,8 @@ class MessageActions(
                     composer.editRefused(out, null)
                     deleteFlow.value = DeleteState(out.id, fromEdit = true)
                 } else {
-                    composer.editRefused(out, ActionText.ofWrite(e, send()))
+                    val changed = e is FfiException.Refused && e.refusal == Refusal.CHANGED_MEANWHILE
+                    composer.editRefused(out, ActionText.ofWrite(e, send()), changedElsewhere = changed)
                 }
             }
         }

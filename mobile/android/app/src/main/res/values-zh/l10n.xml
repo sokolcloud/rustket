@@ -416,6 +416,7 @@
     <string name="mobile_composer_command_may_have_run">该命令可能已执行。再次发送前请先确认。</string>
     <string name="mobile_composer_command_not_connected">未连接到服务器：命令未发送。连接恢复后请重新发送。</string>
     <string name="mobile_composer_command_with_quotes">命令不能与引用一起发送。请移除引用后再执行。</string>
+    <string name="mobile_composer_edit_changed">在此期间，此消息已在别处被修改。再次保存将替换那段文字。</string>
     <string name="mobile_composer_hide_keyboard">隐藏键盘</string>
     <string name="mobile_composer_keep_editing">继续编辑</string>
     <string name="mobile_composer_kept_memory">此聊天室现已加密。此文本仅保留到应用关闭为止。</string>

@@ -2750,9 +2750,11 @@ helpers are in `ui/Common.kt`:
   window is gone; not with keys, nor under a screen reader); the draft and a reply being composed wait
   aside and come back when the edit is saved or cancelled (the room list's draft is never the edited
   text); the send button saves (`edit`), the field is read-only while it saves, a refusal keeps the
-  text with its sentence, and an emptied text asks whether to delete the message instead. The edit is
-  kept across a rotation, the background and a process death (whole, or not at all when it is longer
-  than the saved state carries); back drops it, asking first when the text was changed (not while it
+  text with its sentence, and an emptied text asks whether to delete the message instead. A save names
+  the text the edit began with: changed elsewhere since, it says so, and the next save replaces that
+  text. The edit is kept across a rotation, the background and a process death (whole, or not at all
+  when it is longer than the saved state carries; the text it began with where both fit); back drops
+  it, asking first when the text was changed (not while it
   saves, and the bar's cancel waits for the save too); a changed edit left another way (a link, a
   notification) waits in the room until it is opened again.
   "Delete" asks with the desktop's words and shows busy until the answer; a refusal stays in the

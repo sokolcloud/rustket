@@ -208,6 +208,7 @@ object ErrorText {
         Refusal.EDIT_UNREADABLE -> text("e2e.edit_unreadable")
         Refusal.EDIT_UNAVAILABLE -> text("e2e.edit_unavailable")
         Refusal.EDIT_START_UNKNOWN -> text("mobile.refusal.edit_start_unknown")
+        Refusal.CHANGED_MEANWHILE -> text("mobile.composer.edit_changed")
         Refusal.EDIT_PLAINTEXT_REFUSED -> text("e2e.edit_plaintext_refused")
         Refusal.ENCRYPTION_CHANGED -> text("mobile.refusal.encryption_changed")
         Refusal.ENCRYPTION_PASSPHRASE_WEAK -> text("mobile.refusal.encryption_passphrase_weak")

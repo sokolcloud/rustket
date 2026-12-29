@@ -304,6 +304,12 @@ pub enum Refusal {
     /// person copy it and begin the edit again (`edit_source`). Sentence:
     /// `mobile.refusal.edit_start_unknown`.
     EditStartUnknown,
+    /// Only from `edit`: the message's text is another than `base` says, so
+    /// somebody changed it since the edit began. Nothing was sent: keep the
+    /// text, show the sentence, and call again without `base` to replace what
+    /// is there now. Sentence: "This message was changed elsewhere meanwhile.
+    /// Saving again replaces that text." (`mobile.composer.edit_changed`).
+    ChangedMeanwhile,
     /// `edit`, `edit_source`: a message sent unencrypted, in a room that
     /// must stay encrypted (it cannot become an encrypted one). Sentence:
     /// "This message was sent unencrypted and cannot be edited in an

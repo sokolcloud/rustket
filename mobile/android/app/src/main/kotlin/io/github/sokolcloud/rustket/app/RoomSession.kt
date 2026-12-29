@@ -117,7 +117,8 @@ interface RoomHandle {
     /** The text the edit field of message [id] starts with. */
     suspend fun editSource(id: String): String
 
-    suspend fun edit(id: String, text: String)
+    /** [base]: what the edit began with; null: replaces whatever is there. */
+    suspend fun edit(id: String, text: String, base: String?)
 
     suspend fun deleteMessage(id: String)
 
@@ -294,7 +295,7 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
 
     override suspend fun editSource(id: String): String = room.editSource(id)
 
-    override suspend fun edit(id: String, text: String) = room.edit(id, text)
+    override suspend fun edit(id: String, text: String, base: String?) = room.edit(id, text, base)
 
     override suspend fun deleteMessage(id: String) = room.deleteMessage(id)
 

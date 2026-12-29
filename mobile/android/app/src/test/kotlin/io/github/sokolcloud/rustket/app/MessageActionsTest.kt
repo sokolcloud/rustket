@@ -29,6 +29,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -739,7 +740,7 @@ class MessageActionsTest {
         composer.state.await("editing") { it.editing != null }
         composer.type("edited")
         val saved = composer.savedEdit()
-        assertEquals(SavedEdit("m", "edited", true, "source"), saved)
+        assertEquals(SavedEdit("m", "edited", true, "source", base = "source"), saved)
         assertEquals("draft", composer.state.value.draftText)
         assertTrue("no text in toString", "edited" !in saved.toString() && "draft" !in composer.state.value.toString())
         // A new process: the draft and quotes come back first, then the edit takes the field.
@@ -908,6 +909,108 @@ class MessageActionsTest {
         assertEquals(2, room.calls.count { it == "edit:m|new text" })
         assertEquals("draft", composer.state.value.text)
         assertNull(composer.state.value.error)
+    }
+
+    /**
+     * A save names what the edit began with; changed elsewhere meanwhile, the sentence stands and the
+     * text stays, and every save from then on replaces what is there, also after one that failed.
+     */
+    @Test
+    fun anEditChangedElsewhereIsSaidOnceAndThenReplaced() = runBlocking<Unit> {
+        val a = actions()
+        room.sourceAnswer = { "source" }
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("mine")
+        room.editAnswer = { _, _ -> throw FfiException.Refused(Refusal.NOT_ALLOWED) }
+        a.save()
+        composer.state.await("refused") { it.error == text("admin.not_allowed") }
+        room.editAnswer = { _, _ -> throw FfiException.Refused(Refusal.CHANGED_MEANWHILE) }
+        a.save()
+        composer.state.await("changed elsewhere") { it.error == text("mobile.composer.edit_changed") }
+        val s = composer.state.value
+        assertEquals("mine", s.text)
+        assertTrue(s.canSend && s.editing!!.changed)
+        assertEquals("nothing to compare with after a restart either", SavedEdit("m", "mine", true, "source"), composer.savedEdit())
+        room.editAnswer = { _, _ -> throw FfiException.Timeout() }
+        a.save()
+        composer.state.await("not known") { it.error == text("mobile.action.maybe_done") }
+        room.editAnswer = { _, _ -> }
+        a.save()
+        composer.state.await("saved") { it.editing == null }
+        assertEquals(listOf("source", "source", null, null), room.bases.toList())
+        // The next edit names its own.
+        room.sourceAnswer = { "of now" }
+        waitUntil("editing again") { a.beginEdit("m"); composer.state.value.editing != null }
+        a.save()
+        composer.state.await("saved again") { it.editing == null }
+        assertEquals("of now", room.bases.last())
+    }
+
+    /** Kept while another edit begins on another thread: the base is always the kept message's. */
+    @Test
+    fun aSavedEditHasTheBaseOfItsMessage() {
+        val c = Composer()
+        c.beginEdit("0", "0", "0")
+        val begins = thread {
+            repeat(200_000) { i -> (i % 2).toString().let { c.beginEdit(it, it, it) } }
+        }
+        while (begins.isAlive) {
+            val saved = c.savedEdit()!!
+            assertEquals(saved.id, saved.base)
+        }
+        begins.join()
+    }
+
+    /** "Edit" of the message being edited gives its text of now, but what was typed is of the one before. */
+    @Test
+    fun editChosenAgainKeepsWhatTheEditBeganWith() {
+        val c = Composer()
+        c.beginEdit("m", "first", "first")
+        c.type("typed")
+        c.beginEdit("m", "second", "second")
+        assertEquals("first", c.beginSave()!!.base)
+        val other = Composer()
+        other.beginEdit("m", "first", "first")
+        other.beginEdit("n", "second", "second")
+        assertEquals("second", other.beginSave()!!.base)
+    }
+
+    /** With its base a restored edit is compared as before; without one (an older state) it replaces what is there. */
+    @Test
+    fun aRestoredEditKeepsItsBaseWhereBothFit() {
+        fun saved(source: String, typed: String): SavedEdit = Composer().run {
+            beginEdit("m", source, "start")
+            type(typed)
+            savedEdit()!!
+        }
+        val c = Composer()
+        c.restoreEdit(saved("source", "typed"))
+        assertTrue(c.state.value.editing!!.changed)
+        c.type("source")
+        assertFalse("back to the source", c.state.value.editing!!.changed)
+        c.type("typed")
+        assertEquals("source", c.beginSave()!!.base)
+        // Of the text of the message, whatever the state says.
+        val other = Composer()
+        other.restoreEdit(SavedEdit("m", "typed", false, "start", base = "source"))
+        assertTrue(other.state.value.editing!!.changed)
+        for (changed in listOf(true, false)) {
+            val old = Composer()
+            old.restoreEdit(SavedEdit("m", "typed", changed, "start"))
+            assertEquals(changed, old.state.value.editing!!.changed)
+            assertNull(old.beginSave()!!.base)
+        }
+        // The bound is of both together.
+        val half = DraftRules.MAX_SAVED / 2
+        val fits = saved("s".repeat(half), "t".repeat(DraftRules.MAX_SAVED - half))
+        assertEquals(half, fits.base?.length)
+        val over = saved("s".repeat(half + 1), "t".repeat(DraftRules.MAX_SAVED - half))
+        assertNull(over.base)
+        assertEquals(DraftRules.MAX_SAVED - half, over.text.length)
+        assertTrue(over.changed)
+        val out = Composer().run { beginEdit("m", "source", "start"); beginSave()!! }
+        assertFalse("no text in toString", "source" in out.toString() || "source" in saved("source", "typed").toString())
     }
 
     // The link and the clipboard
