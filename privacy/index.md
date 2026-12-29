@@ -5,7 +5,7 @@ permalink: /privacy/
 
 # Rustket privacy policy
 
-Last updated: 25 December 2026.
+Last updated: 30 December 2026.
 
 ## Who we are
 
@@ -38,7 +38,8 @@ Rustket is a client for team chat servers that run the Rocket.Chat server
 software. Each server is operated by an organization or community (for
 example your employer), not by us, except the demo workspace we run for
 app store reviewers. When you add a server and sign in,
-Rustket talks directly to that server: your messages, files, profile,
+Rustket talks directly to that server, or on a computer through the proxy
+that is set there or in Rustket: your messages, files, profile,
 contacts there and presence go to it and come from it. What that server
 does with your data is governed by its operator's own privacy policy and
 terms. Ask your workspace's administrators about them.
@@ -93,6 +94,15 @@ belongs to, or where you send it yourself.
   folder in your user profile, unless you choose to keep them in memory only
   (Settings, Privacy & storage). The Mac App Store version keeps them in
   memory only in that case.
+- A sign-out that your server did not confirm: when the server could not be
+  reached, Rustket keeps that sign-in token in the same place for up to 30
+  days, only to tell the server later that it must end the sign-in. After that
+  it deletes the token and tells you. With tokens in memory only it tells you
+  at once instead. What a locked keyring does not let Rustket delete is deleted
+  once it is unlocked.
+- The password of a proxy, if you enter one: in the same place as the
+  sign-in tokens. It is sent only to that proxy. The proxy's address and
+  your user name there are kept in the settings.
 - Caches: images, avatars and recent messages, so the app opens quickly
   and works briefly offline. Encrypted messages are saved only in the
   encrypted form. Unencrypted messages in an encrypted room, for example
@@ -120,7 +130,8 @@ belongs to, or where you send it yourself.
 
 If you uninstall Rustket, delete its folders to remove what is left there.
 Removing a server in Rustket deletes its sign-in token and its saved
-messages.
+messages; the token of a sign-out that the server did not confirm is kept as
+described above.
 
 ### On Android
 
@@ -145,11 +156,16 @@ messages.
   room, for example from before it was encrypted, are saved as they are.
 - Unsent messages and drafts: a message that was not sent, and a text you
   began to write, stay in the app's private storage until they are sent or
-  you delete them. The app does not send such a message by itself; you tap
-  Retry. When Android ended the app while a file was being sent, the app
-  notes the room and the file's name until it has told you. For end-to-end
-  encrypted rooms, and rooms that this app has seen encrypted before,
-  neither messages, drafts nor file names are written down.
+  you delete them. A message you wrote without a connection, or whose sending
+  was cut short, waits: the app sends it by itself once it is open and
+  connected again, also after it was closed in between. The message says that
+  it waits, and you can delete it until then. One that your server refused, or
+  that failed again and again, is sent only when you tap Retry. When Android
+  ended the app while a file was being sent, the app notes the room and the
+  file's name until it has told you. For end-to-end encrypted rooms, and rooms
+  that this app has seen encrypted before, neither messages, drafts nor file
+  names are written down: a message that waits there is lost when the app is
+  closed.
 - When Android closes the app in the background, the system keeps, in its
   own memory, what you were typing on the screen you left (the draft of the
   room or thread, also of an encrypted one, a message you were editing and
@@ -169,14 +185,17 @@ messages.
   use it.
 - Files you receive: a file or picture you open full screen, play, save or
   share is downloaded into the app's cache (a file of an end-to-end
-  encrypted room is kept there decrypted). A downloaded file that has not
+  encrypted room is kept there decrypted). While you look at a picture full
+  screen, the one next to it is downloaded too, unless your network counts the
+  data you use. A downloaded file that has not
   been used for 24 hours is deleted when the app next starts. When you open
   or share a file, the app you choose gets that file from Rustket and can
   keep a copy. A file you save goes to the place you pick in Android's file
   picker, which may be a cloud storage service, and stays there; Rustket
   does not delete it.
-- Files you send: a photo or file is copied into the app's cache first, as
-  it is, also for an end-to-end encrypted room. The copy is deleted once the
+- Files you send: a photo or file that you choose, or share to Rustket from
+  another app, is copied into the app's cache first, as it is, also for an
+  end-to-end encrypted room. The copy is deleted once the
   file is sent or you cancel or discard it. On Android 14 and later a file
   goes on being sent after you leave the app, and the copy stays until that
   ends. A copy left behind is deleted when an account is signed out or its
@@ -236,7 +255,11 @@ microphone, photos or files. When you send a photo, video or file, or choose
 a new profile picture, Android's own photo picker or file picker gives
 Rustket only the items you choose. When you take a photo to send, Rustket
 opens your camera app, which takes the photo and hands Rustket that one
-picture.
+picture. When you share a text or files to Rustket from another app, that app
+hands over only what you shared, and nothing is sent before you choose a room
+and tap Send. When you select a text in Rustket and tap another app's entry in
+the menu that appears, for example a translator, that app gets the selected
+text.
 
 ## Notifications on Android
 
@@ -257,7 +280,11 @@ Google processes this data on our behalf.
 - When it is deleted: when you sign out of your last account, remove it, or
   turn notifications off in the app, or when the
   [age check](#children-and-the-age-check-on-android) closes the app, the
-  app asks Google to delete the token and the installation ID. Without a
+  app asks Google to delete the token and the installation ID. When you remove
+  a server, or a server did not confirm a sign-out, while you stay signed in to
+  another one, the app asks Google to delete the token and registers a new one
+  with the servers that are left, so that the old server can no longer reach
+  this device. Without a
   connection it does so the next time you open it, and it tries again until
   it succeeds. If you block notifications in Android's settings, it does the
   same the next time you open it. After you uninstall the app or clear its
@@ -298,7 +325,12 @@ Google processes this data on our behalf.
 - Android shows these notifications on your lock screen with their text
   unless you chose to hide sensitive content there, and keeps them in its
   notification history if you turned it on; apps you allowed to read
-  notifications (for example for a watch) get them too.
+  notifications (for example for a watch) get them too, and can also press
+  their buttons.
+- When you answer a message or mark it as read from its notification, the app
+  contacts that message's server at once, without being opened. The phone has
+  to be unlocked for an answer. If the server cannot be reached, the answer
+  waits in its room like any message written without a connection.
 - Rustket does not send us the notifications or the device tokens, and it
   uses Firebase for nothing but notifications.
 
@@ -318,6 +350,12 @@ receive notifications.
   tells your servers that you are away. It does not tell anyone that you
   are typing; Rustket on a computer does. Your servers also see the app's
   version and the kind of system it runs on.
+- On a computer, through a proxy, when one is set there or in Rustket. Its
+  operator, for example your employer, sees your IP address and which
+  servers and websites Rustket connects to. It can read what is sent only
+  if the server is used without encryption (an `http://` address), or if
+  your computer trusts a certificate of the operator that opens encrypted
+  connections.
 - To your web browser, when you open a link, sign in with an external
   provider, or start or join a video call. A call can also open in the
   calling service's own app. The website or app you open then has its own

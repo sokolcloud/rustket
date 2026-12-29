@@ -63,7 +63,7 @@ name. Never send a password. We usually answer within 5 business days.
 | Your account, with its profile and sign-ins | your workspace's server | deleted with the account |
 | Your messages and files | your workspace's server | depends on a setting of the workspace: they are deleted, or stay with your name, or stay without it. Direct conversations are removed in each case (Rocket.Chat 8.9) |
 | Backups and logs of the server | the workspace's operator | the operator decides how long they are kept; ask the operator |
-| Sign-in token, encryption key, saved messages, unsent messages, drafts and downloaded files | your device | deleted when you delete the account in the app, or sign out |
+| Sign-in token, encryption key, saved messages, unsent messages, drafts and downloaded files | your device | deleted when you delete the account in the app, or sign out. On a computer, the token of a sign-out that your server did not confirm is kept for up to 30 days, only to tell the server |
 | The server in the list with your user name, the list of rooms that were encrypted, the last five status texts you set | your device | stay after a sign-out. Removing the server deletes all but the status texts; clearing the app's storage deletes those too |
 | Files you saved or shared | where you put them | stay; delete them yourself |
 | Firebase installation ID and device token (Android, notifications) | Google, in our Firebase project | see below |
