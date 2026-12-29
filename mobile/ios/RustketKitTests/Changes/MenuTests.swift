@@ -39,6 +39,12 @@ final class MenuTests: WritingAppTestCase {
             .react, .replyInThread, .quote, .reactions, .copyLink, .forward, .edit, .pin, .unpin, .star, .unstar,
             .markUnread, .startDiscussion, .follow, .unfollow, .delete, .report, .reportUser,
         ]
+        XCTAssertEqual(
+            MenuRules.menu(all, own: own, line: .field).groups[2], [.edit, .pin, .unpin, .star, .unstar, .markUnread])
+        for line in [ComposerLine.unknown, .question(.roomOff), .closed(L10n.mobile_room_no_encrypted_writing)] {
+            XCTAssertFalse(MenuRules.menu(all, own: own, line: line).groups.joined().contains(.edit))
+        }
+        // The rest is there whatever the line is.
         let menu = MenuRules.menu(all, own: own)
         XCTAssertEqual(
             menu.groups,

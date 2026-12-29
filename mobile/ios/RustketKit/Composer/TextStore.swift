@@ -1,9 +1,9 @@
 import Foundation
 import RustketCore
 
-/// What was typed on one workspace and is not on the server: the drafts, and the messages between the tap on "Send"
-/// and the server's word. It is the one owner of a text that stands neither in a field nor in a row, and alone writes
-/// the file. A text changes hands within one call here, with what it quotes.
+/// What was typed on one workspace and is not on the server: the drafts, the changed edits, and the messages between the
+/// tap on "Send" and the server's word. It is the one owner of a text that stands neither in a field nor in a row, and
+/// alone writes the file. A text changes hands within one call here, with what it quotes.
 ///
 /// Whose the texts are is in `TextOwners`; that of a room that is encrypted is in memory only (`RoomSecrecy`).
 @MainActor
@@ -38,6 +38,8 @@ final class TextStore {
     private static let keepsMissing: Int64 = 30 * 24 * 3600 * 1000
 
     private var drafts: [String: KeptTexts.Draft] = [:]
+    /// By room, as `KeptTexts.edits`: the changed ones.
+    private var edits: [String: [KeptTexts.Edit]] = [:]
     private var messages: [Message] = []
     private var states: [Int: State] = [:]
     /// The ids of all that the core has named in this session, also of those that are not here, or not yet; and what it
@@ -129,6 +131,19 @@ final class TextStore {
         }
         change()
         saveSoon()
+    }
+
+    func edits(_ rid: String) -> [KeptTexts.Edit] { owners.isOpen ? edits[rid] ?? [] : [] }
+
+    /// The changed edits of the room are these now. One that is not there any more has ended, or is as it began.
+    func edited(_ rid: String, _ next: [KeptTexts.Edit]) {
+        let (old, ids) = (edits[rid] ?? [], Set(next.map(\.message)))
+        guard owners.isOpen, setEdits(rid, next) else { return }
+        let isOver = !old.allSatisfy { ids.contains($0.message) }
+        // As a draft that was emptied.
+        if isOver { move(.edited(rid: rid, keeps: ids)) }
+        change()
+        if isOver { save() } else { saveSoon() }
     }
 
     /// The composer has given `message` to one that goes out, and has `rest` now. Nil: it is not known whose it is.
@@ -319,7 +334,10 @@ final class TextStore {
         draftRooms.union(messageRooms { $0 == .stays || $0 == .left && coreWord != .waits })
     }
 
-    var draftRooms: Set<String> { owners.isOpen ? Set(drafts.filter { !$0.value.text.isEmpty }.keys) : [] }
+    /// Of the drafts and the edits.
+    var draftRooms: Set<String> {
+        owners.isOpen ? Set(drafts.filter { !$0.value.text.isEmpty }.keys).union(edits.keys) : []
+    }
 
     /// Of the messages that failed, wait or were left behind, never of one that is on its way.
     var messageRooms: Set<String> { messageRooms { $0 != .going } }
@@ -332,13 +350,19 @@ final class TextStore {
     /// waits or was left behind; with `goingToo` also one that is on its way, which can still come back. `typed`: what
     /// stands in the composers, which is not here before the file was read. What an encrypted room has is in memory only
     /// anyway. A message that the core may have on its disk does not count before it was asked, but with `goingToo`.
-    func unsaved(_ typed: [String: String], goingToo: Bool = false) -> (drafts: Set<String>, messages: Set<String>) {
+    /// `edited`: the edits there, which count as drafts.
+    func unsaved(
+        _ typed: [String: String], edited: [String: [KeptTexts.Edit]] = [:], goingToo: Bool = false
+    ) -> (drafts: Set<String>, messages: Set<String>) {
         guard isRefused else { return ([], []) }
         let texts = drafts.mapValues(\.text).merging(typed) { $1 }.filter { rid, text in
             !FieldRules.isBlank(text) && secrecy(rid) == .plain && !isOnDisk(rid, text)
         }
         let waiting = atRisk(goingToo: goingToo).filter { goingToo || !isToBeAsked($0) }
-        return (Set(texts.keys), Set(waiting.map(\.rid)))
+        let changed = edits.merging(edited) { $1 }.filter { rid, all in
+            secrecy(rid) == .plain && all.contains { !FieldRules.isBlank($0.text) && !isOnDisk(rid, $0) }
+        }
+        return (Set(texts.keys).union(changed.keys), Set(waiting.map(\.rid)))
     }
 
     /// The disk refuses a message, and the core was not asked about it yet.
@@ -362,6 +386,12 @@ final class TextStore {
         return onDisk.drafts[rid]?.text == text || stays.drafts[rid]?.text == text
     }
 
+    /// The file has this text of the edit.
+    func isOnDisk(_ rid: String, _ edit: KeptTexts.Edit) -> Bool {
+        guard onDisk != nil, edit.fits else { return false }
+        return stays.edits[rid]?.contains { $0.message == edit.message && $0.text == edit.text } == true
+    }
+
     /// Also as the draft that it was.
     private func isOnDisk(_ message: Message) -> Bool {
         onDisk != nil && stays.messages[message.number]?.text == message.text
@@ -372,7 +402,7 @@ final class TextStore {
 
     /// Nobody is signed in, or it is not known who, and there are texts of whoever was: `rooms` does not tell of them.
     var hasTextsOfNobody: Bool {
-        !owners.isKnown && !(messages.isEmpty && drafts.values.allSatisfy(\.text.isEmpty))
+        !owners.isKnown && !(messages.isEmpty && edits.isEmpty && drafts.values.allSatisfy(\.text.isEmpty))
     }
 
     // Encrypted rooms
@@ -416,7 +446,12 @@ final class TextStore {
         drafts = drafts.filter { !isOver($0, $1.at) }
         for message in over { _ = remove(message.number) }
         for rid in old.keys where drafts[rid] == nil { move(.emptied(rid: rid, text: true, keeps: [])) }
-        guard drafts.count != old.count || !over.isEmpty else { return }
+        let ended = edits.filter { rid, all in all.allSatisfy { isOver(rid, $0.at) } }.keys
+        for rid in ended {
+            edits[rid] = nil
+            move(.edited(rid: rid, keeps: []))
+        }
+        guard drafts.count != old.count || !over.isEmpty || !ended.isEmpty else { return }
         change()
         save()
     }
@@ -447,15 +482,18 @@ final class TextStore {
         }
     }
 
-    /// The server has ended the session, or somebody else is here now. `typed`: what stands in the composers. It is in
-    /// the file, for the same person only.
-    func sessionEnded(_ typed: [String: Written]) {
+    /// The server has ended the session, or somebody else is here now. `typed`: what stands in the composers; `edited`:
+    /// the edits there. It is in the file, for the same person only.
+    func sessionEnded(_ typed: [String: Written], edited: [String: [KeptTexts.Edit]] = [:]) {
         guard !owners.isClosed else { return }
         if owners.isKnown {
             for (rid, written) in typed {
                 // What the file holds of the room is not known before it was read.
                 let old = owners.isOpen ? nil : drafts[rid]?.written
                 _ = setDraft(rid, Written.back(old ?? .none, written))
+            }
+            for (rid, all) in edited {
+                _ = setEdits(rid, owners.isOpen ? all : KeptTexts.Edit.back(edits[rid] ?? [], all))
             }
         }
         for number in states.keys { states[number] = .left }
@@ -529,6 +567,20 @@ final class TextStore {
         return true
     }
 
+    /// False: they are the same. One that is as it was keeps its time.
+    private func setEdits(_ rid: String, _ next: [KeptTexts.Edit]) -> Bool {
+        let old = edits[rid] ?? []
+        guard !old.elementsEqual(next, by: { $0.isSame(as: $1) }) else { return false }
+        let all = next.map { edit in
+            if let same = old.first(where: { $0.isSame(as: edit) }) { return same }
+            var new = edit
+            new.at = now
+            return new
+        }
+        edits[rid] = all.isEmpty ? nil : all
+        return true
+    }
+
     private func remove(_ number: Int) -> Bool {
         guard let index = messages.firstIndex(where: { $0.number == number }) else { return false }
         let message = messages.remove(at: index)
@@ -547,7 +599,7 @@ final class TextStore {
     private func move(_ move: WrittenTexts.Move) { stays.move(move, after: revision) }
 
     private func forget() {
-        (drafts, messages, states, onDisk) = ([:], [], [:], nil)
+        (drafts, messages, states, edits, onDisk) = ([:], [], [:], [:], nil)
         forgetCore()
         move(.forgotten)
         timer?.cancel()
@@ -573,6 +625,13 @@ final class TextStore {
             case .plain: texts.drafts[rid] = draft
             // Nothing new.
             case .unsure: texts.drafts[rid] = stays.drafts[rid]
+            case .secret: break
+            }
+        }
+        for (rid, all) in edits {
+            switch secrecy(rid) {
+            case .plain: texts.edits[rid] = all
+            case .unsure: texts.edits[rid] = stays.edits[rid]
             case .secret: break
             }
         }
@@ -662,6 +721,7 @@ final class TextStore {
         guard let onDisk, owners.writes != nil else { return false }
         return onDisk.drafts.keys.contains { secrecy($0) == .secret }
             || onDisk.messages.contains { secrecy($0.rid) == .secret }
+            || onDisk.edits.keys.contains { secrecy($0) == .secret }
     }
 
     private func notWritten() {
@@ -775,6 +835,7 @@ final class TextStore {
                 }
                 drafts[rid] = KeptTexts.Draft(Written.back(draft.written, since.written), at: since.at)
             }
+            for (rid, all) in texts.edits { edits[rid] = KeptTexts.Edit.back(all, edits[rid] ?? []) }
             var before = texts.messages
             for index in before.indices {
                 numbers += 1
@@ -782,7 +843,7 @@ final class TextStore {
                 states[numbers] = .left
             }
             messages = before + messages
-            let read = KeptTexts(user: texts.user, drafts: texts.drafts, messages: before)
+            let read = KeptTexts(user: texts.user, drafts: texts.drafts, messages: before, edits: texts.edits)
             onDisk = read
             stays.hold(read)
         } else if texts != nil {

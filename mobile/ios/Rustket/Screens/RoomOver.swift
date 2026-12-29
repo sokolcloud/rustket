@@ -61,6 +61,7 @@ final class RoomOver {
         guard let model, !model.saysGone(id, atMs: atMs) else { return }
         switch entry {
         case .reactions: who(id, atMs)
+        case .edit: model.edit(id, atMs: atMs)
         case .copyLink: model.copyLink(id) { Clipboard.put($0, staysHere: false) }
         case .pin: model.change(id, .pin(true), atMs: atMs)
         case .unpin: model.change(id, .pin(false), atMs: atMs)

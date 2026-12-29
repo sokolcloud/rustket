@@ -157,7 +157,7 @@ final class FacadeAccount: AccountCalls {
         try await account.keptMessages().map {
             CoreMessage(
                 rid: $0.rid, id: $0.id, isOnDisk: $0.onDisk, isRoomGone: $0.roomGone, roomName: $0.roomName,
-                isSettled: $0.settled)
+                isSettled: $0.settled, tmid: $0.tmid)
         }
     }
 
@@ -235,6 +235,12 @@ final class FacadeRoom: RoomCalls {
     }
 
     func deleteMessage(_ messageId: String) async throws { try await room.deleteMessage(messageId: messageId) }
+
+    func editSource(_ messageId: String) async throws -> String { try await room.editSource(messageId: messageId) }
+
+    func edit(_ messageId: String, text: String, base: String?) async throws {
+        try await room.edit(messageId: messageId, text: text, base: base)
+    }
 
     func markUnread(_ messageId: String) async throws { try await room.markUnread(messageId: messageId) }
 

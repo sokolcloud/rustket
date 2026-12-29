@@ -8,8 +8,10 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
     case star(Bool)
     case delete
     case markUnread
+    /// `base`: the text that it takes the place of; nil: whatever is there. Only `MessageEdit` asks for it.
+    case edit(String, base: String?)
 
-    public enum Kind: Hashable, CaseIterable, Sendable { case react, pin, star, delete, markUnread }
+    public enum Kind: Hashable, CaseIterable, Sendable { case react, pin, star, delete, markUnread, edit }
 
     public var kind: Kind {
         switch self {
@@ -18,6 +20,7 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
         case .star: return .star
         case .delete: return .delete
         case .markUnread: return .markUnread
+        case .edit: return .edit
         }
     }
 
@@ -29,6 +32,7 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
         case .star(let on): return on ? L10n.room_timeline_act_star : L10n.room_timeline_act_unstar
         case .delete: return L10n.room_timeline_act_delete
         case .markUnread: return L10n.room_timeline_act_mark_unread
+        case .edit: return L10n.room_timeline_act_edit
         }
     }
 
@@ -49,6 +53,10 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
         case .star(let on): try await room.starMessage(message, star: on)
         case .delete: try await room.deleteMessage(message)
         case .markUnread: try await room.markUnread(message)
+        case .edit(let text, let base):
+            // Stricter than the core, as `ComposerLine` is.
+            if ComposerLine.refusesPlainText(room.snapshot().header) { throw FfiError.EncryptionRequired }
+            try await room.edit(message, text: text, base: base)
         }
     }
 }

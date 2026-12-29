@@ -31,6 +31,18 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
         let at: Int64
     }
 
+    /// An edit of a message that is changed and not on the server.
+    struct Edit: Equatable, Sendable, Unprinted {
+        let message: String
+        /// The message's text as the edit began; nil: not known, or not to be looked at any more.
+        let base: String?
+        let text: String
+        /// Not used yet. Nil: the message is one of the room.
+        var thread: String?
+        /// When it was changed last, in ms since 1970; of an edit in a room's desk nobody knows it.
+        var at: Int64 = 0
+    }
+
     /// In UTF-8. More than any server takes; a longer text stays in memory only.
     static let longest = 1 << 20
 
@@ -38,6 +50,8 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
     var drafts: [String: Draft] = [:]
     /// In the order of the taps.
     var messages: [Message] = []
+    /// By room, those of each in the order in which they are to be opened.
+    var edits: [String: [Edit]] = [:]
 
     static func fits(_ text: String) -> Bool { text.utf8.count <= longest }
 }
@@ -50,6 +64,27 @@ extension KeptTexts.Draft {
     var isEmpty: Bool { text.isEmpty && quotes.isEmpty }
 
     var written: Written { Written(text, quotes) }
+}
+
+extension KeptTexts.Edit {
+    func isSame(as other: Self) -> Bool {
+        (message, base, text, thread) == (other.message, other.base, other.text, other.thread)
+    }
+
+    /// With what was typed since of the same message behind it.
+    func back(_ since: Self) -> Self {
+        Self(
+            message: message, base: base, text: ComposerText.back(text, since.text), thread: thread,
+            at: max(at, since.at))
+    }
+
+    /// Those of the file, `before`, and those since: what was open stays so.
+    static func back(_ before: [Self], _ since: [Self]) -> [Self] {
+        since.map { edit in before.first { $0.message == edit.message }?.back(edit) ?? edit }
+            + before.filter { edit in !since.contains { $0.message == edit.message } }
+    }
+
+    var fits: Bool { KeptTexts.fits(text) && base.map(KeptTexts.fits) ?? true }
 }
 
 extension KeptTexts.Message {
@@ -83,7 +118,53 @@ extension KeptTexts {
         let user: String
         let drafts: [String: Draft]
         let unsent: [Message]
+        let edits: Edits?
     }
+
+    /// Of all rooms. Each is read by itself, as the quotes are: whatever is damaged is left out, and the rest stays.
+    private struct Edits: Codable {
+        private struct Entry: Codable {
+            let rid: String
+            let id: String
+            let base: String?
+            let text: String
+            let at: Int64
+            let thread: String?
+        }
+        private struct Read: Decodable {
+            let entry: Entry?
+            init(from decoder: Decoder) { entry = try? Entry(from: decoder) }
+        }
+
+        let all: [String: [KeptTexts.Edit]]
+
+        /// Nil: there are none, and nothing of them is written.
+        init?(_ all: [String: [KeptTexts.Edit]]) {
+            self.all = all.mapValues { $0.filter(\.fits) }.filter { !$0.value.isEmpty }
+            if self.all.isEmpty { return nil }
+        }
+
+        init(from decoder: Decoder) {
+            let read = ((try? [Read](from: decoder)) ?? []).compactMap(\.entry)
+            let known = read.filter { (1...KeptTexts.longestId).contains($0.id.utf8.count) }
+            all = Dictionary(grouping: known, by: \.rid).mapValues { entries in
+                entries.map {
+                    KeptTexts.Edit(message: $0.id, base: $0.base, text: $0.text, thread: $0.thread, at: $0.at)
+                }
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            try all.sorted { $0.key < $1.key }.flatMap { rid, edits in
+                edits.map {
+                    Entry(rid: rid, id: $0.message, base: $0.base, text: $0.text, at: $0.at, thread: $0.thread)
+                }
+            }.encode(to: encoder)
+        }
+    }
+
+    /// The facade knows no message with a longer id, in UTF-8.
+    private static let longestId = 255
 
     /// Each is read by itself: whatever is damaged is left out, and the text stays.
     private struct Quotes: Codable {
@@ -96,9 +177,6 @@ extension KeptTexts {
             init(from decoder: Decoder) { entry = try? Entry(from: decoder) }
         }
 
-        /// The facade knows no message with a longer id, in UTF-8.
-        private static let longestId = 255
-
         let all: [KeptTexts.Quote]
 
         /// Nil: there are none, and nothing of them is written.
@@ -109,7 +187,7 @@ extension KeptTexts {
 
         init(from decoder: Decoder) {
             let read = (try? [Read](from: decoder)) ?? []
-            all = read.compactMap(\.entry).filter { (1...Self.longestId).contains($0.id.utf8.count) }
+            all = read.compactMap(\.entry).filter { (1...KeptTexts.longestId).contains($0.id.utf8.count) }
                 .map { KeptTexts.Quote(id: $0.id, at: $0.at) }
         }
 
@@ -122,7 +200,7 @@ extension KeptTexts {
 
     private struct OtherVersion: Error {}
 
-    /// The same with quotes: the app without them reads the file too, and leaves them out.
+    /// The same with quotes and with edits: the app without them reads the file too, and leaves them out.
     private static let version = 1
 
     /// Nil: there is nothing to keep.
@@ -134,8 +212,9 @@ extension KeptTexts {
             },
             unsent: messages.filter { Self.fits($0.text) }.map {
                 File.Message(rid: $0.rid, id: $0.id ?? $0.newId, text: $0.text, quotes: Quotes($0.quotes), at: $0.at)
-            })
-        return file.drafts.isEmpty && file.unsent.isEmpty ? nil : try JSONEncoder().encode(file)
+            },
+            edits: Edits(edits))
+        return file.drafts.isEmpty && file.unsent.isEmpty && file.edits == nil ? nil : try JSONEncoder().encode(file)
     }
 
     init(decoding data: Data) throws {
@@ -146,5 +225,6 @@ extension KeptTexts {
         messages = file.unsent.map {
             Message(rid: $0.rid, id: $0.id, text: $0.text, quotes: $0.quotes?.all ?? [], at: $0.at)
         }
+        edits = file.edits?.all ?? [:]
     }
 }

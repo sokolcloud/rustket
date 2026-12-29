@@ -133,6 +133,11 @@ protocol RoomCalls: AnyObject, Sendable {
     func pinMessage(_ messageId: String, pin: Bool) async throws
     func starMessage(_ messageId: String, star: Bool) async throws
     func deleteMessage(_ messageId: String) async throws
+    /// The text with which an edit begins. The core remembers how it began: once for each edit, never for one that goes
+    /// on after a new start.
+    func editSource(_ messageId: String) async throws -> String
+    /// `base`: of `editSource`; nil: the text replaces whatever is there.
+    func edit(_ messageId: String, text: String, base: String?) async throws
     /// The room is unread from the message on, in the list at once, and no open handle counts as seen any more.
     func markUnread(_ messageId: String) async throws
     /// No callback begins afterwards. While a change is under way it is done with the end of that.

@@ -6,7 +6,10 @@ import RustketCore
 /// the end, a word that is composed too.
 @MainActor
 final class FakeField {
-    private let model: ComposerModel
+    private let model: any FieldOwner
+    private let composer: ComposerModel
+    /// Of the page of a room: the field follows whoever owns the text.
+    private var link: RoomField?
     private(set) var text = ""
     private(set) var word: String?
     private(set) var version: UInt64 = 0
@@ -19,10 +22,31 @@ final class FakeField {
     var bars: [String]?
 
     init(_ model: ComposerModel, isPrompt: Bool = true) {
-        self.model = model
+        (self.model, composer) = (model, model)
         self.isPrompt = isPrompt
         model.fieldIsNew()
         turn()
+    }
+
+    /// As `RoomKeeper` makes it.
+    init(_ writing: RoomWriting) {
+        (model, composer, isPrompt) = (writing.composer, writing.composer, false)
+        link = RoomField(writing) { [weak self] in
+            self?.replace($0, version: $1)
+        } write: { [weak self] in
+            self?.write($0, version: $1)
+        }
+    }
+
+    /// The page goes.
+    func ends() {
+        link?.ends()
+        link = nil
+    }
+
+    private func replace(_ text: String, version: UInt64) {
+        (held, word) = (nil, nil)
+        (self.text, self.version, told, toldWithWord) = (text, version, text, nil)
     }
 
     var shown: String { text + (word ?? "") }
@@ -69,7 +93,8 @@ final class FakeField {
         guard !isOther, !FieldRules.isBlank(text) else { return }
         let text = text
         (self.text, told) = ("", "")
-        model.send(text, base: version, seen: bars ?? model.quotes.map(\.id))
+        let seen = bars ?? composer.quotes.map(\.id)
+        if let link { link.sent(text, base: version, seen: seen) } else { model.send(text, base: version, seen: seen) }
     }
 
     private func write(_ text: String, version: UInt64) {
@@ -91,6 +116,10 @@ final class FakeField {
         let withWord = word.map { text + $0 }
         guard text != told || withWord != toldWithWord else { return }
         (told, toldWithWord) = (text, withWord)
-        model.typed(text, base: version, withWord: withWord)
+        if let link {
+            link.typed(text, base: version, withWord: withWord)
+        } else {
+            model.typed(text, base: version, withWord: withWord)
+        }
     }
 }

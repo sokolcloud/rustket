@@ -92,6 +92,21 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         release()
     }
 
+    /// The text has another owner, which counts its versions anew: it stands in place of all that is here or waits, also
+    /// of a word that is being composed. Nothing is told of that.
+    func replace(_ text: String, version: UInt64) {
+        held = nil
+        if markedTextRange != nil {
+            isPutting = true
+            unmarkText()
+            isPutting = false
+        }
+        self.version = version
+        (told, toldWithWord) = (text, nil)
+        put(text, end: (text as NSString).length)
+        (whole, place) = (text, nil)
+    }
+
     private func release() {
         guard markedTextRange == nil, let held else { return }
         self.held = nil

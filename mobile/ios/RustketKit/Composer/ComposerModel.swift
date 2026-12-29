@@ -33,22 +33,6 @@ protocol RoomOut: AnyObject {
     func leave(_ place: Int, _ end: OutEnd)
 }
 
-/// Whoever keeps the texts of a room beyond its composer (`RoomTexts`). Each is told in the turn in which the text
-/// changes hands.
-@MainActor
-protocol ComposerKeeper: AnyObject {
-    /// The composer's text is another one, or the word in it that is being composed, or what it quotes.
-    func changed()
-    /// A message has taken text and quotes. Its number for what follows; nil: it is not kept.
-    func took(_ message: Written) -> Int?
-    /// The id with which it goes out; nil: the core makes it.
-    func newId(_ number: Int) -> String?
-    /// The core has made a row of it. `room`: as it is now.
-    func noted(_ number: Int, _ id: String, in room: TimelineSnapshot)
-    /// The text of the message stands in the composer again.
-    func returned(_ number: Int)
-}
-
 /// The text typed in one room, with the messages that it quotes. It outlives the room's page. A text leaves it only when
 /// it is in the timeline; one that does not get there stands in front of what was typed since, and so do its quotes.
 ///

@@ -51,6 +51,7 @@ public final class MessageChanges {
         let state: MessageState
         var isSlow = false
         var timer: Task<Void, Never>?
+        var ended: Ended?
 
         init(_ place: Place, room: String, _ change: MessageChange, _ state: MessageState) {
             (self.place, self.room, self.change, self.state) = (place, room, change, state)
@@ -62,6 +63,9 @@ public final class MessageChanges {
         let send: SendAvailability
         let isNotLoaded: Bool
     }
+
+    /// `error`: nil: it is done; `send`: the header's then.
+    typealias Ended = @MainActor (_ error: (any Error)?, _ send: SendAvailability?) -> Void
 
     /// Of each change that has ended.
     var told: @MainActor (ChangeTold) -> Void = { _ in }
@@ -107,16 +111,19 @@ public final class MessageChanges {
     private func sweep() { states = states.filter { $0.value.state != nil } }
 
     /// False: the same is on its way already, and nothing is said. Once this returns the room may be detached: the
-    /// change is asked for all the same. `named`: the room's name. "Mark unread" is asked for each time: its page went
-    /// with it, so the person has opened the room again since, and the core has marked it read after the first.
+    /// change is asked for all the same. `named`: the room's name. `ended`: whoever asks tells of a failure too. "Mark
+    /// unread" is asked for each time: its page went with it, so the person has opened the room again since, and the core
+    /// has marked it read after the first.
     @discardableResult
     func begin(
-        _ change: MessageChange, of message: String, atMs: Int64? = nil, in room: any RoomCalls, named name: String
+        _ change: MessageChange, of message: String, atMs: Int64? = nil, in room: any RoomCalls, named name: String,
+        ended: Ended? = nil
     ) -> Bool {
         let rid = room.rid()
         let state = state(rid, message)
         guard !isClosed, change == .markUnread || !state.changes.contains(where: change.isSame) else { return false }
         let one = Running(Place(rid: rid, message: message), room: name, change, state)
+        one.ended = ended
         running.append(one)
         show(state)
         time(one)
@@ -167,6 +174,11 @@ public final class MessageChanges {
         running.remove(at: index)
         one.timer?.cancel()
         show(one.state)
+        if let ended = one.ended {
+            if let failure { log("message not changed: \(ErrorName.of(failure.error))") }
+            ended(failure?.error, failure?.send)
+            if failure != nil { return }
+        }
         var end = ChangeTold.End.done
         // To be gone is what a deletion wants. Of a message that is only not loaded the core says the same.
         if let failure, !(one.change == .delete && ChangeFailure.isGone(failure.error) && !failure.isNotLoaded) {

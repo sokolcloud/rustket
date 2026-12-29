@@ -14,6 +14,8 @@ struct CoreMessage: Equatable, Sendable, Unprinted {
     /// The core had it at its start, and it does not wait any more: the server has it, or it was thrown away. The core
     /// names it on in this session.
     var isSettled = false
+    /// The thread that it belongs to. Nil: it is one of the room.
+    var tmid: String?
 }
 
 /// Asks the core which messages it has, also of rooms that nobody has open, and tells the store: one that was there and

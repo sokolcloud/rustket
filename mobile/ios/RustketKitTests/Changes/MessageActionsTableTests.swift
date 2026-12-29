@@ -9,7 +9,7 @@ final class MessageActionsTableTests: XCTestCase {
     /// Entries of the table that nothing here can do yet: an action of the core for one of them brings none. One that
     /// comes goes from here.
     private static let later: Set<String> = [
-        "edit", "replyThread", "forward", "startDiscussion", "follow", "unfollow", "report", "reportUser",
+        "replyThread", "forward", "startDiscussion", "follow", "unfollow", "report", "reportUser",
     ]
 
     /// By the table's name.
@@ -51,7 +51,7 @@ final class MessageActionsTableTests: XCTestCase {
         for one in menu {
             let alone = one.action.map { action in
                 let own = RowChoices(quote: action == .quote, copy: false, more: true)
-                return MenuRules.menu([action.action], own: own).groups
+                return MenuRules.menu([action.action], own: own, line: .field).groups
             }
             guard let entry = try entry(one.name) else {
                 XCTAssertEqual(alone, [], one.name)
@@ -74,7 +74,7 @@ final class MessageActionsTableTests: XCTestCase {
         let groups = Dictionary(uniqueKeysWithValues: table.menu.map { ($0.name, $0.group) })
         for one in table.entries {
             let own = RowChoices(quote: one.actions.contains(.quote), copy: one.text, more: true)
-            let menu = MenuRules.menu(one.actions.map(\.action), own: own)
+            let menu = MenuRules.menu(one.actions.map(\.action), own: own, line: .field)
             XCTAssertEqual(Array(menu.groups.joined()), try one.entries.compactMap(entry), one.name)
             XCTAssertEqual(!menu.quick.isEmpty, one.quick, one.name)
             // A line stands wherever the group changes, and nowhere else.

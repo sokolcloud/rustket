@@ -108,7 +108,7 @@ final class MockServer: Sendable {
     enum Asked: String {
         case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send
         /// All that a message's menu changes, and each by itself.
-        case change, react, delete, pin, star, unread
+        case change, react, delete, edit, pin, star, unread
     }
     enum Answer: String {
         case ok, hold, cut, error
@@ -221,6 +221,8 @@ final class MockServer: Sendable {
         let what: String
         let rid: String
         let id: String
+        /// Of an update: its text, in UTF-16 units.
+        let length: Int?
         /// It changed something.
         let done: Bool
     }

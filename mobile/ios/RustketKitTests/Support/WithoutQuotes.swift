@@ -32,6 +32,10 @@ extension ComposerModel {
 }
 
 extension FieldLink {
+    convenience init(_ model: any FieldOwner, write: @escaping RoomField.Write) {
+        self.init(model, replace: write, write: write)
+    }
+
     func sent(_ text: String, base: UInt64) { sent(text, base: base, seen: []) }
 }
 

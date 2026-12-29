@@ -292,6 +292,16 @@ private final class RecordingRoom: RoomCalls {
         try await real.deleteMessage(messageId)
     }
 
+    func editSource(_ messageId: String) async throws -> String {
+        record("source")
+        return try await real.editSource(messageId)
+    }
+
+    func edit(_ messageId: String, text: String, base: String?) async throws {
+        record("edit")
+        try await real.edit(messageId, text: text, base: base)
+    }
+
     func markUnread(_ messageId: String) async throws {
         record("unread")
         try await real.markUnread(messageId)

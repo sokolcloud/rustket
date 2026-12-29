@@ -187,6 +187,7 @@ public final class RoomModel {
     }
 
     private func connect() {
+        writing.edit.room = self
         writing.taken = { [weak reading] in reading?.sends() }
         writing.timeline = { [weak self] in self.flatMap { $0.isHeld ? nil : $0.newest } }
         writing.page = { [weak self] in
@@ -300,6 +301,7 @@ public final class RoomModel {
 
     private func end() {
         number += 1
+        writing.edit.leave(self)
         calls = nil
         account = nil
         feed?.close()
@@ -383,6 +385,7 @@ public final class RoomModel {
         newest = snapshot
         dropOver()
         followWho()
+        if let id = writing.edit.message, isDeleted(id, atMs: writing.edit.atMs) { writing.edit.messageIsGone() }
         reading.take(snapshot)
         writing.timelineChanged()
         isWaiting = true

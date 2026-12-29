@@ -6,6 +6,7 @@ import RustketCore
 final class Composers {
     struct Desk: Unprinted {
         let composer: ComposerModel
+        let edit: MessageEdit
         let line: OutLine
         let texts: RoomTexts
     }
@@ -75,15 +76,19 @@ final class Composers {
         if let desk = desks[rid] { return desk }
         let composer = ComposerModel(before: { [store] in await store.saved() }, log: log)
         let line = OutLine(clock: clock, time: time, isInFront: isInFront)
-        let texts = RoomTexts(rid, store, composer, clock: clock, isOnline: isOnline, log: log)
+        let edit = MessageEdit()
+        let texts = RoomTexts(rid, store, composer, edit, clock: clock, isOnline: isOnline, log: log)
         composer.keeper = texts
         line.keeper = texts
-        let desk = Desk(composer: composer, line: line, texts: texts)
+        let desk = Desk(composer: composer, edit: edit, line: line, texts: texts)
         desks[rid] = desk
         return desk
     }
 
     func of(_ rid: String) -> ComposerModel { desk(rid).composer }
+
+    /// The person has deleted this message.
+    func deleted(_ message: String, in rid: String) { desks[rid]?.edit.deleted(message) }
 
     private func opened() {
         for desk in desks.values { desk.texts.opened() }
@@ -120,7 +125,8 @@ final class Composers {
     private func isThere(_ rid: String) -> Bool { listed?.contains(rid) ?? true || desks[rid]?.texts.isOpen == true }
 
     private func unsaved(goingToo: Bool = false) -> (drafts: Set<String>, messages: Set<String>) {
-        let all = store.unsaved(desks.mapValues(\.composer.whole.text), goingToo: goingToo)
+        let all = store.unsaved(
+            desks.mapValues(\.composer.whole.text), edited: desks.mapValues(\.edit.kept), goingToo: goingToo)
         return (all.drafts.filter(isThere), all.messages.filter(isThere))
     }
 
@@ -141,7 +147,7 @@ final class Composers {
     /// Over the field stands that its text goes with the app, and somebody can see it.
     private func saysSo(_ rid: String) -> Bool {
         guard let desk = desks[rid], desk.texts.isOpen, isOnTop(rid) else { return false }
-        return desk.composer.saysKept
+        return desk.edit.isOpen ? desk.edit.saysKept : desk.composer.saysKept
     }
 
     // What the account tells
@@ -213,7 +219,8 @@ final class Composers {
     func lostTexts() -> Set<LeaveLoss> {
         if store.isUnread || store.hasTextsOfNobody { return [.drafts, .messages] }
         // Also typed before it is known by whom.
-        let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole.text) }.keys
+        let typed = desks.filter { !FieldRules.isBlank($0.value.composer.whole.text) || !$0.value.edit.kept.isEmpty }
+            .keys
         var lost: Set<LeaveLoss> = []
         if store.draftRooms.union(typed).contains(where: isThere) { lost.insert(.drafts) }
         let copies = store.messageRooms
@@ -228,7 +235,7 @@ final class Composers {
     /// are emptied, for the same person only.
     func sessionEnded() {
         outbox?.ended()
-        store.sessionEnded(desks.mapValues(\.composer.whole))
+        store.sessionEnded(desks.mapValues(\.composer.whole), edited: desks.mapValues(\.edit.kept))
         drop()
         // The next list may be somebody else's.
         (listed, toldGone) = (nil, [])
@@ -277,6 +284,7 @@ final class Composers {
         // The composers first: what the lines break off then brings no text back.
         for desk in all { desk.texts.drop() }
         for desk in all { desk.composer.drop() }
+        for desk in all { desk.edit.drop() }
         for desk in all { desk.line.drop() }
     }
 }

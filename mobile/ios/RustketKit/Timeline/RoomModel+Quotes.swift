@@ -26,7 +26,7 @@ extension TimelineSnapshot {
 
 extension RoomModel {
     /// The person's choice "Quote" on a row. `atMs`: the message's time, by whoever offered the choice: the row may be
-    /// drawn no more. Nil: nothing was chosen, and the page or a message says why.
+    /// drawn no more. Nil: nothing was chosen, and the page or a message says why, or `MessageEdit.question` asks first.
     @discardableResult
     public func quote(_ id: String, atMs: Int64? = nil) -> ComposerModel.Choice? {
         let row = drawnRow(id)
@@ -37,6 +37,8 @@ extension RoomModel {
         guard row?.face(startsGroup: true, showsAnyway: anyway).choices.quote ?? true,
             newest?.rows.first(where: { $0.id == id }).map({ QuoteRules.canQuote($0, .field) }) ?? true
         else { return nil }
+        // The field is an edit's: the choice is made once that has ended.
+        guard writing.edit.yields(to: .quote(id, atMs: atMs)) else { return nil }
         let words = row?.quoteWords(showsAnyway: anyway)
         let choice = writing.composer.choose(Quote(id: id, atMs: atMs, words: words))
         switch choice {

@@ -4,7 +4,7 @@ import RustketCore
 public enum MenuEntry: Hashable, CaseIterable, Sendable {
     case quote, reactions
     case copyText, selectText, copyLink
-    case pin, unpin, star, unstar, markUnread
+    case edit, pin, unpin, star, unstar, markUnread
     case delete
 
     public var name: LocalizedText {
@@ -14,6 +14,7 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
         case .copyText: return L10n.room_timeline_act_copy_text
         case .selectText: return L10n.mobile_room_select_text
         case .copyLink: return L10n.room_timeline_act_copy_link
+        case .edit: return L10n.room_timeline_act_edit
         case .pin: return L10n.room_timeline_act_pin
         case .unpin: return L10n.room_timeline_act_unpin
         case .star: return L10n.room_timeline_act_star
@@ -31,7 +32,7 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
         switch self {
         case .quote, .reactions: return 0
         case .copyText, .selectText, .copyLink: return 1
-        case .pin, .unpin, .star, .unstar, .markUnread: return 2
+        case .edit, .pin, .unpin, .star, .unstar, .markUnread: return 2
         case .delete: return 3
         }
     }
@@ -59,9 +60,12 @@ public enum MenuRules {
     }
 
     /// `actions`: the core's, in its order; `own`: what the row offers by itself, which is all there is before they
-    /// come. `reactions`: what the message has.
-    static func menu(_ actions: [MessageAction], own: RowChoices, reactions: [ReactionStub] = []) -> MessageMenu {
+    /// come. `reactions`: what the message has. `line`: what stands at the room's end: only a field takes an edit.
+    static func menu(
+        _ actions: [MessageAction], own: RowChoices, reactions: [ReactionStub] = [], line: ComposerLine = .unknown
+    ) -> MessageMenu {
         var entries = actions.compactMap(entry)
+        if line != .field { entries.removeAll { $0 == .edit } }
         // Whether the row can be quoted here it knows itself: the core knows nothing of a covered text.
         if !own.quote { entries.removeAll { $0 == .quote } }
         if own.quote, !entries.contains(.quote) { entries.insert(.quote, at: 0) }
@@ -87,6 +91,7 @@ public enum MenuRules {
         case .quote: return .quote
         case .reactions: return .reactions
         case .copyLink: return .copyLink
+        case .edit: return .edit
         case .pin: return .pin
         case .unpin: return .unpin
         case .star: return .star
@@ -95,7 +100,7 @@ public enum MenuRules {
         case .delete: return .delete
         // The quick reactions.
         case .react: return nil
-        case .edit, .replyInThread, .follow, .unfollow, .report, .reportUser, .forward, .startDiscussion: return nil
+        case .replyInThread, .follow, .unfollow, .report, .reportUser, .forward, .startDiscussion: return nil
         }
     }
 }

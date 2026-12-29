@@ -1,5 +1,21 @@
 import RustketCore
 
+/// Whoever keeps the texts of a room beyond its composer (`RoomTexts`). Each is told in the turn in which the text
+/// changes hands.
+@MainActor
+protocol ComposerKeeper: AnyObject {
+    /// The composer's text is another one, or the word in it that is being composed, or what it quotes.
+    func changed()
+    /// A message has taken text and quotes. Its number for what follows; nil: it is not kept.
+    func took(_ message: Written) -> Int?
+    /// The id with which it goes out; nil: the core makes it.
+    func newId(_ number: Int) -> String?
+    /// The core has made a row of it. `room`: as it is now.
+    func noted(_ number: Int, _ id: String, in room: TimelineSnapshot)
+    /// The text of the message stands in the composer again.
+    func returned(_ number: Int)
+}
+
 /// Joins one room's composer, its rows, the store and the core's draft: here a text changes hands. It lives as long as
 /// the composer.
 @MainActor
@@ -7,6 +23,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     private let rid: String
     private let store: TextStore
     private unowned let composer: ComposerModel
+    private unowned let edit: MessageEdit
     private let clock: ModelClock
     private let log: @Sendable (String) -> Void
     private let coreDraft: CoreDraft
@@ -22,12 +39,12 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     var isOnline: Bool { didSet { if isOnline != oldValue { unsent?.online(isOnline) } } }
 
     init(
-        _ rid: String, _ store: TextStore, _ composer: ComposerModel, clock: ModelClock, isOnline: Bool,
-        log: @escaping @Sendable (String) -> Void
+        _ rid: String, _ store: TextStore, _ composer: ComposerModel, _ edit: MessageEdit, clock: ModelClock,
+        isOnline: Bool, log: @escaping @Sendable (String) -> Void
     ) {
         self.rid = rid
         self.store = store
-        self.composer = composer
+        (self.composer, self.edit) = (composer, edit)
         self.clock = clock
         self.isOnline = isOnline
         self.log = log
@@ -36,6 +53,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         composer.isRefusedByDisk = store.isRefused
         if let draft = store.draft(rid) { composer.restore(draft) }
         composer.isOnDisk = store.isOnDisk(rid, composer.whole.text)
+        edit.restore(store.edits(rid))
+        edit.changed = { [weak self] in self?.editChanged() }
+        editFollows()
     }
 
     var isOpen: Bool { unsent != nil }
@@ -44,6 +64,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     func opened() {
         if let draft = store.draft(rid) { composer.restore(draft) }
         changed()
+        edit.restore(store.edits(rid))
+        editChanged()
         unsent?.go()
     }
 
@@ -55,7 +77,24 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         followed()
     }
 
-    /// The core's draft knows no quotes.
+    // From the edit
+
+    private func editChanged() {
+        guard !isDropped else { return }
+        store.edited(rid, edit.kept)
+        editFollows()
+    }
+
+    /// As `storeChanged` for the composer.
+    private func editFollows() {
+        let isSecret = store.secrecy(rid) == .secret
+        if edit.isInMemoryOnly != isSecret { edit.isInMemoryOnly = isSecret }
+        if edit.isRefusedByDisk != store.isRefused { edit.isRefusedByDisk = store.isRefused }
+        let isOnDisk = edit.isChanged && edit.kept.first.map { store.isOnDisk(rid, $0) } ?? false
+        if edit.isOnDisk != isOnDisk { edit.isOnDisk = isOnDisk }
+    }
+
+    /// The core's draft knows no quotes, and never an edit.
     private func followed() { coreDraft.follow(store.secrecy(rid) == .plain ? composer.text : "") }
 
     func took(_ message: Written) -> Int? {
@@ -102,6 +141,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         if composer.isRefusedByDisk != store.isRefused { composer.isRefusedByDisk = store.isRefused }
         let isOnDisk = store.isOnDisk(rid, composer.whole.text)
         if composer.isOnDisk != isOnDisk { composer.isOnDisk = isOnDisk }
+        editFollows()
         followed()
     }
 

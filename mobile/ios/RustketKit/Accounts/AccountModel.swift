@@ -321,6 +321,7 @@ public final class AccountModel: Identifiable {
     private func changed(_ told: ChangeTold) {
         switch told.end {
         case .done:
+            if told.change == .delete { composers.deleted(told.message, in: told.rid) }
             let number = (lastDone?.number ?? 0) + 1
             let one = ChangeDone(number: number, rid: told.rid, message: told.message, change: told.change)
             lastDones = lastDones.suffix(Self.mostDones - 1) + [one]

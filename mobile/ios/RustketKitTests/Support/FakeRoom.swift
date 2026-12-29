@@ -27,6 +27,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var actionsAnswer: (@Sendable (_ message: String) async throws -> [MessageAction])?
     private var whoAnswer: (@Sendable (_ message: String) async throws -> WhoReacted)?
     private var linkAnswer: (@Sendable (_ message: String) async throws -> String)?
+    let edits = FakeEdits()
     private let held = HeldDetach()
     private var given: [String] = []
     private var givenIds: [String] = []
@@ -44,7 +45,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "reveal <id>",
     /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "actions <id>", "who <id>", "link <id>",
     /// "react <key> <id>", "unreact <key> <id>", "pin <id>", "unpin <id>", "star <id>", "unstar <id>", "delete <id>",
-    /// "unread <id>", "detach", in order. What the core
+    /// "unread <id>", "source <id>", "edit <id>", "detach", in order. What the core
     /// would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
 
@@ -387,6 +388,18 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     func deleteMessage(_ messageId: String) async throws { try await change("delete \(messageId)") }
 
     func markUnread(_ messageId: String) async throws { try await change("unread \(messageId)") }
+
+    func editSource(_ messageId: String) async throws -> String {
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        lock.withLock { made.append("source \(messageId)") }
+        return try await edits.source(of: messageId)
+    }
+
+    func edit(_ messageId: String, text: String, base: String?) async throws {
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        lock.withLock { made.append("edit \(messageId)") }
+        try await edits.save(messageId, text, base: base)
+    }
 
     func detach() { if held.detach() { detached() } }
 

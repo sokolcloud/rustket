@@ -66,6 +66,22 @@ final class ComposedWordTests: XCTestCase {
         XCTAssertTrue(field.text == text && composer?.text == text)
     }
 
+    /// The field has another owner then: the word is the draft's, and the text of the message stands there whole.
+    func testAnEditTakesTheFieldFromUnderTheWord() async throws {
+        try await begin()
+        let model = try XCTUnwrap(stage.model)
+        model.edit("3")
+        try await waitUntil("the edit") { model.writing.edit.isOpen }
+        XCTAssertTrue(field.text == "old")
+        XCTAssertNil(field.markedTextRange)
+        XCTAssertTrue(composer?.text == whole)
+        field.insertText("er")
+        XCTAssertTrue(model.writing.edit.text == "older" && composer?.text == whole)
+        model.endEdit()
+        model.answer(try XCTUnwrap(model.writing.edit.question).id, yes: true)
+        XCTAssertTrue(field.text == whole)
+    }
+
     func testBackAndLaterInAgain() async throws {
         try await begin()
         let (old, room) = (page, try XCTUnwrap(composer))

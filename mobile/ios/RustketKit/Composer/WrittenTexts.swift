@@ -10,6 +10,8 @@ struct WrittenTexts: Unprinted {
         case ended(number: Int)
         /// The draft of the room has no text any more, or of its quotes only those with these ids.
         case emptied(rid: String, text: Bool, keeps: Set<String>)
+        /// Of the edits of the room only those of these messages are left.
+        case edited(rid: String, keeps: Set<String>)
         /// The room is encrypted.
         case banned(rid: String, numbers: Set<Int>)
         /// They belong to nobody here any more.
@@ -18,6 +20,7 @@ struct WrittenTexts: Unprinted {
 
     private(set) var drafts: [String: KeptTexts.Draft] = [:]
     private(set) var messages: [Int: KeptTexts.Message] = [:]
+    private(set) var edits: [String: [KeptTexts.Edit]] = [:]
     /// Since the write began that is under way, each with the revision that it was made after: the write may have taken
     /// the texts before it.
     private var moves: [(revision: Int, move: Move)] = []
@@ -37,7 +40,7 @@ struct WrittenTexts: Unprinted {
 
     /// The file was read.
     mutating func hold(_ texts: KeptTexts) {
-        drafts = texts.drafts
+        (drafts, edits) = (texts.drafts, texts.edits)
         messages = Dictionary(texts.messages.map { ($0.number, $0) }) { $1 }
     }
 
@@ -58,10 +61,13 @@ struct WrittenTexts: Unprinted {
             let rest = KeptTexts.Draft(
                 text: text ? "" : draft.text, quotes: draft.quotes.filter { ids.contains($0.id) }, at: draft.at)
             drafts[rid] = rest.isEmpty ? nil : rest
+        case .edited(let rid, let ids):
+            let rest = edits[rid]?.filter { ids.contains($0.message) } ?? []
+            edits[rid] = rest.isEmpty ? nil : rest
         case .banned(let rid, let numbers):
-            drafts[rid] = nil
+            (drafts[rid], edits[rid]) = (nil, nil)
             for number in numbers { messages[number] = nil }
-        case .forgotten: (drafts, messages) = ([:], [:])
+        case .forgotten: (drafts, messages, edits) = ([:], [:], [:])
         }
     }
 }

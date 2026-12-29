@@ -27,6 +27,14 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
         }
     }
 
+    /// Nothing that is not encrypted may be sent there, or not before the person has said yes.
+    static func refusesPlainText(_ header: RoomHeader) -> Bool {
+        switch header.send {
+        case .encryptionRequired, .askUnencrypted: return true
+        default: return header.encryption.encrypted
+        }
+    }
+
     private static func closed(by send: SendAvailability) -> ComposerLine { blocked(send).map(closed) ?? .unknown }
 
     /// Why nobody can write; nil: one can, or nothing is known yet.
@@ -110,11 +118,25 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
         if let waits = composer.note { return ComposerNote(kind: .waiting, text: waits) }
         return hasLocked ? ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later) : nil
     }
+
+    /// The same of an edit that is open.
+    @MainActor
+    static func of(_ edit: MessageEdit, header: RoomHeader?, hasLocked: Bool) -> ComposerNote? {
+        guard let header, ComposerLine.of(header) != .unknown else { return nil }
+        if let error = edit.error { return ComposerNote(kind: .error, text: error) }
+        if let kept = edit.keptNote {
+            let isEncrypted = header.encryption.encrypted
+            return ComposerNote(kind: .kept, text: isEncrypted ? kept : L10n.mobile_composer_kept_until_closed)
+        }
+        return hasLocked ? ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later) : nil
+    }
 }
 
 extension RoomModel {
     public var composerNote: ComposerNote? {
-        ComposerNote.of(writing.composer, header: header, hasLocked: hasLocked)
+        writing.edit.isOpen
+            ? ComposerNote.of(writing.edit, header: header, hasLocked: hasLocked)
+            : ComposerNote.of(writing.composer, header: header, hasLocked: hasLocked)
     }
 
     /// What stands behind why nobody can write. Nil also when it says the same: why a text came back may be that.

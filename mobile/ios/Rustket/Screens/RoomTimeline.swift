@@ -82,7 +82,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
 final class RoomKeeper {
     let page = WritingController()
     private weak var model: RoomModel?
-    private var link: FieldLink?
+    private var link: RoomField?
     private var value = ComposerValue()
     private var tooLong = String()
     private var say: @MainActor (LocalizedText) -> Void = { _ in }
@@ -109,7 +109,11 @@ final class RoomKeeper {
         page.isTopOptional = true
         let field = page.field
         // In the same turn on both ways: a key between two turns would be lost.
-        link = FieldLink(model.writing.composer) { [weak field] in field?.write($0, version: $1) }
+        link = RoomField(model.writing) { [weak field] in
+            field?.replace($0, version: $1)
+        } write: { [weak field] in
+            field?.write($0, version: $1)
+        }
         field.typed = { [weak self] in self?.typed($0, $1, $2) }
         field.sent = { [weak self] in self?.sent($0, $1) }
         field.wasCut = { [weak self] in self?.wasCut() }

@@ -30,6 +30,7 @@ extension RoomModel {
             saysNotLoaded(change.name)
             return false
         }
+        if change == .delete { writing.edit.deletes(id) }
         return changes.begin(change, of: id, atMs: atMs, in: calls, named: newest.header.name)
     }
 
@@ -91,7 +92,9 @@ extension RoomModel {
         let own = drawnFace(id)?.choices ?? .none
         let revision = newest?.rows.first { $0.id == id }?.revision
         if known?.message != id || known?.revision != revision { known = nil }
-        let next = MenuOpening(id, MenuRules.menu(known?.actions ?? [], own: own, reactions: reactions(id)))
+        let first = MenuRules.menu(
+            known?.actions ?? [], own: own, reactions: reactions(id), line: ComposerLine.of(newest?.header))
+        let next = MenuOpening(id, first)
         opening = next
         guard let calls, own.more else {
             next.end(next.menu)
@@ -104,7 +107,8 @@ extension RoomModel {
                 if let next, next === opening {
                     known = KnownActions(message: id, revision: revision, actions: actions)
                 }
-                next?.end(MenuRules.menu(actions, own: own, reactions: reactions(id)))
+                let line = ComposerLine.of(newest?.header)
+                next?.end(MenuRules.menu(actions, own: own, reactions: reactions(id), line: line))
             } catch {
                 log("menu not filled: \(ErrorName.of(error))")
                 next?.end(failure: ChangeFailure.why(error, send: calls.snapshot().header.send))

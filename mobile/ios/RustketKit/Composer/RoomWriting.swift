@@ -7,6 +7,8 @@ import RustketCore
 @Observable
 public final class RoomWriting {
     public let composer: ComposerModel
+    /// The edit of a message. While it is open the field, the note over it and the button are its own (`RoomField`).
+    public let edit: MessageEdit
     public private(set) var said: WritingSaid?
     /// The yes to the question is under way: its button waits.
     public private(set) var isAgreeing = false
@@ -36,7 +38,7 @@ public final class RoomWriting {
         _ desk: Composers.Desk, around: RoomSurroundings, tracker: CallTracker,
         log: @escaping @Sendable (String) -> Void
     ) {
-        (composer, line, texts) = (desk.composer, desk.line, desk.texts)
+        (composer, edit, line, texts) = (desk.composer, desk.edit, desk.line, desk.texts)
         self.around = around
         self.tracker = tracker
         self.log = log

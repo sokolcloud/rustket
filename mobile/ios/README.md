@@ -959,12 +959,38 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 - A link goes from the core to the pasteboard and nowhere else, and not once its room was left. That there is none is told
   wherever the person is.
 
+### An edit
+
+`Composer/MessageEdit.swift`, one for each room beside its composer (`RoomWriting.edit`), and `RoomModel+Edit.swift`.
+
+- **The field has one owner at a time** (`FieldOwner`): the edit while it is open, else the composer, whose text and quotes
+  stay as they are. The page's `RoomField` follows it. A new owner has a new `FieldLink`, whose first text goes through
+  `replace` whatever stands in the field, since the two count their versions apart. A word that is being composed belongs
+  whole to the one that it was typed for.
+- `RoomModel.edit(_:)` asks `edit_source` once; an edit that comes back, from the desk or the disk, never asks again, for
+  the core then would take the text of now for its beginning.
+- **A save** is one call through `MessageChanges`, so neither the page nor the background ends it. The text stays in the
+  field, and what is typed since is a new change of the same edit, with its first `base`. "Changed meanwhile" sent nothing:
+  the next save goes without a `base`, as does one of an edit that has none, after the same sentence. An end that nobody
+  knows says so. The answer to a save that was given up says nothing of the next edit; only that it may stand there all the
+  same is told.
+- A blank text is never saved: `MessageEdit.question` asks whether the message is to be deleted. The person's own deletion
+  of the message ends its edit, but not what was typed since. One that was deleted by somebody else keeps the text.
+- Nothing plain leaves for a room that is encrypted: `ComposerLine.refusesPlainText` is asked directly before the call.
+- An unchanged edit ends with the page. A changed one stays without a question, in the desk and in the file; `question` asks
+  only before the person's own cancel, another edit or a quote, which is done after the yes.
+- Known: of two edits of one room, as when the file is read after another one was begun, the second is open once the first
+  has ended.
+
 ### What was typed survives
 
 Also in `RustketKit/Composer/`. A draft, and a message between the tap on "Send" and the server's word, outlive the
 process: `TextStore`, one for each account, keeps them in `<data>/composer/<server id>.json`.
 
-- **The file** holds `{ v, user, drafts, unsent }` (`KeptTexts`): for each room its draft, and the messages with their
+- **A changed edit** is kept by the rules of a draft: the pause, the mark, the question before one leaves, whose it is,
+  encrypted rooms, thirty days. In the file it is the optional part `edits`, `[{ rid, id, base?, text, at, thread? }]`,
+  which an app of before leaves out. A damaged one is dropped by itself, as is one whose text or base is more than 1 MiB.
+- **The file** holds `{ v, user, drafts, unsent, edits? }` (`KeptTexts`): for each room its draft, and the messages with their
   room and their id, which each has before its call (`new_message_id`). Each has its text and the messages that it
   quotes, by id and time: their words are somebody else's and are never written. After a start a bar names the time
   until its message is loaded. The file is out of the backup, readable once the phone was unlocked after its start, and

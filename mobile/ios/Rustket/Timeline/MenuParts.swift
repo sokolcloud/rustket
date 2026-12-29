@@ -15,6 +15,7 @@ extension MenuEntry {
         case .unpin: "pin.slash"
         case .star: "star"
         case .unstar: "star.slash"
+        case .edit: "pencil"
         case .markUnread: "envelope.badge"
         case .delete: "trash"
         }

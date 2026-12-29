@@ -241,6 +241,8 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     func pinMessage(_ messageId: String, pin: Bool) async throws {}
     func starMessage(_ messageId: String, star: Bool) async throws {}
     func deleteMessage(_ messageId: String) async throws {}
+    func editSource(_ messageId: String) async throws -> String { "" }
+    func edit(_ messageId: String, text: String, base: String?) async throws {}
     func markUnread(_ messageId: String) async throws {}
 
     func detach() {}
