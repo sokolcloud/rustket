@@ -205,6 +205,9 @@ class AccountEntry internal constructor(
     internal val keysResetFlow = MutableStateFlow(false)
     val keysReset: StateFlow<Boolean> get() = keysResetFlow
     internal lateinit var encryptionCalls: EncryptionCalls
+
+    /** Says which messages went with their room. */
+    internal lateinit var lost: LostMessages
     internal val jobs = mutableListOf<Job>()
 
     /** Takes the facade's states into [timedFlow] (a test that sets one of its own ends it first). */
@@ -350,6 +353,8 @@ class AppCore(
     private val deleteCalls: (Account) -> DeleteCalls = DeleteCalls::of,
     /** The facade's own phase of an account, asked at the end of a deletion (tests give a reason of the server). */
     private val accountPhase: (Account) -> AccountPhase = { it.state().phase },
+    /** The facade's word on the messages whose room went (tests answer it). */
+    private val keptCalls: (Account) -> KeptCalls = KeptCalls::of,
     /** The facade's end-to-end encryption calls of an account (tests answer them). */
     private val encryptionCalls: (Account) -> EncryptionCalls = EncryptionCalls::of,
     private val keyCalls: (Account) -> KeyCalls = KeyCalls::of,
@@ -1993,7 +1998,7 @@ class AppCore(
     private suspend fun roomAction(room: OpenRoom, action: RoomAction, on: suspend (suspend (RoomHandle) -> Unit) -> Unit) {
         val track = action == RoomAction.LEAVE || action == RoomAction.DELETE
         val session = if (track) liveSession(room) else null
-        if (track) synchronized(leaving) { leaving += room }
+        if (track) beginLeave(room)
         try {
             on { h ->
                 when (action) {
@@ -2010,11 +2015,12 @@ class AppCore(
                 }
             }
         } catch (e: Throwable) {
-            if (track && action == RoomAction.DELETE && e !is CancellationException && DetailsRules.unknownOutcome(e)) {
-                val ended = session != null && withTimeoutOrNull(RoomSession.COMMAND_END_MS) { session.phase.first { it is RoomPhase.Closed } } != null
+            val unknown = action == RoomAction.DELETE && e !is CancellationException && DetailsRules.unknownOutcome(e)
+            if (unknown && session != null) {
+                val ended = withTimeoutOrNull(RoomSession.COMMAND_END_MS) { session.phase.first { it is RoomPhase.Closed } } != null
                 if (ended) roomActionDone(room, action)
             }
-            if (track) synchronized(leaving) { leaving -= room }
+            if (unknown && session == null) endUnknown(room) else if (track) endLeave(room)
             throw e
         }
     }
@@ -2086,7 +2092,34 @@ class AppCore(
             if (shown) updateNav { if (ScreenRules.stacked(it, room)) ScreenRules.dropRoom(it, room) else it }
             leaving -= room
         }
+        if (action != RoomAction.HIDE) endLost(room, byUser = true)
         if (shown) roomSheetFlow.value?.takeIf { it.key == room }?.let { closeRoomSheet() }
+    }
+
+    /** The user begins to end [room] here: neither its end nor what goes with it is said. */
+    private fun beginLeave(room: OpenRoom) {
+        entry(room.serverId)?.lost?.begin(room.rid)
+        synchronized(leaving) { leaving += room }
+    }
+
+    /** The act of [beginLeave] did not end [room]. */
+    private fun endLeave(room: OpenRoom) {
+        synchronized(leaving) { leaving -= room }
+        endLost(room, byUser = false)
+    }
+
+    /** As [endLeave] after a delete of [room], not open here, whose outcome is not known: what goes with the room a moment later went by it. */
+    private fun endUnknown(room: OpenRoom) {
+        synchronized(leaving) { leaving -= room }
+        val lost = entry(room.serverId)?.lost ?: return
+        scope.launch { endLost(room, byUser = lost.awaitHeld(room.rid, RoomSession.COMMAND_END_MS)) }
+    }
+
+    /** What went with [room] is said, or never, now that the act is over. */
+    private fun endLost(room: OpenRoom, byUser: Boolean) {
+        val lost = entry(room.serverId)?.lost ?: return
+        lost.end(room.rid, byUser)
+        scope.launch { lost.look() }
     }
 
     /**
@@ -2101,12 +2134,10 @@ class AppCore(
      * ([roomActionDone]), any other answer only clears the mark.
      */
     private fun commandMark(room: OpenRoom) = object : CommandMark {
-        override fun begin() {
-            synchronized(leaving) { leaving += room }
-        }
+        override fun begin() = beginLeave(room)
 
         override fun end(endedRoom: Boolean) {
-            if (endedRoom) roomActionDone(room, RoomAction.LEAVE) else synchronized(leaving) { leaving -= room }
+            if (endedRoom) roomActionDone(room, RoomAction.LEAVE) else endLeave(room)
         }
     }
 
@@ -2612,6 +2643,8 @@ class AppCore(
         )
         // A room opened anew: its account's "signed out" may be said again.
         synchronized(signedOutSaid) { signedOutSaid.remove(room.serverId) }
+        val entry = entry(room.serverId)
+        val mark = entry?.lost?.mark() ?: 0
         sessionFlow.value = session
         session.start { opened != null || roomReady(room) }
         sessionScope.launch {
@@ -2619,7 +2652,19 @@ class AppCore(
             // The facade ended it (deleted, left, signed out) or it could not be opened: on
             // screen it says why and the room under it comes back; under it, it leaves the stack.
             // A sign-out closes every room of the stack: it is said once.
-            if (endSaid(room) && firstSaid(room.serverId, closed.why)) post(closed.why)
+            if (endSaid(room) && firstSaid(room.serverId, closed.why)) {
+                if (entry == null || closed.why != text("mobile.room.closed_gone")) {
+                    post(closed.why)
+                } else {
+                    // One sentence: that a message went with the room says its end too. Asked in
+                    // the app's scope: this one ends with the room's screen. Nothing once the
+                    // account was signed out or removed meanwhile.
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        val said = entry.lost.saidSince(room.rid, mark)
+                        if (!said && entry(room.serverId) === entry && entry.timedFlow.value.snapshot.phase !is AccountPhase.SignedOut) post(closed.why)
+                    }
+                }
+            }
             if (ScreenRules.stacked(navFlow.value, room)) updateNav { ScreenRules.dropRoom(it, room) }
         }
     }
@@ -3667,6 +3712,12 @@ class AppCore(
         entry.encryptionCalls = encryptionCalls(account)
         entry.encryption = EncryptionModel(entry.encryptionCalls, scope, actionScope = scope, log = log, post = ::post)
         entry.keys = KeysModel(keyCalls(account), actionScope = scope, post = ::post, log = log)
+        entry.lost = LostMessages(
+            keptCalls(account),
+            leaving = { entry.signingOutFlow.value || entry.deletion.running.value },
+            post = ::post,
+            log = log,
+        )
         // The search starts closed: a filter the facade kept (a search open when the process
         // ended) is cleared.
         entry.filter.now("")
@@ -3675,6 +3726,9 @@ class AppCore(
         entry.jobs += scope.launch { entry.flows.notices.collect { onNotice(entry, it) } }
         // Also once by itself: a notice from before the observer was set is not repeated.
         entry.jobs += scope.launch { tellCutUploads(entry) }
+        entry.jobs += scope.launch {
+            entry.timedFlow.map { it.snapshot.keptRevision }.distinctUntilChanged().collect { entry.lost.look() }
+        }
         // The encryption screens follow the account's state, never ahead of it.
         entry.jobs += scope.launch {
             entry.timedFlow.map { it.snapshot.encryption }.distinctUntilChanged().collect { entry.encryption.stateChanged(it) }
@@ -3744,6 +3798,7 @@ class AppCore(
 
     private fun closeEntry(entry: AccountEntry) {
         entry.jobs.forEach { it.cancel() }
+        entry.lost.close()
         uploads.accountGone(entry.uploads)
         pushCancels.account(entry.serverId)
         entry.status.close()

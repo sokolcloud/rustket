@@ -277,6 +277,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server once it is reached again while the app runs.
 - Desktop and Android apps: a message that was waiting and goes out by itself no longer
   marks its room as read: what others wrote meanwhile stays unread.
+- Android app: when a room is deleted, or you are removed from it, while a message of
+  yours there still waits or was not sent, the app says so and names the room.
 
 ## [0.6.0] - 2026-12-25
 

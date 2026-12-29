@@ -300,7 +300,10 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   call ended with its screen, a list and the files restored behind their room asking only in
   front, the details' place kept under an entry, a search under another room back as it was, the
   room list's sheet on a handle of its own detached once, opened again by Retry, a failure said in
-  it, the saved state), `PeopleTest` (the local
+  it, the saved state), `LostMessagesTest` (`AppCore` over the REST stub with `kept_messages`
+  answered by a fake: a message that went with its room said once per room, the room on screen
+  with one sentence, nothing for a room the user ended here, after a sign-out or to another user,
+  a question only after a rise and one at a time), `PeopleTest` (the local
   time from the offset, also with minutes and across midnight, and when the clock moves on; a
   card's "Message" (the direct room, by user name, none on one's own card or when the user cannot
   write), its role chips (the room's first); which card is asked by id and
