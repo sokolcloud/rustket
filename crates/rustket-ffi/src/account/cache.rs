@@ -281,6 +281,15 @@ where
     }
 }
 
+/// The resume: saved data that could not be opened (a full disk) is tried once
+/// more, by the pass of this batch.
+pub(super) fn try_again(actor: &mut Actor) {
+    if actor.cache.cache.open_failed() {
+        actor.cache.cache.try_again();
+        unsent::unsettled(actor);
+    }
+}
+
 /// The first step of `after_batch`, before the workspace's changes are
 /// taken: opens the cache of the signed-in user, waits for a busy
 /// directory, or writes what changed and asks for saved rows ([`seeds`]).
@@ -454,8 +463,9 @@ pub(super) fn done(actor: &mut Actor, done: CacheDone) {
     }
 }
 
-/// An open's result: installed (its saved state shown), failed (no cache in
-/// this run) or stale (deleted again when its directory was purged).
+/// An open's result: installed (its saved state shown), failed (no cache until
+/// the next resume, [`try_again`]) or stale (deleted again when its directory
+/// was purged).
 fn opened(actor: &mut Actor, user: String, dir: &Path, result: Result<Opened, String>) {
     let signed_in = actor.credentials.as_ref().map(|c| c.user_id.clone());
     let offline = actor.offline.clone();
@@ -573,7 +583,9 @@ fn drop_state(actor: &mut Actor) -> AccountCache {
     c.held_asks.clear();
     c.unsent.purged();
     let open = std::mem::take(&mut c.cache);
-    c.purge_due.take().unwrap_or(open)
+    let gone = c.purge_due.take().unwrap_or(open);
+    unsent::forget_read(actor);
+    gone
 }
 
 fn delete(actor: &Actor, cache: AccountCache) -> PathBuf {

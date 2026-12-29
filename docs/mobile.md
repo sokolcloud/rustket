@@ -2668,7 +2668,7 @@ Android sets all four; the iPhone app sets none yet.
 - A failed write: a send, a suspension and the pass that hears of the failure
   do not wait for the pause of the other writes.
 - `Account.kept_messages() -> [KeptMessage { rid, id, on_disk, room_gone,
-  room_name }]`: every
+  room_name, settled }]`: every
   message of the person's in the outbox (on its way, waiting, failed; encrypted
   rooms too), ids only, in the order of writing. After a start it answers once the
   saved data was read, with the 2 s and the `Storage` of `unsent()` (below).
@@ -2686,14 +2686,23 @@ Android sets all four; the iPhone app sets none yet.
   newest 500 of a session, ids and the room's name in memory only; `unsent()`
   does not count them. The room list published before the answer is without
   the room.
+- One that this process read from the saved data is named for the life of its
+  session in the process, also once the server has it or it was deleted or
+  discarded: `settled`, the other two false. So a host with a copy of its own
+  can tell, at any time after the start, a message that was sent (named) from
+  one that the core never had (not named, with an answer that is no
+  `Storage`). One written in this process is not named `settled`: `send` has
+  answered for it.
 - `AccountSnapshot.kept_revision` goes up when what `kept_messages()` would
-  name changes: an id comes or goes, `room_gone` turns true. Not for `on_disk`
+  name changes: an id comes or goes, `room_gone` or `settled` turns true. Not for `on_disk`
   alone, which only the disk knows. It also goes up once the call can be
   answered after it said `Storage`. It never goes down in a process, also over
   a sign-out and a restart of the account's actor. A host reads it before it
   asks, remembers that number, also with a `Storage`, and asks again when a
   state has a higher one. The number read after the answer is not the answer's:
   the list may be from before a change that the state shows already.
+- Saved data that could not be opened (a full disk) is tried again at each
+  resume; until then `unsent()` and `kept_messages()` say `Storage`.
 - One that is not named any more was sent or discarded, for the life of the
   process, unless its session ended (or the account stopped, `Failed`, with one
   that was not `on_disk`). That can be told: the

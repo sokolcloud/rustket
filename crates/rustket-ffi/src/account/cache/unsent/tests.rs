@@ -9,8 +9,8 @@ use rustket_core::e2e::memory::Saved;
 use rustket_core::workspace::Change;
 
 use super::super::tests::{
-    end_batch, finish_open, live_actor, message, next_cache, resume_cmd, signed_in, skip_to_cache,
-    suspend_cmd, suspended_actor,
+    end_batch, finish_open, go_live, live_actor, message, next_cache, resume_cmd, signed_in,
+    skip_to_cache, suspend_cmd, suspended_actor,
 };
 use super::super::{CacheDone, close, done, pass as cache_pass, purge};
 use super::*;
@@ -582,6 +582,11 @@ fn resting_actor(app: &Arc<AppShared>, name: &str, before: impl FnOnce(&mut Acto
 /// `Account.kept_messages` in a batch of its own: id, and whether it is on the
 /// disk.
 fn kept(actor: &mut Actor) -> Result<Vec<(String, bool)>, FfiError> {
+    let list = kept_list(actor)?;
+    Ok(list.into_iter().map(|m| (m.id, m.on_disk)).collect())
+}
+
+fn kept_list(actor: &mut Actor) -> Result<Vec<KeptMessage>, FfiError> {
     let (tx, mut rx) = oneshot::channel();
     {
         let _rt = runtime::runtime().unwrap().enter();
@@ -590,13 +595,154 @@ fn kept(actor: &mut Actor) -> Result<Vec<(String, bool)>, FfiError> {
     end_batch(actor);
     loop {
         if let Ok(told) = rx.try_recv() {
-            return told.map(|l| l.into_iter().map(|m| (m.id, m.on_disk)).collect());
+            return told;
         }
         if let Done::Room(d @ RoomDone::Kept(_)) = next_done(actor) {
             rooms::done(actor, d);
             end_batch(actor);
         }
     }
+}
+
+/// [`kept`]: id, and whether it is over.
+fn kept_settled(actor: &mut Actor) -> Vec<(String, bool)> {
+    let list = kept_list(actor).unwrap();
+    list.into_iter().map(|m| (m.id, m.settled)).collect()
+}
+
+fn read_of(user: &str, id: &str) -> Read {
+    Read {
+        user: user.to_owned(),
+        messages: vec![ReadMessage {
+            ts: None,
+            rid: "r1".to_owned(),
+            id: id.to_owned(),
+        }],
+    }
+}
+
+/// Saved data of `u1` with the messages `ids`, not sent, in `dir`.
+fn save_messages(dir: &std::path::Path, ids: &[&str]) {
+    let (mut db, _) = CacheDb::open(dir, "u1").unwrap();
+    let entry = |id: &&str| OutboxEntry {
+        message: message(id),
+        queued: true,
+        maybe_sent: false,
+        error: Some(WAITS.to_owned()),
+        send_at: None,
+        scheduled: false,
+        reactions: Vec::new(),
+    };
+    db.write(Batch {
+        outbox: Some(ids.iter().map(entry).collect()),
+        ..Batch::default()
+    })
+    .unwrap();
+}
+
+/// What this process read from the disk is named on once it is over, however
+/// late the host asks, and what it wrote itself is not; until the session
+/// ends. Red without [`remember_read`], and the end without [`forget_read`].
+#[test]
+fn a_message_of_the_saved_data_is_named_after_it_was_sent() {
+    let (_rk, app, _listener) = app();
+    keeping(&app);
+    let mut actor = signed_in(&app, "kept-settled");
+    save_messages(&dir(&app, &actor), &["m-1", "m-2"]);
+    end_batch(&mut actor);
+    finish_open(&mut actor);
+    go_live(&mut actor);
+    end_batch(&mut actor);
+    let first = state(&actor).kept_revision;
+    let own = sending(&mut actor, "written now");
+    end_batch(&mut actor);
+    assert_eq!(state(&actor).kept_revision, first + 1);
+    // Sent before anybody asked.
+    for id in ["m-1", &own] {
+        actor.ws.discard_pending("r1", None, id);
+    }
+    end_batch(&mut actor);
+    assert_eq!(state(&actor).kept_revision, first + 2);
+    let named = |list: &[(&str, bool)]| -> Vec<(String, bool)> {
+        list.iter().map(|(id, s)| ((*id).to_owned(), *s)).collect()
+    };
+    let list = named(&[("m-1", true), ("m-2", false)]);
+    assert_eq!(kept_settled(&mut actor), list);
+    assert_eq!(kept_settled(&mut actor), list, "a second question");
+    assert_eq!(state(&actor).kept_revision, first + 2);
+    let over = kept_list(&mut actor).unwrap().remove(0);
+    assert_eq!((over.on_disk, over.room_gone), (false, false));
+    assert_eq!(over.rid, "r1");
+    // Its id once more: it waits again.
+    actor.ws.add_pending(message("m-1"));
+    end_batch(&mut actor);
+    let list = named(&[("m-1", false), ("m-2", false)]);
+    assert_eq!(kept_settled(&mut actor), list);
+    actor.ws.discard_pending("r1", None, "m-1");
+    // Dropped with its room is not over.
+    left(&mut actor);
+    end_batch(&mut actor);
+    let list = named(&[("m-1", true), ("m-2", false)]);
+    assert_eq!(kept_settled(&mut actor), list);
+
+    let credentials = actor.credentials.take();
+    purge(&mut actor);
+    actor.phase = AccountPhase::SignedOut { reason: None };
+    end_batch(&mut actor);
+    actor.credentials = credentials;
+    assert_eq!(
+        actor.shared.named().read.as_ref().map(|r| r.user.len()),
+        None
+    );
+}
+
+/// Saved data that could not be opened is tried again at the resume, with the
+/// messages it holds; the host hears of it. Red without
+/// [`super::super::try_again`].
+#[test]
+fn saved_data_that_could_not_be_opened_is_opened_at_the_resume() {
+    let (_rk, app, _listener) = app();
+    keeping(&app);
+    let mut actor = signed_in(&app, "kept-try-again");
+    let dir = dir(&app, &actor);
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"x").unwrap();
+    end_batch(&mut actor);
+    let fails = |actor: &mut Actor| {
+        let opened = skip_to_cache(actor);
+        done(actor, opened);
+        end_batch(actor);
+        assert!(actor.cache.cache.open_failed());
+        assert_eq!(kept(actor), Err(unread()));
+        end_batch(actor);
+    };
+    fails(&mut actor);
+    let before = state(&actor).kept_revision;
+    // Still not to be opened.
+    let _ack = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    resume_cmd(&app, &mut actor);
+    fails(&mut actor);
+    assert_eq!(state(&actor).kept_revision, before);
+
+    go_live(&mut actor);
+    (actor.ws).restore_encryption_memory("u1", Some(Saved::default()));
+    let typed = sending(&mut actor, "typed without it");
+    end_batch(&mut actor);
+    let _ack = suspend_cmd(&app, &mut actor);
+    end_batch(&mut actor);
+    std::fs::remove_file(&dir).unwrap();
+    save_messages(&dir, &["m-1"]);
+    resume_cmd(&app, &mut actor);
+    // A send waits for the disk as after a start.
+    assert!(gate(&mut actor).is_some());
+    finish_open(&mut actor);
+    assert!(state(&actor).kept_revision > before);
+    let ids: HashSet<String> = kept(&mut actor).unwrap().into_iter().map(|k| k.0).collect();
+    assert_eq!(ids, ["m-1".to_owned(), typed.clone()].into());
+    flush(&actor);
+    let there: HashSet<String> = outbox(&dir).into_iter().map(|o| o.0).collect();
+    assert_eq!(there, ["m-1".to_owned(), typed].into());
 }
 
 /// All of it is on the disk before the suspension is answered; until the
@@ -1154,7 +1300,7 @@ fn a_restart_of_the_account_names_on() {
         *account.shared.named() = Named {
             revision: 7,
             ids: [("m1".to_owned(), true)].into(),
-            refused: false,
+            again: false,
             user: Some(user.to_owned()),
             gone: vec![GoneUnsent {
                 id: "m1".to_owned(),
@@ -1162,13 +1308,16 @@ fn a_restart_of_the_account_names_on() {
                 rid: "r1".into(),
                 room_name: None,
             }],
+            read: Some(read_of(user, "m2")),
         };
         account.reconnect();
         assert_eq!(account.state().kept_revision, 8 - there);
         wait_until("signed in again", signed_in);
         let a = account.clone();
         let told = rt.block_on(async move { a.kept_messages().await }).unwrap();
-        assert_eq!(told.len() as u64, there);
+        let told: Vec<_> = told.iter().map(|m| (&*m.id, m.settled)).collect();
+        let ours = [("m1", false), ("m2", true)];
+        assert_eq!(told, if there == 1 { &ours[..] } else { &[] });
         assert_eq!(account.state().kept_revision, 8 - there);
     }
 }
@@ -1271,7 +1420,7 @@ fn a_restart_without_a_token_names_nothing() {
     *account.shared.named() = Named {
         revision: 7,
         ids: [("m1".to_owned(), true)].into(),
-        refused: false,
+        again: false,
         user: Some("u1".to_owned()),
         gone: vec![GoneUnsent {
             id: "m1".to_owned(),
@@ -1279,6 +1428,7 @@ fn a_restart_without_a_token_names_nothing() {
             rid: "r1".into(),
             room_name: None,
         }],
+        read: Some(read_of("u1", "m2")),
     };
     account.reconnect();
     wait_until("signed out again", signed_out);

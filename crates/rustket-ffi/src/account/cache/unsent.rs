@@ -22,7 +22,8 @@
 //!   leaves only its room there, without the file's name.
 //! - A message whose room went is off the disk and out of the outbox;
 //!   `Account.kept_messages` names it on from the workspace's memory
-//!   (`Workspace::gone_unsent`).
+//!   (`Workspace::gone_unsent`). So is one that this process read from the disk
+//!   and that was sent or discarded since ([`Read`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::PoisonError;
@@ -31,6 +32,7 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
+use rocketchat::RcDate;
 use rustket_core::cache::drafts::room_plaintext_on_disk;
 use rustket_core::cache::outbox::persistable;
 use rustket_core::cache::{Batch, CacheHandle, CachedDraft, Opened, OutboxEntry};
@@ -122,11 +124,26 @@ pub(crate) struct Named {
     revision: u64,
     /// Whether the message's room went, by its id.
     ids: HashMap<String, bool>,
-    /// A question was answered `Storage` since.
-    refused: bool,
+    /// A question was answered `Storage` since, or the saved data was read.
+    again: bool,
     /// Whose session the messages of `gone` are of.
     user: Option<String>,
     gone: Vec<GoneUnsent>,
+    read: Option<Read>,
+}
+
+/// The messages that the first read of a session found on the disk, by which a
+/// host tells one that was sent since from one the disk never held.
+struct Read {
+    user: String,
+    messages: Vec<ReadMessage>,
+}
+
+#[derive(Clone)]
+struct ReadMessage {
+    ts: Option<RcDate>,
+    rid: String,
+    id: String,
 }
 
 /// An upload the process may leave behind, as it stands on the disk.
@@ -291,6 +308,12 @@ pub(super) fn settled(actor: &mut Actor) {
     actor.cache.unsent.settled = true;
 }
 
+/// Saved data that could not be opened is tried again: who asks waits for it
+/// as after a start.
+pub(super) fn unsettled(actor: &mut Actor) {
+    actor.cache.unsent.settled = false;
+}
+
 /// Gives back what an earlier process left, and deletes what the host does not
 /// keep.
 pub(super) fn restore(
@@ -365,6 +388,7 @@ fn restore_messages(actor: &mut Actor, outbox: Vec<OutboxEntry>) {
         .collect();
     kept.reverse();
     tracing::debug!(server = %actor.sid, found, kept = kept.len(), "unsent messages found");
+    remember_read(actor, &kept);
     for e in kept {
         let (maybe, waits, look) = (e.queued && e.maybe_sent, waits(&e), look(&e));
         let m = e.message;
@@ -388,6 +412,28 @@ fn restore_messages(actor: &mut Actor, outbox: Vec<OutboxEntry>) {
     }
 }
 
+/// The first read of a session: one after a restart of the actor finds what
+/// this process wrote, and no longer what was sent since.
+fn remember_read(actor: &Actor, kept: &[OutboxEntry]) {
+    let Some(user) = named_user(actor) else {
+        return;
+    };
+    let mut named = actor.shared.named();
+    if named.read.as_ref().is_some_and(|r| r.user == user) {
+        return;
+    }
+    named.again |= !kept.is_empty();
+    let messages = kept.iter().map(|e| ReadMessage {
+        ts: e.message.ts,
+        rid: e.message.rid.clone(),
+        id: e.message.id.clone(),
+    });
+    named.read = Some(Read {
+        user,
+        messages: messages.collect(),
+    });
+}
+
 /// The server's rooms are in: a message read from the disk whose room is not
 /// among them goes as one whose room went.
 pub(in crate::account) fn rooms_known(actor: &mut Actor) {
@@ -408,6 +454,19 @@ pub(in crate::account) fn session_goes_on(actor: &mut Actor, uid: &str) {
 /// named any more.
 pub(in crate::account) fn session_ended(actor: &mut Actor) {
     actor.ws.restore_gone_unsent(Vec::new());
+    forget_read(actor);
+}
+
+/// The session ends with its saved data.
+pub(super) fn forget_read(actor: &Actor) {
+    actor.shared.named().read = None;
+}
+
+/// Whose messages are named: the signed-in user's, or the one's whose session
+/// is about to go on.
+fn named_user(actor: &Actor) -> Option<String> {
+    let user = actor.credentials.as_ref().map(|c| c.user_id.clone());
+    user.or_else(|| actor.restore.user().map(str::to_owned))
 }
 
 /// `AccountSnapshot.kept_revision` for the state about to be published. Reads
@@ -430,11 +489,10 @@ pub(in crate::account) fn kept_revision(actor: &Actor) -> u64 {
     if !same {
         named.ids = now().map(|(id, gone)| (id.clone(), gone)).collect();
         named.gone = ws.gone_unsent().to_vec();
-        let user = actor.credentials.as_ref().map(|c| c.user_id.clone());
-        named.user = user.or_else(|| actor.restore.user().map(str::to_owned));
+        named.user = named_user(actor);
     }
-    if !same || named.refused {
-        named.refused = false;
+    if !same || named.again {
+        named.again = false;
         named.revision += 1;
     }
     named.revision
@@ -762,7 +820,7 @@ pub(in crate::account) fn ask_kept(actor: &mut Actor, reply: Reply<Vec<KeptMessa
 pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
     let KeptAsk { reply, until, ids } = ask;
     if is_unread(actor, |k| k.messages) {
-        actor.shared.named().refused = true;
+        actor.shared.named().again = true;
         return rooms::answer(actor, reply, Err(unread()));
     }
     let Some(on_disk) = ids else {
@@ -778,6 +836,7 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             on_disk: on_disk.contains(&m.id),
             room_gone: false,
             room_name: None,
+            settled: false,
         };
         (m.ts, told)
     });
@@ -789,10 +848,29 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             on_disk: false,
             room_gone: true,
             room_name: name.filter(|n| !n.is_empty()),
+            settled: false,
         };
         (g.ts, told)
     });
     let mut told: Vec<_> = pending.chain(gone).collect();
+    let there: HashSet<String> = told.iter().map(|(_, m)| m.id.clone()).collect();
+    let user = named_user(actor);
+    let read = match &actor.shared.named().read {
+        Some(r) if user.as_deref() == Some(r.user.as_str()) => r.messages.clone(),
+        _ => Vec::new(),
+    };
+    let settled = read.into_iter().filter(|m| !there.contains(&m.id));
+    told.extend(settled.map(|m| {
+        let told = KeptMessage {
+            rid: m.rid,
+            id: m.id,
+            on_disk: false,
+            room_gone: false,
+            room_name: None,
+            settled: true,
+        };
+        (m.ts, told)
+    }));
     told.sort_by(|(a, m), (b, n)| (a, &m.id).cmp(&(b, &n.id)));
     let told = told.into_iter().map(|(_, m)| m).collect();
     rooms::answer(actor, reply, Ok(told));
@@ -896,10 +974,13 @@ impl Account {
     /// all rooms, encrypted ones too: on its way, waiting or failed, in the
     /// order of writing, ids only. One whose room went is named on
     /// (`KeptMessage.room_gone`, the newest 500), until the server has it, the
-    /// session or the process ends. One that is not named was sent or
-    /// discarded, unless the session ended or another user signed in: the
+    /// session or the process ends. One that this process read from the saved
+    /// data is named on after it was sent or discarded too
+    /// (`KeptMessage.settled`). One that was named and is not any more was sent
+    /// or discarded, unless the session ended or another user signed in: the
     /// list is empty then, and `state()` read after this call says it already
-    /// (`phase`, `me`; `LoginScreen.lost`).
+    /// (`phase`, `me`; `LoginScreen.lost`). One that no answer names was never
+    /// in the saved data.
     ///
     /// `AccountSnapshot.kept_revision` says when to ask again: when it is
     /// higher than it was in the `state()` read before this call. Not than after

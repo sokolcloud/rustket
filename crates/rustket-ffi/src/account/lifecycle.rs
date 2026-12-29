@@ -531,6 +531,7 @@ fn resume(actor: &mut Actor) {
     // The connections of before the suspension are likely dead.
     session::renew_rest(actor);
     browser::resume(actor);
+    cache::try_again(actor);
     if actor.is_signed_in() {
         actor.life.resumed_from = Some(actor.life.resumed_from.map_or(at, |r| r.min(at)));
         actor.life.resume_ready = true;

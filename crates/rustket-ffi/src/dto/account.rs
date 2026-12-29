@@ -806,7 +806,7 @@ impl KeepUnsent {
 
 /// A message of the person's that the server has not confirmed
 /// (`Account.kept_messages`): on its way, waiting or failed, or dropped with
-/// its room.
+/// its room; or one of the saved data that is over (`settled`).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct KeptMessage {
     pub rid: String,
@@ -825,6 +825,11 @@ pub struct KeptMessage {
     /// `room_gone`; `None` when no name was known.
     #[uniffi(default = None)]
     pub room_name: Option<String>,
+    /// This process read it from the saved data, and it does not wait any
+    /// more: the server has it, or it was deleted or discarded. Without this
+    /// such a message could not be told from one that was never saved.
+    #[uniffi(default = false)]
+    pub settled: bool,
 }
 
 /// One-off events of an account, delivered in order and never coalesced.

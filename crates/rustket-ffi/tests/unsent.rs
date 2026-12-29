@@ -341,6 +341,8 @@ fn a_message_on_its_way_comes_back_and_is_there_once() {
     let t = obs.wait_timeline("sent", |t| is_sent(t, &id));
     assert_eq!(t.rows.iter().filter(|r| r.id == id).count(), 1);
     assert_eq!(w.sends(&id), 1, "sent twice");
+    // Who asks only now hears that it was there and is over.
+    assert_eq!(kept(&r.account), Ok(vec![settled(&id)]));
     let now = rocketchat::RcDate::now().timestamp_millis();
     let mut history = w.rooms.history.lock().unwrap();
     history.get_mut(QUIET).unwrap().push((now, copy));
@@ -351,6 +353,7 @@ fn a_message_on_its_way_comes_back_and_is_there_once() {
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
     assert!(is_sent(&room.snapshot(), &id));
+    assert_eq!(kept(&r.account), Ok(Vec::new()));
 }
 
 /// What waited when the process ended goes out by itself in the next one, in
@@ -1360,6 +1363,14 @@ fn in_quiet(id: &str, on_disk: bool) -> KeptMessage {
         on_disk,
         room_gone: false,
         room_name: None,
+        settled: false,
+    }
+}
+
+fn settled(id: &str) -> KeptMessage {
+    KeptMessage {
+        settled: true,
+        ..in_quiet(id, false)
     }
 }
 
@@ -1447,8 +1458,9 @@ fn kept_messages_are_named_with_what_the_disk_holds() {
         kept(&r.account) == Ok(vec![in_quiet(&id, false)])
     });
     let a = room.clone();
-    a.discard(id);
-    wait_until("discarded", || kept(&r.account) == Ok(Vec::new()));
+    a.discard(id.clone());
+    // Known to have been there, for this process.
+    wait_until("discarded", || kept(&r.account) == Ok(vec![settled(&id)]));
     drop((room, a, r));
 
     let r = run_with(&w.dirs, &w.store, KeepUnsent::default());

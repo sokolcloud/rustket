@@ -74,7 +74,8 @@ pub struct AccountCache {
     user: Option<String>,
     /// Account whose cache is being opened.
     opening: Option<String>,
-    /// Opening failed for this account (not retried in this run).
+    /// Opening failed for this account (not retried before
+    /// [`Self::try_again`]).
     failed_for: Option<String>,
     /// When the shown cache was written (Unix ms).
     saved_at: Option<i64>,
@@ -112,7 +113,8 @@ pub enum Pass {
     /// The cache is being opened for this user, or its directory is busy
     /// with a deletion ([`PurgedDirs::busy`]): nothing yet.
     Opening,
-    /// Opening failed for this user: no cache in this run.
+    /// Opening failed for this user: no cache in this run, unless the caller
+    /// asks for another try ([`AccountCache::try_again`]).
     Failed,
     /// Open it: run `CacheHandle::open(dir, user, preload)` off the handler
     /// and give the result to [`AccountCache::opened`]. Everything the state
@@ -232,8 +234,7 @@ pub enum OpenOutcome {
     /// directory was purged while it was opening) and report it
     /// ([`PurgedDirs::deleted`]).
     Stale { destroy: Option<PurgeJob> },
-    /// Opening failed (the caller logs the text); not tried again in this
-    /// run.
+    /// Opening failed (the caller logs the text); not tried again by itself.
     Failed(String),
     /// Installed.
     Ready(Box<Restored>),
@@ -562,9 +563,15 @@ impl AccountCache {
         self.opening.is_some()
     }
 
-    /// Whether opening failed for the account (not retried in this run).
+    /// Whether opening failed for the account.
     pub fn open_failed(&self) -> bool {
         self.failed_for.is_some()
+    }
+
+    /// The next pass opens again after a failure. What it finds then comes as
+    /// late as from a slow open.
+    pub fn try_again(&mut self) {
+        self.failed_for = None;
     }
 
     /// When the shown cache was written (Unix ms).
