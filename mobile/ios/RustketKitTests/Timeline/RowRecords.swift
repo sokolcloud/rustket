@@ -16,10 +16,11 @@ enum RowRecords {
     }
 
     static func header(
-        body: EncryptedBody? = nil, send: SendAvailability = .allowed, encrypted: Bool = false
+        body: EncryptedBody? = nil, send: SendAvailability = .allowed, encrypted: Bool = false,
+        canReact: Bool = true
     ) -> RoomHeader {
         RoomHeader(
-            name: "general", kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: true, dmStatus: nil,
+            name: "general", kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: canReact, dmStatus: nil,
             threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: nil,
             detailsDigest: 0,
             encryption: RoomEncryption(
@@ -28,11 +29,12 @@ enum RowRecords {
 
     static func context(
         me: String? = "maya", body: EncryptedBody? = nil, formats: RowFormats = formats(), texts: Texts = .english,
-        now: Int64 = at, send: SendAvailability = .allowed, encrypted: Bool = false
+        now: Int64 = at, send: SendAvailability = .allowed, encrypted: Bool = false,
+        canReact: Bool = true
     ) -> RowContext {
         RowContext(
-            header(body: body, send: send, encrypted: encrypted), formats: formats, texts: texts, me: me,
-            now: Date(timeIntervalSince1970: Double(now) / 1000))
+            header(body: body, send: send, encrypted: encrypted, canReact: canReact), formats: formats, texts: texts,
+            me: me, now: Date(timeIntervalSince1970: Double(now) / 1000))
     }
 
     static func author(_ name: String = "Bob", username: String? = "bob", isMe: Bool = false) -> Author {
@@ -136,8 +138,10 @@ enum RowRecords {
 
     static func removed(depth: UInt8 = 0) -> Attachment { Attachment(depth: depth, content: .removed) }
 
-    static func reaction(_ emoji: String, count: UInt32 = 1, mine: Bool = false) -> ReactionStub {
-        ReactionStub(key: ":x:", emoji: emoji, imageUrl: nil, count: count, mine: mine)
+    static func reaction(
+        _ emoji: String, count: UInt32 = 1, mine: Bool = false, key: String = ":x:", imageUrl: String? = nil
+    ) -> ReactionStub {
+        ReactionStub(key: key, emoji: emoji, imageUrl: imageUrl, count: count, mine: mine)
     }
 }
 

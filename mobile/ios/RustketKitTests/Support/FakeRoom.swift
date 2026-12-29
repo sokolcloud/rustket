@@ -23,6 +23,11 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var retryAnswer: (@Sendable (_ id: String) async throws -> Void)?
     private var retriedAnswer: (@Sendable () async -> Void)?
     private var agreeAnswer: (@Sendable () async throws -> Void)?
+    private var changeAnswer: (@Sendable (_ call: String) async throws -> Void)?
+    private var actionsAnswer: (@Sendable (_ message: String) async throws -> [MessageAction])?
+    private var whoAnswer: (@Sendable (_ message: String) async throws -> WhoReacted)?
+    private var linkAnswer: (@Sendable (_ message: String) async throws -> String)?
+    private let held = HeldDetach()
     private var given: [String] = []
     private var givenIds: [String] = []
     private var quoted: [[String]] = []
@@ -37,7 +42,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     }
 
     /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "reveal <id>",
-    /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "detach", in order. What the core
+    /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "actions <id>", "who <id>", "link <id>",
+    /// "react <key> <id>", "unreact <key> <id>", "pin <id>", "unpin <id>", "star <id>", "unstar <id>", "delete <id>",
+    /// "unread <id>", "detach", in order. What the core
     /// would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
 
@@ -308,7 +315,82 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     func setDraft(_ text: String) { lock.withLock { givenDrafts.append(text) } }
 
-    func detach() { lock.withLock { made.append("detach") } }
+    /// Without an answer the core lists nothing.
+    func onActions(_ answer: @escaping @Sendable (_ message: String) async throws -> [MessageAction]) {
+        lock.withLock { actionsAnswer = answer }
+    }
+
+    /// Without an answer nobody has reacted.
+    func onWho(_ answer: @escaping @Sendable (_ message: String) async throws -> WhoReacted) {
+        lock.withLock { whoAnswer = answer }
+    }
+
+    func onLink(_ answer: @escaping @Sendable (_ message: String) async throws -> String) {
+        lock.withLock { linkAnswer = answer }
+    }
+
+    /// Runs with each change, as `calls` has it. Without an answer it is done.
+    func onChange(_ answer: @escaping @Sendable (_ call: String) async throws -> Void) {
+        lock.withLock { changeAnswer = answer }
+    }
+
+    func messageActions(_ messageId: String) async throws -> [MessageAction] {
+        let answer = lock.withLock {
+            made.append("actions \(messageId)")
+            return actionsAnswer
+        }
+        return try await answer?(messageId) ?? []
+    }
+
+    func whoReacted(_ messageId: String) async throws -> WhoReacted {
+        let answer = lock.withLock {
+            made.append("who \(messageId)")
+            return whoAnswer
+        }
+        return try await answer?(messageId) ?? WhoReacted(reactions: [], moreReactions: 0)
+    }
+
+    func messageLink(_ messageId: String) async throws -> String {
+        let answer = lock.withLock {
+            made.append("link \(messageId)")
+            return linkAnswer
+        }
+        return try await answer?(messageId) ?? ""
+    }
+
+    func beginChange() { held.beginChange() }
+
+    func endChange() { if held.endChange() { detached() } }
+
+    /// As in the core nothing can be asked for after `detach`.
+    private func change(_ call: String) async throws {
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        let answer = lock.withLock {
+            made.append(call)
+            return changeAnswer
+        }
+        try await answer?(call)
+    }
+
+    func react(_ messageId: String, reaction: String, on: Bool) async throws {
+        try await change("\(on ? "react" : "unreact") \(reaction) \(messageId)")
+    }
+
+    func pinMessage(_ messageId: String, pin: Bool) async throws {
+        try await change("\(pin ? "pin" : "unpin") \(messageId)")
+    }
+
+    func starMessage(_ messageId: String, star: Bool) async throws {
+        try await change("\(star ? "star" : "unstar") \(messageId)")
+    }
+
+    func deleteMessage(_ messageId: String) async throws { try await change("delete \(messageId)") }
+
+    func markUnread(_ messageId: String) async throws { try await change("unread \(messageId)") }
+
+    func detach() { if held.detach() { detached() } }
+
+    private func detached() { lock.withLock { made.append("detach") } }
 }
 
 extension MessageRow {

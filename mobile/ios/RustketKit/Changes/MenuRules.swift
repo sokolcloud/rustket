@@ -1,0 +1,90 @@
+import RustketCore
+
+/// What may be chosen for a message.
+public enum MenuEntry: Hashable, CaseIterable, Sendable {
+    case quote, reactions
+    case copyText, selectText, copyLink
+    case pin, unpin, star, unstar, markUnread
+    case delete
+
+    public var name: LocalizedText {
+        switch self {
+        case .quote: return L10n.room_timeline_act_quote
+        case .reactions: return L10n.room_timeline_act_reactions
+        case .copyText: return L10n.room_timeline_act_copy_text
+        case .selectText: return L10n.mobile_room_select_text
+        case .copyLink: return L10n.room_timeline_act_copy_link
+        case .pin: return L10n.room_timeline_act_pin
+        case .unpin: return L10n.room_timeline_act_unpin
+        case .star: return L10n.room_timeline_act_star
+        case .unstar: return L10n.room_timeline_act_unstar
+        case .markUnread: return L10n.room_timeline_act_mark_unread
+        case .delete: return L10n.room_timeline_act_delete
+        }
+    }
+
+    /// It takes something away for good.
+    public var isDestructive: Bool { self == .delete }
+
+    fileprivate var group: Int {
+        switch self {
+        case .quote, .reactions: return 0
+        case .copyText, .selectText, .copyLink: return 1
+        case .pin, .unpin, .star, .unstar, .markUnread: return 2
+        case .delete: return 3
+        }
+    }
+}
+
+public struct MessageMenu: Equatable, Sendable, Unprinted {
+    /// None of them is empty.
+    public let groups: [[MenuEntry]]
+    /// The quick reactions above them; empty: the message takes none.
+    public let quick: [QuickReaction]
+
+    public var isEmpty: Bool { groups.isEmpty && quick.isEmpty }
+}
+
+/// The menu of a message, in the order that Android has.
+public enum MenuRules {
+    /// Whether the core may list anything for the message: it is the server's, and it is no line of the system and none
+    /// that stands for a removed one.
+    static func mayAct(_ row: MessageRow) -> Bool {
+        guard row.delivery == .sent, !row.ephemeral else { return false }
+        switch row.body {
+        case .rich, .encrypted: return true
+        case .system, .removed: return false
+        }
+    }
+
+    /// `actions`: the core's, in its order; `own`: what the row offers by itself, which is all there is before they
+    /// come. `reactions`: what the message has.
+    static func menu(_ actions: [MessageAction], own: RowChoices, reactions: [ReactionStub] = []) -> MessageMenu {
+        var entries = actions.compactMap(entry)
+        // Whether the row can be quoted here it knows itself: the core knows nothing of a covered text.
+        if !own.quote { entries.removeAll { $0 == .quote } }
+        if own.quote, !entries.contains(.quote) { entries.insert(.quote, at: 0) }
+        if own.copy { entries.insert(contentsOf: [.copyText, .selectText], at: 0) }
+        let groups = (0...3).map { group in entries.filter { $0.group == group } }
+        return MessageMenu(
+            groups: groups.filter { !$0.isEmpty }, quick: actions.contains(.react) ? QuickRules.row(reactions) : [])
+    }
+
+    /// Nil: it is no entry, or nothing here can do it yet.
+    private static func entry(_ action: MessageAction) -> MenuEntry? {
+        switch action {
+        case .quote: return .quote
+        case .reactions: return .reactions
+        case .copyLink: return .copyLink
+        case .pin: return .pin
+        case .unpin: return .unpin
+        case .star: return .star
+        case .unstar: return .unstar
+        case .markUnread: return .markUnread
+        case .delete: return .delete
+        // The quick reactions.
+        case .react: return nil
+        case .edit, .replyInThread, .follow, .unfollow, .report, .reportUser, .forward, .startDiscussion: return nil
+        }
+    }
+}

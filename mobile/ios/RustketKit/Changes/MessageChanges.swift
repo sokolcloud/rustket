@@ -1,0 +1,191 @@
+import Observation
+import RustketCore
+
+/// What is on its way of one message. Its row reads it and holds it, as whoever else shows it: all have the same one, and
+/// with the last of them it goes.
+@MainActor
+@Observable
+public final class MessageState {
+    public private(set) var changes: [MessageChange] = []
+    /// One of them has been under way for half a second: a ring stands at the row.
+    public private(set) var isSlow = false
+
+    nonisolated init() {}
+
+    public func isUnderWay(_ kind: MessageChange.Kind) -> Bool { changes.contains { $0.kind == kind } }
+
+    /// The chip takes no tap.
+    public func isUnderWay(_ chip: ReactionChip) -> Bool { changes.contains(where: chip.change.isSame) }
+
+    fileprivate func set(_ changes: [MessageChange], isSlow: Bool) {
+        if self.changes != changes { self.changes = changes }
+        if self.isSlow != isSlow { self.isSlow = isSlow }
+    }
+}
+
+extension MessageState: CustomReflectable {
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// The changes of messages that an account has asked for. They belong to no page: a room that is left, another page and
+/// the background end none of them. Each is asked for once, and its end is told once, unless the session has ended.
+@MainActor
+public final class MessageChanges {
+    /// From when on a change is shown by a ring.
+    static let patience = Duration.milliseconds(500)
+
+    private struct Place: Hashable, Unprinted {
+        let rid: String
+        let message: String
+    }
+
+    private struct Held {
+        weak var state: MessageState?
+    }
+
+    @MainActor
+    private final class Running {
+        let place: Place
+        let room: String
+        let change: MessageChange
+        let state: MessageState
+        var isSlow = false
+        var timer: Task<Void, Never>?
+
+        init(_ place: Place, room: String, _ change: MessageChange, _ state: MessageState) {
+            (self.place, self.room, self.change, self.state) = (place, room, change, state)
+        }
+    }
+
+    private struct Failure: Sendable, Unprinted {
+        let error: any Error
+        let send: SendAvailability
+    }
+
+    /// Of each change that has ended.
+    var told: @MainActor (ChangeTold) -> Void = { _ in }
+
+    private let tracker: CallTracker
+    private let clock: ModelClock
+    private let log: @Sendable (String) -> Void
+    private var running: [Running] = []
+    private var states: [Place: Held] = [:]
+    private var most = 256
+    private var isClosed = false
+
+    init(tracker: CallTracker, clock: ModelClock, log: @escaping @Sendable (String) -> Void) {
+        self.tracker = tracker
+        self.clock = clock
+        self.log = log
+    }
+
+    /// How many are on their way.
+    var count: Int { running.count }
+    /// Of how many messages something is remembered.
+    var held: Int { states.count }
+
+    /// What is on its way of this message. To be held as long as it is shown.
+    public func state(_ rid: String, _ message: String) -> MessageState {
+        let place = Place(rid: rid, message: message)
+        if let state = states[place]?.state { return state }
+        if states.count >= most {
+            sweep()
+            most = max(256, states.count * 2)
+        }
+        let state = MessageState()
+        states[place] = Held(state: state)
+        return state
+    }
+
+    private func sweep() { states = states.filter { $0.value.state != nil } }
+
+    /// False: the same is on its way already, and nothing is said. Once this returns the room may be detached: the
+    /// change is asked for all the same. `named`: the room's name.
+    @discardableResult
+    func begin(_ change: MessageChange, of message: String, in room: any RoomCalls, named name: String) -> Bool {
+        let rid = room.rid()
+        let state = state(rid, message)
+        guard !isClosed, !state.changes.contains(where: change.isSame) else { return false }
+        let one = Running(Place(rid: rid, message: message), room: name, change, state)
+        running.append(one)
+        show(state)
+        time(one)
+        room.beginChange()
+        Task { [weak self, tracker] in
+            let failure = await Self.ask(change, message, room, tracker)
+            self?.ended(one, failure)
+        }
+        return true
+    }
+
+    /// Nil: it is done.
+    private static func ask(
+        _ change: MessageChange, _ message: String, _ room: any RoomCalls, _ tracker: CallTracker
+    ) async -> Failure? {
+        try? await tracker.run { () -> Failure? in
+            defer { room.endChange() }
+            do {
+                try await change.ask(room, message)
+                return nil
+            } catch {
+                return Failure(error: error, send: room.snapshot().header.send)
+            }
+        }
+    }
+
+    private func time(_ one: Running) {
+        let until = clock.now() + Self.patience
+        one.timer = Task { [weak self, weak one, clock] in
+            do { try await clock.wait(until) } catch { return }
+            guard let self, let one, !Task.isCancelled else { return }
+            one.isSlow = true
+            show(one.state)
+        }
+    }
+
+    private func show(_ state: MessageState) {
+        let all = running.filter { $0.state === state }
+        state.set(all.map(\.change), isSlow: all.contains(where: \.isSlow))
+    }
+
+    private func ended(_ one: Running, _ failure: Failure?) {
+        // Of a session that has ended nothing is told.
+        guard let index = running.firstIndex(where: { $0 === one }) else { return }
+        running.remove(at: index)
+        one.timer?.cancel()
+        show(one.state)
+        var end = ChangeTold.End.done
+        if let failure, !(one.change == .delete && ChangeFailure.isGone(failure.error)) {
+            log("message not changed: \(ErrorName.of(failure.error))")
+            if ChangeFailure.isEnd(failure.error) { return }
+            end = .failed(
+                isCertain: !ChangeFailure.mayHaveHappened(failure.error),
+                ChangeFailure.text(one.change, failure.error, send: failure.send))
+        }
+        told(
+            ChangeTold(
+                rid: one.place.rid, room: one.room, message: one.place.message, change: one.change, end: end))
+    }
+
+    /// Whoever asked is not signed in any more. The calls go on to their end, and nobody hears of it.
+    func drop() {
+        let all = running
+        running = []
+        for one in all {
+            one.timer?.cancel()
+            show(one.state)
+        }
+        sweep()
+    }
+
+    func close() {
+        isClosed = true
+        drop()
+        states = [:]
+        told = { _ in }
+    }
+}
+
+extension MessageChanges: CustomReflectable {
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}

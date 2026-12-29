@@ -90,9 +90,9 @@ final class QuoteRulesTests: XCTestCase {
         ]
         for (name, row, quote, copy) in table {
             let choices = RowValue(row, in: R.context()).face(startsGroup: false).choices
-            XCTAssertEqual(choices, RowChoices(quote: quote, copy: copy), name)
+            XCTAssertEqual([choices.quote, choices.copy], [quote, copy], name)
             let closed = RowValue(row, in: R.context(send: .readOnly)).face(startsGroup: true).choices
-            XCTAssertEqual(closed, RowChoices(quote: false, copy: copy), name + ", nobody writes here")
+            XCTAssertEqual([closed.quote, closed.copy], [false, copy], name + ", nobody writes here")
         }
     }
 
@@ -101,7 +101,7 @@ final class QuoteRulesTests: XCTestCase {
             let value = RowValue(R.row(collapsed: collapsed), in: R.context())
             XCTAssertEqual(value.face(startsGroup: true).choices, .none)
             let shown = value.face(startsGroup: true, showsAnyway: true)
-            XCTAssertEqual(shown.choices, RowChoices(quote: true, copy: true))
+            XCTAssertEqual(shown.choices, RowChoices(quote: true, copy: true, more: true))
             let hidden = value.quoteWords(showsAnyway: false)
             XCTAssertEqual(hidden?.author, "Bob")
             XCTAssertNil(hidden?.excerpt)
@@ -115,7 +115,7 @@ final class QuoteRulesTests: XCTestCase {
         func actions(_ row: MessageRow) -> [String] {
             RowValue(row, in: R.context()).face(startsGroup: true).spoken.actions.map(\.name)
         }
-        XCTAssertEqual(actions(R.row(body)), ["Quote", "Copy text", "Select text…", "Link: the plan"])
+        XCTAssertEqual(actions(R.row(body)), ["Quote", "Copy text", "Select text…", "More", "Link: the plan"])
         XCTAssertEqual(
             actions(R.row(body, delivery: failure)),
             ["Retry", "Discard", "Copy text", "Select text…", "Link: the plan"])

@@ -166,6 +166,7 @@ final class FacadeAccount: AccountCalls {
 
 final class FacadeRoom: RoomCalls {
     private let room: Room
+    private let held = HeldDetach()
 
     init(_ room: Room) {
         self.room = room
@@ -209,5 +210,33 @@ final class FacadeRoom: RoomCalls {
 
     func setDraft(_ text: String) { room.setDraft(text: text) }
 
-    func detach() { room.detach() }
+    func messageActions(_ messageId: String) async throws -> [MessageAction] {
+        try await room.messageActions(messageId: messageId)
+    }
+
+    func whoReacted(_ messageId: String) async throws -> WhoReacted { try await room.whoReacted(messageId: messageId) }
+
+    func messageLink(_ messageId: String) async throws -> String { try await room.messageLink(messageId: messageId) }
+
+    func beginChange() { held.beginChange() }
+
+    func endChange() { if held.endChange() { room.detach() } }
+
+    func react(_ messageId: String, reaction: String, on: Bool) async throws {
+        try await room.react(messageId: messageId, reaction: reaction, on: on)
+    }
+
+    func pinMessage(_ messageId: String, pin: Bool) async throws {
+        try await room.pinMessage(messageId: messageId, pin: pin)
+    }
+
+    func starMessage(_ messageId: String, star: Bool) async throws {
+        try await room.starMessage(messageId: messageId, star: star)
+    }
+
+    func deleteMessage(_ messageId: String) async throws { try await room.deleteMessage(messageId: messageId) }
+
+    func markUnread(_ messageId: String) async throws { try await room.markUnread(messageId: messageId) }
+
+    func detach() { if held.detach() { room.detach() } }
 }

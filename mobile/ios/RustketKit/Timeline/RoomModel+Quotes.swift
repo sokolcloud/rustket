@@ -61,11 +61,9 @@ extension RoomModel {
     /// "Copy text"; `atMs` as in `quote`. Nil: there is none to be copied.
     public func copy(_ id: String, atMs: Int64? = nil) -> MessageText? {
         let row = drawnRow(id)
-        guard newest != nil, !saysGone(id, atMs: row?.atMs ?? atMs), let row,
-            let line = view.lines.last(where: { $0.id == TimelineLines.id(ofMessage: id) })
+        guard newest != nil, !saysGone(id, atMs: row?.atMs ?? atMs), let row, let face = drawnFace(id),
+            face.choices.copy
         else { return nil }
-        let face = row.face(startsGroup: true, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers)
-        guard face.choices.copy else { return nil }
         return MessageText(
             id: id, atMs: row.atMs, author: face.author ?? "", words: face.words, staysHere: row.isDecrypted,
             isCut: row.isTextCut)
@@ -102,6 +100,13 @@ extension RoomModel {
     private func drawnRow(_ id: String) -> RowValue? {
         guard case .message(let row)? = view.item(TimelineLines.id(ofMessage: id)) else { return nil }
         return row
+    }
+
+    /// As it is on screen, with its author.
+    func drawnFace(_ id: String) -> RowFace? {
+        guard let line = view.lines.last(where: { $0.id == TimelineLines.id(ofMessage: id) }) else { return nil }
+        return drawnRow(id)?.face(
+            startsGroup: true, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers)
     }
 
     /// Of bars without words, as after a new start, by the rows that are drawn.

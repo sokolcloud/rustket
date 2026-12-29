@@ -19,6 +19,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case copy
         /// Shows its text on a page, where a part of it can be selected.
         case selectText
+        /// Shows all that can be done with it.
+        case more
     }
 
     public let name: String
@@ -108,6 +110,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 (.quote, L10n.room_timeline_act_quote, choices.quote),
                 (.copy, L10n.room_timeline_act_copy_text, choices.copy),
                 (.selectText, L10n.mobile_room_select_text, choices.copy),
+                (.more, L10n.room_timeline_more, choices.more),
             ]
             return all.filter(\.2).map { RowAction(name: texts.resolve($0.1), kind: $0.0) }
         }

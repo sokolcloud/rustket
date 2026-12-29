@@ -111,7 +111,9 @@ final class RowValueTests: XCTestCase {
             Array(face(row).parts.suffix(2)),
             [
                 .reactions(
-                    RowReactions(chips: [ReactionChip(emoji: "👍", count: "12", isMine: true)], more: "+7")),
+                    RowReactions(
+                        chips: [ReactionChip(key: ":x:", emoji: "👍", isCustom: false, count: "12", isMine: true)],
+                        more: "+7", canReact: true)),
                 .thread(
                     ThreadLine(
                         replies: "1 reply", lastReply: "Last reply 20 Dec 2026 at 10:30",
@@ -297,7 +299,7 @@ final class RowValueTests: XCTestCase {
         for other in [
             R.context(now: R.at + R.day), R.context(me: "bob"), R.context(body: .waitingKeys),
             R.context(formats: R.formats("en_US")), R.context(formats: R.formats(zone: zone)),
-            R.context(texts: russian), R.context(send: .muted),
+            R.context(texts: russian), R.context(send: .muted), R.context(canReact: false),
         ] {
             XCTAssertNotEqual(one, other)
         }

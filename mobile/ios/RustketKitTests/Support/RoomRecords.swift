@@ -6,10 +6,11 @@ import RustketCore
 extension Records {
     static func header(
         _ name: String = "general", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
-        join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off, marked: Bool = false
+        join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off, marked: Bool = false,
+        canReact: Bool = true
     ) -> RoomHeader {
         RoomHeader(
-            name: name, kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: true, dmStatus: nil,
+            name: name, kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: canReact, dmStatus: nil,
             threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: join,
             detailsDigest: 0,
             encryption: RoomEncryption(
@@ -23,14 +24,15 @@ extension Records {
     static func message(
         _ id: String, at ms: Int64 = 0, revision: UInt64 = 1, text: String = "", body: MessageBody? = nil,
         follows: Bool = false, mine: Bool = false, delivery: Delivery = .sent,
-        maybeSent: Bool = false, ephemeral: Bool = false
+        maybeSent: Bool = false, ephemeral: Bool = false, reactions: [ReactionStub] = []
     ) -> MessageRow {
         MessageRow(
             id: id, revision: revision, tsMs: ms,
             author: Author(userId: "u", username: "leo", name: "Leo", avatarUrl: nil, isMe: mine),
             body: body ?? .system(text: L10n.mobile_text(text: text)), edited: false,
             thread: nil, tmid: nil, inThread: nil,
-            attachments: [], moreAttachments: 0, partHidden: false, reactions: [], moreReactions: 0, delivery: delivery,
+            attachments: [], moreAttachments: 0, partHidden: false, reactions: reactions, moreReactions: 0,
+            delivery: delivery,
             ephemeral: ephemeral, followsPrevious: follows, maybeSent: maybeSent)
     }
 

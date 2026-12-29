@@ -77,16 +77,24 @@ public final class RoomModel {
     /// The message whose text has a page of its own, "Select text…". Nil: there is no page.
     public internal(set) var selecting: MessageText?
 
+    /// "Who reacted" over the room. Nil: it is not open.
+    public internal(set) var who: ReactedModel?
+
+    /// The last menu that was opened.
+    @ObservationIgnored var opening: MenuOpening?
+
     /// How the list stood when it went off the screen, for `view.epoch`; nil: at its end.
     @ObservationIgnored public private(set) var place: TimelineHold?
 
-    @ObservationIgnored private let tracker: CallTracker
+    @ObservationIgnored let tracker: CallTracker
     @ObservationIgnored let around: RoomSurroundings
     @ObservationIgnored private let onGone: @MainActor () -> Void
-    @ObservationIgnored private let log: @Sendable (String) -> Void
+    @ObservationIgnored let log: @Sendable (String) -> Void
+    /// The account's.
+    @ObservationIgnored let changes: MessageChanges
     /// Nil once closed: the core of an account ends only with its last reference.
     @ObservationIgnored private var account: (any AccountCalls)?
-    @ObservationIgnored private var calls: (any RoomCalls)?
+    @ObservationIgnored private(set) var calls: (any RoomCalls)?
     @ObservationIgnored private var feed: RoomFeed?
     /// Another one after each opening and each end: the answer to an older one counts no more.
     @ObservationIgnored private var number = 0
@@ -129,7 +137,7 @@ public final class RoomModel {
     /// room.
     init(
         rid: String, account: any AccountCalls, tracker: CallTracker, around: RoomSurroundings = RoomSurroundings(),
-        desk: Composers.Desk? = nil,
+        desk: Composers.Desk? = nil, changes: MessageChanges? = nil,
         onGone: @escaping @MainActor () -> Void, log: @escaping @Sendable (String) -> Void
     ) {
         self.rid = rid
@@ -138,6 +146,7 @@ public final class RoomModel {
         self.around = around
         self.onGone = onGone
         self.log = log
+        self.changes = changes ?? MessageChanges(tracker: tracker, clock: around.clock, log: log)
         phase = .opening
         reading = ReadingModel(around: around, tracker: tracker, log: log)
         writing = RoomWriting(
@@ -149,7 +158,7 @@ public final class RoomModel {
     /// Goes on with a room that is open already: nothing that came for it meanwhile is lost.
     init(
         _ opened: OpenedRoom, account: any AccountCalls, tracker: CallTracker,
-        around: RoomSurroundings = RoomSurroundings(), desk: Composers.Desk? = nil,
+        around: RoomSurroundings = RoomSurroundings(), desk: Composers.Desk? = nil, changes: MessageChanges? = nil,
         onGone: @escaping @MainActor () -> Void,
         log: @escaping @Sendable (String) -> Void
     ) {
@@ -159,6 +168,7 @@ public final class RoomModel {
         self.around = around
         self.onGone = onGone
         self.log = log
+        self.changes = changes ?? MessageChanges(tracker: tracker, clock: around.clock, log: log)
         phase = .open
         calls = opened.calls
         feed = opened.feed
@@ -291,6 +301,9 @@ public final class RoomModel {
         feed = nil
         newest = nil
         selecting = nil
+        opening?.end()
+        opening = nil
+        closeWho()
         isHeld = false
         isWaiting = false
         pageWaiters = []
@@ -364,6 +377,7 @@ public final class RoomModel {
             snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
         newest = snapshot
         dropDeletedText()
+        followWho()
         reading.take(snapshot)
         writing.timelineChanged()
         isWaiting = true

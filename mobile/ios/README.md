@@ -889,6 +889,24 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
   sent, for it then has the server's time. A message that the server has stored and refused all the same reads "not
   sent" until its copy comes. The server marks a room as read when one writes in it, so the unread line may go.
 
+### What is done with a message
+
+In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
+
+- A change (a reaction, a pin, a star, "Delete", "Mark unread") belongs to its account: `AccountModel.changes`. The page,
+  the background and another room end none. It is asked for once for each tap, one of a kind at a time for a message, a
+  reaction by its key or its emoji. Its failure is told once, with the room's name when that room is not on top; a session
+  that has ended tells nothing.
+- **A handle is not detached while a change of it is under way** (`HeldDetach`). The core refuses what is asked after
+  `detach()`, and a Swift task that asks need not have run when the page goes: `beginChange()` comes before the task.
+- Whether a failed change may have been made is asked only of `ChangeFailure.mayHaveHappened`.
+- What is on its way of a message is a small object of its own, `MessageState`. The row holds it: all who ask for the same
+  message get the same one, and only what reads it is drawn anew. The account keeps no strong reference but for a change.
+- A menu has the row's own entries at once. Each opening gets its own answer or none, and `MenuOpening.whole` is always run.
+- "Mark unread" goes through `AppModel.markUnread`: nothing of the room counts as seen before the call is begun, so none of
+  its notifications is taken away.
+- A link goes from the core to the pasteboard and nowhere else.
+
 ### What was typed survives
 
 Also in `RustketKit/Composer/`. A draft, and a message between the tap on "Send" and the server's word, outlive the

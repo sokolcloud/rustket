@@ -467,6 +467,10 @@ public final class AppModel {
             // What a workspace says while it is being removed is of no use any more.
             tell: { [weak self] in if self?.removing.contains(id) == false { self?.messages.post($0) } },
             onUnsaved: { [weak self] in self?.unsaved($0, in: id) },
+            onUnseen: { [weak self] in
+                guard let self else { return }
+                push.sees(roomSeen)
+            },
             notifies: { [weak self] in self?.push.isShowing ?? false },
             log: log)
         account.scene(inFront: scenes.inFront)

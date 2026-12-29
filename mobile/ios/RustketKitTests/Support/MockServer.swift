@@ -105,15 +105,19 @@ final class MockServer: Sendable {
     /// As `revoke`, and the live sessions are told that the server ended them: only once the app is online.
     func forceLogout() async throws { let _: Nothing = try await ask("POST", "force-logout") }
 
-    enum Asked: String { case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send }
+    enum Asked: String {
+        case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send
+        /// All that a message's menu changes, and each by itself.
+        case change, react, delete, pin, star, unread
+    }
     enum Answer: String {
         case ok, hold, cut, error
         /// The next request only: it is asked to come again after 2 s.
         case limit
         case notFound = "not-found"
-        /// Of a send only: done, and never answered.
+        /// Of a send or a change: done, and never answered.
         case lost
-        /// Of a send only.
+        /// Of a send or a change.
         case refused
     }
 
@@ -209,6 +213,23 @@ final class MockServer: Sendable {
     func sent() async throws -> [Outgoing] {
         let all: AllOutgoing = try await ask("GET", "sent")
         return all.sent
+    }
+
+    /// A request that changes a message, in order of arrival.
+    struct Changed: Decodable, Sendable {
+        /// The last part of its path.
+        let what: String
+        let rid: String
+        let id: String
+        /// It changed something.
+        let done: Bool
+    }
+
+    private struct AllChanged: Decodable { let changes: [Changed] }
+
+    func changes() async throws -> [Changed] {
+        let all: AllChanged = try await ask("GET", "changes")
+        return all.changes
     }
 
     struct Stored: Decodable, Sendable {

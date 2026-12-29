@@ -117,7 +117,25 @@ protocol RoomCalls: AnyObject, Sendable {
     /// The core's copy of what is typed, by which the room list has its mark. Queued; blank: there is none. Only
     /// `CoreDraft` calls it.
     func setDraft(_ text: String)
-    /// No callback begins afterwards.
+    /// What may be done with the message now, from the core's memory; empty: nothing.
+    func messageActions(_ messageId: String) async throws -> [MessageAction]
+    /// By reaction, from the core's memory.
+    func whoReacted(_ messageId: String) async throws -> WhoReacted
+    /// For the pasteboard alone: it names the server and the room.
+    func messageLink(_ messageId: String) async throws -> String
+    /// A change of a message is about to be asked for, by the task that is made next: a `detach()` from now on waits for
+    /// its `endChange()`. Only `MessageChanges` calls these two and the changes themselves.
+    func beginChange()
+    func endChange()
+    /// `reaction`: a key of the message's reactions, or an emoji. This and those below return once the server took it
+    /// and the timeline that shows it is there.
+    func react(_ messageId: String, reaction: String, on: Bool) async throws
+    func pinMessage(_ messageId: String, pin: Bool) async throws
+    func starMessage(_ messageId: String, star: Bool) async throws
+    func deleteMessage(_ messageId: String) async throws
+    /// The room is unread from the message on, in the list at once, and no open handle counts as seen any more.
+    func markUnread(_ messageId: String) async throws
+    /// No callback begins afterwards. While a change is under way it is done with the end of that.
     func detach()
 }
 

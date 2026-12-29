@@ -733,6 +733,7 @@
     <string name="mobile_report_sending">正在发送举报…</string>
     <string name="mobile_report_write_first">请先写下发生了什么。</string>
     <string name="mobile_room_add_this_reaction">添加此回应</string>
+    <string name="mobile_room_change_failed_why">%1$s：%2$s</string>
     <string name="mobile_room_closed_gone">该聊天室已不可用：它已被删除，或你已不再是成员。</string>
     <string name="mobile_room_closed_signed_out">由于你已退出登录，聊天室已关闭。</string>
     <string name="mobile_room_discarded">消息已丢弃</string>

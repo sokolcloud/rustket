@@ -49,6 +49,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     let send: SendAvailability
     /// Only then a message can be tried again.
     let line: ComposerLine
+    /// Whether the reader can react here.
+    let canReact: Bool
     /// The start of the day it is.
     private let today: Date
 
@@ -60,6 +62,7 @@ public struct RowContext: Equatable, Sendable, Unprinted {
         isExplained = header.encryption.body != nil
         send = header.send
         line = ComposerLine.of(header)
+        canReact = header.canReact
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = formats.zone
         today = calendar.startOfDay(for: now)
@@ -68,7 +71,7 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     public static func == (one: RowContext, other: RowContext) -> Bool {
         one.texts.language == other.texts.language && one.formats == other.formats && one.me == other.me
             && one.isExplained == other.isExplained && one.send == other.send
-            && one.line == other.line && one.today == other.today
+            && one.line == other.line && one.canReact == other.canReact && one.today == other.today
     }
 
     /// The time of day today, else with the date.
@@ -135,17 +138,26 @@ public struct RowPlaceholder: Equatable, Sendable, Unprinted {
 }
 
 public struct ReactionChip: Equatable, Sendable, Unprinted {
+    /// The server's name of the reaction, by which it is set and taken back.
+    let key: String
     /// `:code:` for one of the server's own.
     public let emoji: String
+    /// It is one of the server's own.
+    let isCustom: Bool
     public let count: String
     /// The reader is among them: marked by a border.
     public let isMine: Bool
+
+    /// What a tap asks.
+    public var change: MessageChange { .react(key: key, emoji: isCustom ? nil : emoji, on: !isMine) }
 }
 
 public struct RowReactions: Equatable, Sendable, Unprinted {
     public let chips: [ReactionChip]
     /// "+3": those that are not listed.
     public let more: String?
+    /// A tap on a chip sets or takes back the reader's own; else it shows who reacted.
+    public let canReact: Bool
 }
 
 public struct ThreadDot: Equatable, Sendable, Unprinted {
@@ -214,8 +226,10 @@ public struct RowChoices: Equatable, Sendable {
     public let quote: Bool
     /// "Copy text" and "Select text…".
     public let copy: Bool
+    /// "More": the server may take a change of the message.
+    public let more: Bool
 
-    static let none = RowChoices(quote: false, copy: false)
+    static let none = RowChoices(quote: false, copy: false, more: false)
 }
 
 /// What is on screen of a row, and what VoiceOver hears of it.
@@ -393,7 +407,8 @@ private struct RowBuilding {
     }
 
     func look(_ content: RowContent) -> RowValue.Look {
-        let choices = RowChoices(quote: QuoteRules.canQuote(row, context.line), copy: hasText(content))
+        let choices = RowChoices(
+            quote: QuoteRules.canQuote(row, context.line), copy: hasText(content), more: MenuRules.mayAct(row))
         if isSystem {
             // Its time is only heard.
             let spoken = RowSpoken(
@@ -489,10 +504,13 @@ private struct RowBuilding {
                 .reactions(
                     RowReactions(
                         chips: row.reactions.map {
-                            ReactionChip(emoji: $0.emoji, count: String($0.count), isMine: $0.mine)
+                            ReactionChip(
+                                key: $0.key, emoji: $0.emoji, isCustom: $0.imageUrl != nil, count: String($0.count),
+                                isMine: $0.mine)
                         },
                         more: row.moreReactions == 0
-                            ? nil : texts.resolve(L10n.mobile_room_more_reactions(count: String(row.moreReactions))))))
+                            ? nil : texts.resolve(L10n.mobile_room_more_reactions(count: String(row.moreReactions))),
+                        canReact: context.canReact)))
         }
         if let thread = row.thread { parts.append(.thread(line(thread))) }
         if let failed { parts.append(.failed(failed)) }

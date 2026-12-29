@@ -43,6 +43,8 @@ public final class ReadingModel {
     @ObservationIgnored private var list = ListOnScreen.away
     /// The room is before the person's eyes, whatever of it is there.
     @ObservationIgnored private var isOnScreen = false
+    /// The person marks the room as unread.
+    @ObservationIgnored private var isLeaving = false
     /// The first page of the timeline is drawn. Without it the room is not told as shown: the core marks one that
     /// has no last seen time at once, and only an error or a saved message may stand there.
     @ObservationIgnored private var hasPage = false
@@ -380,7 +382,8 @@ public final class ReadingModel {
     /// Whether the room is before the person's eyes may have changed.
     func refresh() {
         let wasOnScreen = isOnScreen
-        isOnScreen = RoomOnScreen.holds(isOpen: reporter.isOpen, isInFront: around.isInFront(), list: list)
+        isOnScreen =
+            !isLeaving && RoomOnScreen.holds(isOpen: reporter.isOpen, isInFront: around.isInFront(), list: list)
         tellVisible()
         guard isOnScreen != wasOnScreen else { return }
         if isOnScreen {
@@ -403,6 +406,12 @@ public final class ReadingModel {
             }
         }
         settle()
+    }
+
+    /// The person marks the room as unread, and its page is about to go: nothing of it is seen any more.
+    func leaves() {
+        isLeaving = true
+        refresh()
     }
 
     private func losePage() {

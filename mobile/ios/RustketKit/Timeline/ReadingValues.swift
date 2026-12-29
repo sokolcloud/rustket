@@ -49,6 +49,8 @@ struct RoomSurroundings {
     var row: @MainActor () -> RoomRow? = { nil }
     /// The room's name for a sentence that can stand over another workspace.
     var named: @MainActor (String) -> String = { $0 }
+    /// Whether the room is seen has changed, and what follows from it cannot wait.
+    var unseen: @MainActor () -> Void = {}
     /// Posts a message.
     var tell: @MainActor (LocalizedText) -> Void = { _ in }
     /// The person writes in the room, or does something with one of its messages. To scroll is not that.

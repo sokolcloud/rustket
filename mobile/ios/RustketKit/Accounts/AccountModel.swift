@@ -18,6 +18,11 @@ public final class AccountModel: Identifiable {
     public let login: LoginModel
     public private(set) var signingOut = false
 
+    /// The changes of messages that are on their way.
+    public let changes: MessageChanges
+    /// The last one that is done, to be told by ear. That it failed is told here.
+    public private(set) var lastDone: ChangeDone?
+
     @ObservationIgnored private let composers: Composers
     @ObservationIgnored private let leftRooms: LeftRooms
     @ObservationIgnored private let tracker: CallTracker
@@ -31,6 +36,7 @@ public final class AccountModel: Identifiable {
     @ObservationIgnored private let onReachable: @MainActor () -> Void
     @ObservationIgnored private let onSignedIn: @MainActor () -> Void
     @ObservationIgnored private let tell: @MainActor (LocalizedText) -> Void
+    @ObservationIgnored private let onUnseen: @MainActor () -> Void
     @ObservationIgnored private let notifies: @MainActor () -> Bool
     @ObservationIgnored private let log: @Sendable (String) -> Void
     /// Nil once closed: the core ends only with its last reference.
@@ -51,7 +57,8 @@ public final class AccountModel: Identifiable {
     /// account's browser window gave back, with the window's number; `tell` posts a message; `onUnsaved`: the
     /// disk refuses, and something typed here goes with the process, or that is over; `isOpen`: a page has this
     /// room open; `isOnTop`: and nothing lies over it; `named`: a room's name for a sentence that can stand over
-    /// another workspace; `notifies`: the phone shows the notifications that servers send.
+    /// another workspace; `onUnseen`: a room that was before the person's eyes is not any more, and what is taken away
+    /// for a room that is seen has to know it now; `notifies`: the phone shows the notifications that servers send.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
@@ -66,6 +73,7 @@ public final class AccountModel: Identifiable {
         onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
         tell: @escaping @MainActor (LocalizedText) -> Void,
         onUnsaved: @escaping @MainActor (Bool) -> Void = { _ in },
+        onUnseen: @escaping @MainActor () -> Void = {},
         notifies: @escaping @MainActor () -> Bool = { false },
         log: @escaping @Sendable (String) -> Void
     ) {
@@ -95,6 +103,7 @@ public final class AccountModel: Identifiable {
         composers.onRoomGone = { tell(Self.goneWithMessage($0.map(named))) }
         leftRooms = LeftRooms(
             openRoom: openRoom, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) })
+        changes = MessageChanges(tracker: tracker, clock: clock, log: log)
         self.isOnTop = isOnTop
         self.named = named
         self.onShow = onShow
@@ -102,6 +111,7 @@ public final class AccountModel: Identifiable {
         self.onReachable = onReachable
         self.onSignedIn = onSignedIn
         self.tell = tell
+        self.onUnseen = onUnseen
         self.notifies = notifies
         self.log = log
         id = calls.serverId()
@@ -121,6 +131,7 @@ public final class AccountModel: Identifiable {
             address: { owner.account?.info.url ?? "" }, readState: { owner.account?.readState() }, onLink: onLink,
             tell: tell, log: log)
         owner.account = self
+        changes.told = { [weak self] in self?.changed($0) }
         let feed = AccountFeed(
             calls: calls,
             onState: { [weak self] in self?.show($0) },
@@ -273,15 +284,15 @@ public final class AccountModel: Identifiable {
         let around = RoomSurroundings(
             clock: clock, isInFront: isInFront, isOnTop: { [isOnTop] in isOnTop(rid) },
             row: { [rooms] in if case .shown(let row) = rooms.place(rid) { row } else { nil } },
-            named: named, tell: tell, goesOn: goesOn)
+            named: named, unseen: onUnseen, tell: tell, goesOn: goesOn)
         if let opened {
             return RoomModel(
-                opened, account: calls, tracker: tracker, around: around, desk: composers.desk(rid), onGone: onGone,
-                log: log)
+                opened, account: calls, tracker: tracker, around: around, desk: composers.desk(rid),
+                changes: changes, onGone: onGone, log: log)
         }
         return RoomModel(
-            rid: rid, account: calls, tracker: tracker, around: around, desk: composers.desk(rid), onGone: onGone,
-            log: log)
+            rid: rid, account: calls, tracker: tracker, around: around, desk: composers.desk(rid),
+            changes: changes, onGone: onGone, log: log)
     }
 
     /// Closes the model of a room whose page is gone. The room itself stays while something of it is on its way.
@@ -300,6 +311,15 @@ public final class AccountModel: Identifiable {
         room.map { L10n.mobile_room_left_gone(room: $0) } ?? L10n.mobile_room_left_gone_unnamed
     }
 
+    /// The room's name stands before the sentence wherever the message is not on screen.
+    private func changed(_ told: ChangeTold) {
+        switch told.end {
+        case .done: lastDone = ChangeDone(number: (lastDone?.number ?? 0) + 1, rid: told.rid, change: told.change)
+        case .failed(_, let sentence):
+            tell(isOnTop(told.rid) ? sentence : L10n.mobile_notice_in_room(room: named(told.room), text: sentence))
+        }
+    }
+
     /// How it ends for what was typed here. In each case the memory is emptied and no room is waited for.
     private enum End {
         /// By the person: nothing stays, also on the disk.
@@ -313,6 +333,10 @@ public final class AccountModel: Identifiable {
     }
 
     private func end(_ end: End) {
+        switch end {
+        case .signedOut, .sessionEnded: changes.drop()
+        case .removed, .closed: changes.close()
+        }
         switch end {
         case .signedOut, .removed: composers.signedOut()
         case .sessionEnded: composers.sessionEnded()

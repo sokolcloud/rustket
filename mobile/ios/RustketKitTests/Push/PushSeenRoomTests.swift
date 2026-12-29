@@ -166,6 +166,22 @@ final class PushSeenRoomTests: XCTestCase {
         try await isGone()
     }
 
+    /// Its last moment on screen ends before the page goes, and before any task has run.
+    func testMarkUnreadTakesNoNotificationAway() async throws {
+        try await open()
+        try await waitUntil("the half second") { isCounting }
+        app.markUnread("a", in: "general")
+        XCTAssertFalse(isCounting)
+        clock.advance(by: .seconds(1))
+        app.push.check()
+        try await waitUntil("asked") { room.calls.contains("unread a") && room.count("detach") == 1 }
+        try await stays("marked as unread")
+        // Hidden before it is marked, and never shown again.
+        XCTAssertLessThan(
+            try XCTUnwrap(room.calls.lastIndex(of: "hidden")), try XCTUnwrap(room.calls.firstIndex(of: "unread a")))
+        XCTAssertEqual(room.count("visible"), 1)
+    }
+
     func testNothingAfterTheEnd() async throws {
         try await open()
         try await waitUntil("the half second") { isCounting }

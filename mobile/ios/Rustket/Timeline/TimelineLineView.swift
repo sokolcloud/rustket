@@ -21,6 +21,8 @@ final class TimelineActs {
     var quote: (String, Int64) -> Void = { _, _ in }
     var copy: (String, Int64) -> Void = { _, _ in }
     var selectText: (String, Int64) -> Void = { _, _ in }
+    /// "More" of a message, by its id.
+    var more: (String) -> Void = { _ in }
     /// The same two of a message whose line has gone: whether it was deleted, or is only not loaded any more.
     var isDeleted: (String, Int64) -> Bool = { _, _ in true }
     /// Whether a ring stands in place of its buttons. Asked while a failed row is drawn, which is drawn anew with the
@@ -49,6 +51,7 @@ final class TimelineActs {
         case .quote: quote(id, atMs)
         case .copy: copy(id, atMs)
         case .selectText: selectText(id, atMs)
+        case .more: more(id)
         case .open, .goToQuoted, .show, .uncover, .failed: break
         }
     }

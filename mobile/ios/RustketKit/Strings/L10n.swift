@@ -2370,6 +2370,11 @@ public enum L10n {
     /// Add this reaction
     public static let mobile_room_add_this_reaction = LocalizedText(key: "mobile.room.add_this_reaction", args: [])
 
+    /// %{action}: %{why}
+    public static func mobile_room_change_failed_why(action: some TextArgument, why: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.room.change_failed_why", args: [TextArg(name: "action", value: action.textValue), TextArg(name: "why", value: why.textValue)])
+    }
+
     /// The room is no longer available: it was deleted, or you are no longer a member.
     public static let mobile_room_closed_gone = LocalizedText(key: "mobile.room.closed_gone", args: [])
 

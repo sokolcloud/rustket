@@ -131,6 +131,9 @@ final class WaitUnderPageTests: WritingAppTestCase {
         ("Quote", { _ = $0.quote("m1") }),
         ("the menu", { $0.reading.menu(isOpen: true) }),
         ("Select text", { $0.selectText("m1") }),
+        ("a reaction", { $0.change("m1", .react(key: "👍", emoji: "👍", on: true)) }),
+        ("who reacted", { $0.showWho("m1") }),
+        ("the menu's sheet", { _ = $0.menu(for: "m1") }),
     ]
 
     func testWhoeverGoesOnInTheRoomEndsIt() async throws {

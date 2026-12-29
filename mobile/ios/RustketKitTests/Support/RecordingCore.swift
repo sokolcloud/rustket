@@ -260,6 +260,43 @@ private final class RecordingRoom: RoomCalls {
         real.setDraft(text)
     }
 
+    func messageActions(_ messageId: String) async throws -> [MessageAction] {
+        try await real.messageActions(messageId)
+    }
+
+    func whoReacted(_ messageId: String) async throws -> WhoReacted { try await real.whoReacted(messageId) }
+
+    func messageLink(_ messageId: String) async throws -> String { try await real.messageLink(messageId) }
+
+    func beginChange() { real.beginChange() }
+
+    func endChange() { real.endChange() }
+
+    func react(_ messageId: String, reaction: String, on: Bool) async throws {
+        record("react")
+        try await real.react(messageId, reaction: reaction, on: on)
+    }
+
+    func pinMessage(_ messageId: String, pin: Bool) async throws {
+        record("pin")
+        try await real.pinMessage(messageId, pin: pin)
+    }
+
+    func starMessage(_ messageId: String, star: Bool) async throws {
+        record("star")
+        try await real.starMessage(messageId, star: star)
+    }
+
+    func deleteMessage(_ messageId: String) async throws {
+        record("delete")
+        try await real.deleteMessage(messageId)
+    }
+
+    func markUnread(_ messageId: String) async throws {
+        record("unread")
+        try await real.markUnread(messageId)
+    }
+
     func detach() {
         record("detach")
         real.detach()

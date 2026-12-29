@@ -1,0 +1,116 @@
+import RustketCore
+
+/// Something the person changes of a message on the server.
+public enum MessageChange: Equatable, Sendable, Unprinted {
+    /// `key`: of one of the message's reactions, or an emoji. `emoji`: what it shows; nil for one of the server's own.
+    case react(key: String, emoji: String?, on: Bool)
+    case pin(Bool)
+    case star(Bool)
+    case delete
+    case markUnread
+
+    public enum Kind: Hashable, CaseIterable, Sendable { case react, pin, star, delete, markUnread }
+
+    public var kind: Kind {
+        switch self {
+        case .react: return .react
+        case .pin: return .pin
+        case .star: return .star
+        case .delete: return .delete
+        case .markUnread: return .markUnread
+        }
+    }
+
+    /// As the menu calls it.
+    var name: LocalizedText {
+        switch self {
+        case .react(_, _, let on): return on ? L10n.room_timeline_act_react : L10n.mobile_room_remove_reaction
+        case .pin(let on): return on ? L10n.room_timeline_act_pin : L10n.room_timeline_act_unpin
+        case .star(let on): return on ? L10n.room_timeline_act_star : L10n.room_timeline_act_unstar
+        case .delete: return L10n.room_timeline_act_delete
+        case .markUnread: return L10n.room_timeline_act_mark_unread
+        }
+    }
+
+    /// Both are of one kind, and of one reaction: a chip has a key of the server, the quick row an emoji.
+    func isSame(as other: MessageChange) -> Bool {
+        guard case .react(let key, let emoji, _) = self, case .react(let otherKey, let otherEmoji, _) = other else {
+            return kind == other.kind
+        }
+        if key == otherKey { return true }
+        guard let emoji, let otherEmoji else { return false }
+        return QuickRules.bare(emoji) == QuickRules.bare(otherEmoji)
+    }
+
+    func ask(_ room: any RoomCalls, _ message: String) async throws {
+        switch self {
+        case .react(let key, _, let on): try await room.react(message, reaction: key, on: on)
+        case .pin(let on): try await room.pinMessage(message, pin: on)
+        case .star(let on): try await room.starMessage(message, star: on)
+        case .delete: try await room.deleteMessage(message)
+        case .markUnread: try await room.markUnread(message)
+        }
+    }
+}
+
+/// How a change has ended.
+struct ChangeTold: Sendable, Unprinted {
+    enum End: Equatable, Sendable, Unprinted {
+        case done
+        /// `isCertain`: nothing was changed. Else nobody knows it.
+        case failed(isCertain: Bool, LocalizedText)
+    }
+
+    let rid: String
+    /// The room's name when it was asked for.
+    let room: String
+    let message: String
+    let change: MessageChange
+    let end: End
+}
+
+/// A change that is done, once for each number.
+public struct ChangeDone: Equatable, Sendable, Unprinted {
+    public let number: Int
+    public let rid: String
+    public let change: MessageChange
+}
+
+/// The sentences for what was not changed, or not for sure.
+enum ChangeFailure {
+    /// The core's word; of what is no error of the core nobody knows it.
+    static func mayHaveHappened(_ error: any Error) -> Bool { (error as? FfiError)?.mayHaveHappened() ?? true }
+
+    /// Why something was refused. `send`: the header's now, which can know it better.
+    static func why(_ error: any Error, send: SendAvailability?) -> LocalizedText {
+        switch (error as? FfiError)?.info().kind {
+        case .refused(.roomNotWritable), .encryptionRequired: return SendFailure.text(error, send: send)
+        case .unknownRoom: return L10n.mobile_room_closed_gone
+        default: return Sentences.inRoom(error)
+        }
+    }
+
+    static func text(_ action: LocalizedText, _ why: LocalizedText) -> LocalizedText {
+        L10n.mobile_room_change_failed_why(action: action, why: why)
+    }
+
+    static func text(_ change: MessageChange, _ error: any Error, send: SendAvailability?) -> LocalizedText {
+        let isOpen = mayHaveHappened(error)
+        // The page is gone with the choice: it has sentences of its own.
+        if change == .markUnread { return isOpen ? L10n.mobile_action_maybe_unread : L10n.app_mark_unread_failed }
+        return text(change.name, isOpen ? L10n.mobile_action_maybe_done : why(error, send: send))
+    }
+
+    /// The message is not there any more.
+    static func isGone(_ error: any Error) -> Bool {
+        (error as? FfiError)?.info().kind == .refused(refusal: .messageGone)
+    }
+
+    /// The account ends or nobody is signed in: that is said elsewhere, or is what the person wanted.
+    static func isEnd(_ error: any Error) -> Bool {
+        switch (error as? FfiError)?.info().kind {
+        case .notSignedIn, .accountStopped, .cancelled: return true
+        default: return false
+        }
+    }
+}

@@ -751,6 +751,7 @@
     <string name="mobile_report_sending">Enviando la denuncia…</string>
     <string name="mobile_report_write_first">Primero escribe qué ocurrió.</string>
     <string name="mobile_room_add_this_reaction">Añadir esta reacción</string>
+    <string name="mobile_room_change_failed_why">%1$s: %2$s</string>
     <string name="mobile_room_closed_gone">La sala ya no está disponible: se eliminó o ya no eres miembro.</string>
     <string name="mobile_room_closed_signed_out">La sala se cerró porque se cerró tu sesión.</string>
     <string name="mobile_room_discarded">Mensaje descartado</string>
