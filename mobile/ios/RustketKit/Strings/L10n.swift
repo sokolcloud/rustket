@@ -1366,6 +1366,9 @@ public enum L10n {
     /// Not connected to the server: the message was not sent.
     public static let mobile_composer_not_connected = LocalizedText(key: "mobile.composer.not_connected", args: [])
 
+    /// The text could not be pasted. Try again.
+    public static let mobile_composer_paste_failed = LocalizedText(key: "mobile.composer.paste_failed", args: [])
+
     /// one: A reply can quote at most %{count} message.
     /// many: A reply can quote at most %{count} messages.
     public static func mobile_composer_quote_limit(count: Int64) -> LocalizedText {

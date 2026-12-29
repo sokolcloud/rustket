@@ -431,6 +431,7 @@ object L10nTable {
         "mobile.composer.kept_memory" to L10nEntry(R.string.mobile_composer_kept_memory, false, listOf()),
         "mobile.composer.kept_until_closed" to L10nEntry(R.string.mobile_composer_kept_until_closed, false, listOf()),
         "mobile.composer.not_connected" to L10nEntry(R.string.mobile_composer_not_connected, false, listOf()),
+        "mobile.composer.paste_failed" to L10nEntry(R.string.mobile_composer_paste_failed, false, listOf()),
         "mobile.composer.quote_limit" to L10nEntry(R.plurals.mobile_composer_quote_limit, true, listOf("count")),
         "mobile.composer.quote_loading" to L10nEntry(R.string.mobile_composer_quote_loading, false, listOf()),
         "mobile.composer.quote_not_loaded" to L10nEntry(R.string.mobile_composer_quote_not_loaded, false, listOf()),

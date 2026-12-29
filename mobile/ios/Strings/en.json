@@ -424,6 +424,7 @@
     "mobile.composer.kept_memory": "This room is encrypted now. This text stays only until the app is closed.",
     "mobile.composer.kept_until_closed": "This text stays only until the app is closed.",
     "mobile.composer.not_connected": "Not connected to the server: the message was not sent.",
+    "mobile.composer.paste_failed": "The text could not be pasted. Try again.",
     "mobile.composer.quote_loading": "Loading the quoted message…",
     "mobile.composer.quote_not_loaded": "The quoted message could not be loaded: scroll up to it, or remove the quote.",
     "mobile.composer.quote_unavailable": "The quoted message is not available here any more: remove the quote and send again.",

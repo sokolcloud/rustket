@@ -1254,6 +1254,13 @@ mobile.composer.edit_catching_up:
   es: "Los mensajes más recientes aún se están cargando: no se cambió nada. Vuelve a guardar en un momento."
   th: "ยังโหลดข้อความล่าสุดไม่เสร็จ ไม่มีการเปลี่ยนแปลงใด ๆ โปรดบันทึกอีกครั้งในอีกสักครู่"
   zh: "最新消息仍在加载：未做任何更改。请稍后再次保存。"
+# Of the iPhone's field: "Paste" was chosen and the system gave no text.
+mobile.composer.paste_failed:
+  en: "The text could not be pasted. Try again."
+  ru: "Не удалось вставить текст. Попробуйте ещё раз."
+  es: "No se pudo pegar el texto. Inténtalo de nuevo."
+  th: "วางข้อความไม่สำเร็จ โปรดลองอีกครั้ง"
+  zh: "无法粘贴文本，请重试。"
 # A save whose answer was lost.
 mobile.composer.edit_maybe_saved:
   en: "No answer came: the change may have been saved. Saving it again does no harm."
