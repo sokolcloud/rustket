@@ -199,9 +199,10 @@ impl Rustket {
     /// `aps.thread-id`; from there everything is as in `push_note`, the choice
     /// of the account and the `None`s included. A text the system looks up by
     /// itself (`loc-key`) gives none. `None` too for what is no JSON object,
-    /// and for an `ejson` or a `userId` that is there and no string.
+    /// and for an `ejson` or a `userId` that is there and no string. `sent`,
+    /// which Rustket's gateway adds, is the note's `sent_ms`.
     pub fn push_note_apple(&self, user_info: String) -> Option<PushNote> {
-        read_note(&apple_data(&user_info)?, || self.push_accounts())
+        read_apple(&user_info, || self.push_accounts())
     }
 
     /// Whether a push can be for anybody here: an account with a user is
@@ -364,6 +365,7 @@ pub(crate) fn read_note(
             call: false,
             in_thread: false,
             user_id: None,
+            sent_ms: None,
         });
     };
     let Ok(Value::Object(e)) = serde_json::from_str::<Value>(&mend_surrogates(ejson)) else {
@@ -439,12 +441,20 @@ pub(crate) fn read_note(
             .get("tmid")
             .is_some_and(|t| !t.is_null() && t.as_str() != Some("")),
         user_id: account.user,
+        sent_ms: None,
     })
 }
 
+/// [`Rustket::push_note_apple`]: `accounts` gives every configured server.
+fn read_apple(user_info: &str, accounts: impl FnOnce() -> Vec<PushAccount>) -> Option<PushNote> {
+    let (data, sent_ms) = apple_data(user_info)?;
+    let note = read_note(&data, accounts)?;
+    Some(PushNote { sent_ms, ..note })
+}
+
 /// The data map of a push (`read_note`) made of a notification's `userInfo`
-/// ([`Rustket::push_note_apple`]).
-fn apple_data(user_info: &str) -> Option<HashMap<String, String>> {
+/// ([`Rustket::push_note_apple`]), and the time it was sent.
+fn apple_data(user_info: &str) -> Option<(HashMap<String, String>, Option<i64>)> {
     if user_info.len() > MAX_DATA {
         return None;
     }
@@ -484,7 +494,19 @@ fn apple_data(user_info: &str) -> Option<HashMap<String, String>> {
         _ => aps.remove("thread-id"),
     };
     take("notId", group);
-    Some(data)
+    let sent = info.get("sent").and_then(Value::as_str).and_then(sent_of);
+    Some((data, sent))
+}
+
+/// The end of the year 9999, in milliseconds since 1970.
+const MAX_SENT_MS: i64 = 253_402_300_799_999;
+
+/// The gateway's `sent`: digits alone, a time after 1970 and before the year
+/// 10000.
+fn sent_of(s: &str) -> Option<i64> {
+    let digits = s.len() <= 15 && s.bytes().all(|b| b.is_ascii_digit());
+    let ms = digits.then(|| s.parse().ok()).flatten()?;
+    (1..=MAX_SENT_MS).contains(&ms).then_some(ms)
 }
 
 /// `s` when something of it is left.
@@ -703,7 +725,7 @@ mod tests {
 
     /// `Rustket.push_note_apple` with the accounts of `list`.
     fn apple_on(info: &str, list: &[(&str, &str, Option<&str>)]) -> Option<PushNote> {
-        read_note(&apple_data(info)?, || push_accounts(&config(list)))
+        read_apple(info, || push_accounts(&config(list)))
     }
 
     /// [`apple_on`] with one configured server at [`HOST`], user `u1`.
@@ -738,6 +760,8 @@ mod tests {
             assert_eq!(n.text, shown(&alert["body"], MAX_LINE), "{name}");
             let group = own(&payload["notId"]).map_or(0, |g| g.parse().unwrap());
             assert_eq!(n.group, group, "{name}");
+            let sent = payload["sent"].as_str().map(|s| s.parse().unwrap());
+            assert_eq!(n.sent_ms, sent, "{name}");
             if payload["ejson"].is_null() {
                 assert_eq!((n.kind, n.account_id.clone()), (PushNoteKind::Plain, None));
             } else {
@@ -760,6 +784,10 @@ mod tests {
         assert_eq!(dm.sender_username.as_deref(), Some("alice"));
         assert_eq!(dm.room_kind, Some(RoomKind::Direct));
         assert_eq!(dm.group, -1_436_853_303);
+        assert_eq!(dm.sent_ms, Some(1_797_489_755_887));
+        // The largest that is whole has no room for its time.
+        let untimed = read.iter().filter(|(_, n)| n.sent_ms.is_none());
+        assert_eq!(untimed.map(|(n, _)| n).collect::<Vec<_>>(), ["size-4096"]);
         let secret = &read["encrypted-group"];
         assert!(secret.encrypted);
         assert_eq!(secret.title.as_deref(), Some("#secret-plans"));
@@ -811,6 +839,57 @@ mod tests {
         let n = apple(&json!({"aps": {"alert": "hello", "thread-id": "5"}, "notId": -7})).unwrap();
         assert_eq!((n.kind, n.group), (PushNoteKind::Plain, -7));
         assert_eq!((n.title, n.text.as_deref()), (None, Some("hello")));
+    }
+
+    /// Seen red with the bounds left out, with a sign let through, and with
+    /// `sent` read from the map of `push_note`.
+    #[test]
+    fn the_time_of_an_apple_push_is_read_or_absent() {
+        let e = json!({"host": HOST, "rid": "r1"}).to_string();
+        let of = |sent: Value| {
+            let whole = json!({"ejson": e, "userId": "u1", "sent": sent});
+            let plain = json!({"aps": {"alert": "a"}, "sent": sent});
+            let whole = apple(&whole).unwrap();
+            assert_eq!(whole.sent_ms, apple(&plain).unwrap().sent_ms);
+            whole.sent_ms
+        };
+        for (good, ms) in [
+            ("1767268800123", 1_767_268_800_123),
+            ("1", 1),
+            ("253402300799999", MAX_SENT_MS),
+        ] {
+            assert_eq!(of(json!(good)), Some(ms));
+        }
+        for bad in [
+            json!(null),
+            json!(1_767_268_800_123_i64),
+            json!(1.5),
+            json!(true),
+            json!(["1767268800123"]),
+            json!({"$date": 1_767_268_800_123_i64}),
+            json!(""),
+            json!("0"),
+            json!("-1"),
+            json!("+1767268800123"),
+            json!(" 1767268800123"),
+            json!("1.7e12"),
+            json!("2026-01-01T12:00:00.123Z"),
+            json!("253402300800000"),
+            json!("9223372036854775807"),
+            json!("99999999999999999999"),
+            json!("9".repeat(5000)),
+        ] {
+            assert_eq!(of(bad.clone()), None, "{bad}");
+        }
+        assert_eq!(
+            apple(&json!({"aps": {"alert": "a"}})).unwrap().sent_ms,
+            None
+        );
+        // Android's map says nothing of it, whatever a sender puts there.
+        let sent = ("sent", "1767268800123".to_owned());
+        let map = [ejson(json!({"rid": "r1"})), ("title", "t".into()), sent];
+        assert_eq!(note(&map).unwrap().sent_ms, None);
+        assert_eq!(note(&map[1..]).unwrap().sent_ms, None);
     }
 
     /// Seen red with the size not checked (the last case is read) and with a
@@ -909,10 +988,7 @@ mod tests {
         }
         let at = |n: Option<PushNote>| n.and_then(|n| n.account_id);
         let android = at(read_note(&android, accounts));
-        let apple = at(read_note(
-            &apple_data(&apple.to_string()).unwrap(),
-            accounts,
-        ));
+        let apple = at(read_apple(&apple.to_string(), accounts));
         assert_eq!(android, apple);
         android
     }
@@ -1177,6 +1253,7 @@ mod tests {
                 call: false,
                 in_thread: true,
                 user_id: Some("u1".into()),
+                sent_ms: None,
             }
         );
         let mut d = full();

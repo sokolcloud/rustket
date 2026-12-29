@@ -20,7 +20,11 @@ impl World {
             },
             Some("call") => Kind::Call,
             // Of no room and nobody.
-            Some("test") => return Ok(push::test_push(&self.lock().people[0].user)),
+            Some("test") => {
+                let mut state = self.lock();
+                let sent = state.now();
+                return Ok(push::test_push(&state.people[0].user, sent));
+            }
             _ => return Err("kind must be message, thread, encrypted, idOnly, call or test"),
         };
         let mut state = self.lock();
@@ -64,6 +68,8 @@ impl World {
             (None, Kind::Encrypted) => state.post(row, &from, &What::Encrypted, None, None),
             (None, _) => state.message(row, &from, &text, None, None),
         };
+        // The message is saved, then the push is made.
+        let sent = state.now();
         let room = &state.rows[row].room;
         let id_of = |name: &str| state.mock.setting(name);
         let real_names = id_of("UI_Use_Real_Name") == Some(json!(true));
@@ -96,6 +102,7 @@ impl World {
                 text: &text,
                 id: &id,
                 tmid: tmid.as_deref().unwrap_or_default(),
+                sent,
             },
         ))
     }

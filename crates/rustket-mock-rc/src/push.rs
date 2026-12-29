@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use crate::answers::failure;
@@ -236,6 +237,8 @@ pub struct Subject<'a> {
     /// The message; of a call the call.
     pub id: &'a str,
     pub tmid: &'a str,
+    /// When the server made the push, by its clock (`createdAt`, `push.ts`).
+    pub sent: DateTime<Utc>,
 }
 
 /// The payload the gateway's test `name` expects.
@@ -251,6 +254,11 @@ fn put(v: &mut Value, name: &str, value: &str) {
     if let Some(member) = v.get_mut(name) {
         *member = json!(value);
     }
+}
+
+/// The gateway's `sent`, of the push made at `at`.
+fn put_sent(v: &mut Value, at: DateTime<Utc>) {
+    put(v, "sent", &at.timestamp_millis().to_string());
 }
 
 /// The longest title and text, in UTF-16 units (`push.ts`).
@@ -308,6 +316,7 @@ pub fn notification(kind: Kind, of: &Subject) -> Value {
     put(&mut payload, "userId", &of.me.id);
     put(&mut payload, "notId", &number);
     put(&mut payload["aps"], "thread-id", &number);
+    put_sent(&mut payload, of.sent);
     let alert = &mut payload["aps"]["alert"];
     match kind {
         Kind::Message | Kind::Thread | Kind::Encrypted => {
@@ -345,8 +354,9 @@ pub fn notification(kind: Kind, of: &Subject) -> Value {
 }
 
 /// The administrator's test push, for `me`.
-pub fn test_push(me: &User) -> Value {
+pub fn test_push(me: &User, sent: DateTime<Utc>) -> Value {
     let mut payload = case("test-push");
+    put_sent(&mut payload, sent);
     put(&mut payload, "userId", &me.id);
     let title = format!("@{}", me.username);
     put(&mut payload["aps"]["alert"], "title", &title);
@@ -394,7 +404,8 @@ mod tests {
             Kind::IdOnly(true),
             Kind::Call,
         ];
-        let mut made = vec![(test_push(&MAYA), case("test-push"))];
+        let sent = DateTime::from_timestamp_millis(1_600_000_000_123).unwrap();
+        let mut made = vec![(test_push(&MAYA, sent), case("test-push"))];
         for kind in kinds {
             for t in ["d", "p"] {
                 let of = Subject {
@@ -410,6 +421,7 @@ mod tests {
                     text: "hello",
                     id: "m1",
                     tmid: "m0",
+                    sent,
                 };
                 let payload = notification(kind, &of);
                 assert!(payload["ejson"].as_str().unwrap().contains(":41234/"));
@@ -419,6 +431,7 @@ mod tests {
         for (payload, own) in &made {
             assert!(own.is_object());
             assert_eq!(all(payload), all(own));
+            assert_eq!(payload["sent"], "1600000000123");
             let text = payload.to_string();
             for of_the_fixture in [
                 "fake", "pushcap", "alice", "example", ":3000", "ZBxY7", "Er3h8", "6b238", "9AZkN",

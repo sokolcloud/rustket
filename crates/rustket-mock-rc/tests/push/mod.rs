@@ -293,6 +293,53 @@ fn a_notification_names_what_happened() {
     assert_eq!(sub("demo-design")["tunread"], json!([parent]));
 }
 
+/// The time of a notification is by the scene's clock, behind its message and
+/// before every reading that saw it, in a scene whose clock is the machine's
+/// and in one with its own. Seen red with the machine's clock, and with the
+/// time taken before the message; the test push alone, with the machine's clock.
+#[test]
+fn a_notification_is_sent_between_its_message_and_the_reading() {
+    let p = Program::start();
+    for (scene, rid, from) in [
+        ("rooms", "demo-design", "ines"),
+        ("reading", "demo-short", "leo"),
+    ] {
+        let (id, url) = p.server(scene);
+        let app = App::new(&url);
+        assert_eq!(app.login("any"), SIGNED_IN);
+        app.wait_online();
+        let (_, who) = sign_in(&url);
+        let ms = |v: &Value| {
+            let at = chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap());
+            at.unwrap().timestamp_millis()
+        };
+        let seen = || {
+            let subs = get(&url, "/api/v1/subscriptions.get", &who).1;
+            let mut all = subs["update"].as_array().unwrap().iter();
+            ms(&all.find(|s| s["rid"] == rid).unwrap()["ls"])
+        };
+        let note = |query: &str| app.note(&p.push(id, query)).sent_ms.unwrap();
+        let mut last = 0;
+        for kind in ["message", "thread", "idOnly"] {
+            let payload = p.push(id, &format!("kind={kind}&room={rid}&from={from}&text=x"));
+            let n = app.note(&payload);
+            let path = format!("/api/v1/chat.getMessage?msgId={}", n.message_id.unwrap());
+            let made = ms(&get(&url, &path, &who).1["message"]["ts"]);
+            let sent = n.sent_ms.unwrap();
+            assert!(last < made && made < sent, "{scene} {kind}: {made} {sent}");
+            assert!(sent - made < 60_000, "{scene} {kind}: {made} {sent}");
+            assert!(seen() < sent, "{scene} {kind}");
+            last = sent;
+        }
+        p.ok("POST", &format!("/__mock/rooms?id={id}&do=read&rid={rid}"));
+        assert!(seen() > last, "{scene}");
+        let test = note("kind=test");
+        assert!(test > seen(), "{scene}");
+        let next = note(&format!("kind=message&room={rid}&from={from}&text=x"));
+        assert!(next > test, "{scene}: {test} {next}");
+    }
+}
+
 /// A discussion is named by its title, another room by its name for people
 /// only where special characters are allowed; the room's `name` goes beside it
 /// as it is, and the title is cut. Seen red with the room's name for

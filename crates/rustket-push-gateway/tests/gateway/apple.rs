@@ -191,7 +191,7 @@ async fn a_push_arrives_as_agreed() {
         json!({
             "aps": {"alert": {"title": "leo", "body": "hello"}, "badge": 3, "sound": "default",
                 "thread-id": "77", "category": "MESSAGE", "mutable-content": 1},
-            "ejson": ejson, "userId": "u", "notId": "77"
+            "ejson": ejson, "userId": "u", "notId": "77", "sent": "1800000000000"
         })
     );
     assert_eq!(s.up.count(), 0);

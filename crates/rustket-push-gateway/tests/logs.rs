@@ -574,6 +574,9 @@ async fn no_secret_reaches_a_log_line() {
             key_text,
             ".p8",
             "api.push.apple.com",
+            // when a push was made, in both of its forms
+            "2027-01-15T08:00:00.000Z",
+            "1800000000000",
         ] {
             assert!(!line.contains(marker), "{marker} in log line");
         }

@@ -113,6 +113,10 @@ struct Body<'a> {
     user_id: Option<&'a str>,
     #[serde(rename = "notId", skip_serializing_if = "Option::is_none")]
     not_id: Option<&'a str>,
+    /// `createdAt` in milliseconds since 1970, by the server's clock. A string, as the
+    /// members beside it, so that no phone's number type rounds or rewrites it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -214,9 +218,9 @@ pub fn build(options: &PushOptions<'_>, content: Content, now: u64) -> Built {
     if !room_message && title.is_none() && text.is_none() {
         return Built::NothingToShow;
     }
+    let made = options.created_at.as_deref().and_then(unix_millis);
     let expiration = if ringing {
-        let made = options.created_at.as_deref().and_then(unix_seconds);
-        match made.filter(|m| *m <= now) {
+        match made.map(|m| m / 1000).filter(|m| *m <= now) {
             Some(m) if now - m >= RINGING_SECS => return Built::TooLate,
             Some(m) => m + RINGING_SECS,
             None => now + RINGING_SECS,
@@ -265,7 +269,8 @@ pub fn build(options: &PushOptions<'_>, content: Content, now: u64) -> Built {
             full_note(p, sender.as_ref())
         }
     });
-    let frame = Body {
+    let sent = made.filter(|m| *m > 0).map(|m| m.to_string());
+    let mut frame = Body {
         aps: Aps {
             alert,
             badge: options.badge.as_deref().and_then(|b| b.parse().ok()),
@@ -284,8 +289,9 @@ pub fn build(options: &PushOptions<'_>, content: Content, now: u64) -> Built {
             .as_deref()
             .filter(|u| u.len() <= MAX_USER_ID),
         not_id: options.not_id.as_deref(),
+        sent: sent.clone(),
     };
-    let mut bytes = json(&frame);
+    let mut bytes = fitting(&mut frame);
     if bytes.len() > MAX_APPLE_PAYLOAD && !id_only {
         let short = payload.as_ref().map(|p| {
             json(&Note {
@@ -296,14 +302,10 @@ pub fn build(options: &PushOptions<'_>, content: Content, now: u64) -> Built {
                 ..Note::default()
             })
         });
-        bytes = json(&Body {
-            aps: Aps {
-                alert: alert.short(),
-                ..frame.aps
-            },
-            ejson: short,
-            ..frame
-        });
+        frame.aps.alert = alert.short();
+        frame.ejson = short;
+        frame.sent = sent;
+        bytes = fitting(&mut frame);
     }
     if bytes.len() > MAX_APPLE_PAYLOAD {
         return Built::TooLarge;
@@ -369,6 +371,17 @@ fn full_note<'a>(p: &'a Payload<'_>, sender: Option<&'a RawSender>) -> Note<'a> 
     }
 }
 
+/// The payload, without the time when it is too large with it: the words and the ids
+/// matter more.
+fn fitting(frame: &mut Body<'_>) -> String {
+    let whole = json(frame);
+    if whole.len() <= MAX_APPLE_PAYLOAD || frame.sent.is_none() {
+        return whole;
+    }
+    frame.sent = None;
+    json(frame)
+}
+
 /// Strings and numbers only: it cannot fail.
 fn json(v: &impl Serialize) -> String {
     serde_json::to_string(v).unwrap_or_default()
@@ -412,8 +425,8 @@ fn feed(hash: &mut Sha256, parts: &[String]) {
     }
 }
 
-/// `YYYY-MM-DDTHH:MM:SS.sssZ`, as JavaScript writes a date, in Unix seconds.
-fn unix_seconds(s: &str) -> Option<u64> {
+/// `YYYY-MM-DDTHH:MM:SS.sssZ`, as JavaScript writes a date, in milliseconds since 1970.
+fn unix_millis(s: &str) -> Option<u64> {
     let b = s.as_bytes();
     let shape = b"dddd-dd-ddTdd:dd:dd.dddZ";
     let fits = b.len() == shape.len()
@@ -427,6 +440,7 @@ fn unix_seconds(s: &str) -> Option<u64> {
     let n = |from: usize, to: usize| s[from..to].parse::<u64>().ok();
     let (year, month, day) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
     let (hour, minute, second) = (n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    let millis = n(20, 23)?;
     if year < 1970
         || !(1..=12).contains(&month)
         || !(1..=31).contains(&day)
@@ -442,8 +456,16 @@ fn unix_seconds(s: &str) -> Option<u64> {
         let m = (month + 9) % 12;
         y * 365 + y / 4 - y / 100 + y / 400 + (m * 306 + 5) / 10 + day - 1
     };
+    let next = if month == 12 {
+        days(year + 1, 1, 1)
+    } else {
+        days(year, month + 1, 1)
+    };
+    if days(year, month, day) >= next {
+        return None;
+    }
     let since = days(year, month, day) - days(1970, 1, 1);
-    Some(since * 86_400 + hour * 3600 + minute * 60 + second)
+    Some((since * 86_400 + hour * 3600 + minute * 60 + second) * 1000 + millis)
 }
 
 #[cfg(test)]
@@ -478,7 +500,7 @@ mod tests {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/apns.json");
         let cases: Vec<Value> =
             serde_json::from_slice(&std::fs::read(path).expect("fixture")).expect("json");
-        assert_eq!(cases.len(), 28);
+        assert_eq!(cases.len(), 29);
         for c in cases {
             let name = c["name"].as_str().expect("name");
             // one request is text: it holds half a surrogate pair
@@ -493,14 +515,15 @@ mod tests {
             };
             let fixed = replace_lone_surrogates(request.as_bytes());
             let options = parse_options(&fixed).expect(name);
-            let made = unix_seconds(options.created_at.as_deref().expect(name)).expect(name);
-            let now = made + c["after"].as_u64().expect("after");
+            let made = unix_millis(options.created_at.as_deref().expect(name)).expect(name);
+            let now = made / 1000 + c["after"].as_u64().expect("after");
             match build(&options, content, now) {
                 Built::Push(p) => {
                     let got: Value = serde_json::from_slice(&p.payload).expect("json");
                     assert_eq!(got, c["payload"], "{name}");
                     assert!(p.payload.len() <= MAX_APPLE_PAYLOAD, "{name}");
-                    if name == "size-4096" {
+                    // whole without the time, and whole with it
+                    if ["size-4096", "size-4096-with-sent"].contains(&name) {
                         assert_eq!(p.payload.len(), MAX_APPLE_PAYLOAD);
                     }
                     assert_eq!(p.collapse_id.len(), 43, "{name}");
@@ -517,16 +540,23 @@ mod tests {
 
     #[test]
     fn created_at_is_read_or_left() {
-        assert_eq!(unix_seconds(MADE), Some(NOW));
-        assert_eq!(unix_seconds("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(unix_millis(MADE), Some(NOW * 1000));
+        assert_eq!(unix_millis("1970-01-01T00:00:00.000Z"), Some(0));
         assert_eq!(
-            unix_seconds("2024-02-29T23:59:59.999Z"),
-            Some(1_709_251_199)
+            unix_millis("2024-02-29T23:59:59.999Z"),
+            Some(1_709_251_199_999)
         );
-        assert_eq!(unix_seconds("2000-03-01T00:00:00.000Z"), Some(951_868_800));
         assert_eq!(
-            unix_seconds("2027-01-15T08:00:00.000Z"),
-            Some(1_800_000_000)
+            unix_millis("2000-03-01T00:00:00.000Z"),
+            Some(951_868_800_000)
+        );
+        assert_eq!(
+            unix_millis("2027-01-15T08:00:00.007Z"),
+            Some(1_800_000_000_007)
+        );
+        assert_eq!(
+            unix_millis("9999-12-31T23:59:59.999Z"),
+            Some(253_402_300_799_999)
         );
         for bad in [
             "",
@@ -535,18 +565,124 @@ mod tests {
             "2026-13-01T12:00:00.000Z",
             "2026-00-01T12:00:00.000Z",
             "2026-01-00T12:00:00.000Z",
+            "2026-02-29T12:00:00.000Z",
+            "2026-04-31T12:00:00.000Z",
             "2026-01-01T24:00:00.000Z",
+            "+010000-01-01T00:00:00.000Z",
+            "-000001-01-01T00:00:00.000Z",
             "1969-12-31T23:59:59.999Z",
             "2026-01-01T12:00:0é.00Z",
             "+026-01-01T12:00:00.000Z",
         ] {
-            assert_eq!(unix_seconds(bad), None, "{bad}");
+            assert_eq!(unix_millis(bad), None, "{bad}");
         }
     }
 
     fn ringing(created_at: Value) -> Value {
         json!({"title": "@leo", "createdAt": created_at,
             "payload": {"host": "h/", "notificationType": "videoconf", "status": 0, "callId": "c"}})
+    }
+
+    /// Seen red with the gateway's own clock for a time that cannot be read.
+    #[test]
+    fn the_time_of_a_push_goes_with_it_or_is_left_out() {
+        let message = json!({"title": "t", "text": "x", "userId": "u", "payload":
+            {"host": "h/", "messageId": "m", "rid": "r", "notificationType": "message"}});
+        let test_push = json!({"title": "t", "text": "x"});
+        for of in [message.clone(), test_push, ringing(Value::Null)] {
+            for content in [Content::Full, Content::IdOnly] {
+                let sent = |made: Option<Value>| {
+                    let mut o = of.clone();
+                    let members = o.as_object_mut().expect("options");
+                    members.remove("createdAt");
+                    if let Some(made) = made {
+                        members.insert("createdAt".into(), made);
+                    }
+                    payload(o, content).get("sent").cloned()
+                };
+                assert_eq!(
+                    sent(Some(json!("2026-01-01T12:00:00.123Z"))),
+                    Some(json!("1767268800123"))
+                );
+                assert_eq!(sent(None), None);
+                for odd in [
+                    json!(null),
+                    json!(1_767_268_800_123_u64),
+                    json!({"$date": 1_767_268_800_123_u64}),
+                    json!("yesterday"),
+                    json!("1969-12-31T23:59:59.999Z"),
+                    json!("+010000-01-01T00:00:00.000Z"),
+                    json!("9".repeat(400)),
+                ] {
+                    assert_eq!(sent(Some(odd.clone())), None, "{odd}");
+                }
+            }
+        }
+        let mut old = message;
+        old["createdAt"] = json!("1970-01-01T00:00:00.000Z");
+        assert_eq!(payload(old, Content::Full).get("sent"), None);
+    }
+
+    /// Two sendings of one push are the same bytes, however late the second one is.
+    #[test]
+    fn a_repeat_has_the_same_payload() {
+        let o = json!({"title": "t", "createdAt": MADE});
+        for content in [Content::Full, Content::IdOnly] {
+            let first = push(o.clone(), content, NOW).payload;
+            assert!(first == push(o.clone(), content, NOW + 500).payload);
+        }
+    }
+
+    /// At each size: the time goes first, then the words are cut. Seen red with the time
+    /// kept over the limit, and with it left out of the short form.
+    #[test]
+    fn the_time_gives_way_first() {
+        // `"sent"` with its comma and its thirteen digits
+        const TIME: usize = 23;
+        let of = |id: usize, name: usize, made: Value, content| {
+            let options = json!({"title": "t", "text": "x", "createdAt": made, "payload":
+                {"notificationType": "message", "host": "h/", "messageId": "m".repeat(id),
+                    "name": "n".repeat(name)}});
+            let request = json!({"token": "t", "options": options}).to_string();
+            match built(request.as_bytes(), content, NOW) {
+                Built::Push(p) => {
+                    let v: Value = serde_json::from_slice(&p.payload).expect("json");
+                    let whole = v["ejson"].as_str().expect("ejson").contains("name");
+                    Some((p.payload.len(), v.get("sent").is_some(), whole))
+                }
+                Built::TooLarge => None,
+                _ => panic!("neither"),
+            }
+        };
+        let max = MAX_APPLE_PAYLOAD;
+        // the full form, then the short one
+        let room = max + 1 - of(1, 1, Value::Null, Content::Full).expect("fits").0;
+        let at = |over: usize| of(1, room - TIME + over, json!(MADE), Content::Full);
+        assert_eq!(at(0), Some((max, true, true)));
+        assert_eq!(at(1), Some((max - TIME + 1, false, true)));
+        assert_eq!(at(TIME), Some((max, false, true)));
+        assert!(matches!(at(TIME + 1), Some((_, true, false))));
+        // the short form, then nothing
+        let short = of(1, max, Value::Null, Content::Full).expect("fits").0;
+        let at = |over: usize| {
+            of(
+                1 + max - short - TIME + over,
+                max,
+                json!(MADE),
+                Content::Full,
+            )
+        };
+        assert_eq!(at(0), Some((max, true, false)));
+        assert_eq!(at(1), Some((max - TIME + 1, false, false)));
+        assert_eq!(at(TIME), Some((max, false, false)));
+        assert_eq!(at(TIME + 1), None);
+        // only the ids: no short form
+        let ids = of(1, 0, Value::Null, Content::IdOnly).expect("fits").0;
+        let at = |over: usize| of(1 + max - ids - TIME + over, 0, json!(MADE), Content::IdOnly);
+        assert_eq!(at(0), Some((max, true, false)));
+        assert_eq!(at(1), Some((max - TIME + 1, false, false)));
+        assert_eq!(at(TIME), Some((max, false, false)));
+        assert_eq!(at(TIME + 1), None);
     }
 
     #[test]

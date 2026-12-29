@@ -533,9 +533,9 @@ sender go along, since the app needs them to open the right room. The text of an
 encrypted room is not among it: the notification then says "Encrypted message".
 
 With `content = "id-only"` in the table `[apns]` Apple gets no title, no sender and no
-text, only the server's address, the ids of the message, its room and the user, and the
-number of unread messages. The phone then shows "New message". The setting is separate
-from the one in `[fcm]`.
+text, only the server's address, the ids of the message, its room and the user, the
+number of unread messages and the time at which the server made the push. The phone then
+shows "New message". The setting is separate from the one in `[fcm]`.
 
 ### The key
 

@@ -121,7 +121,7 @@ Named constants in `src/limits.rs`, each tested:
 | Push requests in work at once | 256 | 503 at once, the body not read |
 | A second call to Apple for one push | one, when at least 5 s of the 15 s are left (3 s when no connection was made) | the first failure stands |
 | The body of an answer of Apple's other than 200 | 4 KiB, within 2 s of the status | the reason counts as unknown |
-| A payload for Apple | 4096 bytes, Apple's own limit | the short form, then 422 |
+| A payload for Apple | 4096 bytes, Apple's own limit | without `sent`, then the short form, then 422 |
 | A device token for Apple | 1 to 512 hex digits | 422, nothing sent |
 | Device tokens Apple does not know, remembered per environment | 4096, for 6 hours | the oldest leaves first |
 | Calls to one peer (the upstream, Google, Apple's two environments) without an answer, in a row | 10 | the peer is not asked for 10 s, see A peer that does not answer |
@@ -393,7 +393,8 @@ only while it is wrong.
 ```json
 {"aps": {"alert": {"title": "…", "body": "…"}, "badge": 3, "sound": "default",
          "thread-id": "123", "category": "MESSAGE", "mutable-content": 1},
- "ejson": "{\"host\":…,\"messageId\":…}", "userId": "…", "notId": "123"}
+ "ejson": "{\"host\":…,\"messageId\":…}", "userId": "…", "notId": "123",
+ "sent": "1767268800123"}
 ```
 
 | Member | From |
@@ -404,7 +405,16 @@ only while it is wrong.
 | `thread-id`, `notId` | `options.notId` |
 | `category` | `options.apn.category`, only `MESSAGE` and `MESSAGE_NOREPLY` |
 | `userId` | `options.userId`, at most 128 bytes |
+| `sent` | `options.createdAt`, when the server made the push, by the server's clock: milliseconds since 1970 in decimal, as text |
 | `ejson` | from `options.payload` **only** `host`, `messageId`, `notificationType`, `rid`, `tmid`, `type`, `name`, `messageType`, `sender` (`_id`, `username`, `name`), `senderName`, `status`, `callId`; every other member stays here, the message (`msg`) and the ciphertext (`content`) among them |
+
+**The time.** The app compares `sent` with the time its room was last read, which is by
+the same clock, to take away the notification of a room read on another device. The
+server sets `createdAt` once and repeats it with each new try, so a repeat has the same
+payload. It is text, as `userId` and `notId` are, so that no number type on the way
+rounds or rewrites it. Without a `createdAt`, or with one that is not a date between 1970
+and 9999 as JavaScript writes it, there is no `sent`: the gateway never puts its own
+clock there. Every kind of push carries it, a ringing and a test push too.
 
 **No text from the server.** For an encrypted message, or a file without words, the
 server gives no text, or only `<name>:`. The alert then keeps the title, takes the name
@@ -420,13 +430,15 @@ room message and has neither title nor text are answered 200 and not sent.
 `options.createdAt`. So a Rocket.Chat server whose clock is more than a minute behind
 the gateway's rings on no iPhone; the log says so once an hour.
 
-**Short form.** A payload over 4096 bytes is sent with an `ejson` of `host`,
-`messageId`, `rid` and `type`, its title cut to 256 bytes and its text to 512. If that
-is still too large: 422.
+**Short form.** From a payload over 4096 bytes `sent` goes first (23 bytes with its
+name): the rest may fit whole. What is still too large is sent with an `ejson` of
+`host`, `messageId`, `rid` and `type`, its title cut to 256 bytes and its text to 512,
+and with `sent` again where that fits. If it is still too large: 422.
 
 **`content = "id-only"`**: the alert is `{"loc-key": "New message"}`, without title and
 sender, and `ejson` holds `host`, `messageId`, `rid`, `tmid` and `notificationType`
-`message-id-only`. The server's own "only the id" pushes keep their fixed sentence. A
+`message-id-only`; `sent` stays, unless the payload is too large with it. The server's
+own "only the id" pushes keep their fixed sentence. A
 test push is its title alone.
 
 ## The Firebase message
@@ -626,9 +638,10 @@ empty after a restart (the first push of each token probes again).
 - To Apple go the pushes of Rustket's iPhone app. **The title, the sender and the text
   pass Apple's servers readable**, as they pass Google's, and so do the members of
   `ejson` listed under The message for Apple (the names and ids of the room and the
-  sender), the user's id and the badge. With `content = "id-only"`: the server's
-  address, the ids of the message, the room and the user, and the badge. Rocket.Chat's
-  gateway sees none of these pushes.
+  sender), the user's id, the badge and the time at which the server made the push
+  (`sent`). With `content = "id-only"`: the server's address, the ids of the message,
+  the room and the user, the badge and that time. Rocket.Chat's gateway sees none of
+  these pushes.
 - Nothing else leaves the machine; nothing is written to disk.
 
 ## Where the secret travels

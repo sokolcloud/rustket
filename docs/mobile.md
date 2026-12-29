@@ -8010,7 +8010,13 @@ Android app's side is below (Android); no code in the iOS app yet.
   is `None`; any other member of another kind counts as missing. Rustket's
   gateway sends the `userId`; a server that sends to Apple itself does not,
   and its push is taken only when the device has exactly one account with a
-  user, not when one of several has its `host`. The payloads the gateway makes
+  user, not when one of several has its `host`. The gateway's `sent`, when the
+  server made the push by the server's own clock, is `PushNote.sent_ms`
+  (milliseconds since 1970): text of digits alone, after 1970 and before the
+  year 10000; anything else is absent, as is the time of a push from an older
+  gateway, of one whose payload had no room for it, or from a server that
+  sends to Apple itself. `push_note` never fills
+  it: Firebase tells the host a time. The payloads the gateway makes
   (`crates/rustket-push-gateway/tests/fixtures/apns.json`) are read by a test
   of the facade.
 - **`RoomListSnapshot.unread_total`** (The room list) is the number for an
@@ -8196,6 +8202,13 @@ pieces and the emulator's debug hook):
     that is behind, a reading within a second or two of the push, or a push
     the server repeated later, leaves a read message's notification until the
     next reading.
+  - A host on iOS compares `PushNote.sent_ms` with `last_seen_ms`: both are by
+    the server's clock and the push is made after the message was saved, so
+    what is said above of two clocks does not arise. It keeps `sent_ms` of
+    each push with the notification. The delivery date of the notification
+    itself (`UNNotification.date`) is by the phone's clock and is not to be
+    used, nor is anything else in place of an absent `sent_ms`: such a
+    notification stays, as one of a push without a time does here.
   - A message that a program sends in the person's name with their token marks
     the room read on the server, and the notification goes as with a reading.
 - **"Reply" and "Mark as read"** (`Account.quick_reply`, `quick_read`,
@@ -8780,7 +8793,8 @@ its room was read elsewhere (`ReadElsewhere`):
   in it, `{"read", "lastSeen", "lastMessage", "own"}`, the times null where the
   row has none, `own` its `last_message_own`; or null without a row.
 - `pushes`: the room's pushes, in the order of arrival, each `{"sent",
-  "kind"}`: when the push service took it (null: not known) and what it is:
+  "kind"}`: when the push service took it, on iOS when the server made it
+  (`PushNote.sent_ms`; null: not known), and what it is:
   `message`, `thread` (a thread's reply, which has a notification of its own),
   `threadUnknown` (one whose thread is not known, in the room's notification; so
   is every reply in one of an earlier version of the app), `call` or `idOnly`.

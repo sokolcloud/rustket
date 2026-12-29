@@ -130,6 +130,13 @@ pub struct PushNote {
     /// notification later says it (`QuickNote`).
     #[uniffi(default = None)]
     pub user_id: Option<String>,
+    /// When the server made the push, in milliseconds since 1970 by its own
+    /// clock, the one of `RoomRow.last_seen_ms`; made after the message was
+    /// saved. Only of `push_note_apple`, and absent when the push does not
+    /// say it (an older gateway, one that left it out for its size) or says
+    /// what is no time. On Android the platform names a time itself.
+    #[uniffi(default = None)]
+    pub sent_ms: Option<i64>,
 }
 
 /// What a notification's button acts on (`Account.quick_reply`,
