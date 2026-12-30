@@ -99,8 +99,8 @@ final class TimelineActs {
     func deletes(_ id: String) { deleted.append(DiscardedLine(deleted: id)) }
 
     /// The list is about to take new lines: where VoiceOver goes with them, since a message goes that was deleted here.
-    /// Only when it stands on that one still (`stands`). `isOver`: it is in something over the list, and comes back to
-    /// the line afterwards: `back`.
+    /// Only when it stands on that one still (`stands`). `isOver`: it is in something over the list. From there, and from
+    /// the bar of the message's edit, it comes back to the line afterwards: `back`.
     func stop(
         from old: [TimelineLine]?, to new: [TimelineLine], isOver: Bool, stands: (String) -> Bool
     ) -> String? {
@@ -108,7 +108,7 @@ final class TimelineActs {
         deleted.removeAll { one in
             let next = one.next(from: old ?? [], to: new)
             if case .line(let line) = next {
-                if isOver { heir = (one.line, line) } else if stands(one.line) || isOnItsWay(one.line) { stop = line }
+                if !isOver, stands(one.line) || isOnItsWay(one.line) { stop = line } else { heir = (one.line, line) }
             }
             return next != .notYet
         }

@@ -325,6 +325,29 @@ final class RoomEditTests: RoomReadingTestCase {
         try await waitUntil("the neighbour") { self.heard.last.map { $0 === self.controller.cell("m:28") } ?? false }
     }
 
+    /// The question has long gone, and VoiceOver was sent to the edit's bar, as the message goes and the edit with it.
+    func testVoiceOverGoesToTheNeighbourAfterALateDeletionToo() async throws {
+        try await begin()
+        try await choose()
+        while !field.text.isEmpty { field.deleteBackward() }
+        let gate = Gate()
+        gates.append(gate)
+        let room = room!
+        room.onChange { call in
+            guard call.hasPrefix("delete") else { return }
+            await gate.pass()
+            try room.publish(room.snapshot().with(rows: Array(room.snapshot().rows.dropLast())))
+        }
+        try await tapSaveOnceItIsOn()
+        Say.standing = { [unowned self] in heard.last }
+        try await answer(true)
+        try await settle(1500)
+        gate.open()
+        try await waitUntil("the end") { self.controller.cell("m:29") == nil && self.value.edit == nil }
+        try await settle(500)
+        XCTAssertTrue(heard.last === controller.cell("m:28"), "the neighbour")
+    }
+
     func testAChangedEditAsksBeforeItEnds() async throws {
         try await begin()
         try await choose()
