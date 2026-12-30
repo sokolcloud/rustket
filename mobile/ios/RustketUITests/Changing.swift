@@ -95,8 +95,9 @@ extension Walk {
     }
 
     /// At a large text the menu is higher than its place: a finger draws it up, by half of that place or by `part` of it
-    /// (down below zero). `false`: that was its end.
-    private func drawMenuUp(_ part: CGFloat = 0.5) async throws -> Bool {
+    /// (down below zero). `false`: that was its end. On iOS 26 the menu can roll on after a quick finger, however long that
+    /// waits at the end.
+    private func drawMenuUp(_ part: CGFloat = 0.5, speed: CGFloat = 500) async throws -> Bool {
         let before = Shown(try app.snapshot())
         let all = before.menuPlace.intersection(window)
         let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
@@ -105,7 +106,7 @@ extension Walk {
         for round in 1...2 {
             origin.withOffset(CGVector(dx: all.midX, dy: all.midY + half)).press(
                 forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: all.midX, dy: all.midY - half)),
-                withVelocity: .default, thenHoldForDuration: 0.2)
+                withVelocity: XCUIGestureVelocity(speed), thenHoldForDuration: 0.2)
             try await Task.sleep(nanoseconds: 500_000_000)
             guard Shown(try app.snapshot()).menu != before.menu else { continue }
             if round > 1 { try note("menu", "lost touch", "drawn again") }
@@ -127,13 +128,17 @@ extension Walk {
 
     func reachEntry(_ choice: Choice) async throws {
         let entry = try entry(choice)
+        // Each time that the menu went past the entry the finger goes less far, and slower.
+        var (last, share): (CGFloat, CGFloat) = (0, 1)
         for _ in 0..<20 {
             let place = Shown(try app.snapshot()).menuPlace
             if entry.exists, place.contains(entry.frame) { return }
             // An entry that a finger drew too far, over the edge of a low place, comes back.
             let way = entry.exists ? (entry.frame.midY - place.midY) / max(place.height, 1) : 0.5
-            let part = max(0.15, min(abs(way), 0.5)) * (way < 0 ? -1 : 1)
-            guard try await drawMenuUp(part) else { break }
+            if way * last < 0 { share /= 2 }
+            last = way
+            let part = max(0.15, min(abs(way) * share, 0.5)) * (way < 0 ? -1 : 1)
+            guard try await drawMenuUp(part, speed: 500 * share) else { break }
         }
         throw Stuck(what: "\(choice.rawValue) cannot be reached in the menu")
     }
