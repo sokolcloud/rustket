@@ -40,6 +40,9 @@ extension TimelineSnapshot {
         rows.first { $0.id == id } ?? (thread?.parent).flatMap { $0.id == id ? $0 : nil }
     }
 
+    /// A reply that the room shows too is told of by its thread.
+    func owns(_ row: MessageRow) -> Bool { thread != nil || row.tmid == nil }
+
     /// The thread's first message, which has not come.
     func isMissingParent(_ id: String) -> Bool { thread.map { $0.tmid == id && $0.parent == nil } ?? false }
 }

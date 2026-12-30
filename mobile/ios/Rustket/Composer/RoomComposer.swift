@@ -100,9 +100,6 @@ extension ComposerValue.Line {
 }
 
 extension RoomModel {
-    /// Nobody is signed in any more. The page of a room that is gone slides away as it was.
-    var isEnded: Bool {
-        guard case .closed(let sentence) = phase else { return false }
-        return sentence != L10n.mobile_room_closed_gone
-    }
+    /// Nobody is signed in any more. The page of a room or a thread that is gone slides away as it was.
+    var isEnded: Bool { phase == .closed(L10n.mobile_room_closed_signed_out) }
 }

@@ -154,6 +154,8 @@ public final class RoomModel {
     /// The timeline that had the last failure of a page asked for here. The answer may be ahead of those before it:
     /// they would say "loading" and the same failure once more.
     @ObservationIgnored private var failed: PageAnswer?
+    /// The timeline as the last page was answered: what it says of the parent may not be drawn yet.
+    @ObservationIgnored private var answered: PageAnswer?
     /// The number of the lines whose top was reached while a page was asked for.
     @ObservationIgnored private var waitingTop: Int?
 
@@ -382,7 +384,10 @@ public final class RoomModel {
         // that nobody is signed in.
         guard chat.thread == nil else {
             let isOfRoom = kind == .unknownRoom || kind == .notSignedIn || !Sentences.worthTelling(error)
-            return leaves(saying: isOfRoom ? nil : Sentences.inRoom(error))
+            leaves(saying: isOfRoom ? nil : Sentences.inRoom(error))
+            // Asked by a reply, that one alone may be gone.
+            if kind == .refused(refusal: .messageGone), opener ?? chat.thread == chat.thread { around.threadIsGone() }
+            return
         }
         switch kind {
         case .unknownRoom: closed(.gone)
@@ -402,8 +407,10 @@ public final class RoomModel {
     private func closed(_ reason: RoomClosedReason) {
         // What was sent there and did not get out has no row any more.
         let lost = reason == .threadGone ? writing.lostWithThread() : nil
+        if lost != nil { around.saidLost() }
         writing.ended(isGone: reason != .signedOut)
         close()
+        if reason == .threadGone { around.threadIsGone() }
         let (closed, isOfRoom) = ThreadRules.closed(reason)
         let sentence = lost ?? closed
         phase = .closed(sentence)
@@ -543,7 +550,8 @@ public final class RoomModel {
 
     private func drawParent() {
         // As for the top: a failure is the last one's while it is tried again.
-        let state = parentHere?.isFailed == true && isAsking ? .loading : parentHere
+        let isTried = isAsking || answered?.isAhead(of: drawn, drawnVersion) == true
+        let state = parentHere?.isFailed == true && isTried ? .loading : parentHere
         guard state != parent else { return }
         tops += 1
         if case .failed(let sentence)? = state { count(sentence) }
@@ -624,6 +632,7 @@ public final class RoomModel {
     private func loaded(_ before: PagePlace, _ older: Older, _ number: Int) {
         guard number == self.number else { return }
         isAsking = false
+        answered = older.after
         // The top line says it.
         if let error = older.error { log("older messages not loaded: \(ErrorName.of(error))") }
         let waiters = pageWaiters
@@ -664,6 +673,10 @@ private struct PageAnswer: Sendable, Unprinted {
         place = PagePlace(snapshot)
         top = RoomModel.top(snapshot)
         version = snapshot.version
+    }
+
+    func isAhead(of drawn: PagePlace?, _ number: UInt64) -> Bool {
+        place.oldest.epoch == drawn?.oldest.epoch && version > number
     }
 
     func isAhead(of snapshot: TimelineSnapshot) -> Bool {

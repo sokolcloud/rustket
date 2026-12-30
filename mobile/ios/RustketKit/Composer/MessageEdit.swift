@@ -351,6 +351,12 @@ public final class MessageEdit: FieldOwner {
     /// The message was deleted, by whomever. The text stays until the person ends the edit.
     func messageIsGone() { if question?.kind == .delete { (question, seen) = (nil, nil) } }
 
+    /// The thread is gone, and its messages with it.
+    func threadIsGone() {
+        (waiting, asking, seen, deleting) = ([], nil, nil, [:])
+        if isOpen { close() } else { changed() }
+    }
+
     /// The room's page goes.
     func leave(_ room: any EditRoom) {
         guard self.room === room else { return }

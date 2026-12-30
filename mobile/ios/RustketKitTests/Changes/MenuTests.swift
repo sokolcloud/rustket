@@ -68,6 +68,13 @@ final class MenuTests: WritingAppTestCase {
         XCTAssertEqual(MenuRules.menu([.delete, .pin], own: .none).quick, [])
     }
 
+    /// Behind the way to the thread, whose place is the first.
+    func testAQuoteThatTheCoreDoesNotListStandsBehindTheReplyInAThread() async {
+        XCTAssertEqual(
+            MenuRules.menu([.replyInThread, .reactions], own: own).groups.first, [.replyThread, .quote, .reactions])
+        XCTAssertEqual(MenuRules.menu([.reactions], own: own).groups.first, [.quote, .reactions])
+    }
+
     func testTheRowsOwnEntriesStandByThemselves() async {
         let copies: [MenuEntry] = [.copyText, .selectText]
         XCTAssertEqual(MenuRules.menu([], own: own).groups, [[.quote], copies])

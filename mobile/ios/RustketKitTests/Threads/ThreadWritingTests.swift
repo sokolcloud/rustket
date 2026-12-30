@@ -299,4 +299,164 @@ final class ThreadWritingTests: ThreadTestCase {
         }
         for line in log.lines { XCTAssertFalse(line.contains("7Hq")) }
     }
+
+    // A reply that the room shows too
+
+    /// As the core has it: with its thread, in the room and there.
+    private func own(_ delivery: Delivery, _ revision: UInt64 = 1) -> MessageRow {
+        Records.message(
+            "own", at: 60, revision: revision, body: RowRecords.plain("words"), mine: true, delivery: delivery,
+            tmid: "p")
+    }
+
+    private func fails(_ pages: Page...) throws {
+        for page in pages {
+            let now = page.room.snapshot()
+            let rows = now.rows.map { $0.id == "own" ? own(Self.failure, 2) : $0 }
+            try page.room.publish(Records.changed(now, rows: rows))
+        }
+    }
+
+    private func enterBoth() async throws -> (room: Page, thread: Page) {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room, "p", [first, own(.sending)])
+        try await publish([parent, second, own(.sending)], in: room)
+        return (room, thread)
+    }
+
+    func testAReplyToTheRoomTooThatFailsOnceBothAreLeftIsToldOnce() async throws {
+        let (room, thread) = try await enterBoth()
+        back()
+        leave()
+        XCTAssertEqual(thread.detached, 0)
+        try fails(room, thread)
+        try await waitUntil("told") { app.messages.current != nil }
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: Self.named)])
+        XCTAssertEqual([room.detached, thread.detached], [1, 1])
+    }
+
+    func testAReplyToTheRoomTooThatFailsUnderAnotherRoomIsToldOnce() async throws {
+        let (room, thread) = try await enterBoth()
+        app.navigator.path = HomePath(server: "a", places: app.places + [.room(rid: "random")])
+        try await waitUntil("open") { app.room("random")?.phase == .open }
+        try fails(room, thread)
+        try await waitUntil("told") { app.messages.current != nil }
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: Self.named)])
+    }
+
+    /// The row says it, on whichever page the person is.
+    func testAReplyToTheRoomTooThatFailsBeforeTheEyesIsNotToldBesides() async throws {
+        let (room, thread) = try await enterBoth()
+        try fails(thread, room)
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [])
+        leave()
+        _ = messages()
+        // Back in the room, whose row it is as well.
+        let (next, left) = try await enterBoth()
+        back()
+        try await waitUntil("shown") { next.room.isShown }
+        try fails(next, left)
+        try await waitUntil("let go of") { left.detached == 1 }
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [])
+        leave()
+        // In the background nobody sees the row.
+        let (last, gone) = try await enterBoth()
+        back()
+        app.scene(.inactive)
+        try fails(last, gone)
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: Self.named)])
+        app.scene(.active)
+    }
+
+    /// A text that came back to one thread is told of, whatever becomes of another thread of the room.
+    func testAThreadThatEndsDoesNotSilenceAnother() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let gate = hold(thread.room, .MessageTooLong(max: 3))
+        try await publish([first, waiting("later")], in: thread)
+        tap("Pecans", thread.composer)
+        try await waitUntil("called") { thread.room.count("send") == 1 }
+        back()
+        // This one knows by its call that it has ended; the core's word of it does not come.
+        let other = try await enterThread(from: room, "q", [])
+        let end = hold(other.room, .UnknownRoom)
+        tap("Walnuts", other.composer)
+        try await waitUntil("called") { other.room.count("send") == 1 }
+        back()
+        end.open()
+        try await waitUntil("back") { other.composer.text == "Walnuts" }
+        gate.open()
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: Self.named)])
+        _ = log.taken()
+    }
+
+    private func waiting(_ id: String) -> MessageRow {
+        Records.message(
+            id, body: RowRecords.plain("words"), mine: true, delivery: .waiting(reason: .connection), tmid: "p")
+    }
+
+    // An edit
+
+    /// As in a room: the text stays, and the next save takes the place of the same one.
+    func testAnEditInAThreadWhileTheCoreIsCatchingUpKeepsItsTextAndBase() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        thread.model.edit("r1")
+        let edit = thread.model.writing.edit
+        try await waitUntil("the edit") { edit.isOpen }
+        edit.typed("new", base: edit.version, withWord: nil)
+        thread.room.edits.fail(FfiError.Refused(refusal: .catchingUp))
+        for number in 1...2 {
+            edit.save()
+            try await waitUntil("refused") { edit.failures == number && !thread.model.isSavingEdit }
+            XCTAssertEqual(edit.error, L10n.mobile_composer_edit_catching_up)
+            XCTAssertTrue(edit.text == "new" && edit.kept.first?.base == "old")
+            XCTAssertTrue(thread.room.edits.saves.last?.base == "old")
+        }
+        XCTAssertFalse(room.model.writing.edit.isOpen)
+        _ = log.taken()
+    }
+
+    /// The first message of a thread is on both pages: the one's save holds up the other's.
+    func testAnEditOfTheFirstMessageOnBothPages() async throws {
+        let mine = Records.message(
+            "p", at: 10, body: RowRecords.plain("the plan"), mine: true, thread: Records.summary(2))
+        let room = try await enterRoom()
+        try await publish([mine, second, question], in: room)
+        room.model.edit("p")
+        try await waitUntil("the edit") { room.model.writing.edit.isOpen }
+        let there = room.model.writing.edit
+        there.typed("of the room", base: there.version, withWord: nil)
+        let thread = try await enterThread(from: room)
+        try await publish([first], in: thread, thread: Records.thread("p", parent: mine))
+        thread.model.edit("p")
+        let edit = thread.model.writing.edit
+        try await waitUntil("the edit") { edit.isOpen }
+        edit.typed("of the thread", base: edit.version, withWord: nil)
+        let gate = thread.room.edits.hold()
+        edit.save()
+        try await waitUntil("asked") { thread.room.count("edit p") == 1 }
+        XCTAssertTrue(room.model.isSavingEdit && thread.model.isSavingEdit)
+        gate.open()
+        try await waitUntil("saved") { !edit.isOpen }
+        XCTAssertFalse(room.model.isSavingEdit)
+        XCTAssertTrue(there.isOpen && there.text == "of the room")
+        XCTAssertNil(room.model.untoldOfEdit())
+        // It takes the place of a text that is not there any more: the core says so, on the page where it was asked.
+        room.room.edits.fail(FfiError.Refused(refusal: .changedMeanwhile))
+        back()
+        there.save()
+        try await waitUntil("refused") { there.error != nil }
+        XCTAssertEqual(room.model.untoldOfEdit(), there.error)
+        XCTAssertNil(room.model.untoldOfEdit())
+        XCTAssertNil(thread.model.untoldOfEdit())
+        _ = messages()
+        _ = log.taken()
+    }
 }

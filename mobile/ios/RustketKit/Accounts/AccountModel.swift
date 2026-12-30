@@ -106,7 +106,8 @@ public final class AccountModel: Identifiable {
         }
         composers.onRoomGone = { tell(Self.goneWithMessage($0.map(named))) }
         leftRooms = LeftRooms(
-            openPages: openPages, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) })
+            openPages: openPages, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) },
+            threadIsGone: { [weak composers] in composers?.threadIsGone($0) })
         changes = MessageChanges(tracker: tracker, clock: clock, log: log)
         self.isOnTop = isOnTop
         self.named = named
@@ -298,7 +299,9 @@ public final class AccountModel: Identifiable {
             clock: clock, isInFront: isInFront, isOnTop: { [isOnTop] in isOnTop(chat) },
             row: { [rooms] in if case .shown(let row) = rooms.place(chat.rid) { row } else { nil } },
             named: named, unseen: onUnseen, tell: tell, goesOn: goesOn,
-            deletes: { [weak composers] in composers?.deletes($0, in: chat) }, elsewhere: elsewhere)
+            deletes: { [weak composers] in composers?.deletes($0, in: chat) },
+            saidLost: { [weak leftRooms] in leftRooms?.saidGone(chat) },
+            threadIsGone: { [weak composers] in composers?.threadIsGone(chat) }, elsewhere: elsewhere)
         let desk = composers.desk(chat)
         let model =
             if let opened {
@@ -315,7 +318,10 @@ public final class AccountModel: Identifiable {
     }
 
     /// Closes the model of a room whose page is gone. The room itself stays while something of it is on its way.
-    func leave(_ room: RoomModel) { leftRooms.take(room) }
+    func leave(_ room: RoomModel) {
+        leftRooms.take(room)
+        composers.left(room.chat)
+    }
 
     /// The page of the room says that it is not there any more: the sentence for that. The messages of a room that is
     /// only out of the list, as a hidden or an archived one, stay: whoever hears of its end later still tells of them.

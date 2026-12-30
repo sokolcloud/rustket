@@ -34,8 +34,12 @@ public struct RowAction: Equatable, Sendable, Unprinted {
 /// What VoiceOver hears of a row, which is one element. Its label takes the links away as elements of their
 /// own, so the actions are the only way to them. So it is with the quotes that lead to their message.
 public struct RowSpoken: Equatable, Sendable, Unprinted {
-    public let label: String
+    private let lines: [String]
+    /// Of them the one of its thread.
+    private let threadAt: Int?
     public let actions: [RowAction]
+
+    public var label: String { lines.joined(separator: "\n") }
 
     /// What a double tap on the row does: it shows what is collapsed or covered. Nil: nothing.
     public var shows: RowAction.Kind? { actions.last { $0.kind == .show || $0.kind == .uncover }?.kind }
@@ -50,31 +54,37 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         var words = Words(texts: texts, choices: choices)
         words.add(lead)
         for part in parts { words.add(part) }
-        label = words.lines.joined(separator: "\n")
-        actions = words.actions
+        (lines, threadAt, actions) = (words.lines, words.threadAt, words.actions)
     }
 
-    private init(label: String, actions: [RowAction]) { (self.label, self.actions) = (label, actions) }
+    private init(_ lines: [String], threadAt: Int?, actions: [RowAction]) {
+        (self.lines, self.threadAt, self.actions) = (lines, threadAt, actions)
+    }
 
     /// While a retry waits for its turn.
     func waiting(_ words: String) -> RowSpoken {
         let rest = actions.filter { if case .failed = $0.kind { false } else { true } }
-        return RowSpoken(label: label, actions: rest).saying(words)
+        return RowSpoken(lines + [words], threadAt: threadAt, actions: rest)
     }
 
-    func saying(_ words: String) -> RowSpoken { RowSpoken(label: "\(label)\n\(words)", actions: actions) }
-
-    /// With the way to a thread that has no reply yet.
-    func opening(_ name: String) -> RowSpoken {
-        RowSpoken(label: label, actions: actions + [RowAction(name: name, kind: .openThread)])
+    /// With this line of its thread, and the way there.
+    func threaded(_ line: ThreadLine) -> RowSpoken {
+        let words = RowRules.joined(line.words)
+        guard let threadAt, lines.indices.contains(threadAt) else {
+            let open = RowAction(name: line.replies, kind: .openThread)
+            return RowSpoken(lines + [words], threadAt: lines.count, actions: actions + [open])
+        }
+        var lines = lines
+        lines[threadAt] = words
+        return RowSpoken(lines, threadAt: threadAt, actions: actions)
     }
 
     /// With what has become of the row's pictures, at its end.
     public func with(_ pictures: [PictureShown], _ texts: Texts) -> RowSpoken {
-        var (label, actions) = (label, actions)
-        if pictures.contains(.file) { label += "\n" + texts.resolve(L10n.mobile_viewer_not_a_picture) }
+        var (lines, actions) = (lines, actions)
+        if pictures.contains(.file) { lines.append(texts.resolve(L10n.mobile_viewer_not_a_picture)) }
         if pictures.contains(.failed) {
-            label += "\n" + texts.resolve(L10n.mobile_room_image_failed)
+            lines.append(texts.resolve(L10n.mobile_room_image_failed))
             let retry = texts.resolve(L10n.room_timeline_retry)
             // A message that was not sent has one of its own.
             let isTaken = actions.contains { $0.name == retry }
@@ -82,7 +92,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             let decided = actions.prefix { if case .failed = $0.kind { true } else { false } }.count
             actions.insert(RowAction(name: name, kind: .loadPictures), at: decided)
         }
-        return RowSpoken(label: label, actions: actions)
+        return RowSpoken(lines, threadAt: threadAt, actions: actions)
     }
 
     /// A link or a quote before its name is settled.
@@ -115,6 +125,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         let texts: Texts
         let choices: RowChoices
         private(set) var lines: [String] = []
+        private(set) var threadAt: Int?
         private var links: [Way] = []
         private var shows: String?
         private var isCovered = false
@@ -167,7 +178,8 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             case .attachments(let nodes): for node in nodes { add(node) }
             case .reactions(let reactions): add(reactions.chips.map(reaction) + [reactions.more])
             case .thread(let line):
-                add([line.replies, line.lastReply, line.unread?.words])
+                threadAt = lines.count
+                add(line.words)
                 thread = line.replies
             case .failed(let line):
                 add([line.text, line.reason])

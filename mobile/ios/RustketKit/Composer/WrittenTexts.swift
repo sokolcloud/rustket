@@ -12,6 +12,9 @@ struct WrittenTexts: Unprinted {
         case emptied(chat: Chat, text: Bool, keeps: Set<String>)
         /// Of the edits of the page only those of these messages are left.
         case edited(chat: Chat, keeps: Set<String>)
+        /// The thread is gone. Its draft stands in front of the room's, before it these messages of it, and the others
+        /// are the room's.
+        case handedOn(thread: Chat, back: [Int])
         /// The room is encrypted, and its threads with it.
         case banned(rid: String, numbers: Set<Int>)
         /// They belong to nobody here any more.
@@ -64,6 +67,17 @@ struct WrittenTexts: Unprinted {
         case .edited(let chat, let ids):
             let rest = edits[chat]?.filter { ids.contains($0.message) } ?? []
             edits[chat] = rest.isEmpty ? nil : rest
+        case .handedOn(let thread, let numbers):
+            let before = numbers.compactMap { messages.removeValue(forKey: $0) }.map { ($0.text, $0.at) }
+            let texts = before + (drafts.removeValue(forKey: thread).map { [($0.text, $0.at)] } ?? [])
+            for (text, at) in texts.reversed() where !text.isEmpty {
+                let draft = drafts[thread.room]
+                drafts[thread.room] = KeptTexts.Draft(
+                    text: ComposerText.back(text, draft?.text ?? ""), quotes: draft?.quotes ?? [],
+                    at: max(at, draft?.at ?? 0))
+            }
+            messages = messages.mapValues { $0.chat == thread ? $0.ofRoom : $0 }
+            edits[thread] = nil
         case .banned(let rid, let numbers):
             drafts = drafts.filter { $0.key.rid != rid }
             edits = edits.filter { $0.key.rid != rid }

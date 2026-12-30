@@ -176,4 +176,19 @@ final class QuoteRulesTests: XCTestCase {
             for word in ["walnut1", "Hazel", "Pecans", "Almonds"] { XCTAssertFalse(printed.contains(word)) }
         }
     }
+
+    /// A page asks for it again, whatever older replies there are.
+    func testAThreadsFirstMessageThatHasNotComeIsNotGone() {
+        let error = ErrorInfo(kind: .timeout, reason: nil)
+        let quote = Quote(id: "p", atMs: 5, words: nil)
+        let table: [(ThreadInfo, QuoteRules.Place)] = [
+            (Records.thread("p", error: error), .older), (Records.thread("p", waiting: true), .older),
+            (Records.thread("t", error: error), .gone),
+            (Records.thread("p", parent: Records.message("p", body: RowRecords.plain("a"))), .loaded),
+        ]
+        for (index, (thread, place)) in table.enumerated() {
+            XCTAssertEqual(
+                QuoteRules.place(quote, in: Records.timeline(thread: thread)), place, "number \(index)")
+        }
+    }
 }

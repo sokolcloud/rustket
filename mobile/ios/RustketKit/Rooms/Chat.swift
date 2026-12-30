@@ -9,4 +9,7 @@ public struct Chat: Hashable, Sendable, Unprinted {
         self.rid = rid
         self.thread = thread
     }
+
+    /// Of a thread the one that it belongs to.
+    var room: Chat { Chat(rid: rid) }
 }

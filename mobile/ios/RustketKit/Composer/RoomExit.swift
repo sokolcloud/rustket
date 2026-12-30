@@ -223,8 +223,10 @@ final class RoomExit: RoomOut {
     /// `changed` runs after each change; with true when it was waited for long enough.
     func leaveRoom(_ changed: @escaping @MainActor (Bool) -> Void) {
         page = nil
+        let others = last.rows.lazy.filter { !self.last.owns($0) }.map(\.id)
         left = Left(
-            rows: line.onItsWay.union(last.waiting), waiting: last.waiting, cameBack: untold, changed: changed)
+            rows: line.onItsWay.union(last.waiting).subtracting(others), waiting: last.waiting, cameBack: untold,
+            changed: changed)
         line.waitsWithoutPage()
     }
 
@@ -258,14 +260,16 @@ final class RoomExit: RoomOut {
     /// The core sends something of it by itself. That may take hours, as without a network.
     var hasWaiting: Bool { left.map { !$0.rows.isDisjoint(with: last.waiting) } ?? false }
 
-    /// What of it is to be told now; nil: nothing. `isGone`: the room is, and what waited there with it.
-    func end(isGone: Bool = false) -> LeftEnd? {
+    /// What of it is to be told now; nil: nothing. `isGone`: the room is, and what waited there with it. `isShown`: the
+    /// person sees that this message has failed.
+    func end(isGone: Bool = false, isShown: (String) -> Bool = { _ in false }) -> LeftEnd? {
         var end = left?.cameBack
         // Not waited for any longer: at its call it may have gone out, before that it has not.
         if line.holds(self) { end = LeftEnd.worse(end, isCalling ? .maybeSent : .notSent) }
         for row in last.rows where left?.rows.contains(row.id) == true && row.delivery != .sent {
             // The list says it of the room.
             if row.isWaiting, !isGone { continue }
+            if row.isFailed, isShown(row.id) { continue }
             end = LeftEnd.worse(end, row.isUnsent && !row.maybeSent ? .notSent : .maybeSent)
         }
         return end

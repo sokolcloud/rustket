@@ -33,6 +33,12 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     private var cameBack: @MainActor (LeftEnd) -> Void = { _ in }
     /// A page has the room, or whoever waits for a message there after it was left.
     private(set) var isWatched = false
+    /// While a page has it open.
+    private var calls: (any RoomCalls)?
+    /// A page has the room.
+    var opens: @MainActor () -> Void = {}
+    /// Something is here again of a thread that is gone.
+    var goesOn: @MainActor () -> Void = {}
     /// Whoever typed here is not signed in any more.
     private var isDropped = false
     /// The account is online.
@@ -76,6 +82,12 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         guard !isDropped else { return }
         store.typed(chat, composer.whole)
         followed()
+        movesOn()
+    }
+
+    /// Of a thread that is gone.
+    func movesOn() {
+        if store.goneThreads.contains(chat), composer.whole != .none || !edit.kept.isEmpty { goesOn() }
     }
 
     // From the edit
@@ -146,8 +158,16 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         followed()
     }
 
-    /// Whether it is known what the core has is another way.
-    func coreWordChanged() { unsent?.go() }
+    /// It may be known now what the core has, or something was left behind here.
+    func asksForLeft() { unsent?.go() }
+
+    /// Throws the messages of a thread away that is gone; their texts are in the room's composer. False: nobody has the
+    /// room open.
+    func discard(_ ids: Set<String>) -> Bool {
+        guard let calls else { return false }
+        ids.forEach(calls.discard)
+        return true
+    }
 
     // The page
 
@@ -157,10 +177,13 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     ) {
         guard !isDropped else { return }
         self.cameBack = cameBack
+        self.calls = calls
+        store.threadIsBack(chat)
         followed()
         coreDraft.open(calls)
         unsent = Unsent(self, calls, tracker: tracker, clock: clock, isOnline: isOnline, room: room, log: log)
         unsent?.go()
+        opens()
     }
 
     func look(_ room: TimelineSnapshot) { unsent?.look(room) }
@@ -169,7 +192,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     func close() {
         coreDraft.close()
         unsent?.end()
-        (unsent, cameBack) = (nil, { _ in })
+        (unsent, calls, cameBack) = (nil, nil, { _ in })
         if composer.isUnconfirmed { composer.isUnconfirmed = false }
     }
 

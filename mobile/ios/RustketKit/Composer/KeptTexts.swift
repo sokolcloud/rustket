@@ -89,6 +89,11 @@ extension KeptTexts.Edit {
 
 extension KeptTexts.Message {
     var written: Written { Written(text, quotes) }
+
+    /// Its thread is gone.
+    var ofRoom: Self {
+        Self(number: number, chat: chat.room, id: id, newId: newId, text: text, quotes: [], at: at)
+    }
 }
 
 extension Written {

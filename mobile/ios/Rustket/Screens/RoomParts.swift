@@ -26,9 +26,9 @@ enum RoomArea: Equatable, Unprinted {
     ) {
         switch phase {
         case .failed(let sentence): self = .failed(sentence)
-        case .closed(let sentence) where sentence != L10n.mobile_room_closed_gone: self = .closed(sentence)
+        case .closed(let sentence) where sentence == L10n.mobile_room_closed_signed_out: self = .closed(sentence)
         case .opening: self = .loading
-        // Of a room that is gone the page goes too, as it was; a short message says why.
+        // Of a room or a thread that is gone the page goes too, as it was; a short message says why.
         case .closed, .open:
             if let unreadable {
                 self = .unreadable(unreadable)

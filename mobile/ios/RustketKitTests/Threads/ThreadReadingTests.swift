@@ -287,4 +287,80 @@ final class ThreadReadingTests: ThreadTestCase {
             TimelineAnchor.hold(standing([top, a, b]), new: [top, line("m:z", 40), a, b]),
             .line(id: "m:a", edge: .top, at: 50))
     }
+
+    // The first message, asked for again
+
+    private func withoutParent() async throws -> Page {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let error = ErrorInfo(kind: .timeout, reason: nil)
+        try await publish([first, second], in: thread, thread: Records.thread("p", error: error))
+        try await waitUntil("failed") { thread.model.parent?.isFailed == true }
+        return thread
+    }
+
+    /// Its timeline can come with the answer, and the lines of many rows a while after it.
+    func testARetryOfTheParentThatSucceedsSaysNoFailure() async throws {
+        for count in [2, 800] {
+            let thread = try await withoutParent()
+            let failures = thread.model.failures
+            let good = Records.timeline(
+                replies(1...count), version: 9000, thread: Records.thread("p", parent: parent))
+            thread.room.onOlder { [room = thread.room] in
+                try room.publish(good)
+                return true
+            }
+            thread.model.loadOlder()
+            try await waitUntil("there") { thread.model.newest?.version == 9000 && thread.model.parent == nil }
+            XCTAssertEqual(thread.model.failures, failures, "\(count) rows")
+            leave()
+        }
+    }
+
+    /// Below the first message, and it changes there: the list draws it anew only with another revision.
+    func testThePagingRowOfAThreadIsDrawnAnewBelowTheFirstMessage() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        try await publish([first, second], in: thread, more: true)
+        try await waitUntil("drawn") { thread.model.top == .more }
+        func line() throws -> TimelineLine {
+            let line = thread.model.view.lines[1]
+            XCTAssertEqual(line.id, TimelineLines.top)
+            return line
+        }
+        let before = try line()
+        let error = ErrorInfo(kind: .timeout, reason: nil)
+        let now = Records.timeline(
+            [first, second], more: true, error: error, version: 9000, thread: Records.thread("p", parent: parent))
+        try thread.room.publish(now)
+        try await waitUntil("failed") { thread.model.top.isFailed }
+        let failed = try line()
+        XCTAssertNotEqual(failed.revision, before.revision)
+        let gate = Gate()
+        thread.room.onOlder {
+            await gate.pass()
+            return true
+        }
+        thread.model.loadOlder()
+        XCTAssertEqual(thread.model.top, .loading)
+        XCTAssertNotEqual(try line().revision, failed.revision)
+        gate.open()
+    }
+
+    /// Before the first page only the first message, or what stands for it, is something to be shown.
+    func testWhatAThreadShowsBeforeItsFirstPage() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let error = ErrorInfo(kind: .timeout, reason: nil)
+        let table: [(ThreadInfo, Bool, RoomContent)] = [
+            (Records.thread("p", waiting: true), false, .loading), (Records.thread("p", parent: parent), false, .lines),
+            (Records.thread("p", error: error), false, .lines), (Records.thread("p", waiting: true), true, .lines),
+        ]
+        for (index, (info, loaded, content)) in table.enumerated() {
+            let version = 9000 + UInt64(index)
+            try thread.room.publish(Records.timeline(loaded: loaded, version: version, thread: info))
+            try await waitUntil("taken") { thread.model.newest?.version == version }
+            try await waitUntil("number \(index)") { thread.model.content == content }
+        }
+    }
 }

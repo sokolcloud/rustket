@@ -180,10 +180,20 @@ public struct ThreadDot: Equatable, Sendable, Unprinted {
 
 public struct ThreadLine: Equatable, Sendable, Unprinted {
     public let replies: String
-    public let lastReply: String?
+    /// Nil also beside `text`.
+    public private(set) var lastReply: String?
     public let unread: ThreadDot?
-    /// The mark of the person's text that waits there; nil: there is none.
-    public var text: String?
+    /// The mark of what the person typed there and is not sent; nil: there is nothing.
+    public private(set) var text: String?
+
+    /// In the order in which they are heard.
+    var words: [String] { [replies, lastReply, text, unread?.words].compactMap { $0 } }
+
+    fileprivate func marked(_ mark: String) -> ThreadLine {
+        var line = self
+        (line.lastReply, line.text) = (nil, mark)
+        return line
+    }
 }
 
 /// What the person can do with a message that did not go out, or not yet.
@@ -289,21 +299,20 @@ public struct RowFace: Equatable, Sendable, Unprinted {
         }
     }
 
-    /// The line of its thread has the mark of a text, also where there would be none. `line`: that one.
-    fileprivate func marked(_ line: ThreadLine) -> RowFace {
-        guard let mark = line.text else { return self }
-        var (parts, spoken) = (parts, spoken)
-        let place = parts.firstIndex { if case .thread = $0 { true } else { false } }
-        if let place, case .thread(var known) = parts[place] {
-            known.text = mark
-            parts[place] = .thread(known)
-            spoken = spoken.saying(mark)
+    /// The line of its thread has this mark, also where there would be none. `line`: that one.
+    fileprivate func marked(_ mark: String, _ line: ThreadLine) -> RowFace {
+        var parts = parts
+        let marked: ThreadLine
+        if let place = parts.firstIndex(where: { if case .thread = $0 { true } else { false } }),
+            case .thread(let known) = parts[place]
+        {
+            marked = known.marked(mark)
+            parts[place] = .thread(marked)
         } else {
-            let end = parts.firstIndex { if case .failed = $0 { true } else { false } } ?? parts.endIndex
-            parts.insert(.thread(line), at: end)
-            spoken = spoken.saying(mark).opening(line.replies)
+            marked = line.marked(mark)
+            parts.append(.thread(marked))
         }
-        return RowFace(parts: parts, spoken: spoken, choices: choices)
+        return RowFace(parts: parts, spoken: spoken.threaded(marked), choices: choices)
     }
 
     /// What is heard. `isRetrying`: a ring stands in place of the buttons, and they are no actions either.
@@ -333,8 +342,8 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
     private let covered: Look
     /// Nil: it has no spoiler.
     private let uncovered: Look?
-    /// The line of its thread as it is without a reply, with the mark of a text. Nil: it begins none here.
-    private let textOnly: ThreadLine?
+    /// Nil: it begins no thread here.
+    private let threadMarks: ThreadMarks?
 
     public init(_ row: MessageRow, in context: RowContext) {
         id = row.id
@@ -351,7 +360,7 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
         isTextCut = content.isTextCut
         covered = builder.look(content.covered)
         uncovered = content.hasSpoiler ? builder.look(content) : nil
-        textOnly = builder.textOnly
+        threadMarks = builder.threadMarks
     }
 
     /// What to draw now. `startsGroup`: the line's; `showsAnyway`: the reader showed the collapsed row;
@@ -367,7 +376,8 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
             look = uncovered
         }
         let face = startsGroup ? look.first : look.following
-        return hasThreadText ? textOnly.map(face.marked) ?? face : face
+        guard let threadMarks, let mark = hasThreadText ? threadMarks.withText : threadMarks.unsent else { return face }
+        return face.marked(mark, threadMarks.line)
     }
 
     /// For the bar of a quote. Its spoilers stay covered, whatever of them is shown; `showsAnyway` as for `face`.
@@ -383,6 +393,16 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
         /// Within a group.
         let following: RowFace
     }
+}
+
+/// The marks that the line of a row's thread can have, by the rule of the room list.
+private struct ThreadMarks: Equatable, Sendable, Unprinted {
+    /// As it is without a reply.
+    let line: ThreadLine
+    /// Of a reply that the core has and did not send; nil: there is none.
+    let unsent: String?
+    /// While a text waits there too.
+    let withText: String?
 }
 
 /// The parts of a row that come from the message.
@@ -567,12 +587,16 @@ private struct RowBuilding {
         return parts
     }
 
-    var textOnly: ThreadLine? {
+    var threadMarks: ThreadMarks? {
         guard !context.isInThread, !isSystem, row.tmid == nil, row.delivery == .sent else { return nil }
         let texts = context.texts
-        return ThreadLine(
-            replies: texts.resolve(L10n.room_timeline_replies(count: 0)), lastReply: nil, unread: nil,
-            text: texts.resolve(L10n.mobile_room_mark_draft))
+        func mark(hasDraft: Bool) -> String? {
+            RowRules.typedMark(row.threadUnsent, hasDraft: hasDraft).map { texts.resolve(RowRules.markText($0)) }
+        }
+        return ThreadMarks(
+            line: ThreadLine(
+                replies: texts.resolve(L10n.room_timeline_replies(count: 0)), lastReply: nil, unread: nil),
+            unsent: mark(hasDraft: false), withText: mark(hasDraft: true))
     }
 
     private func line(_ thread: ThreadSummary) -> ThreadLine {

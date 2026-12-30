@@ -43,6 +43,11 @@ final class TextStore {
     private var edits: [Chat: [KeptTexts.Edit]] = [:]
     private var messages: [Message] = []
     private var states: [Int: State] = [:]
+    /// Those whose row said last that they have failed. The core never sends one again by itself.
+    private var failed: Set<Int> = []
+    /// What was typed there belongs to the room, also in the file. A message that may be the core's still names its
+    /// thread in memory.
+    private(set) var goneThreads: Set<Chat> = []
     /// The ids of all that the core has named in this session, also of those that are not here, or not yet; and what it
     /// named last as not sent, without those that have ended here since.
     private var known: Set<String> = []
@@ -97,6 +102,8 @@ final class TextStore {
     var unwatched: @MainActor () -> Void = {}
     /// Somebody has a handle of the room or of a thread of it, and will hear of its end.
     var isHeard: @MainActor (String) -> Bool = { _ in false }
+    /// Messages of a thread that is gone are the room's now, and nobody here waits for them: `left`.
+    var handedOn: @MainActor (Chat) -> Void = { _ in }
     /// A message for which nobody here waited went with its room.
     var wentWithRoom: @MainActor (CoreMessage) -> Void = { _ in }
 
@@ -171,9 +178,11 @@ final class TextStore {
         guard let index = messages.firstIndex(where: { $0.number == number }) else { return }
         messages[index].id = id
         if !isWatched { states[number] = .left }
+        let rooms = handOn()
         change()
         save()
         if !isWatched { unwatched() }
+        rooms.forEach(handedOn)
     }
 
     /// The message is in the composer again, which has `written` now.
@@ -210,12 +219,51 @@ final class TextStore {
             if row.delivery == .sent {
                 isSent = remove(number)
             } else {
+                if row.isFailed { failed.insert(number) } else { failed.remove(number) }
                 let state = row.isUnsent ? State.stays : .going
                 if states[number] != state { (states[number], isOther) = (state, true) }
             }
         }
         if isSent || isOther { change() }
         if isSent { save() } else if isOther { tryAgain() }
+    }
+
+    /// Of a thread that is gone: what the core will not send, in the order of the taps.
+    func failed(_ thread: Chat) -> [Message] {
+        messages.filter { $0.chat == thread && failed.contains($0.number) }
+    }
+
+    /// The thread is gone. Its draft and these messages stand in the composer of its room now, which has `written`; what
+    /// else it had goes with it, but for the messages of which nobody knows whether they are sent.
+    func threadIsGone(_ thread: Chat, back: [Int], _ written: Written) {
+        goneThreads.insert(thread)
+        move(.handedOn(thread: thread, back: back))
+        for number in back { _ = remove(number) }
+        if owners.isOpen {
+            (drafts[thread], edits[thread]) = (nil, nil)
+            _ = setDraft(thread.room, written)
+        }
+        let rooms = handOn()
+        change()
+        save()
+        rooms.forEach(handedOn)
+    }
+
+    /// It is there all the same.
+    func threadIsBack(_ thread: Chat) { goneThreads.remove(thread) }
+
+    /// The messages of the threads that are gone which the core is known not to have: the room asks for them. One that it
+    /// is about to send would come back while it goes out.
+    private func handOn() -> Set<Chat> {
+        var rooms: Set<Chat> = []
+        for (index, message) in messages.enumerated()
+        where goneThreads.contains(message.chat) && states[message.number] == .left {
+            let isAnswered = !asksCore || coreWord == .known && answered.contains(message.number)
+            guard message.id == nil || isAnswered else { continue }
+            messages[index] = message.ofRoom
+            rooms.insert(message.chat.room)
+        }
+        return rooms
     }
 
     /// Nobody hears of the page's rows any more.
@@ -252,10 +300,12 @@ final class TextStore {
         (coreWord, isCoreUnread) = (.known, false)
         let (isOver, gone) = settle()
         let isNew = covers(asked)
+        let rooms = handOn()
         change()
         if isOver { save() }
         if isNew { tryAgain() }
         for message in gone { wentWithRoom(message) }
+        rooms.forEach(handedOn)
     }
 
     /// What the core's last answer says of the messages here. One that it had and has no more was sent, or thrown away;
@@ -590,6 +640,7 @@ final class TextStore {
         guard let index = messages.firstIndex(where: { $0.number == number }) else { return false }
         let message = messages.remove(at: index)
         states[number] = nil
+        failed.remove(number)
         if let id = message.id ?? message.newId { named[id] = nil }
         answered.remove(number)
         move(.ended(number: number))
@@ -605,6 +656,7 @@ final class TextStore {
 
     private func forget() {
         (drafts, messages, states, edits, onDisk) = ([:], [], [:], [:], nil)
+        (failed, goneThreads) = ([], [])
         forgetCore()
         move(.forgotten)
         timer?.cancel()
@@ -641,6 +693,7 @@ final class TextStore {
             }
         }
         texts.messages = messages.compactMap { message in
+            let message = goneThreads.contains(message.chat) ? message.ofRoom : message
             switch secrecy(message.chat.rid) {
             case .plain: return message
             case .unsure:

@@ -122,6 +122,41 @@ final class RowValueTests: XCTestCase {
         XCTAssertEqual(face(R.row(moreReactions: 7)).names.last, "reactions")
     }
 
+    /// By the rule of the room list, and in place of when the last reply came.
+    func testTheLineOfAThreadHasTheMarkOfWhatWaitsThere() {
+        let summary = ThreadSummary(
+            replies: 1, lastReplyMs: R.at, participants: [], following: .following,
+            unread: ThreadMark(variant: .thread, filled: false))
+        let table: [(UnsentMark?, Bool, LocalizedText?)] = [
+            (nil, false, nil), (nil, true, L10n.mobile_room_mark_draft),
+            (.failed, false, L10n.mobile_room_mark_not_sent),
+            (.failed, true, L10n.mobile_room_mark_not_sent), (.waiting, false, L10n.mobile_uploads_waiting),
+            (.waiting, true, L10n.mobile_uploads_waiting),
+        ]
+        for (index, (unsent, hasText, sentence)) in table.enumerated() {
+            for thread in [summary, nil] {
+                let mark = sentence.map(Texts.english.resolve)
+                let row = Records.message("p", body: R.plain("words"), thread: thread, threadUnsent: unsent)
+                let face = RowValue(row, in: R.context()).face(startsGroup: true, hasThreadText: hasText)
+                let line = face.parts.lazy.compactMap { if case .thread(let line) = $0 { line } else { nil } }.first
+                let what = "number \(index), \(thread == nil ? "no reply" : "a reply")"
+                XCTAssertEqual(line?.text, mark, what)
+                XCTAssertEqual(line == nil, thread == nil && mark == nil, what)
+                XCTAssertEqual(line?.lastReply == nil, thread == nil || mark != nil, what)
+                let heard = face.spoken.label.split(separator: "\n").last.map(String.init)
+                XCTAssertEqual(line.map { $0.words.joined(separator: ", ") }, line == nil ? nil : heard, what)
+                let ways = face.spoken.actions.filter { $0.kind == .openThread }.map(\.name)
+                XCTAssertEqual(ways, line.map { [$0.replies] } ?? [], what)
+            }
+        }
+        // On the thread's own page there is no such line.
+        var context = R.context()
+        context.isInThread = true
+        let row = Records.message("p", body: R.plain("words"), thread: summary, threadUnsent: .failed)
+        let parts = RowValue(row, in: context).face(startsGroup: true, hasThreadText: true).parts
+        XCTAssertFalse(parts.contains { if case .thread = $0 { true } else { false } })
+    }
+
     func testAnAuthorWithoutANameHasTheUserName() {
         func name(_ author: Author) -> String? {
             guard case .header(let header)? = face(R.row(author: author)).parts.first else { return nil }

@@ -24,19 +24,22 @@ final class LeftRooms {
     private let named: @MainActor (String) -> String
     private let tell: @MainActor (LocalizedText) -> Void
     private let onSaidGone: @MainActor (String) -> Void
+    private let threadIsGone: @MainActor (Chat) -> Void
 
     /// `openPages`: those on which this room or a thread of it is open again, which say it themselves. `named`: a
     /// room's name for a sentence that can stand over another workspace. `onSaidGone`: it was told that this room is
-    /// gone.
+    /// gone. `threadIsGone`: what was typed in this thread needs another place.
     init(
         openPages: @escaping @MainActor (String) -> [RoomModel],
         named: @escaping @MainActor (String) -> String = { $0 }, tell: @escaping @MainActor (LocalizedText) -> Void,
-        onSaidGone: @escaping @MainActor (String) -> Void = { _ in }
+        onSaidGone: @escaping @MainActor (String) -> Void = { _ in },
+        threadIsGone: @escaping @MainActor (Chat) -> Void = { _ in }
     ) {
         self.openPages = openPages
         self.named = named
         self.tell = tell
         self.onSaidGone = onSaidGone
+        self.threadIsGone = threadIsGone
     }
 
     var count: Int { rooms.count }
@@ -75,6 +78,11 @@ final class LeftRooms {
         for left in rooms where left.chat.rid == rid { left.isSaidGone = true }
     }
 
+    /// The page of the thread has said that it is gone, and something of the person's with it.
+    func saidGone(_ thread: Chat) {
+        for left in rooms where left.chat == thread { left.isSaidGone = true }
+    }
+
     /// The core has ended the room, as it says or a call has found, and what was on its way there and in its threads
     /// goes with it. Each handle would hear of it; it is told once.
     private func gone(_ left: Left) {
@@ -97,12 +105,15 @@ final class LeftRooms {
     private func threadGone(_ left: Left) {
         let all = rooms.filter { $0.chat == left.chat }
         let name = left.exit.endOfRoom().name
-        let end = all.compactMap { $0.exit.endOfRoom().end }.max()
+        let end = all.filter { !$0.isSaidGone }.compactMap { $0.exit.endOfRoom().end }.max()
         rooms.removeAll { $0.chat == left.chat }
         for one in all {
+            // The store hears which of its messages have failed.
+            one.exit.snapshot()
             one.exit.ended(isGone: true)
             one.opened.close()
         }
+        threadIsGone(left.chat)
         if let end { announce(end, end, in: left.chat, named: name) }
     }
 
@@ -117,7 +128,7 @@ final class LeftRooms {
         let room = left.exit.snapshot()
         // Told already: the line has heard of that timeline and has asked here. Or something waits again.
         guard rooms.contains(where: { $0 === left }), isOver || left.exit.isThrough else { return }
-        let end = left.exit.end()
+        let end = left.exit.end { id in openPages(left.chat.rid).contains { $0.writing.showsFailure(of: id) } }
         if isOver, end == nil, left.exit.hasWaiting { return }
         let cameBack = left.exit.takeCameBack()
         // Before this one is let go of, which the line tells the other.

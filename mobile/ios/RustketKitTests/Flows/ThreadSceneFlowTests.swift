@@ -35,6 +35,11 @@ final class ThreadSceneFlowTests: WritingFlowTestCase {
             model.content == .lines && !model.savedRows && model.newest?.firstPageLoaded == true
                 && (chat.thread == nil || model.newest?.thread?.parent != nil)
         }
+        // The list begins at the end of what is drawn, which can be older than that.
+        try await waitUntil("its newest one, line \(line)", timeout: 30) {
+            guard let newest = model.newest?.rows.last else { return true }
+            return model.view.lines.last?.id == TimelineLines.id(ofMessage: newest.id)
+        }
         let list = ScreenList(model)
         list.lay()
         return Page(model: model, list: list)
@@ -246,13 +251,76 @@ final class ThreadSceneFlowTests: WritingFlowTestCase {
         try await said(L10n.mobile_room_left_not_sent(room: "roadmap"))
         XCTAssertTrue(isAt(Self.near))
         try await mock.answer(.send, .ok)
-        // The room tells of it, and the thread has the row.
+        // The line of the thread says it by the core's mark, and the thread has the row.
+        try await waitUntil("the core's mark", timeout: 30) {
+            room.model.newest?.row("demo-threads-one")?.threadUnsent == .failed
+        }
+        try await waitUntil("the line", timeout: 30) { threadMark("one", in: room) == L10n.mobile_room_mark_not_sent }
         open("one", in: room)
         let again = try await page(Self.thread("one"))
         XCTAssertEqual(again.model.newest?.rows.filter(\.isUnsent).count, 1)
         let failed = try XCTUnwrap(again.model.newest?.rows.first(where: \.isUnsent))
         again.model.writing.discard(failed.id)
         try await waitUntil("discarded", timeout: 30) { account.lostTexts().isEmpty }
+    }
+
+    /// The mark of the thread's line on the room's page.
+    private func threadMark(_ word: String, in room: Page) -> LocalizedText? {
+        let view = room.model.view
+        guard let line = view.lines.first(where: { $0.id == TimelineLines.id(ofMessage: "\(Self.rid)-\(word)") }),
+            case .message(let row)? = view.item(line.id)
+        else { return nil }
+        let face = row.face(startsGroup: line.startsGroup, hasThreadText: line.hasThreadText)
+        let mark = face.parts.lazy.compactMap { if case .thread(let line) = $0 { line.text } else { nil } }.first
+        return [L10n.mobile_room_mark_not_sent, L10n.mobile_room_mark_draft, L10n.mobile_uploads_waiting].first {
+            Texts.english.resolve($0) == mark
+        }
+    }
+
+    private func failsForBoth(in thread: Page) async throws {
+        try await mock.answer(.send, .refused)
+        thread.model.sendAlsoToRoom(true)
+        send("Nobody hears", in: thread)
+        try await waitUntil("failed", timeout: 30) { thread.model.newest?.rows.contains(where: \.isFailed) == true }
+        try await mock.answer(.send, .ok)
+    }
+
+    /// The row says it on the thread's page. Thrown away in the room, whose row it is as well, it does not come back.
+    func testAReplyToTheRoomTooThatFailsAndIsThrownAwayThere() async throws {
+        try await enterScene()
+        let room = try await enterRoom()
+        open("one", in: room)
+        let thread = try await page(Self.thread("one"))
+        try await thread.list.stand()
+        try await failsForBoth(in: thread)
+        try await waitUntil("in the room", timeout: 30) { room.model.newest?.rows.contains(where: \.isFailed) == true }
+        try await quietWindow(0.3)
+        XCTAssertNil(app.messages.current)
+        app.setPath([.chat(Self.near)], for: account.id)
+        let failed = try XCTUnwrap(room.model.newest?.rows.first(where: \.isUnsent))
+        room.model.writing.discard(failed.id)
+        try await waitUntil("not there", timeout: 30) { room.model.newest?.rows.contains(where: \.isUnsent) == false }
+        try await waitUntil("nothing left", timeout: 30) { account.lostTexts().isEmpty }
+        open("one", in: room)
+        let again = try await page(Self.thread("one"))
+        XCTAssertTrue(again.model.writing.composer.text.isEmpty)
+        XCTAssertFalse(again.model.newest?.rows.contains(where: \.isUnsent) == true)
+        XCTAssertNil(app.messages.current)
+    }
+
+    func testALinkInAThreadToItsOwnReplyOpensNothingAnew() async throws {
+        try await enterScene()
+        let room = try await enterRoom()
+        open("long", in: room)
+        let thread = try await page(Self.thread("long"))
+        try await thread.list.stand()
+        let opens = phone.core.count("open")
+        _ = await app.follow(link: mock.url + "/channel/roadmap?msg=demo-threads-long-r119", in: thread.model)
+        XCTAssertTrue(isAt(Self.near, Self.thread("long")))
+        try await arrives(thread, at: "long-r119")
+        XCTAssertTrue(app.room(Self.thread("long")) === thread.model)
+        XCTAssertEqual(phone.core.count("open"), opens)
+        XCTAssertNil(app.messages.current)
     }
 
     /// One in the room and one in a thread of it, with the process between.
@@ -295,6 +363,39 @@ final class ThreadSceneFlowTests: WritingFlowTestCase {
         let changes = try await mock.changes()
         XCTAssertEqual(changes.map(\.what), ["followMessage"])
         XCTAssertNil(app.messages.current)
+    }
+
+    /// What was typed there stands in the room, and the core has nothing of it any more.
+    func testTheTextsOfAThreadThatIsDeletedGoToTheRoom() async throws {
+        try await enterScene()
+        let room = try await enterRoom()
+        open("alone", in: room)
+        let thread = try await page(Self.thread("alone"))
+        try await mock.answer(.send, .refused)
+        send("Never told", in: thread)
+        try await waitUntil("failed", timeout: 30) { thread.model.newest?.rows.contains(where: \.isFailed) == true }
+        try await waitUntil("the button", timeout: 30) { thread.model.writing.composer.state == .ready }
+        try await mock.answer(.send, .ok)
+        let composer = thread.model.writing.composer
+        composer.typed("And the rest", base: composer.version)
+        try await mock.delete("demo-threads-alone", in: Self.rid)
+        try await waitUntil("closed", timeout: 30) { isAt(Self.near) }
+        try await said(L10n.mobile_room_left_not_sent(room: "roadmap"))
+        let field = room.model.writing.composer
+        XCTAssertTrue(field.text == "Never told\nAnd the rest")
+        try await waitUntil("the core has forgotten it", timeout: 30) { account.lostTexts() == [.drafts] }
+        try await waitUntil("no mark of it", timeout: 30) { account.rooms.shown.row(Self.rid)?.unsent == nil }
+        await account.saveTexts().value
+        try await stopSaved()
+        try await phone.start()
+        account = try XCTUnwrap(app.accounts.first)
+        try await waitUntil("marked", timeout: 30) { account.marked == [Self.rid] }
+        let again = try await enterRoom()
+        try await waitUntil("from the disk", timeout: 30) {
+            again.model.writing.composer.text == "Never told\nAnd the rest"
+        }
+        again.model.writing.composer.typed("", base: again.model.writing.composer.version)
+        try await waitUntil("nothing left", timeout: 30) { account.lostTexts().isEmpty }
     }
 
     func testAThreadThatIsDeleted() async throws {

@@ -40,6 +40,8 @@ final class ThreadWalkTests: ThreadTestCase {
     /// The model of each place, for as long as the place is there.
     private var models: [Chat: ObjectIdentifier] = [:]
     private var taps = 0
+    /// The threads that are gone and have not opened since.
+    private var gone: Set<Chat> = []
 
     /// `RUSTKET_WALKS=300 RUSTKET_STEPS=100` is the long one.
     func testRoomsAndThreadsStandWhereTheRulesSay() async throws {
@@ -78,6 +80,9 @@ final class ThreadWalkTests: ThreadTestCase {
         }
         trail.append("the end")
         try await answers()
+        sentences = 0
+        // A thread that opens now is there, and keeps its text.
+        try await check()
         if !isActive { app.scene(.active) }
         isActive = true
         app.setPath([], for: "a")
@@ -107,6 +112,19 @@ final class ThreadWalkTests: ThreadTestCase {
         }
     }
 
+    /// What was typed in a thread that is gone stands before the room's own.
+    private func textsGo(from thread: Chat) {
+        guard let text = texts.removeValue(forKey: thread) else { return }
+        let room = Chat(rid: thread.rid)
+        texts[room] = [text, texts[room]].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// Of one that is gone also what was typed while it was tried again, once its page is left.
+    private func goneThreadsMoveOn() {
+        gone = gone.filter { !isOpen($0) }
+        for chat in gone where !places.contains(chat) { textsGo(from: chat) }
+    }
+
     private func isOpen(_ chat: Chat) -> Bool {
         places.contains(chat) && (hanging?.chat != chat || hanging?.isThere == false)
     }
@@ -133,7 +151,8 @@ final class ThreadWalkTests: ThreadTestCase {
             guard isOpen(top) else { return }
             a.onLink { _ in LinkTarget(target: .room(rid: rid), messageId: "q") }
             _ = await app.follow(link: "x", in: model)
-            goes(to: Chat(rid: rid))
+            // It is the first message of this thread.
+            if top != Chat(rid: rid, thread: "q") { goes(to: Chat(rid: rid)) }
         case .back:
             app.setPath(app.places.dropLast(), for: "a")
             places.removeLast()
@@ -158,6 +177,8 @@ final class ThreadWalkTests: ThreadTestCase {
             }
             try handle(gone).end(.threadGone)
             places.removeAll { $0 == gone }
+            textsGo(from: gone)
+            self.gone.insert(gone)
             sentences = 1
         case .roomGone:
             guard isOpen(top) else { return }
@@ -199,6 +220,8 @@ final class ThreadWalkTests: ThreadTestCase {
             app.openThread(of: id, in: model)
             try await waitUntil("closed") { app.places.count == places.count }
             a.onOpenChat(nil)
+            textsGo(from: chat)
+            gone.insert(chat)
             sentences = 1
         default:
             app.openThread(of: id, in: model)
@@ -260,6 +283,7 @@ final class ThreadWalkTests: ThreadTestCase {
     }
 
     private func check() async throws {
+        goneThreadsMoveOn()
         let limit = ContinuousClock.now + .seconds(10)
         while true {
             do {

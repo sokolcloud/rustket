@@ -31,6 +31,10 @@ final class Composers {
     /// The rooms of whose end the person was told.
     private var toldGone: Set<String> = []
     private var coreWord: TextStore.CoreWord
+    /// Messages of threads that are gone whose texts are in the room's composer: the core is to forget them. By rooms.
+    private var given: [String: Set<String>] = [:]
+    /// The texts from the disk are on their way into the composers.
+    private var isOpening = false
 
     /// The rooms in which a text of the person's waits are others.
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
@@ -57,6 +61,7 @@ final class Composers {
         store.changed = { [weak self] in self?.changed() }
         store.refused = { [weak self] in self?.lookForUnsaved() }
         store.isHeard = { [weak self] in self?.has($0) { $0.isWatched } == true }
+        store.handedOn = { [weak self] in self?.desks[$0]?.texts.asksForLeft() }
         store.wentWithRoom = { [weak self] message in
             guard let self, toldGone.insert(message.rid).inserted else { return }
             onRoomGone(message.roomName)
@@ -82,6 +87,14 @@ final class Composers {
         let texts = RoomTexts(chat, store, composer, edit, clock: clock, isOnline: isOnline, log: log)
         composer.keeper = texts
         line.keeper = texts
+        if chat.thread == nil {
+            texts.opens = { [weak self] in self?.discardGiven(chat.rid) }
+        } else {
+            texts.goesOn = { [weak self] in
+                // While somebody tries to open it once more the text stays under the fingers.
+                if let self, !isOnTop(chat) { threadIsGone(chat) }
+            }
+        }
         let desk = Desk(composer: composer, edit: edit, line: line, texts: texts)
         desks[chat] = desk
         return desk
@@ -104,8 +117,43 @@ final class Composers {
         for (chat, desk) in desks where chat.rid == rid { desk.edit.deleted(message) }
     }
 
+    /// The thread is not there any more, and nobody can reach what was typed for it: the messages that failed and its
+    /// draft stand in front of what the room's composer has, in their order and without their quotes. One that the core
+    /// has taken and may still send is the core's. Also when more of it comes later, as a message that was at its call.
+    func threadIsGone(_ thread: Chat) {
+        guard !isOpening else { return }
+        let (from, to) = (desk(thread), desk(thread.room))
+        let failed = store.failed(thread)
+        let texts = failed.map(\.text) + [from.composer.givesAll()]
+        let text = texts.reversed().reduce("") { ComposerText.back($1, $0) }
+        if !text.isEmpty { to.composer.restore(Written(text: text, quotes: [])) }
+        from.edit.threadIsGone()
+        store.threadIsGone(thread, back: failed.map(\.number), to.composer.whole)
+        to.texts.changed()
+        let ids = failed.compactMap(\.id)
+        guard !ids.isEmpty else { return }
+        given[thread.rid, default: []].formUnion(ids)
+        discardGiven(thread.rid)
+    }
+
+    /// The page of the thread is not there any more. It may have been a try to open one that is gone.
+    func left(_ thread: Chat) { desks[thread]?.texts.movesOn() }
+
+    /// Once the disk has their texts: the core's copy is the only other one.
+    private func discardGiven(_ rid: String) {
+        guard given[rid] != nil else { return }
+        Task {
+            await store.saved()
+            guard let ids = given[rid], !store.isRefused || store.secrecy(rid) == .secret else { return }
+            if desks[Chat(rid: rid)]?.texts.discard(ids) == true { given[rid] = nil }
+        }
+    }
+
     private func opened() {
+        isOpening = true
         for desk in desks.values { desk.texts.opened() }
+        isOpening = false
+        for thread in store.goneThreads where !isOnTop(thread) { threadIsGone(thread) }
     }
 
     private func changed() {
@@ -113,7 +161,7 @@ final class Composers {
         coreWord = store.coreWord
         for desk in desks.values {
             desk.texts.storeChanged()
-            if isOtherWord { desk.texts.coreWordChanged() }
+            if isOtherWord { desk.texts.asksForLeft() }
         }
         if isTold || !said.isEmpty, isAllSaved { isSaved() }
         let (before, chats) = (marked, store.chats)
@@ -299,7 +347,7 @@ final class Composers {
     /// The memory is emptied, and nothing goes out any more.
     private func drop() {
         let all = desks.values
-        desks = [:]
+        (desks, given) = ([:], [:])
         // The composers first: what the lines break off then brings no text back.
         for desk in all { desk.texts.drop() }
         for desk in all { desk.composer.drop() }

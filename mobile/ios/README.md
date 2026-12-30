@@ -1009,34 +1009,54 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
 
 In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and held by `mobile/rules/threads.json`.
 
-- **The page** is a `RoomModel` with the handle of a thread. It lies over its room (`PathRules.reaching`): a way to a chat
-  that is on the path goes back to its page, a thread opened from a thread of the same room takes its place, a room opened
-  from a thread stands above it. A thread without its room on the path brings the room along.
-- **It is opened by a message**, the parent or a reply (`AppModel.openThread`, `ThreadRules.opening`); the core finds the
-  thread. A handle that comes when the page is gone is let go of once. An opening that is refused closes the page and is
-  told once. `UnknownRoom` and `NotSignedIn` it does not tell: the room's page does. An opening that the background
-  breaks off takes its page with it; one from outside the app is asked for anew at the return.
-- **How it ends.** `threadGone` closes the thread alone; the room, its other threads and what is on its way there stay. The
-  end of the room closes both, and the room says it, once. If something in the thread was not known to be sent, the sentence
-  about a left room says so with the room's name.
-- **The parent** stands first and is no reply. While it is not there `RoomModel.parent` says so, loading or failed, in its
-  place; `loadOlder` asks for it again.
+- **The page** is a `RoomModel` with the handle of a thread. It lies over its room (`PathRules.reaching`): a way to a
+  chat that is on the path goes back to its page, a thread opened from a thread of the same room takes its place, a room
+  opened from a thread stands above it. A thread without its room on the path brings the room along.
+- **It is opened by a message**, the parent or a reply (`AppModel.openThread`, `ThreadRules.opening`); the core finds
+  the thread. A handle that comes when the page is gone is let go of once. An opening that is refused closes the page
+  and is told once. `UnknownRoom` and `NotSignedIn` it does not tell: the room's page does. An opening that the
+  background breaks off takes its page with it; one from outside the app is asked for anew at the return.
+- **How it ends.** `threadGone` closes the thread alone; the room, its other threads and what is on its way there stay.
+  The end of the room closes both, and the room says it, once. If something in the thread was not known to be sent, the
+  sentence about a left room says so with the room's name, once, whatever handles the thread had.
+- **What was typed in a thread that is gone goes to its room** (`Composers.threadIsGone`): once the core says
+  `threadGone`, and when an opening by the thread's own first message is refused since that is gone. The messages that
+  failed and the draft stand, in their order, before what the room's composer has, as a message that comes back does: on
+  a line of their own, never in an open edit, and in one step on the disk as well. The quotes, the box and the edits of
+  the thread go. The core forgets its copies of the messages once the disk has their texts and the room is open, now or
+  later. A message at its call is told of as perhaps sent, and its text follows if it comes back; the file has it with
+  the room from the start. One that the core has taken is the core's and is not copied: when the core does not know it
+  after all, the room asks the server for it (`Unsent`). In a room that is encrypted all of this is in memory only. Text
+  that is typed while such a thread is tried once more stays on its page and follows when the page goes.
+- **The parent** stands first and is no reply. While it is not there `RoomModel.parent` says so, loading or failed, in
+  its place; `loadOlder` asks for it again.
 - **Reading.** Each page reports the rows that are before the eyes, and only the page on top does. The app never calls
-  `mark_read` for a thread: the core marks it by its rows. There is no divider, no bar of unread messages and no line for
-  the beginning; there is the button to the newest reply. While a reply is looked for nothing counts as seen, or the
+  `mark_read` for a thread: the core marks it by its rows. There is no divider, no bar of unread messages and no line
+  for the beginning; there is the button to the newest reply. While a reply is looked for nothing counts as seen, or the
   newest replies, which stand there first, would mark the thread read. A finger ends that.
 - **To a message elsewhere.** `MessagePlace.threadId` says where a message belongs: a reply goes on in its thread
-  (`RoomSurroundings.goesOn`), a message of the room in the room that lies under it.
-- **Writing.** The composer is the thread's, with the box "Also send to channel" (`RoomModel.alsoToRoom`, `AlsoSendBox`): it
-  follows the server's word until the person chooses. A message that comes back brings its box back. The box is not on the
-  disk. `RoomWriting.wantsField` says that one came to write, until the field has the focus (`fieldHasFocus`).
+  (`RoomSurroundings.elsewhere`), a message of the room in the room that lies under it. A link in a thread to a message
+  of its own room is looked for from the thread's page, which stays unless the message stands elsewhere: nothing opens
+  anew, and nothing of the room is read on the way. From another room above it the way leads to the room first, and a
+  reply's thread is opened anew.
+- **Writing.** The composer is the thread's, with the box "Also send to channel" (`RoomModel.alsoToRoom`,
+  `AlsoSendBox`): it follows the server's word until the person chooses. A message that comes back brings its box back.
+  The box is not on the disk. A reply that the room shows too is told of by its thread, not by the room as well, and by
+  neither when it fails in a page that the person has before their eyes (`TimelineSnapshot.owns`,
+  `RoomWriting.showsFailure`). `RoomWriting.wantsField` says that one came to write, until the field has the focus
+  (`fieldHasFocus`).
 - **The bell** (`RoomModel.bell`, `ring`) and "Follow" and "Unfollow" of the menu are changes of a message as above, one
   at a time for a thread.
 - **Marks.** A text that waits in a thread marks its room in the list and the thread's line under its first message
-  (`TimelineLine.hasThreadText`).
-- An edit ends, and a deletion counts, on every page of the room: the same message can be shown in the room and its thread.
-- Known: what was typed in a thread that is deleted stays on the disk, and its room keeps the mark, with no page that shows
-  the text.
+  (`TimelineLine.hasThreadText`). So does a reply that the core has and did not send (`MessageRow.threadUnsent`). It is
+  one mark by the rule of the list (`RowRules.typedMark`), in place of "Last reply", also where the thread has no reply
+  yet.
+- An edit ends, and a deletion counts, on every page of the room: the same message can be shown in the room and its
+  thread.
+- Known: a thread that is deleted while nobody has a handle of it keeps what was typed there, and its room the mark,
+  until somebody asks for the thread by its first message. A reply that the core has taken and cannot send once the
+  thread is gone stays with the core, which marks the room, and no page shows it; so does its copy of a text that was
+  moved when the process ends before the room was open.
 
 ### An edit
 

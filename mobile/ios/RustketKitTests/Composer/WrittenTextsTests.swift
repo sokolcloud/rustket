@@ -93,4 +93,42 @@ final class WrittenTextsTests: XCTestCase {
         dump(kept, to: &printed)
         XCTAssertFalse(printed.contains("Walnuts"))
     }
+
+    /// Its messages that failed and its draft stand before the room's; the others and nothing else are the room's too.
+    func testAThreadThatIsGoneHandsItsTextsOn() {
+        let (room, thread) = (Chat(rid: "r1"), Chat(rid: "r1", thread: "t"))
+        let quote = KeptTexts.Quote(id: "q", at: 1)
+        func message(_ number: Int, _ chat: Chat) -> KeptTexts.Message {
+            .init(number: number, chat: chat, text: "m\(number)", quotes: [quote], at: 7)
+        }
+        var all = KeptTexts(
+            user: "u1",
+            drafts: [
+                room: .init(text: "own", quotes: [quote], at: 5), thread: .init(text: "half", quotes: [quote], at: 9),
+            ],
+            messages: [message(1, thread), message(2, thread), message(3, thread), message(4, room)],
+            edits: [
+                thread: [.init(message: "m", base: "a", text: "b")],
+                room: [.init(message: "n", base: "a", text: "c")],
+            ])
+        var kept = WrittenTexts()
+        kept.hold(all)
+        // A write that began before the thread went has its texts where they were.
+        kept.writeBegins()
+        kept.move(.handedOn(thread: thread, back: [1, 3]), after: 2)
+        for _ in 1...2 {
+            check(kept, "m1\nm3\nhalf\nown", [2: "m2", 4: "m4"])
+            XCTAssertTrue(Array(kept.drafts.keys) == [room] && kept.drafts[room]?.quotes == [quote])
+            XCTAssertTrue(kept.messages[2]?.chat == room && kept.messages[2]?.quotes == [])
+            XCTAssertTrue(kept.messages[4]?.quotes == [quote])
+            XCTAssertTrue(Array(kept.edits.keys) == [room])
+            kept.hold(all, revision: 1)
+        }
+        // Nothing comes in by it.
+        all.drafts = [:]
+        all.messages = []
+        kept = WrittenTexts()
+        kept.move(.handedOn(thread: thread, back: [1]), after: 1)
+        check(kept, nil)
+    }
 }

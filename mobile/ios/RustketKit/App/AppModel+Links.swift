@@ -86,6 +86,13 @@ extension AppModel {
         isOver: Bool, from start: Start? = nil
     ) async {
         guard way.isOn(number) else { return }
+        // Of the room in whose thread the person is: its message is looked for from there, and nothing closes before.
+        if case .id(let rid) = asked, isOver, let message, let start, start.room.rid == rid,
+            places.last == .chat(start.room.chat)
+        {
+            way.end()
+            return start.room.reading.show(message, since: start.since)
+        }
         if case .id(let rid) = asked, isAtHand(rid, of: account, isOver: isOver) {
             way.end()
             return arrive(

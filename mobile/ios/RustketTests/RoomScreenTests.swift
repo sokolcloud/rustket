@@ -78,17 +78,21 @@ final class RoomScreenTests: XCTestCase {
                 XCTAssertEqual(RoomArea(.opening, content, nil, hasMessages: hasMessages), .loading)
                 XCTAssertEqual(
                     RoomArea(.failed(sentence), content, note, hasMessages: hasMessages), .failed(sentence))
-                XCTAssertEqual(
-                    RoomArea(.closed(sentence), content, note, hasMessages: hasMessages), .closed(sentence))
+                let ended = L10n.mobile_room_closed_signed_out
+                XCTAssertEqual(RoomArea(.closed(ended), content, note, hasMessages: hasMessages), .closed(ended))
             }
             XCTAssertEqual(RoomArea(.open, .lines, nil, hasMessages: hasMessages), .list)
         }
         XCTAssertEqual(RoomArea(.open, .loading, nil, hasMessages: false), .loading)
         XCTAssertEqual(RoomArea(.open, .empty, nil, hasMessages: false), .empty)
-        // A page whose room is gone goes as it was.
-        let gone = RoomPhase.closed(L10n.mobile_room_closed_gone)
-        XCTAssertEqual(RoomArea(gone, .lines, nil, hasMessages: true), .list)
-        XCTAssertEqual(RoomArea(gone, .loading, nil, hasMessages: false), .loading)
+        // A page whose room or thread is gone goes as it was.
+        let ends = [
+            L10n.mobile_room_closed_gone, L10n.mobile_thread_closed_gone, L10n.mobile_room_left_not_sent(room: "x"),
+        ]
+        for gone in ends.map(RoomPhase.closed) {
+            XCTAssertEqual(RoomArea(gone, .lines, nil, hasMessages: true), .list)
+            XCTAssertEqual(RoomArea(gone, .loading, nil, hasMessages: false), .loading)
+        }
         guard let note else { return }
         for content in [RoomContent.loading, .empty, .lines] {
             XCTAssertEqual(RoomArea(.open, content, note, hasMessages: false), .locked(note))

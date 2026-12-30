@@ -239,7 +239,14 @@ public final class RoomWriting {
     /// The list says it of those that go out by themselves.
     private func lookForMissed() {
         guard let newest else { return }
-        for row in unseen.next(newest) where row.isFailed && !isSeen { misses(row.maybeSent ? .maybeSent : .notSent) }
+        for row in unseen.next(newest) where row.isFailed && !isSeen && newest.owns(row) {
+            misses(row.maybeSent ? .maybeSent : .notSent)
+        }
+    }
+
+    /// The person has the failure of this message before their eyes.
+    func showsFailure(of id: String) -> Bool {
+        isSeen && exit?.snapshot().rows.contains { $0.id == id && $0.isFailed } == true
     }
 
     private var isSeen: Bool { around.isOnTop() && around.isInFront() }
