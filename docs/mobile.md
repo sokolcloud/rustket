@@ -8972,6 +8972,7 @@ rule changes, change the table and both rules.
 | `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) and in Swift (`RoomWriting`, `MessageEdit`) | `SaveButtonTest`, `SaveButtonTableTests` |
 | `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) | `PeopleTableTest`; written for the iPhone's card as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
+| `files.json` | Pictures and files, looked at and sent, in Kotlin (`ImageBox`, `TapRules`, `Staging`, `AttachRules`, `FileRoute`, `SendSheet`, `UploadStrip`, `UploadTexts`) | `FilesTableTest`; written for the iPhone's files as well |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member
@@ -9448,6 +9449,61 @@ is the thing itself, every `MemberAction`.
   takes anything; one before a link the same, in its place. Where that is not
   left the text ends there, and the host is never cut: no label is drawn without
   its host.
+
+`files.json`, pictures and files: how they are shown, and how one is sent. The
+`key`s, `why` and `behind` are keys of texts; no member but these and those named
+here is null.
+
+- `place`, the place a picture takes in a row (`ImageBox.of`): `width`, `height`
+  as its record claims them, each null when missing; `wide`, `high` in dp or
+  points. The claimed size is shrunk, never grown, into 280 × 300, no side under
+  16; without two sides above 0 it is 240 × 180. A narrower row shrinks the
+  place further; that is not in the table.
+- `tap`, what a tap on a file does (`TapRules.card`): `kind` (`"audio"`,
+  `"video"`, `"other"`); `address`: the record has one; `state` of its download
+  (`"idle"`, `"running"`, `"done"`, `"failed"`); `there`: the file is still on
+  the disk. `does`: `"none"`, `"download"` (and open it then), `"cancel"`,
+  `"openFile"` (each app decides what shows it), `"openVideo"`, `"audio"` (its
+  player loads, plays and stops it).
+- `picture`, what a tap on a message's picture does (`TapRules.picture`):
+  `shown` (`"loading"`, `"bitmap"`, `"failed"`, or `"file"` for one that no
+  decoder may get, an SVG say); `original`: there is an address of the whole
+  file. `does`: `"viewer"`, `"retry"`, `"none"`, or `"file"`: what `tap` says.
+- `types`, the type a file is sent with (`Staging.mime`): `given` is what the
+  system says of it, null for nothing; `sent`: null passes none on, and the
+  facade goes by the name. `kind` (`"image"`, `"video"`, `"audio"`, `"other"`)
+  and `small`, whether a small picture of it may be decoded, go by `sent`.
+- `names`, the name it is sent under (`Staging.name`): `given` by the system,
+  null for none; `type`, and the `extension` the system gives for that type,
+  each null for none. At most 200 bytes of UTF-8, a short extension kept.
+- `button`, whether there is a button to choose files (`AttachRules.shown`):
+  `upload` and `send` of the room's header, `editing` a message.
+- `route`, how a file would go (`FileRoute.of`): from `upload`, `send`,
+  `encrypted`, `filesEncrypted` and `sending` of the header. `goes`: `"plain"`,
+  `"encrypted"`, `"plainInEncryptedRoom"` (said before a file is chosen and
+  beside each file to send) or `"refused"`; `why`: the sentence of a refusal,
+  else null.
+- `yes`, what the button that sends says yes to (`FileRoute.agreedBySend`,
+  `readableBySend`): `goes` as above, `why` the question that is open (null:
+  none), `sending`. `unencrypted`: the button says "Send unencrypted" and rests
+  first; `readable`: `FileOptions.readable` of what it sends.
+- `sheet`, one tap on "Send" (`SendSheet.send`): `words` in its field; `files`
+  in order with what `send_file` answers (`"taken"`, `"refused"` for the file,
+  `"wordsRefused"` for the text; `"unread"`: there is no copy to send). `calls`:
+  the calls made, with the words each took along or null; `stays`: the files
+  still in the sheet; `wordsLeft` in the field, without the white space around
+  them; `wordsRefused`: a sentence beside the field says so.
+- `strip`, the line of a file on its way (`UploadStrip.lines`): `state`,
+  `size`, `sent`, `asks` and `maybeSent` of its `UploadRow`, `error` and
+  `refusal` as `failure` in `composer.json` has them, null unless it failed;
+  `limit`: the server's, null when it names none. `shows`: `"waiting"`,
+  `"progress"` or `"failed"`; `percent`: null where no part can be told; `key`:
+  why it failed; `behind`: the sentence behind that one, or null.
+- `cut`, the sentence about files that the end of the app cut off
+  (`UploadTexts.cut`): `files`, each with its `room`'s name (null: the room is
+  gone) and its own (null: not told); `key` with its arguments `count`, `file`
+  and `rooms` (`room` in the sentence of one file), each null when the sentence
+  has none.
 
 `letter-avatar.json` has one member, `letter`:
 
