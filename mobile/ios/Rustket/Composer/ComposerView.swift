@@ -3,8 +3,8 @@ import RustketKit
 import UIKit
 
 /// All that rides on the keyboard, from top to bottom: a hairline, who is typing, `composer.line` with the bars of the
-/// quotes, and the row of field and buttons, or in their place a question: what was typed, its words and its button. It
-/// decides itself how high each part is; its owner gives it the room.
+/// quotes, the box "Also send to channel", and the row of field and buttons, or in their place a question: what was
+/// typed, its words and its button. It decides itself how high each part is; its owner gives it the room.
 final class ComposerView: UIView {
     /// What is between the bars and the keyboard.
     struct Room {
@@ -38,6 +38,13 @@ final class ComposerView: UIView {
     /// A question without the note behind it, never seen: how high its own words are.
     private let ownWords = HostedView()
     private let answer = HostedView()
+    /// The box over the field of a thread.
+    let also = HostedView()
+    var setsAlso: (Bool) -> Void = { _ in }
+    /// For a test.
+    var now: () -> ContinuousClock.Instant = { .now }
+    /// When the box came. The cross of an edit's bar may have stood where it is.
+    private var alsoCameAt: ContinuousClock.Instant?
     /// A finger came down on the button under the question, and it was tapped.
     var answerTouched: () -> Void = {}
     var answered: (UnencryptedReason) -> Void = { _ in }
@@ -53,6 +60,9 @@ final class ComposerView: UIView {
     /// The quote whose bar "Send" waits for: nothing goes out before it was in sight.
     private var unseen: String?
     var unseenCame: (ComposerValue.Bar) -> Void = { _ in }
+    /// The box had no room when "Send" was tapped, and nothing went out for that.
+    private var waitsForAlso = false
+    var alsoCame: (ComposerValue.Also) -> Void = { _ in }
     /// The keyboard was sent away by its button.
     var hides: () -> Void = {}
     /// "Send" takes no tap now; its key does.
@@ -77,6 +87,7 @@ final class ComposerView: UIView {
         var line: CGFloat = 0
         /// The line is among them.
         var hasLine = false
+        var also: CGFloat = 0
         /// 0: there is no row.
         var field: CGFloat = 0
         /// The button under a question.
@@ -96,7 +107,7 @@ final class ComposerView: UIView {
     init() {
         super.init(frame: .zero)
         height.isActive = true
-        for part in [typing, line, ownWords, answer, field, prompt, hideButton, sendButton, hairline] {
+        for part in [typing, line, ownWords, answer, also, field, prompt, hideButton, sendButton, hairline] {
             addSubview(part)
         }
         ownWords.isHidden = true
@@ -122,6 +133,7 @@ final class ComposerView: UIView {
         typing.show(TypingWords(words: nil))
         typing.accessibilityElementsHidden = true
         line.show(nil)
+        also.show(AlsoLine(also: nil))
         line.removes = { [weak self] id in
             guard let self else { return }
             if value.edit?.id == id { return endsEdit() }
@@ -162,6 +174,7 @@ final class ComposerView: UIView {
                 ownWords.show(ComposerLineView(line: own))
             }
         }
+        if new.also != old.also { also.show(AlsoLine(also: new.also) { [weak self] in self?.setAlso($0) }) }
         if new.bars != old.bars {
             line.show(new.bars)
             drawn.formIntersection(new.quotes.map(\.id))
@@ -178,6 +191,14 @@ final class ComposerView: UIView {
         }
         if (new.hasField, new.keepsPlace) != (old.hasField, old.keepsPlace) { look() }
     }
+
+    private func setAlso(_ on: Bool) {
+        if let alsoCameAt, now() - alsoCameAt < QuestionGate.delay { return }
+        setsAlso(on)
+    }
+
+    /// Nothing goes to the room as well unless the person sees that it does.
+    var isAlsoSeen: Bool { value.also?.isOn != true || heights.also > 0 }
 
     /// Why a message came back, or how to stop it, comes into sight, and so does the bar that was chosen. When one is
     /// removed nothing moves but what stood under it.
@@ -207,8 +228,9 @@ final class ComposerView: UIView {
         unseenCame(bar)
     }
 
-    /// Brings the first bar into sight that was not, as soon as there is room for it.
+    /// Brings into sight what was not, the box or the first such bar, as soon as there is room for it.
     func showUnseen() {
+        waitsForAlso = !isAlsoSeen
         guard let bar = value.quotes.first(where: { !drawn.contains($0.id) }) else { return }
         unseen = bar.id
         line.aim(at: .bar(bar.id))
@@ -354,7 +376,8 @@ final class ComposerView: UIView {
             || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 1 : 3
     }
 
-    /// The row goes first, then the line and 44 points of the first bar, then what lies over the list, then the list,
+    /// The row goes first, then the box over it, which says where the text goes, then the line and 44 points of the
+    /// first bar, then what lies over the list, then the list,
     /// then the rest of that bar, which can be scrolled to, then a field of more lines, then more bars, then a line that
     /// gives way, then who is typing. All of it is decided by `least`: a field of more lines, too, leaves the list the
     /// row that it has beside one line. True: something has another height than before.
@@ -367,6 +390,13 @@ final class ComposerView: UIView {
         let hasRow = hasRow
         let row = hasRow ? max(Self.button, field.leastHeight) + rest : 0
         var least = asks ? new.answer : row
+        if value.also != nil {
+            let height = also.size(width: bounds.width).height.rounded(.up)
+            if room.height - least >= height {
+                new.also = height
+                least += height
+            }
+        }
         let givesWay = value.line?.givesWay == true
         let hasLine = value.line != nil && !givesWay
         let first = value.bars.isEmpty ? 0 : line.barHeight(0, width: bounds.width)
@@ -396,7 +426,7 @@ final class ComposerView: UIView {
             let most = room.height - bare - (topFits ? room.top : 0) - (leavesList ? room.list : 0)
             new.line = max(new.line, min(whole, most.rounded(.down)))
         }
-        var left = room.height - (topFits ? room.top : 0) - new.line - new.answer
+        var left = room.height - (topFits ? room.top : 0) - new.line - new.answer - new.also
         if isRowShown {
             new.field = max(Self.button, field.height(width: fieldWidth(new.isStacked), room: left))
             if leavesList {
@@ -423,8 +453,13 @@ final class ComposerView: UIView {
         let slot = typing.size(width: bounds.width).height.rounded(.up)
         if left - slot >= room.list { new.typing = slot }
         guard new != heights else { return false }
+        if new.also > 0, heights.also == 0 {
+            alsoCameAt = now()
+            if waitsForAlso, let also = value.also { alsoCame(also) }
+            waitsForAlso = false
+        }
         heights = new
-        height.constant = new.typing + new.line + new.answer + (new.field > 0 ? new.field + rest : 0)
+        height.constant = new.typing + new.line + new.answer + new.also + (new.field > 0 ? new.field + rest : 0)
         setNeedsLayout()
         return true
     }
@@ -440,11 +475,13 @@ final class ComposerView: UIView {
         let under = value.question != nil && heights.field > 0 ? heights.field + rest(false) : 0
         line.frame = CGRect(x: 0, y: heights.typing + under, width: width, height: heights.line)
         answer.frame = CGRect(x: 0, y: line.frame.maxY, width: width, height: heights.answer)
+        also.isHidden = heights.also == 0
+        also.frame = CGRect(x: 0, y: line.frame.maxY, width: width, height: heights.also)
         let isGone = heights.field == 0 || value.keepsPlace && field.isBlank
         (field.isHidden, sendButton.isHidden) = (isGone, isGone || !value.hasField)
         hideButton.isHidden = !(isKeyboardUp && value.hasField)
         guard !isGone else { return }
-        let top = heights.typing + (value.question == nil ? heights.line : 0) + Self.gap
+        let top = heights.typing + (value.question == nil ? heights.line : 0) + heights.also + Self.gap
         let beside = isField && !heights.isStacked ? size + Self.gap : 0
         field.frame = CGRect(
             x: fieldSide + beside, y: top, width: fieldWidth(heights.isStacked), height: heights.field)
@@ -465,7 +502,7 @@ final class ComposerView: UIView {
     /// In the order in which they are read; what is not there is left out.
     override var accessibilityElements: [Any]? {
         get {
-            let parts = value.question == nil ? [typing, line, field] : [typing, field, line, answer]
+            let parts = value.question == nil ? [typing, line, also, field] : [typing, field, line, answer]
             return (parts + [hideButton, sendButton]).filter { !$0.isHidden }
         }
         set {}

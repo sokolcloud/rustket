@@ -858,6 +858,7 @@ object L10nTable {
         "mobile.terms.point_tools" to L10nEntry(R.string.mobile_terms_point_tools, false, listOf()),
         "mobile.terms.save_failed" to L10nEntry(R.string.mobile_terms_save_failed, false, listOf()),
         "mobile.text" to L10nEntry(R.string.mobile_text, false, listOf("text")),
+        "mobile.thread.also_send_direct" to L10nEntry(R.string.mobile_thread_also_send_direct, false, listOf()),
         "mobile.thread.closed_gone" to L10nEntry(R.string.mobile_thread_closed_gone, false, listOf()),
         "mobile.thread.follow_bell" to L10nEntry(R.string.mobile_thread_follow_bell, false, listOf()),
         "mobile.thread.unsent" to L10nEntry(R.string.mobile_thread_unsent, false, listOf("text")),

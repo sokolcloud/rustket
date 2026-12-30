@@ -127,6 +127,28 @@ final class ThreadWritingTests: ThreadTestCase {
         try await waitUntil("nobody writes here") { !model.writing.wantsField }
     }
 
+    /// Who comes back from the home screen has not asked for the keyboard just now.
+    func testTheWishForTheFieldEndsInTheBackground() async throws {
+        let room = try await enterRoom()
+        app.openThread(of: "p", in: room.model, toWrite: true)
+        let thread = try await page(Self.thread, [first, second])
+        app.scene(.inactive)
+        XCTAssertTrue(thread.model.writing.wantsField, "a look at the notifications")
+        app.scene(.background)
+        XCTAssertFalse(thread.model.writing.wantsField)
+        app.scene(.active)
+        XCTAssertFalse(thread.model.writing.wantsField)
+    }
+
+    func testTheBoxNamesAChatThatIsNoChannel() async throws {
+        for kind in [RoomKind.direct, .groupDirect] {
+            XCTAssertEqual(ThreadRules.alsoSend(kind), L10n.mobile_thread_also_send_direct)
+        }
+        for kind in [RoomKind.channel, .private, .discussion, .team(private: true), .omnichannel, nil] {
+            XCTAssertEqual(ThreadRules.alsoSend(kind), L10n.room_panel_thread_also_send)
+        }
+    }
+
     // The marks
 
     func testATextInAThreadMarksItsRoomAndTheThreadsLine() async throws {

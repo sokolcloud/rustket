@@ -899,6 +899,7 @@
     <string name="mobile_terms_point_tools">You can block users from their profile and ignore them in rooms.</string>
     <string name="mobile_terms_save_failed">Your agreement could not be saved on this device. Try again.</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_also_send_direct">Also send to the chat</string>
     <string name="mobile_thread_closed_gone">This thread no longer exists.</string>
     <string name="mobile_thread_follow_bell">Thread following</string>
     <string name="mobile_thread_unsent">Not sent: %1$s</string>

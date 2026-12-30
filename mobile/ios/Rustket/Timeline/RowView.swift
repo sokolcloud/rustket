@@ -183,10 +183,28 @@ struct RowView: View, Unprinted {
         }
     }
 
+    /// The whole line is the button.
+    private func wayToThread(_ name: String, @ViewBuilder words: () -> some View) -> some View {
+        Button {
+            act(.openThread)
+        } label: {
+            words()
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("row.\(row.id).\(name)")
+    }
+
     @ViewBuilder private func part(_ part: RowPart) -> some View {
-        if case .failed(let line) = part {
+        switch part {
+        case .failed(let line):
             FailedParts(line: line, id: row.id, isRetrying: isRetrying) { acts.act($0, on: row) }
-        } else {
+        case .inThread(let text):
+            wayToThread("inThread") { InThreadParts(text: text) }
+        case .thread(let line):
+            wayToThread("thread") { ThreadParts(line: line) }
+        default:
             PartView(part: part, show: { acts.show(row.id) })
         }
     }

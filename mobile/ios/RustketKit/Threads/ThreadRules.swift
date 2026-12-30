@@ -37,6 +37,14 @@ enum ThreadRules {
         }
     }
 
+    /// The words of the box: a direct chat is no channel.
+    static func alsoSend(_ kind: RoomKind?) -> LocalizedText {
+        switch kind {
+        case .direct?, .groupDirect?: L10n.mobile_thread_also_send_direct
+        default: L10n.room_panel_thread_also_send
+        }
+    }
+
     /// What the page of a thread says that has ended. `isOfRoom`: the room has ended with it, whose page says it, so that
     /// it is said once.
     static func closed(_ reason: RoomClosedReason) -> (sentence: LocalizedText, isOfRoom: Bool) {

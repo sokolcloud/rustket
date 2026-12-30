@@ -38,6 +38,12 @@ struct ComposerValue: Equatable, Unprinted {
         var spoken: String { [title, excerpt].compactMap { $0 }.joined(separator: ", ") }
     }
 
+    /// "Also send to channel", with its box.
+    struct Also: Equatable, Unprinted {
+        let text: String
+        let isOn: Bool
+    }
+
     enum Sending {
         /// As far as the text is not blank.
         case on
@@ -87,6 +93,10 @@ struct ComposerValue: Equatable, Unprinted {
     var begun = 0
     /// Its bar comes into sight, with each choice anew.
     var chosen: ComposerModel.Chosen?
+    /// Over the field of a thread; nil: there is none.
+    var also: Also?
+    /// The person has come to write: the field gets the keyboard.
+    var wantsField = false
     /// Without it nothing can be written. A text that stands there can still be read, chosen and copied.
     var hasField = true
     /// Without a field: its place stays empty, for nobody knows yet whether there is one.
@@ -177,6 +187,45 @@ struct ComposerLineView: View, Unprinted {
 
     private func grey(_ text: String) -> some View {
         Text(verbatim: text).whole().foregroundStyle(Color(.secondaryText))
+    }
+}
+
+/// The whole line is the box's button.
+struct AlsoLine: View, Unprinted {
+    let also: ComposerValue.Also?
+    var set: @MainActor (Bool) -> Void = { _ in }
+
+    var body: some View {
+        if let also {
+            Toggle(isOn: Binding(get: { also.isOn }, set: { set($0) })) {
+                Text(verbatim: also.text).whole()
+            }
+            .toggleStyle(BoxStyle())
+            .accessibilityIdentifier("composer.also")
+            .comesAtOnce()
+        }
+    }
+}
+
+private struct BoxStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square")
+                    .foregroundStyle(configuration.isOn ? Color.accentColor : Color(.secondaryText))
+                configuration.label.multilineTextAlignment(.leading)
+            }
+            .font(.footnote)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        // By ear it is a switch, on or off.
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
     }
 }
 

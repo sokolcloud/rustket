@@ -57,6 +57,9 @@ extension RoomModel: EditRoom {
         return writing.composer.isAlsoToRoom
     }
 
+    /// Its words.
+    public var alsoToRoomText: LocalizedText { ThreadRules.alsoSend(header?.kind) }
+
     public func sendAlsoToRoom(_ on: Bool) { if alsoToRoom != nil { writing.composer.setAlsoToRoom(on) } }
 
     private var mayEdit: Bool { ComposerLine.of(newest?.header) == .field }

@@ -883,6 +883,7 @@
     <string name="mobile_terms_point_tools">คุณสามารถบล็อกผู้ใช้ได้จากโปรไฟล์ของผู้ใช้ และเพิกเฉยผู้ใช้ในห้อง</string>
     <string name="mobile_terms_save_failed">ไม่สามารถบันทึกการยอมรับของคุณบนอุปกรณ์นี้ได้ ลองอีกครั้ง</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_also_send_direct">ส่งไปยังแชตด้วย</string>
     <string name="mobile_thread_closed_gone">เธรดนี้ไม่มีอยู่แล้ว</string>
     <string name="mobile_thread_follow_bell">การติดตามเธรด</string>
     <string name="mobile_thread_unsent">ไม่ได้ส่ง: %1$s</string>

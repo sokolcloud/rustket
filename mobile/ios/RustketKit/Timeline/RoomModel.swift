@@ -235,6 +235,9 @@ public final class RoomModel {
     /// Nobody has it any more, and nothing has ended it: its page slides away as it was.
     public var isLeft: Bool { calls == nil && phase == .open }
 
+    /// Another page lies over this one.
+    public var isUnderPage: Bool { !around.isOnTop() }
+
     /// The page has an older header than the composer, which knows each timeline before its lines are made.
     public var isHeaderBehind: Bool { newest.map { $0.header != header } ?? false }
 
@@ -495,7 +498,11 @@ public final class RoomModel {
         let unreadable = Self.unreadable(snapshot)
         if self.unreadable != unreadable { self.unreadable = unreadable }
         let thread = snapshot.thread.map(ThreadFace.init)
-        if self.thread != thread { self.thread = thread }
+        if self.thread != thread {
+            // The line of the replies has their number.
+            if self.thread?.replies != thread?.replies { tops += 1 }
+            self.thread = thread
+        }
         parentHere = ThreadParent.of(snapshot)
         let content = Self.content(snapshot)
         if self.content != content { self.content = content }
@@ -596,7 +603,7 @@ public final class RoomModel {
         else { return }
         view = TimelineView(
             epoch: epoch, number: view.number + 1, viewing: drawnViewing, lines: lines, items: built.items,
-            top: (top, offersOlder), isThread: chat.thread != nil, parent: parent, tapped: tapped)
+            top: (top, offersOlder), replies: thread?.replies, parent: parent, tapped: tapped)
     }
 
     // Older messages

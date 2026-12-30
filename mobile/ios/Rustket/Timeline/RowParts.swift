@@ -9,8 +9,6 @@ struct PartView: View, Unprinted {
 
     var body: some View {
         switch part {
-        case .inThread(let text):
-            QuietLine(symbol: "arrow.turn.down.right", text: text)
         case .header(let header):
             HeaderParts(header: header)
         case .collapsed(let line):
@@ -57,10 +55,8 @@ struct PartView: View, Unprinted {
             FlowLayout { MarksView(marks: marks) }
         case .attachments(let nodes):
             AttachmentsView(nodes: nodes)
-        case .thread(let line):
-            ThreadParts(line: line)
         // `RowView` draws them with their buttons.
-        case .reactions, .failed: EmptyView()
+        case .reactions, .failed, .inThread, .thread: EmptyView()
         }
     }
 }
@@ -141,6 +137,13 @@ private struct QuietLine: View, Unprinted {
         .font(font)
         .foregroundStyle(Color(.secondaryText))
     }
+}
+
+/// Of a reply that the room shows too: whose thread it is of.
+struct InThreadParts: View, Unprinted {
+    let text: String
+
+    var body: some View { QuietLine(symbol: "arrow.turn.down.right", text: text) }
 }
 
 private struct HeaderParts: View, Unprinted {
@@ -266,7 +269,8 @@ private struct Chip: ViewModifier {
     }
 }
 
-private struct ThreadParts: View, Unprinted {
+/// Under the first message of a thread.
+struct ThreadParts: View, Unprinted {
     let line: ThreadLine
 
     @Environment(\.colorScheme) private var scheme
@@ -278,6 +282,7 @@ private struct ThreadParts: View, Unprinted {
                 Image(systemName: "bubble.left").imageScale(.small)
                 Text(verbatim: line.replies).fontWeight(.semibold).whole()
             }
+            .foregroundStyle(Color.accentColor)
             if let last = line.lastReply { Text(verbatim: last).comesAtOnce() }
             if let mark = line.text { Text(verbatim: mark).fontWeight(.semibold).comesAtOnce() }
             if let unread = line.unread {

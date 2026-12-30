@@ -63,7 +63,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.isRetrying = { [weak model] in model?.writing.isRetrying($0) ?? false }
         acts.open = open
         acts.goToQuoted = goToQuoted
-        acts.openThread = { [openThread] in openThread($0, $1, false) }
+        acts.openThread = { [weak keeper = context.coordinator] in keeper?.opensThread($0, $1, toWrite: false) }
         context.coordinator.update(self)
         return context.coordinator.page
     }
@@ -98,6 +98,9 @@ final class RoomKeeper {
     private var begun: Int
     /// The line of the message whose edit was ended by the button in its bar.
     private var left: String?
+    private var openThread: @MainActor (String, Int64, Bool) -> Void = { _, _, _ in }
+    /// The line of the message whose thread lies over the page.
+    private var opened: String?
 
     /// Something did not get into the text. The line about it stays until a message comes back, which has a line of its
     /// own, or until the text is shorter: if there was no room; another one: if nothing came to be pasted.
@@ -144,6 +147,9 @@ final class RoomKeeper {
             self?.page.leaveField()
             self?.linesMove()
         }
+        page.composer.setsAlso = { [weak model] in model?.sendAlsoToRoom($0) }
+        page.fieldCame = { [weak model] in model?.writing.fieldHasFocus() }
+        page.comesBack = { [weak self] in self?.comesBack() }
         page.composer.removes = { [weak self, weak model] in
             self?.linesMove()
             model?.writing.composer.removeQuote($0)
@@ -158,6 +164,9 @@ final class RoomKeeper {
         // By ear nothing else says that "Send" has sent nothing.
         page.composer.unseenCame = { [weak self] bar in
             if let texts = self?.texts { Say.words(bar.spoken, in: texts) }
+        }
+        page.composer.alsoCame = { [weak self] also in
+            if let texts = self?.texts { Say.words(also.text, in: texts) }
         }
         page.composer.cancels = { [weak self, weak model] in
             self?.linesMove()
@@ -176,7 +185,8 @@ final class RoomKeeper {
         page.stands = new.stands
         over.markUnread = new.markUnread
         over.drawing = new.drawing
-        over.replyInThread = { [openThread = new.openThread] in openThread($0, $1, true) }
+        openThread = new.openThread
+        over.replyInThread = { [weak self] in self?.opensThread($0, $1, toWrite: true) }
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
         show()
@@ -212,6 +222,20 @@ final class RoomKeeper {
         return controller
     }
 
+    // The thread of a message
+
+    func opensThread(_ id: String, _ atMs: Int64, toWrite: Bool) {
+        openThread(id, atMs, toWrite)
+        if model?.isUnderPage == true { opened = "m:\(id)" }
+    }
+
+    /// The thread has gone, whoever closed it.
+    private func comesBack() {
+        guard let line = opened else { return }
+        opened = nil
+        if let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: line)) { Say.changed(cell) }
+    }
+
     // The text of a message
 
     func copy(_ id: String, _ atMs: Int64) {
@@ -245,7 +269,7 @@ final class RoomKeeper {
         }
         // So do those that come or go by themselves: a tap that was meant for "Cancel" may find a message.
         if old.line?.cancel != nil && value.line?.cancel == nil
-            || Set(old.bars.map(\.id)) != Set(value.bars.map(\.id))
+            || Set(old.bars.map(\.id)) != Set(value.bars.map(\.id)) || (old.also == nil) != (value.also == nil)
         {
             linesMove()
         }
@@ -261,7 +285,7 @@ final class RoomKeeper {
         }
     }
 
-    /// Where the person is once an edit has begun or ended.
+    /// Where the person is once they came to write, or an edit has begun or ended.
     private func followEdit() {
         guard let edit = model?.writing.edit else { return }
         let value = page.composer.value
@@ -269,6 +293,8 @@ final class RoomKeeper {
             begun = value.begun
             left = nil
             if value.edit != nil { page.awaitField() }
+        } else if value.wantsField, value.hasField {
+            if !page.isFieldAwaited { page.awaitField() }
         } else if !edit.isOpen {
             page.leaveField()
         }
@@ -283,10 +309,12 @@ final class RoomKeeper {
     /// Only what the person has seen goes out: the bars on the page are told, not the quotes of the model.
     private func sent(_ text: String, _ base: UInt64) {
         let composer = page.composer
-        link?.sent(text, base: base, seen: composer.seenQuotes, for: composer.value.tap)
-        // The keyboard, or the line, has left the bars no room so far. The text is in the field again, and the next tap
-        // finds them seen.
-        guard composer.seenQuotes.count < composer.value.quotes.count else { return }
+        // Nothing goes to the room as well unless the box has said so.
+        let isKnown = model?.alsoToRoom == composer.value.also?.isOn && composer.isAlsoSeen
+        link?.sent(text, base: base, seen: composer.seenQuotes, for: isKnown ? composer.value.tap : nil)
+        // The keyboard, or the line, has left the bars or the box no room so far. The text is in the field again, and
+        // the next tap finds them seen.
+        guard !composer.isAlsoSeen || composer.seenQuotes.count < composer.value.quotes.count else { return }
         linesMove()
         page.field.closeKeyboard()
         composer.showUnseen()

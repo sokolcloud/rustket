@@ -2845,6 +2845,9 @@ public enum L10n {
         LocalizedText(key: "mobile.text", args: [TextArg(name: "text", value: text.textValue)])
     }
 
+    /// Also send to the chat
+    public static let mobile_thread_also_send_direct = LocalizedText(key: "mobile.thread.also_send_direct", args: [])
+
     /// This thread no longer exists.
     public static let mobile_thread_closed_gone = LocalizedText(key: "mobile.thread.closed_gone", args: [])
 

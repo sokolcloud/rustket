@@ -47,8 +47,9 @@ public enum DayLabel: Equatable, Sendable {
 public enum TimelineItem: Equatable, Sendable, Unprinted {
     /// Above the oldest message. `offersOlder`: with "Load older messages", since the last page showed nothing.
     case top(TopState, offersOlder: Bool)
-    /// The same of a thread, between its first message and the replies: a line, and nothing is said of a beginning.
-    case replies(TopState, offersOlder: Bool)
+    /// The same of a thread, between its first message and the replies, under a line with their `count`. Nothing is
+    /// said of a beginning.
+    case replies(TopState, offersOlder: Bool, count: LocalizedText)
     /// In place of a thread's first message.
     case parent(ThreadParent)
     case day(DayLabel)
@@ -202,12 +203,14 @@ public struct TimelineView: Sendable, Unprinted {
     public let tapped: String?
     private let items: [String: TimelineItem]
     private let top: (state: TopState, offersOlder: Bool)
-    private let isThread: Bool
+    /// Of a thread how many replies it has.
+    private let replies: LocalizedText?
     private let parent: ThreadParent?
 
     init(
         epoch: UInt64, number: Int, viewing: UInt64, lines: [TimelineLine], items: [String: TimelineItem],
-        top: (state: TopState, offersOlder: Bool), isThread: Bool = false, parent: ThreadParent? = nil,
+        top: (state: TopState, offersOlder: Bool), replies: LocalizedText? = nil,
+        parent: ThreadParent? = nil,
         tapped: String?
     ) {
         self.epoch = epoch
@@ -216,7 +219,7 @@ public struct TimelineView: Sendable, Unprinted {
         self.lines = lines
         self.items = items
         self.top = top
-        self.isThread = isThread
+        self.replies = replies
         self.parent = parent
         self.tapped = tapped
     }
@@ -226,8 +229,8 @@ public struct TimelineView: Sendable, Unprinted {
         guard !lines.isEmpty else { return nil }
         switch id {
         case TimelineLines.top:
-            return isThread
-                ? .replies(top.state, offersOlder: top.offersOlder) : .top(top.state, offersOlder: top.offersOlder)
+            return replies.map { .replies(top.state, offersOlder: top.offersOlder, count: $0) }
+                ?? .top(top.state, offersOlder: top.offersOlder)
         case TimelineLines.parent: return parent.map(TimelineItem.parent)
         default: return items[id]
         }

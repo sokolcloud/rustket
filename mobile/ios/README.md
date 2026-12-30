@@ -607,11 +607,11 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   composer's edge would lie under the turned keyboard. In the window of a hosted test, which is not the app's own, the
   composer would be off the screen and the list hidden. So before iOS 27 the page goes by the keyboard's own word there
   (`heedKeyboard`), and never by that of another app's.
-- `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the row. What stands in it is one
+- `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the box of a thread, the row. What stands in it is one
   `ComposerValue` of words that are resolved already; for a room `RoomComposer.swift` makes it. Where the height is low the
   parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the bars of the quotes but the
   first, that one down to 44 points, for the rest of it can be scrolled to, the list, what lies over the list, the line
-  with those 44 points, and never field and buttons. All of it is decided by what the row has with one line (`least`),
+  with those 44 points, the box "Also send to channel", and never field and buttons. All of it is decided by what the row has with one line (`least`),
   and a field that grows leaves the list the row that it has beside one line: were the list covered by a longer text, the
   bar over it would go with it, make room, and come again, for ever (`ComposerFitTests`). What was typed and stands over a
   question counts as the row while it has room under the question.
@@ -628,7 +628,9 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   whole. Only what was before the person's eyes goes out: a tap on "Send" while the first bar was never in sight, by 24
   points at least, sends nothing, closes the keyboard and scrolls to that bar (`ComposerView.seenQuotes`, `showUnseen`),
   and the next tap sends. By ear the bar's words are told once it is in sight: nothing else says that nothing went out.
-  The bars behind the first one count with it.
+  The bars behind the first one count with it. The box of a thread is held to the same while it is on
+  (`ComposerView.isAlsoSeen`): it says where the text goes, so it stands over the field and gives way only to it.
+  It takes no tap in the first 800 ms after it has come, for the cross of an edit may have stood there.
 - Once a question has gone, whatever took it away, "Send" is off for the same 800 ms: it stands where the yes was, and a
   second tap on the yes would send. The field takes keys at once, and Command-Return sends. "Retry" and "Discard" of the
   messages take no tap for as long after the button that hides the keyboard, the one to the newest message, and those of the
@@ -703,9 +705,14 @@ What the walks find on the pages by its identifier:
 | `room.note` | at accessibility sizes the note beside what was typed, below `room.bottom` |
 | `composer.field`, `composer.send`, `composer.keyboard` | the row; the last one hides the keyboard and is there with it |
 | `composer.line` | an error, a wait or a note over the field |
+| `composer.also` | the box "Also send to channel" over the field of a thread, a switch by ear |
 | `edit.bar`, `edit.words`, `edit.cancel` | the bar of the message that is edited, in place of the quotes: its words and its cross. "Save" is `composer.send` |
 | `composer.kept` | what was typed, where there is no field |
 | `composer.question`, `composer.agree` | the question in place of the field, and its button |
+| `thread.bar`, `thread.bell` | the bar of a thread: its title, whose value is how many replies there are; whether one follows it, not there where nothing is offered |
+| `thread.parent.loading`, `thread.parent.retry` | in place of a thread's first message |
+| `thread.replies` | the line with the number of the replies, under the first message; `timeline.retry` and `timeline.older` stand in it as in a room |
+| `row.<message id>.thread`, `row.<message id>.inThread` | the ways to the thread, within a row of the room: "3 replies" under a message, and "Replied in a thread" over a reply |
 | `home.missing` | in "My account": what this version cannot do |
 
 `room.title`, `room.opening`, `room.typing`, `room.bottom` and `room.note` begin like the row of a room: a walk that looks for
@@ -1053,9 +1060,14 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   The box is not on the disk. A reply that the room shows too is told of by its thread, or by the room once it was tried
   again there, never by both (`ReplyTellers`), and by neither when it fails in a page that the person has before their
   eyes (`RoomWriting.showsFailure`). `RoomWriting.wantsField` says that one came to write, until the field has the focus
-  (`fieldHasFocus`).
+  (`fieldHasFocus`) or the app goes to the background.
 - **The bell** (`RoomModel.bell`, `ring`) and "Follow" and "Unfollow" of the menu are changes of a message as above, one
   at a time for a thread.
+- **The page** (`Screens/ThreadBar.swift`, `TimelineLineView`) is that of a room with another bar. The first message
+  stands over `TimelineItem.replies`, one line with the count and, under it, what the page of older replies says. While
+  "Retry" is on its way the line keeps its height. What the person opened the thread from is remembered by the room's
+  page (`RoomKeeper.opensThread`), and VoiceOver is sent there when the page is back; a sheet that goes under a thread
+  sends it nowhere.
 - **Marks.** A text that waits in a thread marks its room in the list and the thread's line under its first message
   (`TimelineLine.hasThreadText`). So does a reply that the core has and did not send (`MessageRow.threadUnsent`). It is
   one mark by the rule of the list (`RowRules.typedMark`), in place of "Last reply", also where the thread has no reply
@@ -1725,7 +1737,7 @@ For VoiceOver, large text and a keyboard. What is said and where VoiceOver goes 
 the Kit (`SpokenRules`, `SpokenRulesTests`); `ViewSourcesTests` reads the views' sources and holds
 the rules below that can be read there.
 
-- A message is one element. All that its menu offers is reached by its action "More…", and its reactions by "Who reacted" and
+- A message is one element. Its ways to a thread are actions with the words that are drawn. All that its menu offers is reached by its action "More…", and its reactions by "Who reacted" and
   "Add reaction" there.
 - `App/Say.swift` is the only file that posts a notification. It gives a sentence the voice of the
   language the app shows; a phone in another language would read it with its own. Nothing spoken is

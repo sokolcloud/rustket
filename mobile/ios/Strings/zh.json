@@ -835,6 +835,7 @@
     "mobile.terms.point_tools": "你可以在私信中屏蔽用户，并在房间中忽略用户。",
     "mobile.terms.save_failed": "无法在此设备上保存你的同意。请重试。",
     "mobile.text": "%{text}",
+    "mobile.thread.also_send_direct": "同时发送至聊天",
     "mobile.thread.closed_gone": "此讨论串已不存在。",
     "mobile.thread.follow_bell": "讨论串关注",
     "mobile.thread.unsent": "未发送：%{text}",

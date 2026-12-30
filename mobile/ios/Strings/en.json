@@ -835,6 +835,7 @@
     "mobile.terms.point_tools": "You can block users in direct messages and ignore them in rooms.",
     "mobile.terms.save_failed": "Your agreement could not be saved on this device. Try again.",
     "mobile.text": "%{text}",
+    "mobile.thread.also_send_direct": "Also send to the chat",
     "mobile.thread.closed_gone": "This thread no longer exists.",
     "mobile.thread.follow_bell": "Thread following",
     "mobile.thread.unsent": "Not sent: %{text}",

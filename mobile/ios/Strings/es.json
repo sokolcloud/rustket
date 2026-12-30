@@ -835,6 +835,7 @@
     "mobile.terms.point_tools": "Puedes bloquear usuarios en los mensajes directos e ignorarlos en las salas.",
     "mobile.terms.save_failed": "No se pudo guardar tu aceptación en este dispositivo. Inténtalo de nuevo.",
     "mobile.text": "%{text}",
+    "mobile.thread.also_send_direct": "Enviar también al chat",
     "mobile.thread.closed_gone": "Este hilo ya no existe.",
     "mobile.thread.follow_bell": "Seguimiento del hilo",
     "mobile.thread.unsent": "No enviado: %{text}",

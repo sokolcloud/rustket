@@ -90,6 +90,7 @@ final class ReactionTests: RoomReadingTestCase {
             var others = 0
             acts.retry = { _ in others += 1 }
             acts.discard = { _ in others += 1 }
+            acts.openThread = { _, _ in others += 1 }
             let hits = try await column("20", x: 80, below: 0, height: 130)
             XCTAssertGreaterThanOrEqual(hits.count, 43, what)
             XCTAssertLessThanOrEqual(hits.count, 46, what)

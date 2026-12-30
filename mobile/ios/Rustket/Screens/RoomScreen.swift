@@ -126,7 +126,18 @@ struct RoomPage: View, Unprinted {
         }
         .barWithGround()
         .toolbar {
-            ToolbarItem(placement: .principal) { RoomTitle(account: account, model: model) }
+            ToolbarItem(placement: .principal) {
+                if model.chat.thread == nil {
+                    RoomTitle(account: account, model: model)
+                } else if let thread = model.thread {
+                    ThreadTitle(thread: thread)
+                }
+            }
+            if let thread = model.chat.thread, model.bell != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ThreadBellButton(model: model, state: model.state(of: thread))
+                }
+            }
         }
         .navigationTitle(Text(verbatim: name))
         .onChange(of: Failures(model, isSeen: isSeen), initial: true) { old, new in
@@ -247,8 +258,11 @@ struct RoomPage: View, Unprinted {
         phase == .active && app.places.last == .chat(model.chat) && app.room(model.chat) === model
     }
 
-    /// Nothing until it is known.
-    private var name: String { RoomFacts(account, model)?.name ?? String() }
+    /// Nothing until it is known. The way back to this page has it.
+    private var name: String {
+        if model.chat.thread != nil { return (model.thread?.title).map(texts.resolve) ?? String() }
+        return RoomFacts(account, model)?.name ?? String()
+    }
 
     private func messages(
         _ place: RoomArea, end: RoomEnd?, formats: RoomFormats, isLarge: Bool, top: CGFloat, bottom: CGFloat

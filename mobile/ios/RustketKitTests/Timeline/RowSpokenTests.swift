@@ -38,6 +38,10 @@ final class RowSpokenTests: XCTestCase {
                 "👍: 2, including you, :x:: 1, +5", "3 replies, Last reply 10:30, Mentions you",
             ])
         XCTAssertTrue(label.last?.hasPrefix("Message not sent, ") ?? false)
+        // The way to a thread by the words that are drawn.
+        let reply = spoken(R.row(inThread: "the plan"))
+        XCTAssertEqual(
+            reply.actions.filter { $0.kind == .openThread }.map(\.name), ["Replied in a thread: the plan"])
     }
 
     func testBlocksSayWhatTheirSignsShow() {

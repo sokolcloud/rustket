@@ -35,6 +35,9 @@ final class WritingController: UIViewController {
     /// Of the question in the field's place.
     private(set) lazy var gate = QuestionGate { [weak self] in self?.isInSight ?? false }
     private var hasAppeared = false
+    /// The page was on screen before, and what lay over it has gone.
+    var comesBack: () -> Void = {}
+    private var wasThere = false
 
     /// The button to the newest message was tapped.
     var toNewest: () -> Void = {}
@@ -173,6 +176,8 @@ final class WritingController: UIViewController {
         super.viewDidAppear(animated)
         hasAppeared = true
         gate.look()
+        if wasThere { comesBack() }
+        wasThere = true
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -199,6 +204,9 @@ final class WritingController: UIViewController {
     /// Asked of the owner: nothing lies over the page, nor is on its way there.
     var isFree: () -> Bool = { true }
 
+    /// The field has the keyboard that was waited for.
+    var fieldCame: () -> Void = {}
+
     /// The person has chosen what they write in the field: it gets the keyboard, and VoiceOver goes there. Not while a
     /// menu or a sheet, in which they chose it, is on screen still: the system would take the keyboard away again.
     func awaitField() {
@@ -213,6 +221,7 @@ final class WritingController: UIViewController {
                     if field.isFirstResponder, !isSaid {
                         isSaid = true
                         Say.changed(field)
+                        fieldCame()
                     }
                     if isSaid, timeline?.witness.hasMenu != true { break }
                 }

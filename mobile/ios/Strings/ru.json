@@ -835,6 +835,7 @@
     "mobile.terms.point_tools": "Вы можете блокировать пользователей в личных сообщениях и игнорировать их в комнатах.",
     "mobile.terms.save_failed": "Не удалось сохранить ваше согласие на этом устройстве. Попробуйте ещё раз.",
     "mobile.text": "%{text}",
+    "mobile.thread.also_send_direct": "Также отправить в чат",
     "mobile.thread.closed_gone": "Этого треда больше нет.",
     "mobile.thread.follow_bell": "Подписка на тред",
     "mobile.thread.unsent": "Не отправлено: %{text}",

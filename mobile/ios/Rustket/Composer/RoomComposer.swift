@@ -20,6 +20,7 @@ extension ComposerValue {
         send = composer.state != .ready ? .waits : model.phase == .open && !composer.isDropped ? .on : .off
         (tap, rests) = (model.writing.button, model.writing.restsUntil != nil)
         begun = model.writing.edit.begun
+        wantsField = model.writing.wantsField
         let note = model.composerNote
         let failures = model.writing.edit.isOpen ? model.writing.edit.failures : composer.failures
         switch model.isEnded ? nil : ComposerLine.of(model.header) {
@@ -35,6 +36,7 @@ extension ComposerValue {
                 shows(model, line, in: texts)
                 return
             }
+            also = model.alsoToRoom.map { Also(text: texts.resolve(model.alsoToRoomText), isOn: $0) }
             quotes = composer.quotes.map { quote in
                 Bar(
                     id: quote.id, title: texts.resolve(model.name(of: quote)),

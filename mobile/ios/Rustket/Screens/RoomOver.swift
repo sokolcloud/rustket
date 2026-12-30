@@ -109,6 +109,7 @@ final class RoomOver {
             hasGone(now, page)
         }
         guard shown == nil, let model, let over = model.over else { return }
+        guard !model.isUnderPage else { return model.closeOver() }
         var isOfEdit = false
         if case .edit = over.kind { isOfEdit = true }
         guard let drawing = page.timeline?.drawing ?? (isOfEdit ? drawing : nil) else { return model.closeOver() }
@@ -135,7 +136,7 @@ final class RoomOver {
         guard !page.isPresentedOver else { return }
         chosen?()
         // One that was chosen brings VoiceOver to the field.
-        guard model?.over == nil, !page.isFieldAwaited else { return }
+        guard model?.over == nil, !page.isFieldAwaited, model?.isUnderPage != true else { return }
         if old.isOfEdit, model?.writing.edit.isOpen == true {
             if let stop = page.composer.editStop { Say.changed(stop) }
             return

@@ -1301,6 +1301,13 @@ mobile.thread.unsent:
   es: "No enviado: %{text}"
   th: "ไม่ได้ส่ง: %{text}"
   zh: "未发送：%{text}"
+# In place of room_panel.thread_also_send where the thread is in a direct chat, which is no channel.
+mobile.thread.also_send_direct:
+  en: "Also send to the chat"
+  ru: "Также отправить в чат"
+  es: "Enviar también al chat"
+  th: "ส่งไปยังแชตด้วย"
+  zh: "同时发送至聊天"
 mobile.thread.follow_bell:
   en: "Thread following"
   ru: "Подписка на тред"

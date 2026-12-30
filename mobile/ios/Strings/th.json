@@ -835,6 +835,7 @@
     "mobile.terms.point_tools": "คุณสามารถบล็อกผู้ใช้ในข้อความส่วนตัว และเพิกเฉยผู้ใช้ในห้อง",
     "mobile.terms.save_failed": "ไม่สามารถบันทึกการยอมรับของคุณบนอุปกรณ์นี้ได้ ลองอีกครั้ง",
     "mobile.text": "%{text}",
+    "mobile.thread.also_send_direct": "ส่งไปยังแชตด้วย",
     "mobile.thread.closed_gone": "เธรดนี้ไม่มีอยู่แล้ว",
     "mobile.thread.follow_bell": "การติดตามเธรด",
     "mobile.thread.unsent": "ไม่ได้ส่ง: %{text}",

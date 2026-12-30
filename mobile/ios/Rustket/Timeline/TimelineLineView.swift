@@ -160,18 +160,24 @@ struct TimelineLineView: View, Unprinted {
         switch item {
         case .top(let state, let offersOlder):
             TopLine(state: state, offersOlder: offersOlder, load: drawing.acts.loadOlder)
-        case .replies(let state, let offersOlder):
-            TopLine(state: state, offersOlder: offersOlder, isThread: true, load: drawing.acts.loadOlder)
-        case .parent(.loading):
-            BusyLine(sentence: L10n.sidebar_thread_loading).frame(maxWidth: .infinity, minHeight: 60)
-        case .parent(.failed(let sentence)):
-            FailedTop(sentence: sentence, load: drawing.acts.loadOlder).frame(maxWidth: .infinity, minHeight: 60)
+        case .replies(let state, let offersOlder, let count):
+            VStack(spacing: 0) {
+                RuledLine(
+                    text: count, words: Color(.secondaryText), rule: Color(.separator), id: "thread.replies")
+                // A thread says nothing of its beginning.
+                if state != .start {
+                    TopLine(state: state, offersOlder: offersOlder, load: drawing.acts.loadOlder).comesAtOnce()
+                }
+            }
+        case .parent(let parent):
+            ParentLine(parent: parent, load: drawing.acts.loadOlder)
         case .day(let label):
             DayLine(text: label.text(long: drawing.formats.day))
                 // "d:2026-12-21", with more behind it when the day comes back.
                 .accessibilityIdentifier("day.\(line.id.dropFirst(2).prefix(10))")
         case .divider:
-            DividerLine()
+            RuledLine(
+                text: L10n.room_timeline_unread, words: Color(.errorText), rule: Color(.errorText), id: "divider")
         case .message(let row):
             RowView(
                 row: row,
@@ -187,7 +193,6 @@ struct TimelineLineView: View, Unprinted {
 private struct TopLine: View {
     let state: TopState
     let offersOlder: Bool
-    var isThread = false
     let load: @MainActor () -> Void
 
     @Environment(\.texts) private var texts
@@ -199,10 +204,7 @@ private struct TopLine: View {
             switch state {
             case .loading:
                 if let failed {
-                    FailedTop(sentence: failed, load: load)
-                        .hidden()
-                        .overlay { loading }
-                        .comesAtOnce()
+                    FailedTop(sentence: failed, load: load).stands(under: loading).comesAtOnce()
                 } else {
                     loading.comesAtOnce()
                 }
@@ -214,8 +216,6 @@ private struct TopLine: View {
                         .accessibilityIdentifier("timeline.older")
                         .comesAtOnce()
                 }
-            case .start where isThread:
-                Divider().comesAtOnce()
             case .start:
                 VStack(spacing: 4) {
                     Text(verbatim: texts.resolve(L10n.room_timeline_start_of_conversation))
@@ -229,7 +229,7 @@ private struct TopLine: View {
         .font(.subheadline)
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: isThread && state == .start ? nil : 60)
+        .frame(maxWidth: .infinity, minHeight: 60)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.top")
         .onChange(of: state, initial: true) {
@@ -244,15 +244,59 @@ private struct TopLine: View {
     private var loading: some View { BusyLine(sentence: L10n.room_timeline_loading_older) }
 }
 
+/// In place of a thread's first message.
+private struct ParentLine: View {
+    let parent: ThreadParent
+    let load: @MainActor () -> Void
+
+    /// As in `TopLine`.
+    @State private var failed: LocalizedText?
+
+    var body: some View {
+        VStack {
+            switch parent {
+            case .loading:
+                if let failed {
+                    self.failed(failed).stands(under: loading).comesAtOnce()
+                } else {
+                    loading.comesAtOnce()
+                }
+            case .failed(let sentence): self.failed(sentence).comesAtOnce()
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 60)
+        .onChange(of: parent, initial: true) { if case .failed(let sentence) = parent { failed = sentence } }
+    }
+
+    private func failed(_ sentence: LocalizedText) -> some View {
+        FailedTop(sentence: sentence, id: "thread.parent.retry", load: load)
+    }
+
+    private var loading: some View {
+        BusyLine(sentence: L10n.sidebar_thread_loading)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("thread.parent.loading")
+    }
+}
+
+extension View {
+    /// Keeps its height, and `ring` is seen in its place.
+    fileprivate func stands(under ring: some View) -> some View { hidden().overlay { ring } }
+}
+
 private struct FailedTop: View {
     let sentence: LocalizedText
+    var id = "timeline.retry"
     let load: @MainActor () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             ErrorLine(sentence: sentence)
             TimelineButton(text: L10n.room_timeline_retry, act: load)
-                .accessibilityIdentifier("timeline.retry")
+                .accessibilityIdentifier(id)
         }
     }
 }
@@ -295,31 +339,36 @@ private struct DayLine: View {
     }
 }
 
-/// Above the first message that was unread.
-private struct DividerLine: View {
+/// Words in the middle of a rule: above the first message that was unread, and above the replies of a thread.
+private struct RuledLine: View {
+    let text: LocalizedText
+    let words: Color
+    let rule: Color
+    let id: String
+
     @Environment(\.texts) private var texts
 
     var body: some View {
         HStack(spacing: 8) {
-            rule
-            Text(verbatim: texts.resolve(L10n.room_timeline_unread))
+            stroke
+            Text(verbatim: texts.resolve(text))
                 .font(.footnote.weight(.medium))
                 .multilineTextAlignment(.center)
                 .whole()
-                .foregroundStyle(Color(.errorText))
+                .foregroundStyle(words)
                 .layoutPriority(1)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("divider")
-            rule
+                .accessibilityIdentifier(id)
+            stroke
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
     }
 
-    private var rule: some View {
+    private var stroke: some View {
         Rectangle()
-            .fill(Color(.errorText))
+            .fill(rule)
             .frame(minWidth: 12, maxWidth: .infinity, minHeight: 1, maxHeight: 1)
     }
 }

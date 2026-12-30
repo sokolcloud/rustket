@@ -136,7 +136,8 @@ final class RoomStage {
         try await waitUntil("the timeline is taken") {
             self.model?.header == timeline.header && self.model?.view.epoch == timeline.epoch
                 && self.model?.typing == timeline.typing
-                && self.model?.view.lines.filter(\.isMessage).count == timeline.rows.count
+                && self.model?.view.lines.filter(\.isMessage).count
+                    == timeline.rows.count + (timeline.thread?.parent == nil ? 0 : 1)
         }
         if !timeline.rows.isEmpty { try await list() }
     }

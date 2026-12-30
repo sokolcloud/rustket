@@ -158,6 +158,8 @@ extension AppModel {
         // What came meanwhile is known only once the core has gone on again.
         endPatience()
         guard case .chat(let chat)? = places.last, let room = openRooms.model(chat) else { return }
+        // Who comes back has not asked for the keyboard just now.
+        room.writing.fieldHasFocus()
         // Nobody can say when it comes, and nothing is told of it: its room is there.
         let isComing = chat.thread != nil && room.phase == .opening
         if room.reading.seeks || isComing, let request = way.request {

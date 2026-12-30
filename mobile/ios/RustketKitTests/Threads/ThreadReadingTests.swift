@@ -91,6 +91,27 @@ final class ThreadReadingTests: ThreadTestCase {
         let thread = try await enterThread(from: room)
         XCTAssertEqual(thread.model.thread?.title, L10n.mobile_text(text: "The plan"))
         XCTAssertEqual(thread.model.thread?.replies, L10n.room_panel_thread_replies(count: 1))
+        XCTAssertEqual([room.model.isUnderPage, thread.model.isUnderPage], [true, false])
+    }
+
+    /// The list draws a line again only for a new revision.
+    func testTheLineOverTheRepliesHasTheirNumber() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        func line() -> TimelineLine? { thread.model.view.lines.first { $0.id == TimelineLines.top } }
+        XCTAssertEqual(
+            thread.model.view.item(TimelineLines.top),
+            .replies(.start, offersOlder: false, count: L10n.room_panel_thread_replies(count: 1)))
+        let before = try XCTUnwrap(line()).revision
+        let more = Records.thread("p", parent: parent, replies: 2)
+        try await publish([first, second], in: thread, thread: more)
+        XCTAssertGreaterThan(try XCTUnwrap(line()).revision, before)
+        XCTAssertEqual(
+            thread.model.view.item(TimelineLines.top),
+            .replies(.start, offersOlder: false, count: L10n.room_panel_thread_replies(count: 2)))
+        let same = try XCTUnwrap(line()).revision
+        try await publish([first], in: thread, thread: more)
+        XCTAssertEqual(line()?.revision, same)
     }
 
     /// It is waited for, it fails, and "Retry" is the one way to it.

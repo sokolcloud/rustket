@@ -931,6 +931,7 @@
     <string name="mobile_terms_point_tools">Вы можете блокировать пользователей в их профиле и игнорировать их в комнатах.</string>
     <string name="mobile_terms_save_failed">Не удалось сохранить ваше согласие на этом устройстве. Попробуйте ещё раз.</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_also_send_direct">Также отправить в чат</string>
     <string name="mobile_thread_closed_gone">Этого треда больше нет.</string>
     <string name="mobile_thread_follow_bell">Подписка на тред</string>
     <string name="mobile_thread_unsent">Не отправлено: %1$s</string>

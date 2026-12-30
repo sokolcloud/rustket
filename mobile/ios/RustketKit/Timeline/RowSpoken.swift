@@ -168,7 +168,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             case .header, .marks: break
             case .inThread(let text):
                 add(text)
-                thread = texts.resolve(L10n.room_timeline_in_thread)
+                thread = text
             case .system(let text), .call(let text), .note(let text), .warning(let text): add(text)
             case .collapsed(let line):
                 add(line.text)

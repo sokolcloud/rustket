@@ -40,6 +40,15 @@ final class ComposerFitTests: XCTestCase {
                 }
             ),
             ("a quote", value { $0.quotes = bars(1) }),
+            ("a box", value { $0.also = ComposerValue.Also(text: "Also send to channel", isOn: true) }),
+            (
+                "a box, quotes and a line",
+                value {
+                    $0.also = ComposerValue.Also(text: "Also send to channel", isOn: false)
+                    $0.quotes = bars(2)
+                    $0.line = ComposerValue.Line(kind: .error, text: short)
+                }
+            ),
             (
                 "a high quote",
                 value {
@@ -166,6 +175,24 @@ final class ComposerFitTests: XCTestCase {
             }
             XCTAssertEqual(answers.count, 2, "\(what): there is no such height")
         }
+    }
+
+    /// It says where the text goes: only the row stays longer.
+    func testTheBoxGivesWayOnlyToTheRow() throws {
+        let composer = ComposerView()
+        composer.frame.size.width = 402
+        composer.show(try XCTUnwrap(values.first { $0.0 == "a box, quotes and a line" }).1)
+        composer.field.text = "a"
+        var (box, line): (CGFloat?, CGFloat?)
+        for height in stride(from: CGFloat(40), through: 400, by: 1) {
+            _ = composer.fit(ComposerView.Room(height: height, top: 0, list: LayoutRules.row, isTopOptional: true))
+            composer.layoutIfNeeded()
+            if box == nil, !composer.also.isHidden { box = height }
+            if line == nil, !composer.line.isHidden { line = height }
+            XCTAssertLessThanOrEqual(composer.fitted, max(height, 52), "\(height)")
+        }
+        XCTAssertEqual(box, 52 + 44)
+        XCTAssertGreaterThan(try XCTUnwrap(line), try XCTUnwrap(box))
     }
 
     /// What was typed is told of as what else gives way to nothing, wherever it is shown.

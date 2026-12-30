@@ -915,6 +915,7 @@
     <string name="mobile_terms_point_tools">Puedes bloquear usuarios desde su perfil e ignorarlos en las salas.</string>
     <string name="mobile_terms_save_failed">No se pudo guardar tu aceptación en este dispositivo. Inténtalo de nuevo.</string>
     <string name="mobile_text">%1$s</string>
+    <string name="mobile_thread_also_send_direct">Enviar también al chat</string>
     <string name="mobile_thread_closed_gone">Este hilo ya no existe.</string>
     <string name="mobile_thread_follow_bell">Seguimiento del hilo</string>
     <string name="mobile_thread_unsent">No enviado: %1$s</string>
