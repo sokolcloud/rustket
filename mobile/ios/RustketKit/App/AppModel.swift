@@ -66,7 +66,10 @@ public final class AppModel {
     @ObservationIgnored private var core: (any CoreCalls)?
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let network: NetworkLink
-    @ObservationIgnored let pictures: (any AccountPictures)?
+    /// The avatars.
+    @ObservationIgnored private let avatars: (any AccountPictures)?
+    /// These and the pictures of messages.
+    @ObservationIgnored let pictures: [any AccountPictures]
     @ObservationIgnored let clock: ModelClock
     @ObservationIgnored private let sendingTime: (any SendingTime)?
     @ObservationIgnored private let texts: (any TextFiles)?
@@ -97,26 +100,27 @@ public final class AppModel {
         weak var app: AppModel?
     }
 
-    /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it. `pictures`
-    /// is the caller's, for its views; this model tells it of the accounts and closes it. `texts`: a folder for what
-    /// was typed and not sent, which only this model writes to; without one it goes with the process. `push` and
-    /// `pushName` (`PushEnvironment`): without one of them there are no notifications.
+    /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it. `pictures`,
+    /// the avatars, and `messagePictures` are the caller's, for its views; this model tells them of the accounts and
+    /// closes them. `texts`: a folder for what was typed and not sent, which only this model writes to; without one
+    /// it goes with the process. `push` and `pushName` (`PushEnvironment`): without one of them there are no
+    /// notifications.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
-        sendingTime: (any SendingTime)? = nil, texts: URL? = nil, push: (any PushPlatform)? = nil,
-        pushName: String? = nil, makeCore: () throws -> Rustket
+        messagePictures: PictureLoader<Picture>, sendingTime: (any SendingTime)? = nil, texts: URL? = nil,
+        push: (any PushPlatform)? = nil, pushName: String? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(
-            core: FacadeCore(try makeCore()), window: window, pictures: pictures, sendingTime: sendingTime,
-            texts: texts.map { TextFolder($0) }, push: push, pushName: pushName, log: log)
+            core: FacadeCore(try makeCore()), window: window, pictures: pictures, messagePictures: messagePictures,
+            sendingTime: sendingTime, texts: texts.map { TextFolder($0) }, push: push, pushName: pushName, log: log)
     }
 
-    /// Without a window a browser sign-in cannot open.
+    /// Without a window a browser sign-in cannot open. `pictures`: the avatars.
     init(
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
-        clock: ModelClock = .system, sendingTime: (any SendingTime)? = nil,
-        texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil, pushName: String? = nil,
-        log: @escaping @Sendable (String) -> Void
+        messagePictures: (any AccountPictures)? = nil, clock: ModelClock = .system,
+        sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil,
+        pushName: String? = nil, log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
@@ -126,7 +130,8 @@ public final class AppModel {
         self.sendingTime = sendingTime
         self.texts = texts
         self.log = log
-        self.pictures = pictures
+        avatars = pictures
+        self.pictures = [pictures, messagePictures].compactMap { $0 }
         network = NetworkLink(core)
         roomPrefs = RoomPrefsModel(calls: core, tracker: tracker)
         readRule = ReadRuleModel(calls: core, tracker: tracker)
@@ -183,9 +188,11 @@ public final class AppModel {
         followAsking()
         followSeen()
         self.push.connect { owner.app?.tapped($0) }
-        pictures?.connect { server, address in
-            guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
-            return try await account.fetchAsset(address)
+        for pictures in self.pictures {
+            pictures.connect { server, address in
+                guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
+                return try await account.fetchAsset(address)
+            }
         }
     }
 
@@ -244,7 +251,7 @@ public final class AppModel {
         for account in accounts {
             account.scene(inFront: move == .foreground)
         }
-        pictures?.scene(inFront: move == .foreground)
+        for pictures in pictures { pictures.scene(inFront: move == .foreground) }
         switch move {
         case .foreground:
             lifecycle.foreground()
@@ -315,7 +322,7 @@ public final class AppModel {
         roomPrefs.close()
         readRule.close()
         push.close()
-        pictures?.close()
+        for pictures in pictures { pictures.close() }
         roomRequest = nil
         way.end()
         openRooms.close()
@@ -453,7 +460,9 @@ public final class AppModel {
                 self?.push.accountsChanged()
             },
             onLeft: { [weak self] in self?.left(id) },
-            onReachable: { [weak self] in self?.pictures?.retry(id) },
+            onReachable: { [weak self] in
+                for pictures in self?.pictures ?? [] { pictures.retry(id) }
+            },
             onList: { [weak self] isReadFurther in
                 self?.closeGoneRoom(of: id)
                 self?.followRequest()
@@ -488,7 +497,7 @@ public final class AppModel {
         if case .loginProgress(let outcome) = notice { return bring(LinkRouter.progress(outcome, of: id)) }
         if case .avatarChanged(let username, let userId, let rid, let discussions) = notice {
             let rooms = Set(discussions + [rid].compactMap { $0 })
-            pictures?.changed(ChangedAvatar(username: username, userId: userId, rooms: rooms), of: id)
+            avatars?.changed(ChangedAvatar(username: username, userId: userId, rooms: rooms), of: id)
         }
         let text = NoticeText.of(notice, server: label(account), inBrowser: account.login.lastInBrowser)
         if let text { messages.post(text) }

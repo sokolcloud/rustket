@@ -4,17 +4,18 @@ import RustketCore
 import RustketKit
 import os
 
-/// Makes the app model over the real core. `pictures`: a loader of its own.
+/// Makes the app model over the real core. `pictures`: loaders of its own.
 enum CoreFactory {
     @MainActor
-    static func make(pictures: AvatarLoader, log: @escaping @Sendable (String) -> Void) throws -> AppModel {
+    static func make(pictures: PictureLoaders, log: @escaping @Sendable (String) -> Void) throws -> AppModel {
         let dirs = try HostFolders.make()
         let pushName = PushEnvironment.name(
             bundle: Bundle.main.bundleIdentifier,
             word: Bundle.main.object(forInfoDictionaryKey: "RustketPushEnvironment") as? String)
         if pushName == nil { log("notifications: not in this build") }
         return try AppModel(
-            log: log, window: BrowserSession(), pictures: pictures, sendingTime: SystemTime(),
+            log: log, window: BrowserSession(), pictures: pictures.avatars, messagePictures: pictures.messages,
+            sendingTime: SystemTime(),
             texts: HostFolders.texts(dirs), push: push, pushName: pushName
         ) {
             let rustket = try Rustket.withAppleKeychain(dirs: dirs, accessGroup: nil)
@@ -50,7 +51,7 @@ enum CoreFactory {
 @Observable
 final class Launch {
     enum State {
-        case running(AppModel, AvatarLoader)
+        case running(AppModel, PictureLoaders)
         case failed(LocalizedText)
         /// The host of tests, which make their own.
         case withoutCore
@@ -95,7 +96,7 @@ final class Launch {
             if LaunchOptions.current.withoutCore { return .withoutCore }
         #endif
         do {
-            let pictures = Pictures.loader()
+            let pictures = PictureLoaders()
             let app = try CoreFactory.make(pictures: pictures, log: log)
             app.launch()
             #if DEBUG

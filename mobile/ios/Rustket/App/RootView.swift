@@ -35,7 +35,7 @@ struct RootView: View {
 /// The one screen that `ScreenRules` decides on.
 private struct ScreenView: View {
     let app: AppModel
-    let pictures: AvatarLoader
+    let pictures: PictureLoaders
     /// How often "Retry" was tapped on a screen that it may lead back to: the start's, or an account's
     /// that failed or waits.
     @State private var retries = 0
@@ -73,7 +73,8 @@ private struct ScreenView: View {
                         account.reconnect()
                     }
                     .id(account.id)
-                    .environment(\.avatars, AvatarSource(loader: pictures, server: account.id))
+                    .environment(\.avatars, PictureSource(loader: pictures.avatars, server: account.id))
+                    .environment(\.pictures, PictureSource(loader: pictures.messages, server: account.id))
                 }
             }
         }
@@ -87,7 +88,7 @@ private struct ScreenView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            pictures.emptyCache()
+            pictures.empty()
         }
         .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp || app.isRoomCovered))
         .modifier(LeaveDialogs(app: app))

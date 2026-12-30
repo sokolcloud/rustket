@@ -8972,7 +8972,7 @@ rule changes, change the table and both rules.
 | `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) and in Swift (`RoomWriting`, `MessageEdit`) | `SaveButtonTest`, `SaveButtonTableTests` |
 | `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) | `PeopleTableTest`; written for the iPhone's card as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
-| `files.json` | Pictures and files, looked at and sent, in Kotlin (`ImageBox`, `TapRules`, `Staging`, `AttachRules`, `FileRoute`, `SendSheet`, `UploadStrip`, `UploadTexts`) | `FilesTableTest`; written for the iPhone's files as well |
+| `files.json` | Pictures and files, looked at and sent, in Kotlin (`ImageBox`, `TapRules`, `Staging`, `AttachRules`, `FileRoute`, `SendSheet`, `UploadStrip`, `UploadTexts`) and in Swift (`PicturePlace`, `PictureLook`, `PictureTap`; only `place` and `picture` so far) | `FilesTableTest`, `FilesTableTests` |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member

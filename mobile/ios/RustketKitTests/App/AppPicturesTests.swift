@@ -11,6 +11,7 @@ final class AppPicturesTests: XCTestCase {
     private var core: FakeCore!
     private var app: AppModel!
     private var pictures: PictureLoader<String>!
+    private var ofMessages: PictureLoader<String>!
     private var revision: UInt64 = 10
     private let viewer = UUID()
 
@@ -21,7 +22,11 @@ final class AppPicturesTests: XCTestCase {
         }
         core = FakeCore([a, b])
         pictures = PictureLoader(clock: clock.model) { asset, _ in String(decoding: asset.bytes, as: UTF8.self) }
-        app = AppModel(core: core, pictures: pictures, clock: clock.model, log: { _ in })
+        ofMessages = PictureLoader(
+            clock: clock.model,
+            .messages(size: \.utf8.count) { asset, _ in String(decoding: asset.bytes, as: UTF8.self) })
+        app = AppModel(
+            core: core, pictures: pictures, messagePictures: ofMessages, clock: clock.model, log: { _ in })
         app.launch()
         app.scene(.active)
         try await waitUntil("started") { app.screen == .home(id: "a") }
@@ -31,6 +36,7 @@ final class AppPicturesTests: XCTestCase {
         try await closeInTime(app)
         app = nil
         pictures = nil
+        ofMessages = nil
     }
 
     private func ask(_ address: String, of id: String = "a", for viewer: UUID? = nil) -> String? {
@@ -145,6 +151,49 @@ final class AppPicturesTests: XCTestCase {
         XCTAssertEqual(ask("/avatar/x", of: "b", for: other), "/avatar/x")
         XCTAssertEqual(pictures.bytes, 400)
         XCTAssertEqual(a.assets.count, 1)
+    }
+
+    /// Both loaders hear the same, but for a changed avatar.
+    func testThePicturesOfMessagesAreToldTheSame() async throws {
+        let row = RowPictures<String>()
+        let place = PicturePlace(width: 100, height: 100)
+        func shown(_ address: String) -> PictureShown {
+            let look = PictureLook(number: 0, address: address, original: "", type: nil, place: place)!
+            return row.shown([look], from: ofMessages, server: "a", scale: 1)[0]
+        }
+        let avatar = "https://a.example.com/avatar/leo"
+        try await waitUntil("the picture") { shown(avatar) == .bitmap }
+        XCTAssertEqual(ofMessages.bytes, avatar.utf8.count)
+        try a.notify(.avatarChanged(username: "leo", userId: nil, rid: nil, discussions: []))
+        try await quietWindow(0.05)
+        XCTAssertEqual(shown(avatar), .bitmap)
+        XCTAssertEqual(a.assets.count, 1)
+
+        try await publish(a, .signedIn, .connecting, user: "alice")
+        a.onAsset { _ in throw FfiError.Network(reason: "down") }
+        try await waitUntil("the failure") { shown("/file") == .failed }
+        a.onAsset { Records.asset($0) }
+        try await publish(a, .signedIn, .online, user: "alice")
+        try await waitUntil("asked again") { shown("/file") == .bitmap }
+
+        app.scene(.background)
+        XCTAssertEqual(ofMessages.bytes, 0)
+        XCTAssertEqual(shown("/other"), .loading)
+        try await quietWindow(0.05)
+        XCTAssertEqual(a.assets.count, 3)
+        app.scene(.active)
+        try await waitUntil("asked in front") { shown("/other") == .bitmap }
+
+        a.onAsset { _ in throw FfiError.NotSignedIn }
+        try await publish(a, .signedOut(reason: .forceLogout))
+        XCTAssertNotEqual(shown("/other"), .bitmap)
+        XCTAssertEqual(ofMessages.bytes, 0)
+        let count = a.assets.count
+        try await closeInTime(app)
+        XCTAssertEqual(shown("/last"), .loading)
+        try await quietWindow(0.05)
+        XCTAssertLessThanOrEqual(a.assets.count, count + 1)
+        XCTAssertFalse(a.assets.contains("/last"))
     }
 
     /// Swift cannot stop a download; nothing new begins after it.

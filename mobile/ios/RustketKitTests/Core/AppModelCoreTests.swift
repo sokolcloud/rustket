@@ -12,6 +12,7 @@ final class AppModelCoreTests: XCTestCase {
         weak var made: Rustket?
         let app = try AppModel(
             log: { _ in }, window: FakeWindow(), pictures: PictureLoader<Int> { _, _ in nil },
+            messagePictures: PictureLoader<Int> { _, _ in nil },
             makeCore: {
                 let rustket = try Rustket.withMemorySecrets(dirs: dirs.host)
                 made = rustket
@@ -30,6 +31,7 @@ final class AppModelCoreTests: XCTestCase {
         XCTAssertThrowsError(
             try AppModel(
                 log: { _ in }, window: FakeWindow(), pictures: PictureLoader<Int> { _, _ in nil },
+                messagePictures: PictureLoader<Int> { _, _ in nil },
                 makeCore: { throw NoFfiError() })
         ) {
             XCTAssertTrue($0 is NoFfiError)

@@ -18,8 +18,49 @@ protocol AccountPictures: AnyObject {
     func close()
 }
 
-/// The avatars of all workspaces, in memory only. A viewer that asked is served, after failures too, until it
-/// leaves. A download cannot be stopped: its answer is dropped when nobody may see it any more.
+/// What is not the same for avatars and for the pictures of messages.
+public struct PictureKind<Picture: Sendable>: Sendable {
+    typealias Decode = @Sendable (Asset, Int) async -> Picture?
+
+    /// Makes a picture for a place of so many pixels, off the main actor; nil: it cannot be shown.
+    let decode: Decode
+    /// The memory of one that was made for so many pixels.
+    let size: @Sendable (Picture, Int) -> Int
+    /// The most memory of all that are kept.
+    let limit: Int
+    /// The server's own letters are drawn. Else they are a file like others, which a member can send too.
+    let takesLetters: Bool
+    /// What failed is asked for again after a pause. Else only when the account is reachable again or a person asks.
+    let triesByItself: Bool
+
+    /// Squares.
+    public static func avatars(decode: @escaping @Sendable (Asset, Int) async -> Picture?) -> PictureKind {
+        avatars(limit: 32 << 20, decode: decode)
+    }
+
+    static func avatars(limit: Int, decode: @escaping Decode) -> PictureKind {
+        PictureKind(
+            decode: decode, size: { 4 * $1 * $1 }, limit: limit, takesLetters: true, triesByItself: true)
+    }
+
+    /// Of any shape: `size` says what one takes.
+    public static func messages(
+        size: @escaping @Sendable (Picture) -> Int, decode: @escaping @Sendable (Asset, Int) async -> Picture?
+    ) -> PictureKind {
+        messages(limit: 64 << 20, size: size, decode: decode)
+    }
+
+    static func messages(
+        limit: Int, size: @escaping @Sendable (Picture) -> Int, decode: @escaping Decode
+    ) -> PictureKind {
+        PictureKind(
+            decode: decode, size: { picture, _ in size(picture) }, limit: limit, takesLetters: false,
+            triesByItself: false)
+    }
+}
+
+/// The pictures of one kind of all workspaces, in memory only. A viewer that asked is served until it leaves.
+/// A download cannot be stopped: its answer is dropped when nobody may see it any more.
 @MainActor
 @Observable
 public final class PictureLoader<Picture: Sendable> {
@@ -27,6 +68,25 @@ public final class PictureLoader<Picture: Sendable> {
         case picture(Picture)
         /// The server's own letters, read in Rust: no decoder sees their SVG.
         case letter(LetterAvatar)
+    }
+
+    /// What a viewer sees that wants to know why there is no picture.
+    public enum Look: Sendable, Unprinted {
+        case loading
+        case there(Shown)
+        /// It may pass, but not by itself for every kind: `again`.
+        case failed
+        /// What came can never be shown, and is not asked for again.
+        case never
+
+        public var shown: PictureShown {
+            switch self {
+            case .loading: return .loading
+            case .there: return .bitmap
+            case .failed: return .failed
+            case .never: return .file
+            }
+        }
     }
 
     private struct Key: Hashable, Unprinted {
@@ -59,13 +119,14 @@ public final class PictureLoader<Picture: Sendable> {
     /// Grows when a picture has come or was forgotten: ask again.
     public private(set) var changes = 0
 
-    @ObservationIgnored private let decode: @Sendable (Asset, Int) async -> Picture?
+    @ObservationIgnored private let kind: PictureKind<Picture>
     @ObservationIgnored private let clock: ModelClock
-    @ObservationIgnored private let limit: Int
     /// Nil once closed.
     @ObservationIgnored private var fetch: AssetFetch?
     @ObservationIgnored private var isInFront = true
     @ObservationIgnored private var wishes: [UUID: Wish] = [:]
+    /// Of the viewers that want to hear of each change of their picture.
+    @ObservationIgnored private var listeners: [UUID: (Look) -> Void] = [:]
     @ObservationIgnored private var kept: [Key: Kept] = [:]
     @ObservationIgnored private var failures: [Key: Failure] = [:]
     /// Those whose answer still counts.
@@ -78,17 +139,22 @@ public final class PictureLoader<Picture: Sendable> {
     /// Of one server: one that hangs does not hold up the others.
     private static var most: Int { 4 }
 
-    /// `decode` makes a picture of at most so many pixels a side, off the main actor; nil: it cannot be shown.
+    public convenience init(_ kind: PictureKind<Picture>) { self.init(clock: .system, kind) }
+
+    /// Of avatars.
     public convenience init(decode: @escaping @Sendable (Asset, Int) async -> Picture?) {
-        self.init(clock: .system, decode: decode)
+        self.init(.avatars(decode: decode))
     }
 
-    init(
+    convenience init(
         clock: ModelClock, limit: Int = 32 << 20, decode: @escaping @Sendable (Asset, Int) async -> Picture?
     ) {
+        self.init(clock: clock, .avatars(limit: limit, decode: decode))
+    }
+
+    init(clock: ModelClock, _ kind: PictureKind<Picture>) {
         self.clock = clock
-        self.limit = limit
-        self.decode = decode
+        self.kind = kind
     }
 
     /// The picture for a viewer, if it is there; else it is fetched, until the viewer leaves or asks for
@@ -108,8 +174,40 @@ public final class PictureLoader<Picture: Sendable> {
         return shown
     }
 
+    /// As `ask`. `told` hears of each change of this picture until the viewer leaves.
+    func look(
+        server: String, address: String, pixels: Int, for viewer: UUID, told: @escaping (Look) -> Void
+    ) -> Look {
+        _ = ask(server: server, address: address, pixels: pixels, for: viewer)
+        guard let wish = wishes[viewer] else { return .loading }
+        listeners[viewer] = told
+        return look(wish)
+    }
+
+    private func look(_ wish: Wish) -> Look {
+        if let shown = wish.shown { return .there(shown) }
+        return switch failures[wish.key]?.why {
+        case nil: .loading
+        case .passing, .final: .failed
+        case .lasting: .never
+        }
+    }
+
+    private func tell(_ isMeant: (Key) -> Bool) {
+        for (viewer, wish) in wishes where isMeant(wish.key) { listeners[viewer]?(look(wish)) }
+    }
+
+    /// Asks at once for the picture of this viewer that failed, unless it can never be shown.
+    func again(_ viewer: UUID) {
+        guard let key = wishes[viewer]?.key, let failure = failures[key], failure.why != .lasting else { return }
+        failures[key] = nil
+        tell { $0 == key }
+        start()
+    }
+
     /// The viewer has gone. A picture that nobody waits for any more is not fetched, unless it is under way.
     public func leave(_ viewer: UUID) {
+        listeners[viewer] = nil
         guard wishes.removeValue(forKey: viewer) != nil else { return }
         // Another one may be due by now.
         start()
@@ -129,8 +227,8 @@ public final class PictureLoader<Picture: Sendable> {
             let flight = Flight()
             flights[key] = flight
             running[key.server, default: 0] += 1
-            Task { [weak self, decode] in
-                let result = await Self.load(key, fetch, decode)
+            Task { [weak self, kind] in
+                let result = await Self.load(key, fetch, kind)
                 self?.ended(key, flight, result)
             }
         }
@@ -153,13 +251,12 @@ public final class PictureLoader<Picture: Sendable> {
     }
 
     private nonisolated static func load(
-        _ key: Key, _ fetch: AssetFetch,
-        _ decode: @Sendable (Asset, Int) async -> Picture?
+        _ key: Key, _ fetch: AssetFetch, _ kind: PictureKind<Picture>
     ) async -> Result<Shown, PictureFailure> {
         do {
             let asset = try await fetch(key.server, key.address)
-            if let letter = asset.letter { return .success(.letter(letter)) }
-            guard PictureRules.mayDecode(asset), let picture = await decode(asset, key.pixels) else {
+            if kind.takesLetters, let letter = asset.letter { return .success(.letter(letter)) }
+            guard PictureRules.mayDecode(asset), let picture = await kind.decode(asset, key.pixels) else {
                 return .failure(.lasting)
             }
             return .success(.picture(picture))
@@ -180,9 +277,10 @@ public final class PictureLoader<Picture: Sendable> {
                 changes += 1
             case .failure(let why):
                 let attempts = (failures[key]?.attempts ?? 0) + 1
-                let pause = PictureRules.pause(why, attempts: attempts)
+                let pause = kind.triesByItself ? PictureRules.pause(why, attempts: attempts) : nil
                 failures[key] = Failure(why: why, attempts: attempts, until: pause.map { clock.now() + $0 })
             }
+            tell { $0 == key }
         }
         start()
     }
@@ -190,13 +288,13 @@ public final class PictureLoader<Picture: Sendable> {
     private func keep(_ shown: Shown, _ key: Key) {
         let size =
             switch shown {
-            case .picture: 4 * key.pixels * key.pixels
+            case .picture(let picture): kind.size(picture, key.pixels)
             case .letter: 256
             }
         steps += 1
         kept[key] = Kept(shown: shown, bytes: size, used: steps)
         var bytes = bytes
-        while bytes > limit, let oldest = kept.min(by: { $0.value.used < $1.value.used }) {
+        while bytes > kind.limit, let oldest = kept.min(by: { $0.value.used < $1.value.used }) {
             bytes -= oldest.value.bytes
             kept[oldest.key] = nil
         }
@@ -229,6 +327,7 @@ public final class PictureLoader<Picture: Sendable> {
         failures = failures.filter { !isGone($0.key) }
         flights = flights.filter { !isGone($0.key) }
         for (viewer, wish) in wishes where isGone(wish.key) { wishes[viewer]?.shown = nil }
+        tell(isGone)
         changes += 1
         start()
     }
@@ -241,7 +340,9 @@ extension PictureLoader: AccountPictures {
     }
 
     func retry(_ server: String) {
-        failures = failures.filter { $0.key.server != server || $0.value.why == .lasting }
+        let passed = failures.filter { $0.key.server == server && $0.value.why != .lasting }
+        for key in passed.keys { failures[key] = nil }
+        tell { passed[$0] != nil }
         start()
     }
 
@@ -263,6 +364,7 @@ extension PictureLoader: AccountPictures {
     func close() {
         fetch = nil
         wishes = [:]
+        listeners = [:]
         kept = [:]
         failures = [:]
         flights = [:]

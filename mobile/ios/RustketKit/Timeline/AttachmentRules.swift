@@ -17,6 +17,8 @@ public struct FileLook: Equatable, Sendable, Unprinted {
     /// What the symbol says, unless the title says it.
     let kind: String?
     let size: String?
+    /// What stands below the line; nil: nothing.
+    public let picture: PictureLook?
 }
 
 /// A quoted message, behind a bar.
@@ -77,8 +79,8 @@ public enum AttachmentRules {
         var nodes: [AttachmentNode] = []
         while index < list.count, Int(list[index].depth) > depth {
             let attachment = list[index]
+            let look = look(attachment, number: index, in: context, budget: &budget)
             index += 1
-            let look = look(attachment, in: context, budget: &budget)
             let children = Self.nodes(
                 list, deeperThan: Int(attachment.depth), from: &index, in: context, budget: &budget)
             if look != nil || !children.isEmpty { nodes.append(AttachmentNode(look: look, children: children)) }
@@ -86,13 +88,17 @@ public enum AttachmentRules {
         return nodes
     }
 
-    private static func look(_ attachment: Attachment, in context: RowContext, budget: inout TextBudget)
-        -> AttachmentLook?
-    {
+    private static func look(
+        _ attachment: Attachment, number: Int, in context: RowContext, budget: inout TextBudget
+    ) -> AttachmentLook? {
         let lock = attachment.encrypted ? context.texts.resolve(L10n.e2e_encrypted_file) : nil
         switch attachment.content {
-        case .image(_, _, _, _, _, let size, let name, let caption):
-            return .file(file(.picture, name, size, lock, rich(caption, in: context, budget: &budget), context))
+        case .image(let url, let fullUrl, let width, let height, let mime, let size, let name, let caption):
+            let place = PicturePlace.of(
+                width: width.map { Int($0) }, height: height.map { Int($0) }, isInside: attachment.depth > 0)
+            let picture = PictureLook(number: number, address: url, original: fullUrl, type: mime, place: place)
+            return .file(
+                file(.picture, name, size, lock, rich(caption, in: context, budget: &budget), context, picture))
         case .file(_, let name, _, let size, let media, let caption):
             return .file(file(symbol(media), name, size, lock, rich(caption, in: context, budget: &budget), context))
         case .quote(let author, _, let tsMs, let text, let messageId, let host):
@@ -114,7 +120,7 @@ public enum AttachmentRules {
 
     private static func file(
         _ symbol: FileSymbol, _ name: String?, _ size: UInt64?, _ lock: String?, _ caption: [RichBlock],
-        _ context: RowContext
+        _ context: RowContext, _ picture: PictureLook? = nil
     ) -> FileLook {
         let name = name.flatMap(SpokenRules.said)
         let kind = context.texts.resolve(kindText(symbol))
@@ -122,7 +128,8 @@ public enum AttachmentRules {
         let details = [size, fileExtension(name)].compactMap { $0 }
         return FileLook(
             symbol: symbol, title: name ?? kind, details: details.isEmpty ? nil : details.joined(separator: " · "),
-            lock: lock, caption: caption, kind: name == nil ? nil : kind, size: size)
+            lock: lock, caption: caption, kind: name == nil ? nil : kind, size: size,
+            picture: picture)
     }
 
     private static func inBrackets(_ host: String?) -> String? { host.flatMap(SpokenRules.said).map { "(\($0))" } }
@@ -204,6 +211,15 @@ public enum AttachmentRules {
         }
         let number = context.formats.number(value, decimals: unit > 0 && value < 10 ? 1 : 0)
         return "\(number) \(context.texts.resolve(units[unit]))"
+    }
+
+    static func pictures(_ nodes: [AttachmentNode]) -> [PictureLook] {
+        nodes.flatMap { node in
+            if case .file(let file)? = node.look, let picture = file.picture {
+                return [picture] + pictures(node.children)
+            }
+            return pictures(node.children)
+        }
     }
 
     // MARK: Spoilers

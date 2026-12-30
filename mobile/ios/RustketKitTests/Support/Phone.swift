@@ -17,6 +17,8 @@ final class Phone {
     private(set) var window: FakeWindow!
     /// The avatars of the running app; a picture is its bytes.
     private(set) var pictures: PictureLoader<Data>!
+    /// And the pictures of its messages, as whole files.
+    private(set) var messagePictures: PictureLoader<Data>!
     /// Of every app that ran here.
     let sendingTime = FakeTime()
     /// Of the pauses between tries for a picture, and of nothing else.
@@ -49,10 +51,14 @@ final class Phone {
         self.core = core
         window = FakeWindow()
         pictures = PictureLoader(clock: pictureClock.model) { asset, _ in asset.bytes }
+        messagePictures = PictureLoader(
+            clock: pictureClock.model,
+            .messages(size: \.count) { asset, _ in PictureFile(asset.bytes) == nil ? nil : asset.bytes })
         texts = HeldFiles(dirs.texts)
         preparesTexts(texts)
         app = AppModel(
-            core: core, window: window, pictures: pictures, sendingTime: sendingTime, texts: texts, push: push,
+            core: core, window: window, pictures: pictures, messagePictures: messagePictures, sendingTime: sendingTime,
+            texts: texts, push: push,
             pushName: PushEnvironment.name(bundle: "io.github.sokolcloud.rustket", word: "development"),
             log: { [log] in log.write($0) })
         app.launch()
@@ -75,6 +81,7 @@ final class Phone {
         core = nil
         window = nil
         pictures = nil
+        messagePictures = nil
         try await waitUntil("the core gone") { rustket == nil }
         try await waitUntil("the user in the config") { dirs.configText().contains("user_id") }
         // The thread that writes it outlives the core: the next one would read what is there by then.
@@ -102,6 +109,7 @@ final class Phone {
             core = nil
             window = nil
             pictures = nil
+            messagePictures = nil
             dirs.remove()
         }
         guard let app else { return }

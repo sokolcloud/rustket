@@ -13,6 +13,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case uncover
         /// Of a message that did not go out.
         case failed(FailedAction.Kind)
+        /// Asks once more for its pictures that failed.
+        case loadPictures
         /// Quotes the message in the next one.
         case quote
         /// Copies its text.
@@ -57,6 +59,22 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         RowSpoken(
             label: "\(label)\n\(words)",
             actions: actions.filter { if case .failed = $0.kind { false } else { true } })
+    }
+
+    /// With what has become of the row's pictures, at its end.
+    public func with(_ pictures: [PictureShown], _ texts: Texts) -> RowSpoken {
+        var (label, actions) = (label, actions)
+        if pictures.contains(.file) { label += "\n" + texts.resolve(L10n.mobile_viewer_not_a_picture) }
+        if pictures.contains(.failed) {
+            label += "\n" + texts.resolve(L10n.mobile_room_image_failed)
+            let retry = texts.resolve(L10n.room_timeline_retry)
+            // A message that was not sent has one of its own.
+            let isTaken = actions.contains { $0.name == retry }
+            let name = isTaken ? "\(retry) (\(texts.resolve(L10n.preview_image)))" : retry
+            let decided = actions.prefix { if case .failed = $0.kind { true } else { false } }.count
+            actions.insert(RowAction(name: name, kind: .loadPictures), at: decided)
+        }
+        return RowSpoken(label: label, actions: actions)
     }
 
     /// A link or a quote before its name is settled.

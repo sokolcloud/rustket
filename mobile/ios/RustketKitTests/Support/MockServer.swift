@@ -106,7 +106,7 @@ final class MockServer: Sendable {
     func forceLogout() async throws { let _: Nothing = try await ask("POST", "force-logout") }
 
     enum Asked: String {
-        case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send
+        case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send, file
         /// All that a message's menu changes, and each by itself.
         case change, react, delete, edit, pin, star, unread
     }

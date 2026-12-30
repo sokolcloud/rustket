@@ -135,11 +135,12 @@ struct TimelineDrawing: Equatable, Unprinted {
     let texts: Texts
     let formats: RoomFormats
     var avatars: AvatarSource?
+    var pictures: PictureSource?
     let acts: TimelineActs
 
     static func == (one: Self, other: Self) -> Bool {
         one.texts.language == other.texts.language && one.formats == other.formats && one.avatars == other.avatars
-            && one.acts === other.acts
+            && one.pictures == other.pictures && one.acts === other.acts
     }
 }
 

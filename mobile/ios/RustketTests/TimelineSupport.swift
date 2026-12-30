@@ -87,7 +87,7 @@ struct MadeRow {
     }
 
     func value(_ context: RowContext) -> RowValue {
-        let row = RowRecords.row(body, attachments: hasFile ? [RowRecords.image()] : [])
+        let row = RowRecords.row(body, attachments: hasFile ? [RowRecords.file()] : [])
         return RowValue(row.named("\(number)", revision: revision, atMs: Int64(number) * 1000), in: context)
     }
 }

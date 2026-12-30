@@ -7,53 +7,106 @@ import UniformTypeIdentifiers
 
 typealias AvatarLoader = PictureLoader<UIImage>
 
-/// How the app makes pictures of what its loader fetched.
+/// One for the avatars and one for the pictures of messages.
+@MainActor
+struct PictureLoaders {
+    let avatars = Pictures.loader()
+    let messages = PictureLoader<UIImage>(.messages(size: Pictures.bytes, decode: Pictures.whole))
+
+    /// When the system wants memory.
+    func empty() {
+        avatars.emptyCache()
+        messages.emptyCache()
+    }
+}
+
+/// How the app makes pictures of what its loaders fetched.
 enum Pictures {
     /// One picture at a time in the whole app, so that their memory does not add up, and on a thread of its own:
     /// a decoder that hangs holds up pictures and nothing else.
     private static let queue = DispatchQueue(
         label: "pictures", qos: .userInitiated, autoreleaseFrequency: .workItem)
 
+    /// Of avatars.
     @MainActor
     static func loader() -> AvatarLoader { AvatarLoader(decode: decode) }
 
     /// A square of at most `pixels` a side out of the middle of the picture.
     @Sendable
     static func decode(_ asset: Asset, pixels: Int) async -> UIImage? {
+        await made(asset) { square($0, pixels: pixels) }
+    }
+
+    /// The whole picture, with no side longer than `pixels` or than in the file.
+    @Sendable
+    static func whole(_ asset: Asset, pixels: Int) async -> UIImage? {
+        await made(asset) { whole($0, pixels: pixels) }
+    }
+
+    /// The memory that a picture takes.
+    @Sendable
+    static func bytes(_ image: UIImage) -> Int { image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
+
+    private static func made(_ asset: Asset, _ make: @escaping @Sendable (DecodableFile) -> UIImage?) async -> UIImage?
+    {
         await withCheckedContinuation { done in
-            queue.async { done.resume(returning: PictureFile(asset.bytes).flatMap { square($0, pixels: pixels) }) }
+            queue.async { done.resume(returning: PictureFile(asset.bytes).flatMap(DecodableFile.init).flatMap(make)) }
         }
     }
 
-    private static func square(_ file: PictureFile, pixels: Int) -> UIImage? {
-        // Nothing is kept of the file itself.
-        let options = [kCGImageSourceShouldCache: false] as CFDictionary
-        guard let source = CGImageSourceCreateWithData(file.bytes as CFData, options),
-            let type = CGImageSourceGetType(source) as String?,
-            types(file.kind).contains(where: { $0.identifier == type }),
-            let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
-            let width = facts[kCGImagePropertyPixelWidth] as? Int,
-            let height = facts[kCGImagePropertyPixelHeight] as? Int,
-            file.fits(width: width, height: height)
-        else { return nil }
+    /// A file that the decoder may see.
+    private struct DecodableFile {
+        let source: CGImageSource
+        let width, height: Int
+
+        init?(_ file: PictureFile) {
+            // Nothing is kept of the file itself.
+            let options = [kCGImageSourceShouldCache: false] as CFDictionary
+            guard let source = CGImageSourceCreateWithData(file.bytes as CFData, options),
+                let type = CGImageSourceGetType(source) as String?,
+                Pictures.types(file.kind).contains(where: { $0.identifier == type }),
+                let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, options) as? [CFString: Any],
+                let width = facts[kCGImagePropertyPixelWidth] as? Int,
+                let height = facts[kCGImagePropertyPixelHeight] as? Int,
+                file.fits(width: width, height: height)
+            else { return nil }
+            (self.source, self.width, self.height) = (source, width, height)
+        }
+
+        /// Upright, with its longer side of so many pixels.
+        func made(longer pixels: Int) -> CGImage? {
+            let thumbnail =
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true,
+                    kCGImageSourceThumbnailMaxPixelSize: pixels,
+                ] as CFDictionary
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnail)
+        }
+    }
+
+    private static func square(_ file: DecodableFile, pixels: Int) -> UIImage? {
         // The shorter side fills the square.
-        let (short, long) = (min(width, height), max(width, height))
+        let (short, long) = (min(file.width, file.height), max(file.width, file.height))
         let side = min(pixels, short)
-        let thumbnail =
-            [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: (long * side + short - 1) / short,
-            ] as CFDictionary
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnail) else { return nil }
-        // Drawn anew: a file with 16 bits a colour would give a picture of twice the size.
+        guard let image = file.made(longer: (long * side + short - 1) / short) else { return nil }
+        return drawn(image, width: side, height: side)
+    }
+
+    private static func whole(_ file: DecodableFile, pixels: Int) -> UIImage? {
+        guard let image = file.made(longer: min(pixels, max(file.width, file.height))) else { return nil }
+        return drawn(image, width: image.width, height: image.height)
+    }
+
+    /// Anew, with its middle in that of the new one: a file with 16 bits a colour would give one of twice the size.
+    private static func drawn(_ image: CGImage, width: Int, height: Int) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
-        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { _ in
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { _ in
             UIImage(cgImage: image).draw(
-                at: CGPoint(x: (side - image.width) / 2, y: (side - image.height) / 2))
+                at: CGPoint(x: (width - image.width) / 2, y: (height - image.height) / 2))
         }
     }
 
@@ -68,13 +121,15 @@ enum Pictures {
     }
 }
 
-/// Where the avatars of one workspace come from.
-struct AvatarSource: Unprinted {
-    let loader: AvatarLoader
+/// Where the pictures of one workspace come from.
+struct PictureSource: Unprinted {
+    let loader: PictureLoader<UIImage>
     let server: String
 }
 
-extension AvatarSource: Equatable {
+typealias AvatarSource = PictureSource
+
+extension PictureSource: Equatable {
     static func == (one: Self, other: Self) -> Bool { one.loader === other.loader && one.server == other.server }
 }
 
@@ -84,8 +139,18 @@ extension EnvironmentValues {
         get { self[AvatarsKey.self] }
         set { self[AvatarsKey.self] = newValue }
     }
+
+    /// Of messages. Nil: their places stay empty.
+    var pictures: PictureSource? {
+        get { self[PicturesKey.self] }
+        set { self[PicturesKey.self] = newValue }
+    }
 }
 
 private struct AvatarsKey: EnvironmentKey {
-    static let defaultValue: AvatarSource? = nil
+    static let defaultValue: PictureSource? = nil
+}
+
+private struct PicturesKey: EnvironmentKey {
+    static let defaultValue: PictureSource? = nil
 }

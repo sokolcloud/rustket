@@ -265,12 +265,13 @@ place it is drawn: the number of pages can be right with another room on the las
   - A search that ends as a page comes can leave UIKit's field open under the page, which then opens a search at
     the return (seen on iOS 27.2, only without animations): `SearchField` closes a field without a search.
   - What came of it is said once for each text (`OutcomeWatch`), not for a later list of the same text.
-- **Avatars** come through one `PictureLoader` for all workspaces, in memory only (32 MiB, the least recently
-  used go first; emptied in the background and when the system wants memory). A picture is asked for as long
-  as somebody shows it, four downloads at once for each server. After a failure that may pass (network,
-  certificate, server) it is asked for again after 15 seconds, doubling to 10 minutes, and when the account is
-  online again; what cannot be shown after an hour; without a session or where `http` is not allowed not by
-  itself. An answer that comes after a sign-out, a removal or a change of the picture is dropped.
+- **Avatars** come through one `PictureLoader` for all workspaces (the pictures of messages have another, see "A
+  room's messages"), in memory only (32 MiB, the least recently used go first; emptied in the background and when the
+  system wants memory). A picture is asked for as long as somebody shows it, four downloads at once for each server.
+  After a failure that may pass (network, certificate, server) it is asked for again after 15 seconds, doubling to 10
+  minutes, and when the account is online again; what cannot be shown after an hour; without a session or where `http`
+  is not allowed not by itself. An answer that comes after a sign-out, a removal or a change of the picture is
+  dropped.
   - Never decoded: an SVG, whatever its type says, a PDF, what says that it is no image, anything over 10,000
     pixels a side. The server's own letters are an SVG: Rust reads letter and colours out of it, and the app
     draws them. Without a picture there is a letter of our own.
@@ -309,7 +310,7 @@ place it is drawn: the number of pages can be right with another room on the las
 - Known: a picture without its colour profile (PNG, WebP, a JPEG with a profile in several parts) can have
   slightly other colours, and of an animated one only the first frame's area is shown.
 - Known: the pictures in memory are dropped in the background: at the return the rows show letters for a
-  moment.
+  moment, and a message's pictures that were not on screen are fetched again.
 - Known: at the largest text on a turned phone "Close" of a short message is reached by scrolling in it.
 - Known: folded sections, the chosen workspace and the open page are gone when iOS has ended the app.
 - Known: a picture that was changed while the app was away stays as it was until its row leaves the screen, as
@@ -440,6 +441,28 @@ there are and what stays in place, the views only draw.
   then leads on to its message. One that comes while the app is on its way back waits too, until the core was told to
   go on (`LifecycleDriver.isResumed`): what is asked of a suspended core fails. The core gets the address as `URL` writes it: letters escaped (it reads them back), an
   international host in ASCII. A link that the system has not answered for yet is not opened again (`LinkOpener`).
+- **A picture of a message** (`PictureView`) stands below the line of its file, in a place that the message alone
+  decides (`PicturePlace`, `mobile/rules/files.json`): the sides that the sender claims, shrunk into 280 × 300 points
+  and never grown, none under 16, 240 × 180 without both; in a quote or a card half of that (140 × 150, 120 × 90). A
+  narrower row shrinks it further, the text size never. Whatever becomes of the picture, no line moves. It is shown
+  whole, in the middle of its place. A file that calls itself an SVG has no place: it stays the line of today.
+  - The pictures have a `PictureLoader` of their own (`PictureKind.messages`): the whole picture, fitted to the longer
+    side of its place in pixels and never larger than the file, 64 MiB of drawn pixels. Both loaders make their
+    pictures in the one queue of `Pictures`, and each has its four downloads for a server.
+  - One that failed is asked for again by no clock: by a tap, by "Retry" of VoiceOver, or when the account is online
+    again. What can never be shown (no picture, an SVG whatever it calls itself, more than 8 MiB) is not asked for
+    again.
+  - Asked for only by a row that is drawn (`RowPictures`, one for each row): one that leaves the screen wants nothing
+    more, and what is under way for it ends and is kept.
+  - A picture that comes draws its own part anew, not the words of its row. One that fails draws the row, whose name
+    for VoiceOver then ends with the reason: loading and coming are not said.
+  - A tap on one that failed takes the line of its file along, so that it is large enough for a finger. In a quote
+    that leads to its message and in a row with covered spoilers the tap is theirs: there it shows the symbol of a
+    picture and no words. A reason stands in a place only where it fits whole, without a broken word; else its symbol
+    does alone.
+  - Nothing opens yet: a tap on a picture that is there does nothing. `PictureTap` has the rule for all states.
+  - Known: a moving picture stands still, on its first frame. The same picture in a message and in a quote is fetched
+    twice, since it has two sizes.
 - **A tap anywhere on a quote with an id leads to its message**, at least 44 points high; a link in its words comes first.
   What does nothing by itself, a file, a card or a quote without an id, is a part of it, and a quote within it with an
   id leads to its own message. The outermost quote alone takes the taps and finds the innermost one under the finger
@@ -1225,7 +1248,9 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   the list of the rooms (`RoomCollectionTests`: changes; `RoomScrollTests`: touches, scrolls, a pulled list;
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
   a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to
-  do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowPicturesTests`: no text is cut,
+  do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowPictureTests`:
+  the pictures of messages in a list; `RowPictureSheetTests`: all their states with that folder, and with
+  `TEST_RUNNER_RUSTKET_MEASURE=1` what sixty of them cost; `RowPicturesTests`: no text is cut,
   and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page
   around them over a core without a server; `RoomScreenPicturesTests`: its states, only with that folder;
   `LayoutRulesTests`: its heights; `KeptTextTests`: a room with a text from before, in its first frames, and the line

@@ -88,13 +88,15 @@ enum RowRecords {
 
     static func image(
         name: String? = "cat.png", size: UInt64? = 123_456, caption: RichText? = nil, depth: UInt8 = 0,
-        encrypted: Bool = false
+        encrypted: Bool = false, url: String = "\(server)/file-upload/1t/cat.png",
+        fullUrl: String = "\(server)/file-upload/1/cat.png", width: UInt32? = 480, height: UInt32? = 360,
+        mime: String? = "image/png"
     ) -> Attachment {
         Attachment(
             depth: depth,
             content: .image(
-                url: "\(server)/file-upload/1t/cat.png", fullUrl: "\(server)/file-upload/1/cat.png", width: 480,
-                height: 360, mime: "image/png", size: size, name: name, caption: caption),
+                url: url, fullUrl: fullUrl, width: width, height: height, mime: mime, size: size, name: name,
+                caption: caption),
             encrypted: encrypted)
     }
 
@@ -227,7 +229,13 @@ func strings(in value: Any) -> [String] {
     case let node as AttachmentNode:
         let own: [String]
         switch node.look {
-        case .file(let file)?: own = [file.title, file.details ?? "", file.lock ?? ""] + file.caption.flatMap(strings)
+        case .file(let file)?:
+            own =
+                [
+                    file.title, file.details ?? "", file.lock ?? "", file.picture?.address ?? "",
+                    file.picture?.original ?? "",
+                ]
+                + file.caption.flatMap(strings)
         case .quote(let quote)?:
             own = [quote.author ?? "", quote.linkHost ?? "", quote.time ?? ""] + quote.text.flatMap(strings)
         case .card(let card)?:

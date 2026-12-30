@@ -33,7 +33,11 @@ private struct AttachmentView: View, Unprinted {
         switch node.look {
         case .file(let file)?:
             VStack(alignment: .leading, spacing: 4) {
-                FileLine(file: file)
+                if let picture = file.picture {
+                    PictureParts(file: file, picture: picture).comesAtOnce()
+                } else {
+                    FileLine(file: file).comesAtOnce()
+                }
                 if !file.caption.isEmpty { BlocksView(blocks: file.caption).comesAtOnce() }
                 children
             }
@@ -115,6 +119,7 @@ private struct QuoteTaps<Content: View>: View, Unprinted {
         } else {
             quote
                 .environment(\.quotePlaces, own)
+                .environment(\.triesPictures, false)
                 .onFinger { own.pressed = $0.map { own.id(at: $0) ?? id } }
                 .onTapGesture(coordinateSpace: .named(QuotePlaces.space)) { go(own.pressed ?? own.id(at: $0) ?? id) }
                 .coordinateSpace(.named(QuotePlaces.space))
@@ -162,8 +167,8 @@ extension EnvironmentValues {
     }
 }
 
-/// A picture or another file: it cannot be opened yet, and nothing here looks as if it could.
-private struct FileLine: View, Unprinted {
+/// Of a picture, or another file: it cannot be opened yet, and nothing here looks as if it could.
+struct FileLine: View, Unprinted {
     let file: FileLook
 
     var body: some View {
@@ -245,7 +250,7 @@ private struct QuietLines: View, Unprinted {
 }
 
 extension FileSymbol {
-    fileprivate var symbol: String {
+    var symbol: String {
         switch self {
         case .picture: return "photo"
         case .audio: return "waveform"

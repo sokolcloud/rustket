@@ -100,7 +100,7 @@ extension AppModel {
     func left(_ id: String) {
         if navigator.path?.server == id { navigator.path = nil }
         dropRequest { $0 == id }
-        pictures?.drop(id)
+        for pictures in pictures { pictures.drop(id) }
     }
 
     /// The list has come without a room that is open.

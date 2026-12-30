@@ -277,6 +277,13 @@ public struct RowFace: Equatable, Sendable, Unprinted {
         }.first
     }
 
+    /// All pictures of its attachments. None of a row that is folded away.
+    public var pictures: [PictureLook] {
+        parts.flatMap { part in
+            if case .attachments(let nodes) = part { return AttachmentRules.pictures(nodes) } else { return [] }
+        }
+    }
+
     /// What is heard. `isRetrying`: a ring stands in place of the buttons, and they are no actions either.
     public func spoken(isRetrying: Bool) -> RowSpoken {
         guard isRetrying, let failed else { return spoken }

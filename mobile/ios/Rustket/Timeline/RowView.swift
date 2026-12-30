@@ -11,6 +11,10 @@ struct RowView: View, Unprinted {
     var state: MessageState?
 
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.texts) private var texts
+    @Environment(\.pictures) private var source
+    @Environment(\.displayScale) private var scale
+    @State private var pictures = MessagePictures()
     /// Between two rows of a group there are two of it, one of each: what the marks above and below the letters of
     /// some scripts need.
     @ScaledMetric(relativeTo: .body) private var air: CGFloat = 2
@@ -24,9 +28,13 @@ struct RowView: View, Unprinted {
         #if DEBUG
             let _ = Self.heard?(row.id)
         #endif
-        let spoken = face.spoken(isRetrying: isRetrying)
+        let shown = pictures.shown(
+            face.pictures, from: source?.loader, server: source?.server ?? "", scale: scale)
+        let spoken = face.spoken(isRetrying: isRetrying).with(shown, texts)
         let actions = spoken.actions
         drawn
+            .onAppear { pictures.comesBack() }
+            .onDisappear { pictures.leave() }
             .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: spoken.label))
@@ -74,6 +82,9 @@ struct RowView: View, Unprinted {
         .contentShape(.rect)
         // A link in the row comes first.
         .gesture(TapGesture().onEnded { acts.uncover(row.id) }, including: isCovered ? .all : .subviews)
+        .environment(\.messagePictures, pictures)
+        // A tap on a covered row shows what is covered.
+        .environment(\.triesPictures, !isCovered)
         .environment(\.goToQuoted, isCovered ? nil : { acts.goToQuoted($0, row.id) })
         // The one way out for every link of the row.
         .environment(
@@ -98,6 +109,7 @@ struct RowView: View, Unprinted {
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)
+        case .loadPictures: pictures.again()
         case .quote: acts.choose(.quote, row.id, atMs: row.atMs)
         case .copy: acts.choose(.copyText, row.id, atMs: row.atMs)
         case .selectText: acts.choose(.selectText, row.id, atMs: row.atMs)
