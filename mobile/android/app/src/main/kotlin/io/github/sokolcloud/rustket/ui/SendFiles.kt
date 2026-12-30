@@ -129,7 +129,12 @@ import kotlinx.coroutines.withContext
  * A picked item of another app's provider. Only a `content://` address of another app is read:
  * a `file://` one, or one of this app's own provider, could name the app's private files.
  */
-internal class ContentPicked(private val resolver: ContentResolver, private val uri: Uri, private val ownAuthority: String) : PickedItem {
+internal class ContentPicked(
+    private val resolver: ContentResolver,
+    private val uri: Uri,
+    private val ownAuthority: String,
+    override val asIs: Boolean = false,
+) : PickedItem {
     private fun check() {
         if (!PickedRules.readable(uri.scheme, uri.authority, ownAuthority) || uri.host.equals(ownAuthority, ignoreCase = true)) {
             throw IOException("not a content address")
@@ -178,22 +183,27 @@ fun rememberAttach(core: AppCore, session: RoomSession): Attach {
     val context = LocalContext.current
     val resolver = context.applicationContext.contentResolver
     val authority = context.packageName + ".files"
-    val take: (List<Uri>) -> Unit = { uris ->
+    fun take(uris: List<Uri>, asIs: Boolean) {
         if (uris.isNotEmpty()) {
             val max = session.timeline.value?.header?.uploadMaxBytes?.toSafeLong()
-            val left = session.sheet.add(uris.map { ContentPicked(resolver, it, authority) }, max)
+            val left = session.sheet.add(uris.map { ContentPicked(resolver, it, authority, asIs) }, max)
             if (left > 0) core.post(text("mobile.send_files.only_first", "count" to Staging.MAX_PICKED))
         }
     }
-    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Staging.MAX_PICKED), take)
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), take)
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Staging.MAX_PICKED)) { take(it, asIs = false) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { take(it, asIs = true) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val target = session.cameraTarget.getAndSet(null) ?: return@rememberLauncherForActivityResult
         val max = session.timeline.value?.header?.uploadMaxBytes?.toSafeLong()
         core.background {
             val size = target.file.length()
             if (ok && target.file.isFile && size > 0) {
-                session.sheet.addCopy(StagedCopy(target.file, target.name, target.mime, size), max)
+                try {
+                    Staging.withoutPlace(target.file)
+                    session.sheet.addCopy(StagedCopy(target.file, target.name, target.mime, size), max)
+                } catch (_: IOException) {
+                    core.post(text("mobile.send_files.read_failed"))
+                }
             } else {
                 core.deleteCopy(target.dir)
             }

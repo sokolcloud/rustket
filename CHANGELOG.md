@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and at once when the network returns, without a tap on "Retry".
 - Android app: the mark of a room whose message is still to be sent by itself says
   "Waiting to be sent". It said "Waiting for the connection", also when there was one.
+- Android app: a photo or video that you choose with "Photos and videos", take with the
+  camera or share to Rustket, and a new profile picture, no longer carry the place where
+  they were taken. Until now the newer versions of Android took it out only of what you
+  chose. A file chosen with "Files" goes out as it is.
 
 ## [0.7.0] - 2026-12-30
 

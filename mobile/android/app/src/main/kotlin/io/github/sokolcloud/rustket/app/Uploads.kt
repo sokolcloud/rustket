@@ -159,6 +159,9 @@ interface PickedItem {
     /** Its bytes; throws [IOException] (or [SecurityException]) when they cannot be read. */
     fun open(): InputStream
 
+    /** It goes out as it is: the person chose a file. Of a photo or video the place where it was taken goes ([PhotoPlace]). */
+    val asIs: Boolean get() = false
+
     /** The sheet that took it does not want it any more, maybe before it began to copy. */
     fun left() = Unit
 }
@@ -345,8 +348,8 @@ object Staging {
 
     /**
      * Stages [item] (off the main thread): what its provider says, refused before the copy when
-     * its claimed size is over [maxBytes], then copied with the limit ([limit]). Throws
-     * [TooLargeException] (with the item's name), [UnreadableException] for what fails once its
+     * its claimed size is over [maxBytes], then copied with the limit ([limit]), a photo or video
+     * without its place ([PickedItem.asIs]). Throws [TooLargeException] (with the item's name), [UnreadableException] for what fails once its
      * name is known (any failure of its provider, a runtime one too), what [PickedItem.describe]
      * throws, or a cancellation; nothing stays then. [prefix]: the start of the copy's directory name.
      */
@@ -360,7 +363,7 @@ object Staging {
         val limit = limit(maxBytes)
         if (tooLarge(meta.size, maxBytes)) throw TooLargeException(maxBytes ?: limit, name)
         val file = try {
-            copy(root, name, item.open(), limit, maxBytes ?: limit, active, prefix)
+            copy(root, name, item.open(), limit, maxBytes ?: limit, active, prefix).also { if (!item.asIs) withoutPlace(it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: TooLargeException) {
@@ -373,6 +376,16 @@ object Staging {
             throw UnreadableException(name, e)
         }
         return StagedCopy(file, name, mime, file.length())
+    }
+
+    /** Takes the place out of the copy [file]; one that cannot be read again for it does not stay. */
+    fun withoutPlace(file: File) {
+        try {
+            PhotoPlace.remove(file)
+        } catch (e: IOException) {
+            file.parentFile?.deleteRecursively()
+            throw e
+        }
     }
 
     /**

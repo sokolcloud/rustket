@@ -1536,6 +1536,13 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   A provider that fails, a runtime exception included, fails only its item ("This file could not
   be read."). An item refused before or during its copy keeps its name in the sheet ("Preparing…"
   only while it is copied without one, a neutral "File" when none is known).
+- The place where a photo or video was taken goes out of its copy before it is listed (`PhotoPlace`, over the
+  copy's own bytes, its size unchanged): of what "Photos and videos", the camera, another app's share and
+  "Choose a picture" of the profile bring. The system's photo picker does it by itself (seen on Android 16); the choice
+  that stands in for it on an older Android (seen on 8) and the camera do not. A file chosen with "Files" goes out as
+  it is (`PickedItem.asIs`; Android leaves the place in there too). JPEG with what stands behind its end, HEIC, AVIF (Exif and
+  XMP), MP4 and MOV (`©xyz`, `loci`, Apple's `location.ISO6709`). Not looked for, as no phone's camera is known
+  to write them: a place in WebP or PNG, in words (a town's name in XMP), in a track of a film of its own.
 - The "Send files" sheet (`SendSheet`, kept by the room's session, so a rotation keeps its files
   and text; full height): each file with a small picture (a raster image decoded sampled down in the
   picture process, under the header check of a message's picture, never an SVG) or its kind's mark,
@@ -2841,7 +2848,7 @@ helpers are in `ui/Common.kt`:
   `ProfileRules`, `ProfileModel`; docs/mobile.md, "Own profile"), a screen over the account
   screen (`NavState.profile`, saved over a process death without the edits, which live in memory
   only): the avatar with "Choose a picture" (the system's photo picker; the picture is copied
-  into `outgoing/avatar-<random>` never past `avatar.max_bytes`, sent as picked, and its copy
+  into `outgoing/avatar-<random>` never past `avatar.max_bytes`, sent as picked but for its place, and its copy
   deleted when the call answered, or at the next start after a process death) and "Use default";
   name, nickname and bio as the facade gives them (an input, disabled when locked, read-only when
   cut), the facade's `check_profile` under each field as the user types; the user name and the
