@@ -320,6 +320,14 @@ extension Walk {
         }
         try await need(element("room.typing"), "room.typing")
     }
+
+    /// What the server told before has come, and nobody is seen to type any more: the line would go by itself after 15
+    /// seconds, while the audit looks at it.
+    func needToldBefore(_ server: Mock.Server, in rid: String, _ user: String) async throws {
+        try await needTyping(server, in: rid, user)
+        try await mock.typing(server, in: rid, user, false)
+        try await need("the line of who types stays") { !element("room.typing").exists }
+    }
 }
 
 extension Walk {

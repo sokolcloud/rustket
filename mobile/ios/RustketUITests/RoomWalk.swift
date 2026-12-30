@@ -363,8 +363,7 @@ final class RoomWalk: WalkCase {
         _ = try await walk.mock.message(server, in: Self.long, from: "leo", "While you were away")
         walk.app.activate()
         try await walk.needSockets(server, live: 1)
-        // What the server tells now comes after what came meanwhile.
-        try await walk.needTyping(server, in: Self.long, "leo")
+        try await walk.needToldBefore(server, in: Self.long, "leo")
         XCTAssertEqual(walk.process, process, "the app started anew")
         walk.expectStill(try walk.seen(since: mark), after: "the home screen")
         try await walk.shoot("background-01-back")

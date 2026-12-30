@@ -328,8 +328,7 @@ final class ReadingWalk: WalkCase {
         try await walk.expectNoRead(server, after: 0, "under Notification Center", for: 5)
         XCTAssertFalse(try walk.frame.isActive, "Notification Center closed by itself")
         try await walk.shootSystem("notifications-01")
-        walk.pushUp()
-        try await walk.need("Notification Center stays") { (try? walk.frame.isActive) == true }
+        try await walk.uncover("Notification Center")
         let read = try await walk.needRead(server, "demo-quiet")
         try walk.expectSeen(new, before: read, since: mark)
         try await walk.expectOnlyRead(server, ["demo-quiet"])
@@ -408,7 +407,8 @@ final class ReadingWalk: WalkCase {
         try await covered(walk, server, "Control Center") {
             let live = try await walk.mock.sockets(server).live
             XCTAssertEqual(live, 1, "the connections under Control Center")
-            walk.pushUp()
+            XCTAssertFalse(try walk.frame.isActive, "Control Center closed by itself")
+            try await walk.uncover("Control Center")
         }
     }
 

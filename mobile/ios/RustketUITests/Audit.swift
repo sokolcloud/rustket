@@ -17,6 +17,9 @@ extension Walk {
 
     private typealias Issue = (type: XCUIAccessibilityAuditType, words: String, more: String, place: Shown.Part?)
 
+    /// Often the only trace of what the audit gives no element for.
+    private static func more(_ issue: XCUIAccessibilityAuditIssue) -> String { " (\(issue.detailedDescription))" }
+
     private static func isNameless(_ issue: Issue) -> Bool {
         issue.type == .sufficientElementDescription && issue.place == nil
     }
@@ -31,17 +34,26 @@ extension Walk {
         return isFound
     }
 
-    /// Whether the audit says twice more of the same element that it ignores the text size. What a view does it says each
-    /// time; before iOS 27 it also says so now and then of one that grows.
-    private func isDoubtedAgain(_ part: Shown.Part) -> Bool {
+    /// From one snapshot: what the audit names can be gone before the next question about it.
+    private static func part(_ issue: XCUIAccessibilityAuditIssue) -> Shown.Part? {
+        guard let element = issue.element, element.exists else { return nil }
+        return (try? element.snapshot()).map { Shown.Part($0) }
+    }
+
+    /// Whether the audit says twice more of the same element that it ignores the text size, or in the same words of one
+    /// that is gone. What a view does it says each time; before iOS 27 it also says so now and then of one that grows.
+    private func isDoubtedAgain(_ issue: Issue) -> Bool {
         for _ in 1...2 {
             var isNamed = false
             do {
-                try app.performAccessibilityAudit(for: .dynamicType) { issue in
-                    if let element = issue.element, element.exists {
-                        let named = Shown.Part(element)
+                try app.performAccessibilityAudit(for: .dynamicType) { found in
+                    switch (issue.place, Self.part(found)) {
+                    case (let old?, let new?):
                         // Its place may be another one by now.
-                        if (named.id, named.type, named.label) == (part.id, part.type, part.label) { isNamed = true }
+                        if (new.id, new.type, new.label) == (old.id, old.type, old.label) { isNamed = true }
+                    case (nil, nil):
+                        if Self.more(found) == issue.more { isNamed = true }
+                    default: break
                     }
                     return true
                 }
@@ -74,11 +86,9 @@ extension Walk {
             issues = []
             do {
                 try app.performAccessibilityAudit(for: kinds) { issue in
-                    var place: Shown.Part?
-                    if let element = issue.element, element.exists { place = Shown.Part(element) }
+                    let place = Self.part(issue)
                     if bar == nil, place?.isWordless == true { bar = self.suggestions }
-                    // Often the only trace of what the audit gives no element for.
-                    let more = place == nil ? " (\(issue.detailedDescription))" : ""
+                    let more = place == nil ? Self.more(issue) : ""
                     issues.append((issue.auditType, issue.compactDescription, more, place))
                     return true
                 }
@@ -226,7 +236,7 @@ extension Walk {
                 // The field behind the sheet keeps the cursor, and the audit at times sees its keyboard.
                 try note(name, type, issue.words, "\(place) (keyboard, behind the sheet)")
             } else if issue.type == .dynamicType, Self.isBefore27, issue.words.contains("partially"),
-                let part = issue.place, !isDoubtedAgain(part)
+                !isDoubtedAgain(issue)
             {
                 try note(name, type, issue.words, "\(place) (not said again of the same view, before iOS 27)")
             } else {

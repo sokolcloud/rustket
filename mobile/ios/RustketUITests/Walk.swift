@@ -31,6 +31,8 @@ final class Walk {
     var site = Mock.demoName
     /// The field whose text was typed last: the keyboard's while that is open.
     var typedInto: String?
+    /// When the walk last found a message on screen, which goes 10 seconds after it came.
+    var sawMessage: Date?
     /// "Room list display" lies over the rooms.
     var hasSheet = false
     /// The screen with the keyboard that the open sheet has put away.

@@ -1411,7 +1411,9 @@ instead. Nine more have a likely cause, not a proven one:
   drawn in the size that it has set. A hosted test stands in for it: each of them grows with each of the twelve sizes.
   "Unsupported" goes on failing.
 - Any other element of which it says "partially", before iOS 27 only: the audit is asked up to twice more, for the text
-  size alone, and it fails when the same element is named each time. What a view really does it says each time.
+  size alone, and it fails when the same element is named each time. What a view really does it says each time. So with
+  one that is gone by then, in the same words: twice iOS 26.5 on GitHub's Mac said it of "this UILabel" in a room without
+  a message, where no cell of a list can be meant.
 - Clipped text and text that ignores the text size, both without an element, in a picture with lines of the
   list: the audit changes the text size, the list gives its cells to other lines meanwhile, and the element
   is gone. The same where the field over an open keyboard has left the list no place, as at the largest text on a
@@ -1533,8 +1535,13 @@ than 0.6 seconds proves nothing, since the button works after 0.8, and the walk 
 `button` in pass 29 says the same of the button between "Send" and "Save". A line `held | too slow` in pass 17 says that
 the finger on Notification Center was lifted before the last look at the server: another message comes under a finger
 that stays longer, three times at most, and numbers that were other than they should be stand in the line. After the
-last try both end as "this machine is too slow". The app forgets who types after 15 seconds: while a picture or an audit
-of that line is made, the mock goes on saying it (`whileTyping`).
+last try both end as "this machine is too slow". A line `message.close | too slow` says that a message had gone by
+itself, after its 10 seconds, before the walk came to close it: "Close" was not tried there. `Control Center | lost
+drag` and `Notification Center | lost drag` say that it still lay over the app after the push that closes it, as one does
+that is still loading, and was pushed once more: three times at most, and only while the app says that it is covered. The
+app forgets who types after 15 seconds: while a picture or an audit of that line is made, the mock goes on saying it
+(`whileTyping`), and where the line only says that everything told before has come, it goes before the picture
+(`needToldBefore`).
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 

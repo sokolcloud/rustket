@@ -242,6 +242,7 @@ extension Walk {
         let whole = try room.map { try words("mobile.notice.in_room", ["room": $0, "text": sentence]) } ?? sentence
         let message = element("message.text")
         try await need("\(what): no message") { message.exists }
+        sawMessage = Date()
         if message.label == whole { return }
         try await need("\(what): another sentence than \"\(whole)\"", timeout: 0) { false }
     }

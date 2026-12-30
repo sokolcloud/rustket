@@ -222,7 +222,18 @@ extension Walk {
             withVelocity: .default, thenHoldForDuration: holding)
     }
 
-    /// From the lower edge: closes either of them. With none there it would leave the app.
+    /// Pushes either of them off the app. One that is still loading on a slow machine can stay: then once more, but only
+    /// while the app says that it is covered, since with none there it would leave the app.
+    func uncover(_ what: String) async throws {
+        for _ in 1...3 {
+            pushUp()
+            if try await wait(10, { (try? frame.isActive) == true }) { return }
+            try note(what, "lost drag", "it still lies over the app")
+        }
+        try await need("\(what) stays", timeout: 0) { false }
+    }
+
+    /// From the lower edge.
     func pushUp() {
         let screen = Self.springboard
         screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.995)).press(

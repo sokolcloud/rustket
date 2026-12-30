@@ -240,6 +240,7 @@ extension Walk {
 
     func expectMessage(_ key: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         try await need(element("message.text"), "message.text")
+        sawMessage = Date()
         XCTAssertEqual(element("message.text").label, try words(key), file: file, line: line)
     }
 
@@ -248,8 +249,14 @@ extension Walk {
         try await need("the message does not go by itself") { !element("message.text").exists }
     }
 
-    /// Well before it would go by itself, after 10 seconds.
+    /// It goes by itself after 10 seconds, and on a slow machine a picture of it can take as long: one that may go under
+    /// the finger is left to go.
     func closeMessage(file: StaticString = #filePath, line: UInt = #line) async throws {
+        if let sawMessage, Date().timeIntervalSince(sawMessage) > 7,
+            try await wait(5, { !element("message.text").exists })
+        {
+            return try note("message.close", "too slow", "the message had gone by itself")
+        }
         button("message.close").tap()
         let closed = try await wait(3) { !element("message.text").exists }
         XCTAssertTrue(closed, "Close does not close the message", file: file, line: line)
