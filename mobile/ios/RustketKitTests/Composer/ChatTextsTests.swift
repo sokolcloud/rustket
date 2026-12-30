@@ -185,7 +185,7 @@ final class ChatTextsTests: XCTestCase {
         store.edited(next, [edit("m", "b")])
         XCTAssertEqual(store.threadsWithTexts("r1"), ["t", "u"])
         XCTAssertEqual(store.threadsWithTexts("r2"), [])
-        store.threadIsGone(thread, back: [], .none)
+        store.threadIsGone(thread)
         XCTAssertTrue(store.chats.contains(thread))
         XCTAssertEqual(store.threadsWithTexts("r1"), ["u"])
     }

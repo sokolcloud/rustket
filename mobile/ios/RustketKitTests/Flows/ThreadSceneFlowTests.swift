@@ -381,20 +381,78 @@ final class ThreadSceneFlowTests: WritingFlowTestCase {
         try await mock.delete("demo-threads-alone", in: Self.rid)
         try await waitUntil("closed", timeout: 30) { isAt(Self.near) }
         try await said(L10n.mobile_room_left_not_sent(room: "roadmap"))
-        let field = room.model.writing.composer
-        XCTAssertTrue(field.text == "Never told\nAnd the rest")
-        try await waitUntil("the core has forgotten it", timeout: 30) { account.lostTexts() == [.drafts] }
-        try await waitUntil("no mark of it", timeout: 30) { account.rooms.shown.row(Self.rid)?.unsent == nil }
+        try await isOnlyInTheRoom("Never told\nAnd the rest", room)
+        try await startsAgain()
+        let again = try await enterRoom()
+        try await isOnlyInTheRoom("Never told\nAnd the rest", again)
+        try await quietWindow(0.3)
+        try await isOnlyInTheRoom("Never told\nAnd the rest", again)
+        XCTAssertNil(app.messages.current)
+        again.model.writing.composer.typed("", base: again.model.writing.composer.version)
+        try await waitUntil("nothing left", timeout: 30) { account.lostTexts().isEmpty }
+    }
+
+    /// Another process over the same folder.
+    private func startsAgain() async throws {
         await account.saveTexts().value
         try await stopSaved()
         try await phone.start()
         account = try XCTUnwrap(app.accounts.first)
         try await waitUntil("marked", timeout: 30) { account.marked == [Self.rid] }
-        let again = try await enterRoom()
-        try await waitUntil("from the disk", timeout: 30) {
-            again.model.writing.composer.text == "Never told\nAnd the rest"
+    }
+
+    /// The room's field has it, and neither the core nor the app's file has anything else.
+    private func isOnlyInTheRoom(_ text: String, _ room: Page, line: UInt = #line) async throws {
+        try await waitUntil("the field, line \(line)", timeout: 30) { room.model.writing.composer.text == text }
+        try await waitUntil("the core has forgotten it, line \(line)", timeout: 30) {
+            account.lostTexts() == [.drafts]
         }
-        again.model.writing.composer.typed("", base: again.model.writing.composer.version)
+        try await waitUntil("no mark of it, line \(line)", timeout: 30) {
+            account.rooms.shown.row(Self.rid)?.unsent == nil
+        }
+        await account.saveTexts().value
+        let read = try await phone.texts.read(account.id)
+        let kept = try XCTUnwrap(read, line: line)
+        XCTAssertEqual(kept.messages.count, 0, line: line)
+        XCTAssertTrue(Array(kept.drafts.keys) == [Self.near] && kept.drafts[Self.near]?.text == text, line: line)
+    }
+
+    /// Nobody was in the room as it went, and the process ended before somebody was: the next one finds it out.
+    func testAThreadThatIsDeletedBeforeANewStart() async throws {
+        _ = try await leavesTexts()
+        app.setPath([], for: account.id)
+        try await mock.delete("demo-threads-alone", in: Self.rid)
+        try await startsAgain()
+        let room = try await enterRoom()
+        try await said(L10n.mobile_thread_closed_gone)
+        try await isOnlyInTheRoom("Never told\nAnd the rest", room)
+        room.model.writing.composer.typed("", base: room.model.writing.composer.version)
+        try await waitUntil("nothing left", timeout: 30) { account.lostTexts().isEmpty }
+    }
+
+    /// The core was still trying as its thread went, and the server refuses it afterwards.
+    func testAReplyThatFailsAfterItsThreadWasDeleted() async throws {
+        try await enterScene()
+        let room = try await enterRoom()
+        open("alone", in: room)
+        let thread = try await page(Self.thread("alone"))
+        try await mock.answer(.send, .error)
+        send("Never told", in: thread)
+        try await waitUntil("waits", timeout: 30) { thread.model.newest?.rows.contains(where: \.isWaiting) == true }
+        let composer = thread.model.writing.composer
+        try await waitUntil("the button", timeout: 30) { composer.state == .ready }
+        composer.typed("And the rest", base: composer.version)
+        try await mock.delete("demo-threads-alone", in: Self.rid)
+        try await waitUntil("closed", timeout: 30) { isAt(Self.near) }
+        try await waitUntil("the draft", timeout: 30) { room.model.writing.composer.text == "And the rest" }
+        try await mock.answer(.send, .refused)
+        try await waitUntil("the reply", timeout: 60) {
+            room.model.writing.composer.text == "Never told\nAnd the rest"
+        }
+        try await mock.answer(.send, .ok)
+        try await isOnlyInTheRoom("Never told\nAnd the rest", room)
+        app.messages.close(app.messages.current?.id ?? -1)
+        room.model.writing.composer.typed("", base: room.model.writing.composer.version)
         try await waitUntil("nothing left", timeout: 30) { account.lostTexts().isEmpty }
     }
 
@@ -417,9 +475,7 @@ final class ThreadSceneFlowTests: WritingFlowTestCase {
 
     private func hasTheTexts(_ room: Page) async throws {
         try await said(L10n.mobile_thread_closed_gone)
-        XCTAssertTrue(room.model.writing.composer.text == "Never told\nAnd the rest")
-        try await waitUntil("the core has forgotten it", timeout: 30) { account.lostTexts() == [.drafts] }
-        try await waitUntil("no mark of it", timeout: 30) { account.rooms.shown.row(Self.rid)?.unsent == nil }
+        try await isOnlyInTheRoom("Never told\nAnd the rest", room)
         try await quietWindow(0.3)
         XCTAssertNil(app.messages.current)
         XCTAssertTrue(isAt(Self.near))

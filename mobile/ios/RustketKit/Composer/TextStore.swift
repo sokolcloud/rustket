@@ -45,8 +45,8 @@ final class TextStore {
     private var states: [Int: State] = [:]
     /// Those whose row said last that they have failed. The core never sends one again by itself.
     private var failed: Set<Int> = []
-    /// What was typed there belongs to the room, also in the file. A message that may be the core's still names its
-    /// thread in memory.
+    /// A message there belongs to the room, also in the file, unless it has failed. One that may be the core's still
+    /// names its thread in memory.
     private(set) var goneThreads: Set<Chat> = []
     /// The ids of all that the core has named in this session, also of those that are not here, or not yet; and what it
     /// named last as not sent, without those that have ended here since.
@@ -54,6 +54,9 @@ final class TextStore {
     private var named: [String: CoreMessage] = [:]
     /// Those of which somebody was told that they went with their room: the core names them on, also when it is back.
     private var lost: Set<String> = []
+    /// The replies that the core is giving back (`Composers.recovers`): until its answer is here nothing else takes a
+    /// copy away or brings it back.
+    private var moving: Set<Int> = []
     /// Those about which the core was asked in this session, whether it has answered or not.
     private var answered: Set<Int> = []
     private(set) var coreWord: CoreWord
@@ -230,32 +233,86 @@ final class TextStore {
         if isSent { save() } else if isOther { tryAgain() }
     }
 
-    /// Of a thread that is gone: what the core will not send, in the order of the taps.
-    func failed(_ thread: Chat) -> [Message] {
-        messages.filter { $0.chat == thread && failed.contains($0.number) }
-    }
-
     /// The threads of the room, but for those that are known to be gone, in which something of the person's waits: what
-    /// `chats` has, and the replies that failed, whoever hears of them.
+    /// `chats` has, and the replies that failed, whoever hears of them, also those that only the core has.
     func threadsWithTexts(_ rid: String) -> Set<String> {
         let replies = messages.lazy.filter { self.failed.contains($0.number) }.map(\.chat)
-        return Set(chats.union(replies).subtracting(goneThreads).filter { $0.rid == rid }.compactMap(\.thread))
+        let all = chats.union(replies).union(named.values.lazy.filter(\.waitsForPerson).map(\.chat))
+        return Set(all.subtracting(goneThreads).filter { $0.rid == rid }.compactMap(\.thread))
     }
 
-    /// The thread is gone. Its draft and these messages stand in the composer of its room now, which has `written`; what
-    /// else it had goes with it, but for the messages of which nobody knows whether they are sent.
-    func threadIsGone(_ thread: Chat, back: [Int], _ written: Written) {
+    // A thread that is gone
+
+    /// Its edits go, and its messages belong to the room. The replies that failed and the draft stay with it until the
+    /// core has given them back: `recovered`.
+    func threadIsGone(_ thread: Chat) {
         goneThreads.insert(thread)
-        move(.handedOn(thread: thread, back: back))
-        for number in back { _ = remove(number) }
-        if owners.isOpen {
-            (drafts[thread], edits[thread]) = (nil, nil)
-            _ = setDraft(thread.room, written)
-        }
+        move(.gone(thread: thread))
+        if owners.isOpen { edits[thread] = nil }
         let rooms = handOn()
         change()
         save()
         rooms.forEach(handedOn)
+    }
+
+    /// The copies of the replies that failed there. One of before this start can be the room's here, and the core knows
+    /// better.
+    private func replies(_ thread: Chat) -> [Message] {
+        messages.filter { message in
+            failed.contains(message.number)
+                && (message.chat == thread || message.id.flatMap { named[$0] }?.chat == thread)
+        }
+    }
+
+    /// The core has something there that it did not send.
+    func hasFailed(_ thread: Chat) -> Bool {
+        !replies(thread).isEmpty || named.values.contains { $0.waitsForPerson && $0.chat == thread }
+    }
+
+    /// The core is about to be asked for what these are. Nil: not yet, for it would throw away the only copy of one that
+    /// outlives the process, or it is not known whose they are.
+    func recovers(_ thread: Chat) -> [Message]? {
+        let replies = replies(thread)
+        let isKept = files == nil || secrecy(thread.rid) == .secret || replies.allSatisfy(isOnDisk)
+        guard owners.isOpen, isKept else { return nil }
+        moving.formUnion(replies.map(\.number))
+        return replies
+    }
+
+    /// The core has given `text`, and has nothing of the thread any more that failed. The room's composer has `written`
+    /// now. A reply that is not in the text was tried again meanwhile. `draft`: that of the thread is in the text, and
+    /// nothing else stands there.
+    func recovered(_ thread: Chat, _ replies: [Message], in text: String, draft: Bool, _ written: Written) {
+        moving.subtract(replies.map(\.number))
+        let lines = "\n\(text)\n"
+        let back = replies.filter { lines.contains("\n\(FieldRules.trimmed($0.text))\n") }.map(\.number)
+        failed.subtract(replies.map(\.number))
+        for (id, message) in named where message.chat == thread { named[id]?.isFailed = false }
+        move(.handedOn(thread: thread, back: back, draft: draft))
+        for number in back { _ = remove(number) }
+        if owners.isOpen {
+            if draft { drafts[thread] = nil }
+            _ = setDraft(thread.room, written)
+        }
+        // The core may have said meanwhile what became of the others.
+        let gone = settle().gone
+        let rooms = handOn()
+        change()
+        save()
+        for message in gone { wentWithRoom(message) }
+        rooms.forEach(handedOn)
+    }
+
+    /// The core has given nothing back. What it has of these is asked for anew: should it have none, they were not thrown
+    /// away by the person.
+    func notRecovered(_ replies: [Message]) {
+        moving.subtract(replies.map(\.number))
+        for reply in replies where states[reply.number] != nil {
+            if let id = reply.id { known.remove(id) }
+            answered.remove(reply.number)
+            states[reply.number] = .left
+        }
+        unwatched()
     }
 
     /// It is there all the same.
@@ -267,6 +324,8 @@ final class TextStore {
         var rooms: Set<Chat> = []
         for (index, message) in messages.enumerated()
         where goneThreads.contains(message.chat) && states[message.number] == .left {
+            // Of one that failed the core is asked first.
+            guard !failed.contains(message.number) else { continue }
             let isAnswered = !asksCore || coreWord == .known && answered.contains(message.number)
             guard message.id == nil || isAnswered else { continue }
             messages[index] = message.ofRoom
@@ -323,7 +382,7 @@ final class TextStore {
     private func settle() -> (isOver: Bool, gone: [CoreMessage]) {
         var isOver = false
         var gone = named.filter { $1.isRoomGone && !lost.contains($0) && !isHeard($1.rid) }
-        for message in messages {
+        for message in messages where !moving.contains(message.number) {
             guard let id = message.id, known.contains(id), let state = states[message.number] else { continue }
             if let now = named[id] {
                 guard state == .left || state == .kept else {
@@ -331,6 +390,8 @@ final class TextStore {
                     continue
                 }
                 states[message.number] = .kept
+                // Nobody hears of its row, if there is one.
+                if now.isFailed { failed.insert(message.number) } else { failed.remove(message.number) }
                 guard now.isRoomGone, !isHeard(message.chat.rid) else { continue }
             }
             isOver = remove(message.number) || isOver
@@ -384,7 +445,9 @@ final class TextStore {
     /// Those that nobody waits for, the newest first: each comes back in front of the one before.
     func left(_ chat: Chat) -> [Message] {
         guard owners.isOpen else { return [] }
-        return messages.reversed().filter { $0.chat == chat && states[$0.number] == .left }
+        return messages.reversed().filter {
+            $0.chat == chat && states[$0.number] == .left && !moving.contains($0.number)
+        }
     }
 
     /// The rooms in which a text of the person's waits here, in the room itself or in a thread. Quotes alone are none.
@@ -581,6 +644,7 @@ final class TextStore {
             }
         }
         for number in states.keys { states[number] = .left }
+        moving = []
         // One whose call was under way may have gone out: the server knows it by the id it went with.
         for index in messages.indices where messages[index].id == nil { messages[index].id = messages[index].newId }
         // What the core had went with the session, and was not sent.
@@ -670,6 +734,7 @@ final class TextStore {
         let message = messages.remove(at: index)
         states[number] = nil
         failed.remove(number)
+        moving.remove(number)
         if let id = message.id ?? message.newId { named[id] = nil }
         answered.remove(number)
         move(.ended(number: number))
@@ -685,7 +750,7 @@ final class TextStore {
 
     private func forget() {
         (drafts, messages, states, edits, onDisk) = ([:], [], [:], [:], nil)
-        (failed, goneThreads) = ([], [])
+        (failed, goneThreads, moving) = ([], [], [])
         forgetCore()
         move(.forgotten)
         timer?.cancel()
@@ -722,7 +787,9 @@ final class TextStore {
             }
         }
         texts.messages = messages.compactMap { message in
-            let message = goneThreads.contains(message.chat) ? message.ofRoom : message
+            // One that failed comes back with the draft, and before it: in the next process, too.
+            let isOfRoom = goneThreads.contains(message.chat) && !failed.contains(message.number)
+            let message = isOfRoom ? message.ofRoom : message
             switch secrecy(message.chat.rid) {
             case .plain: return message
             case .unsure:

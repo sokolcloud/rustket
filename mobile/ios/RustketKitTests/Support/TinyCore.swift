@@ -235,6 +235,7 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     func writeUnencrypted(_ why: UnencryptedReason) async throws {}
     func discard(_ id: String) {}
     func setDraft(_ text: String) {}
+    func recoverThread(_ thread: String, draft: String?) async throws -> String? { nil }
     func messageActions(_ messageId: String) async throws -> [MessageAction] { [] }
     func whoReacted(_ messageId: String) async throws -> WhoReacted { WhoReacted(reactions: [], moreReactions: 0) }
     func messageLink(_ messageId: String) async throws -> String { "" }

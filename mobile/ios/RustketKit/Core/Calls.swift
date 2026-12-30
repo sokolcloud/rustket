@@ -121,6 +121,12 @@ protocol RoomCalls: AnyObject, Sendable {
     /// The core's copy of what is typed, by which the room list has its mark. Queued; blank: there is none. Only
     /// `CoreDraft` calls it.
     func setDraft(_ text: String)
+    /// Of a thread of this room that is gone, which the core does not check. In one step it throws away the replies there
+    /// that failed and its own draft of the thread, and gives their texts: the replies, the oldest first, then `draft`,
+    /// each on a line of its own, without quotes; nil: there was nothing. `draft`: what the thread's field holds; nil: the
+    /// core's copy of it counts. The core keeps no drafts for us (`FacadeCore.keeps`): the text is in the answer alone,
+    /// and the room's draft there stays as it is. When it throws nothing was changed.
+    func recoverThread(_ thread: String, draft: String?) async throws -> String?
     /// What may be done with the message now, from the core's memory; empty: nothing.
     func messageActions(_ messageId: String) async throws -> [MessageAction]
     /// By reaction, from the core's memory.

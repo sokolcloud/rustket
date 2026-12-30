@@ -69,14 +69,14 @@ final class MissingThreadsTests: ThreadTestCase {
         tap("Walnuts", thread.composer)
         try await waitUntil("noted") { thread.composer.state == .waiting }
         let id = try XCTUnwrap(thread.room.snapshot().onItsWay.first)
-        a.answerKept { [CoreMessage(chat: Self.thread, id: id, isOnDisk: true)] }
+        a.answerKept { [CoreMessage(chat: Self.thread, id: id, isOnDisk: true, isFailed: true)] }
         try thread.room.settle(id, Self.failure)
         try await waitUntil("failed") { thread.composer.state == .ready }
         back()
         try await waitUntil("the core's") { !isMarked() }
         try await publish([question], in: room)
         try await moved(to: room)
-        try await waitUntil("forgotten") { room.room.calls.contains("discard \(id)") }
+        XCTAssertEqual(a.outbox.recovered, [id])
         _ = log.taken()
     }
 
@@ -170,7 +170,7 @@ final class MissingThreadsTests: ThreadTestCase {
         try await waitUntil("told") { app.messages.current != nil }
         XCTAssertEqual(
             messages(), [L10n.mobile_notice_in_room(room: Self.named, text: L10n.mobile_thread_closed_gone)])
-        XCTAssertTrue(room.composer.text == "Walnuts")
+        try await waitUntil("moved") { room.composer.text == "Walnuts" }
     }
 
     func testNothingIsAskedInTheBackgroundOrWithoutAConnection() async throws {
@@ -232,7 +232,7 @@ final class MissingThreadsTests: ThreadTestCase {
         try thread.room.end(.threadGone)
         try await waitUntil("closed") { app.places.count == 1 }
         XCTAssertEqual(messages(), [L10n.mobile_thread_closed_gone])
-        XCTAssertTrue(room.composer.text == "Walnuts")
+        try await waitUntil("moved") { room.composer.text == "Walnuts" }
         try await quietWindow(0.05)
         XCTAssertEqual(room.room.count(Self.asks), 0)
     }

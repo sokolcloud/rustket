@@ -266,6 +266,12 @@ private final class RecordingRoom: RoomCalls {
         real.setDraft(text)
     }
 
+    func recoverThread(_ thread: String, draft: String?) async throws -> String? {
+        record("recover")
+        defer { record("recovered") }
+        return try await real.recoverThread(thread, draft: draft)
+    }
+
     func messageActions(_ messageId: String) async throws -> [MessageAction] {
         try await real.messageActions(messageId)
     }

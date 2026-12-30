@@ -3,6 +3,75 @@ import RustketCore
 
 @testable import RustketKit
 
+/// The replies of an account that the core has and that `recoverThread` looks for, by the threads they were written in,
+/// whoever has a handle of these.
+final class FakeOutbox: @unchecked Sendable {
+    struct Reply {
+        let id: String
+        let text: String
+        let thread: Chat
+        var delivery: Delivery
+    }
+
+    private let lock = NSLock()
+    private var all: [Reply] = []
+    private var taken: [String] = []
+    private var threadDrafts: [Chat: String] = [:]
+
+    func add(_ id: String, _ text: String, in thread: Chat, _ delivery: Delivery) {
+        lock.withLock { all.append(Reply(id: id, text: text, thread: thread, delivery: delivery)) }
+    }
+
+    /// What became of them, by any row.
+    func saw(_ rows: [MessageRow]) {
+        lock.withLock {
+            for index in all.indices {
+                if let row = rows.first(where: { $0.id == all[index].id }) { all[index].delivery = row.delivery }
+            }
+        }
+    }
+
+    func discard(_ id: String) { lock.withLock { all.removeAll { $0.id == id } } }
+
+    func draft(_ text: String, in thread: Chat) { lock.withLock { threadDrafts[thread] = text } }
+
+    /// As the core: the replies that failed, the oldest first, then the draft.
+    func recover(_ thread: Chat, _ draft: String?) -> String? {
+        lock.withLock {
+            let failed = all.filter { if case .failed = $0.delivery { $0.thread == thread } else { false } }
+            taken += failed.map(\.id)
+            all.removeAll { reply in failed.contains { $0.id == reply.id } }
+            let last = draft ?? threadDrafts[thread] ?? ""
+            threadDrafts[thread] = nil
+            let texts = (failed.map(\.text) + [last]).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let text = texts.filter { !$0.isEmpty }.joined(separator: "\n")
+            return text.isEmpty ? nil : text
+        }
+    }
+
+    /// The rows of those that are not sent.
+    func rows(in thread: Chat) -> [MessageRow] {
+        lock.withLock {
+            all.filter { $0.thread == thread && $0.delivery != .sent }.map {
+                Records.message($0.id, body: RowRecords.plain($0.text), mine: true, delivery: $0.delivery)
+            }
+        }
+    }
+
+    /// The ids of the replies that were given back, in their order.
+    var recovered: [String] { lock.withLock { taken } }
+
+    /// What the core would name as kept.
+    var kept: [CoreMessage] {
+        lock.withLock {
+            all.filter { $0.delivery != .sent }.map {
+                let isFailed = if case .failed = $0.delivery { true } else { false }
+                return CoreMessage(chat: $0.thread, id: $0.id, isOnDisk: true, isFailed: isFailed)
+            }
+        }
+    }
+}
+
 /// An open room whose calls the test answers. As in the facade, `snapshot()` shows what was published last, and what
 /// is published has the number of the viewing, which grows with each `setVisible(true)` and `renewViewing()`.
 final class FakeRoom: RoomCalls, @unchecked Sendable {
@@ -10,6 +79,10 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private let thread: String?
     private let lock = NSLock()
     private let observer: any RoomObserver
+    private let outbox: FakeOutbox
+    private var recoverAnswer: (@Sendable (_ thread: String) async throws -> Void)?
+    private var recoveredAnswer: (@Sendable () async throws -> Void)?
+    private var askedDrafts: [String?] = []
     private var shown: TimelineSnapshot
     private var made: [String] = []
     private var isVisible = false
@@ -40,8 +113,11 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
 
-    init(_ rid: String, thread: String? = nil, observer: any RoomObserver) {
+    init(
+        _ rid: String, thread: String? = nil, outbox: FakeOutbox = FakeOutbox(), observer: any RoomObserver
+    ) {
         id = rid
+        self.outbox = outbox
         self.thread = thread
         self.observer = observer
         shown = Records.timeline(
@@ -51,7 +127,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "reveal <id>",
     /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "actions <id>", "who <id>", "link <id>",
     /// "react <key> <id>", "unreact <key> <id>", "pin <id>", "unpin <id>", "star <id>", "unstar <id>", "delete <id>",
-    /// "unread <id>", "follow <id>", "unfollow <id>", "source <id>", "edit <id>", "detach", in order. What the core
+    /// "unread <id>", "follow <id>", "unfollow <id>", "source <id>", "edit <id>", "recover <thread>", "detach", in order. What the core
     /// would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
 
@@ -106,6 +182,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         lock.withLock {
             shown = Records.numbered(timeline, UInt64(told.count), thread: thread.map { Records.thread($0) })
         }
+        outbox.saw(timeline.rows)
     }
 
     /// As the facade: after `detach()` nobody is told.
@@ -272,6 +349,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         let now = snapshot()
         let id = given ?? "own-\(texts.count)"
         let row = Records.message(id, body: RowRecords.plain(words), mine: true, delivery: .sending)
+        if thread != nil { outbox.add(id, words, in: chat, .sending) }
         try publish(Records.changed(now, rows: now.rows + [row]))
         await lock.withLock { sentAnswer }?()
         return id
@@ -320,6 +398,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     func discard(_ id: String) {
         lock.withLock { made.append("discard \(id)") }
+        outbox.discard(id)
         let now = snapshot()
         let rows = now.rows.filter { $0.id != id || $0.delivery == .sent }
         if rows.count < now.rows.count { try? publish(Records.changed(now, rows: rows)) }
@@ -328,7 +407,34 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     /// The drafts that the core was given, in order.
     var drafts: [String] { lock.withLock { givenDrafts } }
 
-    func setDraft(_ text: String) { lock.withLock { givenDrafts.append(text) } }
+    func setDraft(_ text: String) {
+        lock.withLock { givenDrafts.append(text) }
+        if thread != nil { outbox.draft(text, in: chat) }
+    }
+
+    /// Runs with each `recoverThread` before the core looks at it, and can throw in its place.
+    func onRecover(_ answer: (@Sendable (_ thread: String) async throws -> Void)?) {
+        lock.withLock { recoverAnswer = answer }
+    }
+
+    /// Runs once the core has thrown its copies away, before the call returns.
+    func onRecovered(_ answer: (@Sendable () async throws -> Void)?) { lock.withLock { recoveredAnswer = answer } }
+
+    /// The drafts with which `recoverThread` was asked.
+    var recoveries: [String?] { lock.withLock { askedDrafts } }
+
+    func recoverThread(_ thread: String, draft: String?) async throws -> String? {
+        let answer = lock.withLock {
+            made.append("recover \(thread)")
+            askedDrafts.append(draft)
+            return recoverAnswer
+        }
+        try await answer?(thread)
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        let text = outbox.recover(Chat(rid: self.id, thread: thread), draft)
+        try await lock.withLock { recoveredAnswer }?()
+        return text
+    }
 
     /// Without an answer the core lists nothing.
     func onActions(_ answer: @escaping @Sendable (_ message: String) async throws -> [MessageAction]) {

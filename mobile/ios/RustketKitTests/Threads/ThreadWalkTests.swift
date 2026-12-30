@@ -9,14 +9,14 @@ import XCTest
 @MainActor
 final class ThreadWalkTests: ThreadTestCase {
     private enum Step: CaseIterable {
-        case list, thread, message, link, back, leave, type, send, threadGone, roomGone, refused, slow, answer
+        case list, thread, message, link, back, leave, type, send, fail, threadGone, roomGone, refused, slow, answer
         case scene, background, notification, button, filter, search, listGone
 
         var weight: Int {
             switch self {
             case .list, .thread, .button: return 8
             case .message, .link, .back, .type: return 5
-            case .slow, .answer, .scene, .notification, .filter, .search: return 3
+            case .slow, .answer, .scene, .notification, .filter, .search, .fail: return 3
             case .leave, .send, .threadGone, .refused, .background: return 2
             case .roomGone, .listGone: return 1
             }
@@ -37,6 +37,10 @@ final class ThreadWalkTests: ThreadTestCase {
     private var asked: [String: Asked] = [:]
     private var listModels: [String: ObjectIdentifier] = [:]
     private var texts: [Chat: String] = [:]
+    /// The replies of each thread that failed. The app marks them while the thread is open, and the core else.
+    private var failed: [Chat: [String]] = [:]
+    /// Numbered as the texts, by the tap on "Send".
+    private var lastFailed: [Chat: Int] = [:]
     private var isActive = true
     /// A thread whose opening hangs. `isThere`: the page that asked is. `isOutside`: a notification
     /// asks for it as well.
@@ -58,9 +62,11 @@ final class ThreadWalkTests: ThreadTestCase {
         let steps = all["RUSTKET_STEPS"].flatMap(Int.init) ?? 40
         // Of two handles of a room the later one has the later timelines, as from the core.
         var version: UInt64 = 0
-        a.onOpened { [parent, question] in
+        a.answerKept { [outbox = a.outbox] in outbox.kept }
+        a.onOpened { [parent, question, outbox = a.outbox] in
             version += 1000
-            $0.set(Records.timeline([parent, question], rid: $0.rid(), version: version))
+            let failed = $0.tmid().map { [rid = $0.rid()] in outbox.rows(in: Chat(rid: rid, thread: $0)) } ?? []
+            $0.set(Records.timeline([parent, question] + failed, rid: $0.rid(), version: version))
             $0.onThreadList { list in
                 try list.publish(list.next(Self.rows(list.filter).map { Records.threadRow($0) }))
             }
@@ -100,12 +106,16 @@ final class ThreadWalkTests: ThreadTestCase {
         places = []
         sentences = 0
         try await check()
-        // The next walk begins with empty fields.
-        for chat in texts.keys.sorted(by: { "\($0.rid)/\($0.thread ?? "")" < "\($1.rid)/\($1.thread ?? "")" }) {
+        // The next walk begins with empty fields and without the replies of this one.
+        for chat in Set(texts.keys).union(failed.keys).sorted(by: { name(.chat($0)) < name(.chat($1)) }) {
             app.navigator.path = HomePath(server: "a", places: [.chat(chat)])
-            type("", try XCTUnwrap(app.room(chat)).writing.composer)
+            let model = try XCTUnwrap(app.room(chat))
+            try await waitUntil("open") { model.phase == .open }
+            type("", model.writing.composer)
+            for row in try handle(chat).snapshot().rows where row.isFailed { model.writing.discard(row.id) }
+            gone.remove(chat)
         }
-        texts = [:]
+        (texts, failed) = ([:], [:])
         leave()
         try await check()
     }
@@ -142,24 +152,26 @@ final class ThreadWalkTests: ThreadTestCase {
         return waiting + found.filter { !waiting.contains($0) }
     }
 
-    private func hasText(_ rid: String, _ id: String) -> Bool { texts[Chat(rid: rid, thread: id)] != nil }
+    private func hasText(_ rid: String, _ id: String) -> Bool { number(rid, id) > 0 }
 
-    /// Texts are numbered as they are typed.
+    /// Of what the app itself marks: a reply that failed before the draft. Texts are numbered as they are typed.
     private func number(_ rid: String, _ id: String) -> Int {
-        texts[Chat(rid: rid, thread: id)].flatMap { Int($0.drop { $0 == "z" }) } ?? 0
+        let chat = Chat(rid: rid, thread: id)
+        if isOpen(chat), failed[chat] != nil { return lastFailed[chat] ?? 0 }
+        return texts[chat].flatMap { Int($0.drop { $0 == "z" }) } ?? 0
     }
 
-    /// What was typed in a thread that is gone stands before the room's own.
-    private func textsGo(from thread: Chat) {
-        guard let text = texts.removeValue(forKey: thread) else { return }
-        let room = Chat(rid: thread.rid)
-        texts[room] = [text, texts[room]].compactMap { $0 }.joined(separator: "\n")
-    }
-
-    /// Of one that is gone also what was typed while it was tried again, once its page is left.
+    /// Of a thread that is gone the replies that failed and then the draft stand before the room's own text, once the
+    /// room is open: also what was typed while the thread was tried again, when its page is left.
     private func goneThreadsMoveOn() {
         gone = gone.filter { !isOpen($0) }
-        for chat in gone where !isThere(chat) { textsGo(from: chat) }
+        // Two at a time have no order.
+        for chat in gone.sorted(by: { name(.chat($0)) < name(.chat($1)) }) {
+            let room = Chat(rid: chat.rid)
+            guard !isThere(chat), isOpen(room) else { continue }
+            let own = (failed.removeValue(forKey: chat) ?? []) + [texts.removeValue(forKey: chat)].compactMap { $0 }
+            if !own.isEmpty { texts[room] = (own + [texts[room]].compactMap { $0 }).joined(separator: "\n") }
+        }
     }
 
     private func isOpen(_ chat: Chat) -> Bool {
@@ -216,6 +228,21 @@ final class ThreadWalkTests: ThreadTestCase {
             try await waitUntil("a row") { !room.snapshot().onItsWay.isEmpty }
             for id in room.snapshot().onItsWay { try room.settle(id) }
             try await waitUntil("sent") { model.writing.composer.state == .ready }
+        case .fail:
+            // One that fails while nobody looks is told of besides.
+            guard isActive, top.thread != nil, isOpen(top), let text = texts[top],
+                model.writing.composer.state == .ready
+            else { return }
+            model.writing.composer.send(text, base: model.writing.composer.version)
+            texts[top] = nil
+            failed[top, default: []].append(text)
+            words += 1
+            lastFailed[top] = words
+            let room = try handle(top)
+            try await waitUntil("a row") { !room.snapshot().onItsWay.isEmpty }
+            for id in room.snapshot().onItsWay { try room.settle(id, Self.failure) }
+            try await waitUntil("failed") { model.writing.composer.state == .ready }
+            try await Task.sleep(for: .milliseconds(2))
         case .roomGone:
             guard isOpen(top) else { return }
             try roomGoes(top.rid, isListFirst: Bool.random(using: &dice))
@@ -233,7 +260,6 @@ final class ThreadWalkTests: ThreadTestCase {
             }
             try handle(gone).end(.threadGone)
             places.removeAll { $0 == .chat(gone) }
-            textsGo(from: gone)
             self.gone.insert(gone)
             sentences = 1
         case .listGone:
@@ -290,7 +316,7 @@ final class ThreadWalkTests: ThreadTestCase {
             leave()
             places = []
         case .roomGone: try roomGoes(rid, isListFirst: Bool.random(using: &dice))
-        case .message, .link, .type, .send: break
+        case .message, .link, .type, .send, .fail: break
         case .threadGone, .listGone, .answer, .scene, .background, .notification:
             try await anywhere(step, other, id, &dice)
         }
@@ -327,7 +353,6 @@ final class ThreadWalkTests: ThreadTestCase {
             open()
             try await waitUntil("closed") { app.places.count == places.count }
             a.onOpenChat(nil)
-            textsGo(from: chat)
             gone.insert(chat)
             sentences = 1
         default:
@@ -356,8 +381,6 @@ final class ThreadWalkTests: ThreadTestCase {
             // An opening that hangs is given up, and what was asked for from outside is asked for anew.
             if let hanging, hanging.isThere, places.last == .chat(hanging.chat) {
                 self.hanging?.isThere = false
-                // Its page goes, also when it comes back.
-                if gone.contains(hanging.chat) { textsGo(from: hanging.chat) }
                 models = [:]
                 listModels = [:]
                 places =
@@ -449,13 +472,14 @@ final class ThreadWalkTests: ThreadTestCase {
             guard chat.thread == nil else { continue }
             for id in Self.ids {
                 let line = model.view.lines.first { $0.id == TimelineLines.id(ofMessage: id) }
-                let has = texts[Chat(rid: chat.rid, thread: id)] != nil
+                let has = self.hasText(chat.rid, id)
                 try same("the line of \(id)", line?.hasThreadText, has)
             }
         }
         for chat in models.keys where !isThere(chat) { models[chat] = nil }
         for rid in Self.rooms {
-            try same("the mark", isMarked(rid), texts.contains { $0.key.rid == rid })
+            let hasAny = texts[Chat(rid: rid)] != nil || Self.ids.contains { hasText(rid, $0) }
+            try same("the mark", isMarked(rid), hasAny)
         }
         for chat in Set(a.opened.map(\.chat)) {
             let detached = a.opened.filter { $0.chat == chat }.map { $0.count("detach") }.sorted()

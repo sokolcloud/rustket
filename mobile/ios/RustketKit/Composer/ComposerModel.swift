@@ -455,13 +455,11 @@ public final class ComposerModel {
 
     /// The thread is gone: its text belongs to the room, and nothing else stays here. A message at its call may still
     /// come back.
-    func givesAll() -> String {
-        let text = content.whole
+    func isEmptied() {
         forgetError()
         content.clear()
         (quotes, chosen, alsoSend) = ([], nil, AlsoSendBox())
         link?.tell()
-        return FieldRules.isBlank(text) ? "" : text
     }
 
     /// A message from before that is not in the room, or of which nobody knows it.

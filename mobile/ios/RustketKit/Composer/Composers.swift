@@ -33,8 +33,10 @@ final class Composers {
     /// The rooms of whose end the person was told.
     private var toldGone: Set<String> = []
     private var coreWord: TextStore.CoreWord
-    /// Messages of threads that are gone whose texts are in the room's composer: the core is to forget them. By rooms.
-    private var given: [String: Set<String>] = [:]
+    /// The threads that are gone whose texts the core was asked for and has not given back yet.
+    private var recovering: Set<Chat> = []
+    /// Those that it has refused to, with the opening of the room (`RoomTexts.openings`) in which it did.
+    private var refused: [Chat: Int] = [:]
     /// The texts from the disk are on their way into the composers.
     private var isOpening = false
 
@@ -93,7 +95,11 @@ final class Composers {
         composer.keeper = texts
         line.keeper = texts
         if chat.thread == nil {
-            texts.opens = { [weak self] in self?.discardGiven(chat.rid) }
+            texts.opens = { [weak self] in
+                // A page hears of its threads only once it is open.
+                self?.onThreads(chat.rid)
+                self?.recoversGone(in: chat.rid)
+            }
             texts.threads = { [weak self] in self?.threadsWithoutPage(chat.rid) ?? [] }
             texts.threadIsGone = { [weak self] in self?.threadIsGone(Chat(rid: chat.rid, thread: $0)) }
         } else {
@@ -125,28 +131,86 @@ final class Composers {
         for (chat, desk) in desks where chat.rid == rid { desk.edit.deleted(message) }
     }
 
-    /// The thread is not there any more, and nobody can reach what was typed for it: the messages that failed and its
-    /// draft stand in front of what the room's composer has, in their order and without their quotes. One that the core
-    /// has taken and may still send is the core's. Also when more of it comes later, as a message that was at its call.
+    /// The thread is not there any more, and nobody can reach what was typed for it: it goes to the room's composer. Also
+    /// when more of it comes later, as a message that was at its call.
     func threadIsGone(_ thread: Chat) {
         guard !isOpening else { return }
+        desk(thread).edit.threadIsGone()
+        // First, or a message that the room asks the server for could come before them.
+        recovers(thread)
+        store.threadIsGone(thread)
+    }
+
+    /// Of the room, or of all: what waited for the room, for the disk or for the core's word that a reply has failed.
+    private func recoversGone(in rid: String? = nil) {
+        for thread in store.goneThreads where rid ?? thread.rid == thread.rid && !isOnTop(thread) { recovers(thread) }
+    }
+
+    /// The replies that failed there and the draft stand in front of what the room's composer has, once the core has
+    /// given them back. Until then all stays where it is, on the disk too: with the thread. The core throws its copies
+    /// away with its answer, and one step here takes ours into the room, so that a process that ends between the two
+    /// finds each text once.
+    private func recovers(_ thread: Chat) {
+        guard let id = thread.thread, !recovering.contains(thread) else { return }
         let (from, to) = (desk(thread), desk(thread.room))
-        // One that is tried again in the room may be on its way by now.
-        to.texts.looksAgain()
-        let failed = store.failed(thread)
-        let texts = failed.map(\.text) + [from.composer.givesAll()]
-        let text = texts.reversed().reduce("") { ComposerText.back($1, $0) }
-        if !text.isEmpty { to.composer.restore(Written(text: text, quotes: [])) }
-        from.edit.threadIsGone()
-        store.threadIsGone(thread, back: failed.map(\.number), to.composer.whole)
-        let ids = failed.compactMap(\.id)
-        guard !ids.isEmpty else { return }
-        given[thread.rid, default: []].formUnion(ids)
-        discardGiven(thread.rid)
+        let whole = from.composer.whole
+        let draft = FieldRules.isBlank(whole.text) ? nil : whole.text
+        guard draft != nil || store.hasFailed(thread) else {
+            if whole != .none {
+                from.composer.isEmptied()
+                store.typed(thread, .none)
+            }
+            return
+        }
+        let opening = to.texts.openings
+        guard to.texts.isOpen, refused[thread] != opening, let replies = store.recovers(thread) else { return }
+        recovering.insert(thread)
+        Task {
+            let answer: Result<String?, any Error>
+            do {
+                answer = .success(try await to.texts.recover(id, draft: draft))
+            } catch {
+                answer = .failure(error)
+            }
+            // Whoever typed it is not signed in any more.
+            guard desks[thread]?.composer === from.composer else { return }
+            recovering.remove(thread)
+            switch answer {
+            case .success(let text): recovered(thread, replies, text ?? "", whole: whole.text)
+            case .failure(let error):
+                log("texts of a deleted thread not given back: \(ErrorName.of(error))")
+                refused[thread] = opening
+                store.notRecovered(replies)
+                // The room may be open anew.
+                if !isOnTop(thread) { recovers(thread) }
+            }
+        }
+    }
+
+    /// `whole`: what stood in the thread's composer at the question.
+    private func recovered(_ thread: Chat, _ replies: [TextStore.Message], _ text: String, whole: String) {
+        let (from, to) = (desk(thread), desk(thread.room))
+        // Else it stays there, under the fingers or with what came since, and follows as a whole.
+        let isAll = from.composer.whole.text == whole && !isOnTop(thread)
+        let moved = isAll ? text : Self.replies(in: text, before: whole)
+        if isAll { from.composer.isEmptied() }
+        if !moved.isEmpty { to.composer.restore(Written(text: moved, quotes: [])) }
+        store.recovered(thread, replies, in: text, draft: isAll, to.composer.whole)
+        to.texts.giveDraft()
+    }
+
+    /// The core's answer without the draft that it was given.
+    private static func replies(in text: String, before draft: String) -> String {
+        let (all, last) = (text.unicodeScalars, FieldRules.trimmed(draft).unicodeScalars)
+        guard !last.isEmpty, all.reversed().starts(with: last.reversed()) else { return text }
+        return FieldRules.trimmed(String(all.dropLast(last.count)))
     }
 
     /// The page of the thread is not there any more. It may have been a try to open one that is gone.
-    func left(_ thread: Chat) { desks[thread]?.texts.movesOn() }
+    func left(_ thread: Chat) {
+        desks[thread]?.texts.movesOn()
+        recoversGone(in: thread.rid)
+    }
 
     /// The threads of the room in which a text waits and that would not hear of their end: one that somebody has a handle
     /// of does, and one that is on top is being opened.
@@ -154,17 +218,6 @@ final class Composers {
         store.threadsWithTexts(rid).filter {
             let thread = Chat(rid: rid, thread: $0)
             return !isOnTop(thread) && desks[thread]?.texts.isWatched != true
-        }
-    }
-
-    /// Once the disk has their texts: the core's copy is the only other one.
-    private func discardGiven(_ rid: String) {
-        guard given[rid] != nil else { return }
-        Task {
-            // However long it takes: a disk that is slow has the old file still.
-            await store.save().value
-            guard let ids = given[rid], !store.isRefused || store.secrecy(rid) == .secret else { return }
-            if desks[Chat(rid: rid)]?.texts.discard(ids) == true { given[rid] = nil }
         }
     }
 
@@ -182,6 +235,7 @@ final class Composers {
             desk.texts.storeChanged()
             if isOtherWord { desk.texts.asksForLeft() }
         }
+        if !isOpening { recoversGone() }
         if isTold || !said.isEmpty, isAllSaved { isSaved() }
         defer { onTexts() }
         let (before, chats) = (marked, store.chats)
@@ -373,7 +427,7 @@ final class Composers {
     /// The memory is emptied, and nothing goes out any more.
     private func drop() {
         let all = desks.values
-        (desks, given) = ([:], [:])
+        (desks, recovering, refused) = ([:], [], [:])
         // The composers first: what the lines break off then brings no text back.
         for desk in all { desk.texts.drop() }
         for desk in all { desk.composer.drop() }

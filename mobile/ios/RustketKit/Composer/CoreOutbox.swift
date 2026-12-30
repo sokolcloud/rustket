@@ -14,8 +14,14 @@ struct CoreMessage: Equatable, Sendable, Unprinted {
     /// The core had it at its start, and it does not wait any more: the server has it, or it was thrown away. The core
     /// names it on in this session.
     var isSettled = false
+    /// It was not sent, and the core does not send it by itself. Of a reply also where nobody can open its thread any
+    /// more.
+    var isFailed = false
 
     var rid: String { chat.rid }
+
+    /// Only the person can do something about it, and could.
+    var waitsForPerson: Bool { isFailed && !isRoomGone && !isSettled }
 }
 
 /// Asks the core which messages it has, also of rooms that nobody has open, and tells the store: one that was there and

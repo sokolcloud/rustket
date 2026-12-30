@@ -37,6 +37,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     private(set) var isWatched = false
     /// While a page has it open.
     private var calls: (any RoomCalls)?
+    private var tracker: CallTracker?
+    /// How often a page has opened it.
+    private(set) var openings = 0
     /// A page has the room.
     var opens: @MainActor () -> Void = {}
     /// Of a room: its threads whose first message is asked for once the room does not show it, and what is done with the
@@ -183,15 +186,11 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     /// Whether the first message of a thread is asked for may have changed.
     func looksForThreads() { missing?.go() }
 
-    /// The store hears of the room's rows as the core has them now.
-    func looksAgain() { _ = unsent?.now }
-
-    /// Throws the messages of a thread away that is gone; their texts are in the room's composer. False: nobody has the
-    /// room open.
-    func discard(_ ids: Set<String>) -> Bool {
-        guard let calls else { return false }
-        ids.forEach(calls.discard)
-        return true
+    /// Of a room: takes from the core what was written in this thread, which is gone (`RoomCalls.recoverThread`).
+    func recover(_ thread: String, draft: String?) async throws -> String? {
+        guard let calls, let tracker else { throw FfiError.UnknownRoom }
+        coreDraft.give()
+        return try await tracker.run { try await calls.recoverThread(thread, draft: draft) }
     }
 
     // The page
@@ -202,7 +201,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     ) {
         guard !isDropped else { return }
         self.cameBack = cameBack
-        self.calls = calls
+        (self.calls, self.tracker) = (calls, tracker)
+        openings += 1
         store.threadIsBack(chat)
         followed()
         coreDraft.open(calls)
@@ -231,7 +231,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         coreDraft.close()
         unsent?.end()
         missing?.end()
-        (unsent, missing, calls, cameBack) = (nil, nil, nil, { _ in })
+        (unsent, missing, calls, tracker, cameBack) = (nil, nil, nil, nil, { _ in })
         if composer.isUnconfirmed { composer.isUnconfirmed = false }
     }
 

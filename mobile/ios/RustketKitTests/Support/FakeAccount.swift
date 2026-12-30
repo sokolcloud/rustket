@@ -53,6 +53,8 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var askedAssets: [String] = []
     private var assetAnswer: (@Sendable (_ url: String) async throws -> Asset)?
     private var openedRooms: [FakeRoom] = []
+    /// Of all its rooms.
+    let outbox = FakeOutbox()
     private var askedRooms: [String] = []
     private var askedBy: [String?] = []
     private var openChatAnswer: (@Sendable (_ chat: Chat) async throws -> Void)?
@@ -346,7 +348,7 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         }
         try await chatAnswer?(chat)
         try await answer?(chat.rid)
-        let room = FakeRoom(chat.rid, thread: chat.thread, observer: observer)
+        let room = FakeRoom(chat.rid, thread: chat.thread, outbox: outbox, observer: observer)
         lock.withLock { openedAnswer }?(room)
         try room.publish(first ?? room.snapshot())
         lock.withLock { openedRooms.append(room) }

@@ -160,7 +160,7 @@ final class FacadeAccount: AccountCalls {
         try await account.keptMessages().map {
             CoreMessage(
                 chat: Chat(rid: $0.rid, thread: $0.tmid), id: $0.id, isOnDisk: $0.onDisk, isRoomGone: $0.roomGone,
-                roomName: $0.roomName, isSettled: $0.settled)
+                roomName: $0.roomName, isSettled: $0.settled, isFailed: $0.failed)
         }
     }
 
@@ -224,6 +224,11 @@ final class FacadeRoom: RoomCalls {
     func discard(_ id: String) { room.discard(messageId: id) }
 
     func setDraft(_ text: String) { room.setDraft(text: text) }
+
+    /// `restored` never: no draft of the core is from before the start, so none can be newer than the text of our file.
+    func recoverThread(_ thread: String, draft: String?) async throws -> String? {
+        try await room.recoverThread(threadId: thread, draft: draft, restored: false)
+    }
 
     func messageActions(_ messageId: String) async throws -> [MessageAction] {
         try await room.messageActions(messageId: messageId)

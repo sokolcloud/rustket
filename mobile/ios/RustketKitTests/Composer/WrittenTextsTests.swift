@@ -115,7 +115,10 @@ final class WrittenTextsTests: XCTestCase {
         kept.hold(all)
         // A write that began before the thread went has its texts where they were.
         kept.writeBegins()
-        kept.move(.handedOn(thread: thread, back: [1, 3]), after: 2)
+        kept.move(.gone(thread: thread), after: 2)
+        check(kept, "own", [1: "m1", 2: "m2", 3: "m3", 4: "m4"])
+        XCTAssertTrue(kept.drafts[thread]?.text == "half", "it waits for the core")
+        kept.move(.handedOn(thread: thread, back: [1, 3], draft: true), after: 2)
         for _ in 1...2 {
             check(kept, "m1\nm3\nhalf\nown", [2: "m2", 4: "m4"])
             XCTAssertTrue(Array(kept.drafts.keys) == [room] && kept.drafts[room]?.quotes == [quote])
@@ -124,11 +127,16 @@ final class WrittenTextsTests: XCTestCase {
             XCTAssertTrue(Array(kept.edits.keys) == [room])
             kept.hold(all, revision: 1)
         }
+        // Something else stands in the thread's field by then.
+        kept = WrittenTexts()
+        kept.hold(all)
+        kept.move(.handedOn(thread: thread, back: [1], draft: false), after: 2)
+        XCTAssertTrue(kept.drafts[thread]?.text == "half")
         // Nothing comes in by it.
         all.drafts = [:]
         all.messages = []
         kept = WrittenTexts()
-        kept.move(.handedOn(thread: thread, back: [1]), after: 1)
+        kept.move(.handedOn(thread: thread, back: [1], draft: true), after: 1)
         check(kept, nil)
     }
 }

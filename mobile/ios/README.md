@@ -1027,17 +1027,24 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   The end of the room closes both, and the room says it, once. If something in the thread was not known to be sent, the
   sentence about a left room says so with the room's name, once, whatever handles the thread had: the page tells for
   those that were left, whichever hears of the end first (`RoomSurroundings.lostByLeft`, `RoomWriting.losesWithThread`).
-- **What was typed in a thread that is gone goes to its room** (`Composers.threadIsGone`): once the core says
-  `threadGone`, when an opening by the thread's own first message is refused since that is gone, and when the room has
-  found it out (below). The messages that failed and the draft stand, in their order, before what the room's composer
-  has, as a message that comes back does: on a line of their own, never in an open edit, and in one step on the disk as
-  well. The quotes, the box and the edits of the thread go. The core forgets its copies of the messages once the disk
-  has their texts, however long it takes, and the room is open, now or later. A reply that was tried again in the room
-  is the core's again and stays there. A message at its call is told of as perhaps sent, and its text follows if it
-  comes back; the file has it with the room from the start. One that the core has taken is the core's and is not copied:
-  when the core does not know it after all, the room asks the server for it (`Unsent`). In a room that is encrypted all
-  of this is in memory only. Text that is typed while such a thread is tried once more stays on its page and follows
-  when the page goes.
+- **What was typed in a thread that is gone goes to its room**: once the core says `threadGone`, when an opening by the
+  thread's own first message is refused since that is gone, and when the room has found it out (below). The core joins
+  the texts (`Room.recover_thread`): its replies that failed, oldest first, then the draft, which is the thread's field
+  or nil when that is empty. They stand before what the room's composer has, on lines of their own, never in an open
+  edit of the room. The quotes, the box and the edits of the thread go.
+  - *Once, whenever the process ends* (`Composers.recovers`): until the core has answered everything stays with the
+    thread, in memory and in the file; then one step takes it into the room's draft and one write replaces the file. The
+    core throws its replies away with the answer, so it is not asked while the file has no copy of one of them, unless
+    the room is encrypted. A process that ends in between finds the texts in the file and the thread gone.
+  - *When*: the room is open, now or later. Until then its mark in the list stays. After an error the next opening of
+    the room asks again; a call that nobody answers is not made twice in one process.
+  - *Later ones*: a reply that the core still had on its way and gives up then (`KeptMessage.failed` with `tmid`) is
+    asked for by the same call. A message at its call follows if it comes back. One that the core does not know after
+    all the room asks the server for (`Unsent`). A reply that was tried again in the room is the core's and stays there.
+  - *What was typed meanwhile* keeps every letter: in the room it stands behind the texts; in the thread, also while it
+    is tried once more, it stays there and follows when the page goes.
+  - `restored` is always false: the core keeps no drafts on the disk for this app (`KeepUnsent.drafts`), so none that
+    it has is of before the start.
 - **A thread that goes while nobody has a handle of it** is found out by its room (`MissingThreads`), as long as the
   room is open, the app not in the background and the account online. When the first message of a thread in which a
   draft, an edit or a failed reply waits is not among the room's rows, `locate` asks for it: once for each opening of
