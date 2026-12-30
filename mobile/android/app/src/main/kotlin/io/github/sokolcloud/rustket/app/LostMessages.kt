@@ -44,6 +44,8 @@ class LostMessages(
     private val leaving: () -> Boolean,
     private val post: (LocalizedText) -> Unit,
     private val log: (String) -> Unit,
+    /** The messages of every answer that counts ([look]); called under the lock. */
+    private val kept: (List<KeptMessage>) -> Unit = {},
 ) {
     /** Held over a question. */
     private val turn = Mutex()
@@ -82,14 +84,17 @@ class LostMessages(
                 held.value = emptySet()
                 ++questions
             }
-            val kept = calls.kept()
+            val list = calls.kept()
             // Read after the answer: it says whose the answer is (docs/mobile.md, `kept_messages`).
             val after = calls.state()
             synchronized(lock) {
                 answered = true
                 val user = before.me?.userId
                 val same = KeyRules.signedIn(after.phase) && (user == null || user == after.me?.userId)
-                if (same && !closed && !leaving()) sayNew(kept, question)
+                if (same && !closed && !leaving()) {
+                    sayNew(list, question)
+                    kept(list)
+                }
                 ended -= settled
             }
         } catch (e: CancellationException) {

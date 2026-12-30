@@ -16,8 +16,8 @@ use std::time::Duration;
 use rustket_ffi::{
     Account, AccountNotice, AccountObserver, AccountPhase, AccountSnapshot, CutUpload, Delivery,
     ErrorKind, FfiError, FileOptions, FileToSend, HostDirs, KeepUnsent, KeptMessage, LostUnsent,
-    Refusal, Reveal, Room, RoomListSnapshot, Rustket, SendOptions, SignedOutReason, Unsent,
-    UnsentMark, UploadState, new_message_id,
+    Refusal, Reveal, Room, RoomClosedReason, RoomListSnapshot, Rustket, SendOptions,
+    SignedOutReason, Unsent, UnsentMark, UploadState, new_message_id,
 };
 use serde_json::{Value, json};
 use support::account::*;
@@ -1897,6 +1897,233 @@ fn a_kept_message_of_a_thread_names_the_thread() {
     thread.discard(id.clone());
     wait_until("over", || there(true));
     drop((room, thread));
+}
+
+fn recover(room: &Arc<Room>, tmid: &str, draft: Option<&str>) -> Result<Option<String>, FfiError> {
+    recover_field(room, tmid, draft, false)
+}
+
+fn recover_field(
+    room: &Arc<Room>,
+    tmid: &str,
+    draft: Option<&str>,
+    restored: bool,
+) -> Result<Option<String>, FfiError> {
+    let (r, tmid, draft) = (room.clone(), tmid.to_owned(), draft.map(str::to_owned));
+    call("recover_thread", async move {
+        r.recover_thread(tmid, draft, restored).await
+    })
+}
+
+/// A reply in `thread` that the server refused.
+fn failed_reply(w: &World, thread: &Arc<Room>, text: &str, quoting: &[&str]) -> String {
+    w.rooms.send_fail.store(1, SeqCst);
+    let id = send_quoting(thread, text, quoting).unwrap();
+    wait_until("failed", || failure(thread, &id).is_some());
+    id
+}
+
+fn marked(r: &Run, rid: &str) -> Option<UnsentMark> {
+    let list = r.account.room_list();
+    let mut rooms = list.sections.iter().flat_map(|s| &s.rooms);
+    rooms.find(|r| r.rid == rid).and_then(|r| r.unsent)
+}
+
+/// What the person wrote in a thread that is gone stands in front of the
+/// room's draft, once, also in the next process; what still goes out by itself
+/// stays, and another thread's reply too.
+#[test]
+fn the_text_of_a_gone_thread_goes_into_the_rooms_draft() {
+    let mut w = world("unsent-recover");
+    let threads = ThreadRoutes::install(&w.mock, &w.rooms);
+    let (tmid, other) = (mid(QUIET, 0), mid(QUIET, 1));
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let obs = RoomRec::new();
+    let thread = open_thread(&r.account, QUIET, &tmid, &obs).unwrap();
+    let beside = open_thread(&r.account, QUIET, &other, &RoomRec::new()).unwrap();
+    failed_reply(&w, &thread, "first-marker", &[]);
+    failed_reply(&w, &thread, "second-marker\nin two lines", &[&tmid]);
+    let foreign = failed_reply(&w, &beside, "another thread", &[]);
+    let gate = Gate::new();
+    *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    let on_way = reply(&thread, "on its way", false).unwrap();
+    wait_until("on its way", || w.sends(&on_way) == 1);
+    let waiting = reply(&thread, "waiting", false).unwrap();
+    thread.set_draft("half a reply\n".to_owned());
+    room.set_draft("of the room".to_owned());
+    assert_eq!(draft(&thread), "half a reply\n");
+
+    // The parent is deleted, and the server no longer knows it.
+    let gone = Reply::json(400, json!({"success": false}));
+    let mut answers = threads.message_reply.lock().unwrap();
+    answers.insert(tmid.clone(), gone);
+    drop(answers);
+    w.mock.stream(
+        "stream-notify-room",
+        &format!("{QUIET}/deleteMessage"),
+        json!([{"_id": tmid}]),
+    );
+    let _ = older(&thread);
+    obs.wait("on_closed", |s| s.closed.first().copied());
+    assert_eq!(obs.closed(), [RoomClosedReason::ThreadGone]);
+
+    let want = "first-marker\nsecond-marker\nin two lines\nhalf a reply";
+    assert_eq!(recover(&room, &tmid, None), Ok(Some(want.to_owned())));
+    let whole = format!("{want}\nof the room");
+    assert_eq!(draft(&room), whole);
+    let left: Vec<String> = kept(&r.account)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(left, [foreign.clone(), on_way.clone(), waiting.clone()]);
+    // Once: nothing is left to take.
+    assert_eq!(recover(&room, &tmid, None), Ok(None));
+    assert_eq!(draft(&room), whole);
+
+    // The mark goes with the last failed one. A thread's handle will do.
+    assert_eq!(marked(&r, QUIET), Some(UnsentMark::Failed));
+    assert_eq!(
+        recover(&beside, &other, Some("typed there")),
+        Ok(Some("another thread\ntyped there".to_owned()))
+    );
+    assert_ne!(marked(&r, QUIET), Some(UnsentMark::Failed));
+    let whole = format!("another thread\ntyped there\n{whole}");
+    assert_eq!(draft(&room), whole);
+    wait_until("on the disk", || w.on_disk("typed there"));
+    w.killed();
+    gate.open();
+    drop((room, thread, beside, r));
+
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    assert_eq!(draft(&room), whole);
+    let list = kept(&r.account).unwrap();
+    assert!(list.iter().all(|m| m.id == on_way || m.id == waiting));
+    assert_eq!(recover(&room, &tmid, None), Ok(None));
+}
+
+/// The host's field of the thread wins over the core's draft of it, an empty
+/// one too; ids that are too long and an ended handle change nothing.
+#[test]
+fn the_hosts_field_of_a_gone_thread_wins_over_the_cores_draft() {
+    let w = world("unsent-recover-field");
+    ThreadRoutes::install(&w.mock, &w.rooms);
+    let tmid = mid(QUIET, 0);
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let thread = open_thread(&r.account, QUIET, &tmid, &RoomRec::new()).unwrap();
+    thread.set_draft("older".to_owned());
+    let newer = Some("newer".to_owned());
+    assert_eq!(recover(&room, &tmid, Some("newer")), Ok(newer));
+    assert_eq!((draft(&room), draft(&thread)), ("newer".into(), "".into()));
+    thread.set_draft("older".to_owned());
+    assert_eq!(recover(&room, &tmid, Some(" \n")), Ok(None));
+    assert_eq!((draft(&room), draft(&thread)), ("newer".into(), "".into()));
+
+    thread.set_draft("stays".to_owned());
+    let refused = Err(FfiError::Refused {
+        refusal: Refusal::MessageGone,
+    });
+    assert_eq!(recover(&room, &"x".repeat(256), Some("lost")), refused);
+    room.detach();
+    let ended = recover(&room, &tmid, Some("lost"));
+    assert_eq!(ended, Err(FfiError::UnknownRoom));
+    let (room, _obs) = look_at(&r, QUIET);
+    assert_eq!(
+        (draft(&room), draft(&thread)),
+        ("newer".into(), "stays".into())
+    );
+}
+
+/// A field that only a saved state filled is no newer than the core's draft
+/// that holds it whole, and one whose text was moved before moves once.
+#[test]
+fn a_restored_field_of_a_gone_thread_is_compared_with_the_cores_drafts() {
+    let w = world("unsent-recover-restored");
+    ThreadRoutes::install(&w.mock, &w.rooms);
+    let tmid = mid(QUIET, 0);
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let thread = open_thread(&r.account, QUIET, &tmid, &RoomRec::new()).unwrap();
+    let restored = |text: &str| recover_field(&room, &tmid, Some(text), true);
+    room.set_draft("of the room".to_owned());
+    // Grown since by a reply typed in a notification.
+    thread.set_draft("half\nyes".to_owned());
+    assert_eq!(restored("half"), Ok(Some("half\nyes".to_owned())));
+    let whole = "half\nyes\nof the room";
+    assert_eq!((draft(&room), draft(&thread)), (whole.into(), "".into()));
+    // Moved before the process ended, and once more with a newer draft here.
+    assert_eq!(restored("half"), Ok(None));
+    assert_eq!(draft(&room), whole);
+    thread.set_draft("later".to_owned());
+    assert_eq!(restored("half"), Ok(Some("later".to_owned())));
+    let whole = format!("later\n{whole}");
+    assert_eq!(draft(&room), whole);
+    // The core has it nowhere, only as a part of a line: the only copy.
+    assert_eq!(restored("hal"), Ok(Some("hal".to_owned())));
+    thread.set_draft("other".to_owned());
+    assert_eq!(
+        restored("the saved one"),
+        Ok(Some("the saved one".to_owned()))
+    );
+    assert_eq!(draft(&room), format!("the saved one\nhal\n{whole}"));
+    assert_eq!(draft(&thread), "");
+}
+
+/// A host that keeps no drafts gets the text alone: the core's draft of the
+/// room stays as it is, and the replies are gone.
+#[test]
+fn a_host_without_drafts_gets_the_text_of_a_gone_thread() {
+    let w = world("unsent-recover-no-drafts");
+    ThreadRoutes::install(&w.mock, &w.rooms);
+    let tmid = mid(QUIET, 0);
+    let keep = KeepUnsent {
+        drafts: false,
+        ..KeepUnsent::ALL
+    };
+    let r = run_with(&w.dirs, &w.store, keep);
+    r.rec.wait("online", |s| {
+        s.states.last().filter(|s| online(s)).map(|_| ())
+    });
+    let (room, _obs) = look_at(&r, QUIET);
+    let thread = open_thread(&r.account, QUIET, &tmid, &RoomRec::new()).unwrap();
+    failed_reply(&w, &thread, "failed", &[]);
+    room.set_draft("of the room".to_owned());
+    let want = Some("failed\ntyped".to_owned());
+    assert_eq!(recover(&room, &tmid, Some("typed")), Ok(want));
+    assert_eq!(draft(&room), "of the room");
+    assert_eq!(kept(&r.account), Ok(Vec::new()));
+}
+
+/// In a room that encrypts, the text comes back in this process and stays off
+/// the disk; no log line has it.
+#[test]
+fn the_text_of_a_gone_thread_of_an_encrypted_room_stays_off_the_disk() {
+    let w = world("unsent-recover-sealed");
+    ThreadRoutes::install(&w.mock, &w.rooms);
+    let tmid = mid(QUIET, 0);
+    let r = w.run();
+    let (room, _obs) = look_at(&r, QUIET);
+    let thread = open_thread(&r.account, QUIET, &tmid, &RoomRec::new()).unwrap();
+    failed_reply(&w, &thread, "sealed-reply-marker", &[]);
+    wait_until("on the disk", || w.on_disk("sealed-reply-marker"));
+    says_encrypted(&w, QUIET);
+    wait_until("off the disk", || !w.on_disk("sealed-reply-marker"));
+    let want = "sealed-reply-marker\nsealed-field-marker";
+    assert_eq!(
+        recover(&room, &tmid, Some("sealed-field-marker")),
+        Ok(Some(want.to_owned()))
+    );
+    assert_eq!(draft(&room), want);
+    // Written after it: the disk had its turn.
+    let (other, _o) = look_at(&r, OTHER);
+    other.set_draft("plain-draft".to_owned());
+    wait_until("the other draft", || w.on_disk("plain-draft"));
+    assert!(!w.on_disk("sealed-reply-marker") && !w.on_disk("sealed-field-marker"));
+    let lines = w.logs.flushed_since_start();
+    assert!(!lines.iter().any(|l| l.contains("sealed-")));
 }
 
 /// The room went while no process ran: its message, read from the disk before

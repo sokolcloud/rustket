@@ -330,6 +330,42 @@ fn a_draft_waits_for_the_saved_data() {
     assert!(opened(&mut actor, |k| k.drafts).is_none());
 }
 
+/// The text of a gone thread waits for the saved data too: the room's stored
+/// draft is not known before. Red when the call is handled at once.
+#[test]
+fn a_gone_threads_text_waits_for_the_saved_data() {
+    let (_rk, app, _listener) = app();
+    keeping(&app);
+    let mut actor = signed_in(&app, "recover-early");
+    // Of an unknown handle: only whether it is answered counts.
+    let (reply, mut asked) = oneshot::channel();
+    {
+        let _rt = runtime::runtime().unwrap().enter();
+        let ask = rooms::Recover {
+            handle: 1,
+            tmid: "t1".to_owned(),
+            draft: None,
+            restored: false,
+            reply,
+        };
+        rooms::handle(&mut actor, RoomCmd::RecoverThread(ask));
+    }
+    end_batch(&mut actor);
+    assert!(matches!(
+        asked.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    finish_open(&mut actor);
+    let done = loop {
+        if let Done::Room(done @ RoomDone::RecoverThread(_)) = next_done(&mut actor) {
+            break done;
+        }
+    };
+    rooms::done(&mut actor, done);
+    end_batch(&mut actor);
+    assert_eq!(asked.try_recv().unwrap(), Err(FfiError::UnknownRoom));
+}
+
 /// Asks for the numbers in a batch of its own.
 fn ask_unsent(actor: &mut Actor) -> oneshot::Receiver<Result<Unsent, FfiError>> {
     let (tx, rx) = oneshot::channel();

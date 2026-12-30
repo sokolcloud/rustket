@@ -104,6 +104,13 @@ interface RoomHandle {
     /** Sets the room's draft in the core (empty clears it); the room list's mark follows. */
     fun setDraft(text: String)
 
+    /**
+     * What the person wrote in this room's thread [tmid], which is gone, now in front of the room's draft
+     * (`Room.recover_thread`); null: nothing. [draft]: the thread's field; null: the core's draft of it.
+     * [restored]: the field holds a saved state's text that was not compared with the core's draft.
+     */
+    suspend fun recoverThread(tmid: String, draft: String?, restored: Boolean): String?
+
     /** What the user may do with message [id] now, in menu order (`message_actions`). */
     suspend fun messageActions(id: String): List<MessageAction>
 
@@ -284,6 +291,8 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
     override suspend fun draft(): String = room.draft()
 
     override fun setDraft(text: String) = room.setDraft(text)
+
+    override suspend fun recoverThread(tmid: String, draft: String?, restored: Boolean): String? = room.recoverThread(tmid, draft, restored)
 
     override suspend fun messageActions(id: String): List<MessageAction> = room.messageActions(id)
 
@@ -962,6 +971,29 @@ class RoomSession(
 
     /** What is typed now goes to the core's draft, without waiting for a pause. */
     fun tellDraft() = synchronized(lock) { flushDraft() }
+
+    /**
+     * What the person wrote in thread [tmid] of this room, which is gone, comes in front of the field and of the
+     * core's draft ([RoomHandle.recoverThread]). False when the room is not open: nothing changed. [more] is asked once
+     * the text was moved: what was typed behind [draft] since ([Composer.moved]).
+     */
+    suspend fun recoverThread(tmid: String, draft: String?, restored: Boolean, more: () -> String): Boolean {
+        withTimeoutOrNull(DRAFT_WAIT_MS) { draftRead.first { it } } ?: return false
+        val h = synchronized(lock) {
+            flushDraft()
+            handle.takeUnless { closed }
+        } ?: return false
+        val text = h.recoverThread(tmid, draft, restored)
+        synchronized(lock) {
+            val whole = (text.orEmpty() + more()).trim()
+            if (whole.isEmpty()) return true
+            composer.putInFront(whole)
+            // Whether the core put it before a text typed meanwhile is not known: it is told the whole field.
+            draftCore = null
+            flushDraft()
+        }
+        return true
+    }
 
     /** The room screen is on screen (on top, resumed, focused, uncovered) or not. Main thread. */
     fun screen(onScreen: Boolean) = synchronized(lock) {
@@ -1744,6 +1776,8 @@ class RoomSession(
         const val BUSY_WAIT_MS = 2_000L
         const val HIGHLIGHT_MS = 3_000L
         const val DRAFT_PAUSE_MS = 500L
+        /** How long the text of a gone thread waits for the room's draft to be read. */
+        const val DRAFT_WAIT_MS = 10_000L
         /** How long after a command's `Ok` the room's end is still taken as the command's own. */
         const val COMMAND_END_MS = 2_000L
     }

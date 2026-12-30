@@ -379,6 +379,31 @@ class Composer(private val clock: () -> Long = { System.nanoTime() / 1_000_000 }
         putDraft(if (now.isBlank()) text else "$now\n$text", s)
     }
 
+    /**
+     * [text], which the core put in front of its draft (what was written in a thread that is gone), in front of the draft
+     * here (aside while a message is edited). A send under way keeps its own, which comes before it when it is refused.
+     */
+    fun putInFront(text: String) = synchronized(this) {
+        val s = flow.value
+        val now = s.draftText
+        putDraft(if (now.isBlank()) text else "$text\n$now", s)
+    }
+
+    /** Whether [text] is what a saved state put here ([restore]) and the core had been told of. */
+    fun isRestored(text: String): Boolean = synchronized(this) { restored == text }
+
+    /**
+     * [text], the draft here a moment ago, stands in another field now: this one empties. What was typed behind it since
+     * is returned, to follow it there. A draft changed otherwise, or a send under way, stays; nothing is returned then.
+     */
+    fun moved(text: String): String = synchronized(this) {
+        val now = flow.value.draftText
+        if (flow.value.sending || !now.startsWith(text)) return ""
+        clear()
+        val more = now.substring(text.trimEnd().length).trimEnd()
+        if (text.isBlank() && more.isNotEmpty()) "\n" + more.trimStart() else more
+    }
+
     /** The core has [text] as the draft. */
     fun told(text: String) = synchronized(this) { told = text }
 

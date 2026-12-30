@@ -508,7 +508,7 @@ pub(crate) fn without_quote_lines(text: &str) -> &str {
 }
 
 /// The address of `text` that is one `[ ](link)` and nothing else.
-fn only_quote_link(text: &str) -> Option<&str> {
+pub(crate) fn only_quote_link(text: &str) -> Option<&str> {
     let link = text.strip_prefix("[ ](")?.strip_suffix(')')?;
     (!link.contains(char::is_whitespace)).then_some(link)
 }

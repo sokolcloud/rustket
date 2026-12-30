@@ -2138,7 +2138,8 @@ the notice.
   removed") still takes replies: keep the composer.
   The account ends a thread handle with `on_closed(ThreadGone)` when the
   server says the parent no longer exists (a parent of another room
-  counts); a deleted parent alone does not end it (the parent row reads
+  counts); `Room.recover_thread` on the room then gives back what the person
+  wrote there (What is unsent, below). A deleted parent alone does not end it (the parent row reads
   `Removed`, the title "Thread removed"). A failed parent fetch (a proxy's
   page, a 401, a rate limit) is `parent_error` and keeps the thread; the
   room's end ends its threads with `Gone`, a sign-out with `SignedOut`.
@@ -2715,6 +2716,28 @@ What was typed survives).
   or nobody waits; not after a sign-out. A host ends the draft when the
   command starts: a process that ends while it runs leaves none, since the
   command may have run.
+- `Room.recover_thread(thread_id, draft, restored) -> String?` is for a thread that is
+  gone, which nobody can open again: `on_closed(ThreadGone)`, or the opening by
+  the thread's own id refused with `MessageGone` (a refusal by a reply's id says
+  only that the reply is gone). The call does not check it. In one step, on the
+  disk too, the replies of the thread that are `Failed` are discarded, its draft
+  is cleared, and their text stands in front of the room's draft: the replies,
+  oldest first, without what they quote or forward, then `draft`, the host's
+  field of the thread (`None`: the core's draft of it), one line break between
+  two parts. The answer is that text without the room's own draft; the host puts
+  it in front of its field of the room, whose text it told with `set_draft`
+  before the call. A reply on its way or waiting stays; when it fails later
+  (`KeptMessage.failed` with its `tmid`), the host calls again with `None`.
+  Without `KeepUnsent.drafts` the room's draft in the core stays as it is and
+  the text is only in the answer. Files are not part of it.
+  `restored` says that `draft` is a saved state's text the core had been told
+  of, unchanged and never compared with the thread's `draft()`, since the thread
+  did not open: the core's draft of the thread counts then where it holds that
+  text whole, or where the room's draft has the text as lines of its own already
+  (moved before the process ended; without a draft of the thread nothing moves).
+  A joined text the disk does not take (over 32,000 characters, or in a room
+  whose question about encryption is open) lives only as long as the process,
+  and the replies and drafts it came from are not on the disk any more.
 - Encrypted rooms: nothing of a text is written. `cache::outbox::persistable`
   and `cache::drafts::room_plaintext_on_disk` decide, for the desktop too, and
   count a room whose question ("this room was encrypted") is open as

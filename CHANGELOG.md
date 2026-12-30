@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: a file or picture you send now shows the newest messages, as a text does.
 - Android app: a thread with an answer of yours that was not sent says so, in the room
   beside its count of replies and on the Threads page.
+- Android app: when a thread is deleted while you write in it, your text and your
+  replies there that could not be sent move into the room's field. They were out of
+  reach before, and the room kept its mark of a message that was not sent.
 - Android app: saving an edit while the newest messages are still loading says so,
   instead of "Not connected".
 - Android app: a text that is cut at a field's limit no longer breaks an emoji, a flag

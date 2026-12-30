@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::oneshot;
 
 use crate::account::actions::{ActCmd, Flag};
-use crate::account::rooms::{DetailsCmd, PeopleJob, QueueJob, RoomCmd};
+use crate::account::rooms::{DetailsCmd, PeopleJob, QueueJob, Recover, RoomCmd};
 use crate::account::{AccountShared, Cmd, Reply};
 use crate::dto::actions::{MessageAction, WhoReacted};
 use crate::dto::details::{
@@ -750,6 +750,61 @@ impl Room {
             handle: self.handle,
             text,
         });
+    }
+
+    /// Moves what thread `thread_id` of this room leaves to the person in
+    /// front of the room's draft, and returns the text it put there (`None`:
+    /// there was none). For a thread that is gone: its handle ended with
+    /// `on_closed(ThreadGone)`, or `open_thread` by the thread's own id was
+    /// `Refused { MessageGone }`. That is not checked here.
+    ///
+    /// The text: the thread's replies whose row says `Failed`, oldest first,
+    /// without what they quote or forward, then `draft` (what the host's field
+    /// of the thread holds; `None`: the core's draft of it). One line break
+    /// stands between two parts and before the room's draft; an empty part
+    /// leaves none. These replies are discarded and the thread's draft is
+    /// cleared in the same step, on the disk too. A reply on its way or waiting
+    /// is not touched: call again with `None` when it fails later
+    /// (`KeptMessage.failed`).
+    ///
+    /// `restored`: `draft` is what a saved state put into the field, the core
+    /// had been told of it, nobody changed it, and it was not compared with
+    /// `draft()` of the thread (it did not open). The core may know better by
+    /// now: where its draft of the thread holds that text whole, or the room's
+    /// draft has it as lines of its own (it was moved before the process
+    /// ended), the core's draft of the thread counts, if there is one.
+    ///
+    /// A joined text that the disk does not take (over 32,000 characters, or
+    /// in a room whose question about encryption is open) lives as long as the
+    /// process, as any draft: the replies and the drafts it came from are no
+    /// longer on the disk then.
+    ///
+    /// The host puts the text in front of its own field of the room, and tells
+    /// the core the field's text (`set_draft`) before the call. Where the host
+    /// keeps no drafts (`KeepUnsent.drafts`), the room's draft here stays as it
+    /// is: the text is only in the answer.
+    ///
+    /// Right after a start it waits for the saved data to be read (at most 2
+    /// seconds). `NotSignedIn`; `UnknownRoom` after `detach` or once the room
+    /// ended; `Refused { MessageGone }` for an id over 255 bytes: nothing
+    /// changed then. A handle of a thread stands for its room.
+    pub async fn recover_thread(
+        &self,
+        thread_id: String,
+        draft: Option<String>,
+        restored: bool,
+    ) -> Result<Option<String>, FfiError> {
+        let handle = self.handle;
+        self.ask(|reply| {
+            RoomCmd::RecoverThread(Recover {
+                handle,
+                tmid: thread_id,
+                draft,
+                restored,
+                reply,
+            })
+        })
+        .await
     }
 
     /// What the user may do with message `message_id` now, in menu order

@@ -105,6 +105,13 @@ object ThreadRules {
     fun roomEnds(why: LocalizedText): Boolean =
         why == text("mobile.room.closed_gone") || why == text("mobile.room.closed_signed_out")
 
+    /**
+     * Whether [thread] no longer exists by its end [why]: the facade ended it as gone, or refused to open it by its
+     * own id. Refused by a reply's id, only that reply is known to be gone.
+     */
+    fun threadGone(thread: OpenThread, why: LocalizedText): Boolean =
+        why == gone() || why == text("mobile.refusal.message_gone") && thread.id == thread.tmid
+
     /** The time of a thread's last reply: the time alone today, with its date on another day. */
     fun lastReplyTime(ms: Long, today: LocalDate, zone: ZoneId, time: (Long) -> String, stamp: (Long) -> String): String =
         if (DayRules.today(ms, zone) == today) time(ms) else stamp(ms)

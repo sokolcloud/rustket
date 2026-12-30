@@ -178,6 +178,22 @@ class FakeRoom : RoomHandle {
         drafts += text
     }
 
+    /** What `recover_thread` answers (may throw); [coreDraft] gets it in front, as in the facade. Each call is recorded. */
+    var recoverAnswer: suspend (String?) -> String? = { it }
+
+    /** Holds the answer of [recoverThread], whose text the core has by then, while set. */
+    @Volatile
+    var recoverGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun recoverThread(tmid: String, draft: String?, restored: Boolean): String? {
+        calls += "recover:$tmid|$draft" + if (restored) "|restored" else ""
+        check()
+        val text = recoverAnswer(draft)?.takeIf { it.isNotEmpty() }
+        if (text != null) coreDraft = if (coreDraft.isEmpty()) text else "$text\n$coreDraft"
+        recoverGate?.await()
+        return text
+    }
+
     /** What `send_file` answers (may throw); every call is recorded as "file:<name>|<text>". */
     var fileAnswer: suspend (String, String?) -> String = { name, _ -> "up-$name" }
     var uploadAnswer: suspend (String) -> Unit = {}

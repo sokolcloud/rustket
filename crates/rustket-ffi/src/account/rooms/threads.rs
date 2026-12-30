@@ -56,6 +56,7 @@ use rustket_core::timeline::{Timeline, TimelineItem};
 
 use crate::account::calls::cards::CallCards;
 use crate::account::reading::{Position, position};
+use crate::dto::rich::{only_quote_link, without_quote_lines};
 use crate::dto::text::LocalizedText;
 use crate::error::is_message_gone;
 
@@ -709,6 +710,105 @@ fn thread_gone(actor: &mut Actor, rid: &str, tmid: &str) {
         end_later(actor, &h.shared, RoomClosedReason::ThreadGone);
     }
     close_if_unused(actor, rid);
+}
+
+/// A call of `Room.recover_thread`. No `Debug`: the draft is the user's.
+pub(crate) struct Recover {
+    pub(crate) handle: u64,
+    pub(crate) tmid: String,
+    /// What the host's field holds; `None`: the core's draft counts.
+    pub(crate) draft: Option<String>,
+    /// `draft` comes from a saved state and was not compared with the core's.
+    pub(crate) restored: bool,
+    pub(crate) reply: Reply<Option<String>>,
+}
+
+pub(super) fn recover(actor: &mut Actor, ask: Recover) {
+    let Recover {
+        handle,
+        tmid,
+        draft,
+        restored,
+        reply,
+    } = ask;
+    let r = recovered(actor, handle, &tmid, draft, restored);
+    answer(actor, reply, r);
+}
+
+/// Moves what thread `tmid` leaves to the person in front of its room's draft:
+/// the drafts and the discarded messages change in one turn, so in one write.
+fn recovered(
+    actor: &mut Actor,
+    handle: u64,
+    tmid: &str,
+    draft: Option<String>,
+    restored: bool,
+) -> Result<Option<String>, FfiError> {
+    let (rid, _) = handle_of(actor, handle)?;
+    if !actor.is_signed_in() {
+        return Err(FfiError::NotSignedIn);
+    }
+    if actor.ws.room(&rid).is_none() {
+        return Err(FfiError::UnknownRoom);
+    }
+    if tmid.len() > MAX_ID_LEN {
+        return Err(gone());
+    }
+    let ws = &actor.ws;
+    let mut left: Vec<&Message> = ws
+        .outbox_items()
+        .filter(|i| i.needs_user())
+        .map(|i| &i.message)
+        .filter(|m| m.rid == rid && m.tmid.as_deref() == Some(tmid))
+        .collect();
+    left.sort_by_key(|m| (m.ts, &m.id));
+    let core = ws.draft(&rid, Some(tmid));
+    let draft = draft
+        .as_deref()
+        .filter(|d| !(restored && outlived(d, core, ws.draft(&rid, None))))
+        .or(core)
+        .unwrap_or_default();
+    let parts: Vec<&str> = left
+        .iter()
+        .map(|m| typed_text(&m.msg))
+        .chain([draft])
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let text = parts.join("\n");
+    let ids: Vec<String> = left.iter().map(|m| m.id.clone()).collect();
+    // A host that keeps no drafts has them in its field alone.
+    if !text.is_empty() && unsent::wanted(actor).drafts {
+        let whole = match actor.ws.draft(&rid, None) {
+            Some(d) => format!("{text}\n{d}"),
+            None => text.clone(),
+        };
+        actor.ws.set_draft(&rid, None, &whole);
+    }
+    actor.ws.set_draft(&rid, Some(tmid), "");
+    for id in &ids {
+        discard(actor, &rid, id);
+    }
+    tracing::debug!(server = %actor.sid, rid, messages = ids.len(), "a thread's text recovered");
+    Ok((!text.is_empty()).then_some(text))
+}
+
+/// Whether the saved text `d` of a thread's field is no longer the newest: the
+/// thread's draft holds it whole, or it moved into the room's draft before.
+fn outlived(d: &str, thread: Option<&str>, room: Option<&str>) -> bool {
+    let lines = |s: &str| format!("\n{s}\n");
+    thread.is_some_and(|t| t.contains(d))
+        || room.is_some_and(|r| lines(r).contains(&lines(d.trim())))
+}
+
+/// The text of a pending message without the links of what it quotes or
+/// forwards.
+fn typed_text(msg: &str) -> &str {
+    let text = without_quote_lines(msg);
+    if only_quote_link(text).is_some() {
+        return "";
+    }
+    text
 }
 
 // --- the session and changes ------------------------------------------------

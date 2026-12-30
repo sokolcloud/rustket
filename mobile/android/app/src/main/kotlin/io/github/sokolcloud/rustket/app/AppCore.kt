@@ -13,6 +13,7 @@ import io.github.sokolcloud.rustket.ffi.ClockMode
 import io.github.sokolcloud.rustket.ffi.Connection
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.FindResults
+import io.github.sokolcloud.rustket.ffi.KeptMessage
 import io.github.sokolcloud.rustket.ffi.LegalLinks
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.LoginService
@@ -32,6 +33,7 @@ import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.ThemeMode
 import io.github.sokolcloud.rustket.ffi.TransferListener
 import io.github.sokolcloud.rustket.ffi.UserRef
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -452,6 +454,11 @@ class AppCore(
     private val threadSessionFlow = MutableStateFlow<RoomSession?>(null)
     private val composers = HashMap<OpenRoom, Composer>()
     private val threadComposers = HashMap<OpenThread, Composer>()
+
+    /** The threads found gone, by [composerKey]: a reply that fails there later goes the same way ([repliesFailed]). */
+    private val goneThreads = ConcurrentHashMap.newKeySet<OpenThread>()
+    private val recovering = Mutex()
+
     /** What the next thread session of [NavState.thread] does first ([openThread]). */
     @Volatile private var threadFocus: Pair<OpenThread, ThreadFocus>? = null
     private val threadListSessionFlow = MutableStateFlow<ThreadListSession?>(null)
@@ -2677,6 +2684,7 @@ class AppCore(
         threadSessionFlow.value = null
         old?.let { sayFilesLeft(it); it.close() }
         if (thread == null) return
+        goneThreads -= composerKey(thread)
         val room = thread.room
         val focus = threadFocus?.takeIf { it.first == thread }?.second ?: ThreadFocus.None
         threadFocus = null
@@ -2710,12 +2718,50 @@ class AppCore(
         session.start { fromTarget(room) || roomReady(room) }
         sessionScope.launch {
             val closed = session.phase.first { it is RoomPhase.Closed } as RoomPhase.Closed
+            if (ThreadRules.threadGone(thread, closed.why)) scope.launch { threadGone(thread, session.draftRead.value) }
             // The facade ended it (the thread or its room gone, signed out) or it could not be
             // opened. A room that ends ends its thread too: the room's watcher says that, once.
             if (ScreenRules.thread(navFlow.value) == thread) {
                 if (!ThreadRules.roomEnds(closed.why)) post(closed.why)
                 updateNav { it.copy(thread = it.thread?.takeIf { t -> t != thread }) }
             }
+        }
+    }
+
+    /**
+     * [thread] is gone: what was typed there, and its replies that failed, come in front of the room's field. Its own
+     * field empties only then. [read]: the field was compared with the core's draft ([Composer.kept]).
+     */
+    private suspend fun threadGone(thread: OpenThread, read: Boolean) {
+        val key = composerKey(thread)
+        val composer = threadComposer(thread)
+        // A send still under way gives its text back when it is refused.
+        composer.state.first { !it.sending }
+        recovering.withLock {
+            goneThreads += key
+            val typed = composer.state.value.draftText
+            val restored = !read && composer.isRestored(typed)
+            if (!recoverThread(key, typed.ifEmpty { null }, restored) { composer.moved(typed) }) goneThreads -= key
+        }
+    }
+
+    /** The replies in [kept] that failed in a thread gone before go the way of [threadGone], while their room is open. */
+    private fun repliesFailed(serverId: String, kept: List<KeptMessage>) {
+        val threads = kept.filter { it.failed }.mapNotNull { m -> m.tmid?.let { OpenThread(serverId, m.rid, it, it) } }.toSet()
+        for (t in threads) if (t in goneThreads) scope.launch { recovering.withLock { recoverThread(t, null, restored = false) { "" } } }
+    }
+
+    /** False when nothing was moved: the room is not open, or the facade refused. */
+    private suspend fun recoverThread(thread: OpenThread, draft: String?, restored: Boolean, more: () -> String): Boolean {
+        val room = thread.room
+        val session = sessionFlow.value?.takeIf { it.key == room } ?: synchronized(keptSessions) { keptSessions[room] } ?: return false
+        return try {
+            session.recoverThread(thread.tmid, draft, restored, more)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log("thread not recovered: ${e.javaClass.simpleName}")
+            false
         }
     }
 
@@ -2904,6 +2950,7 @@ class AppCore(
 
     private fun dropDrafts(serverId: String) {
         dropForms(serverId)
+        goneThreads.removeAll { it.serverId == serverId }
         synchronized(composers) {
             draftOwners.forget(serverId)
             composers.keys.removeAll { it.serverId == serverId }
@@ -3718,6 +3765,7 @@ class AppCore(
             leaving = { entry.signingOutFlow.value || entry.deletion.running.value },
             post = ::post,
             log = log,
+            kept = { repliesFailed(entry.serverId, it) },
         )
         // The search starts closed: a filter the facade kept (a search open when the process
         // ended) is cleared.

@@ -81,6 +81,7 @@ pub(crate) use people::Job as PeopleJob;
 pub(crate) use room_actions::Job as QueueJob;
 pub(crate) use targets::JoinCode;
 pub(super) use threads::HandleKind;
+pub(crate) use threads::Recover;
 use threads::{OpenThread, Opening};
 pub(crate) use uploads::UploadOp;
 
@@ -294,6 +295,8 @@ pub(crate) enum RoomCmd {
         handle: u64,
         text: String,
     },
+    /// `Room.recover_thread` (`threads::recover`).
+    RecoverThread(threads::Recover),
     /// An action on a message (`super::actions`).
     Act {
         handle: u64,
@@ -374,6 +377,8 @@ pub(crate) enum RoomDone {
         handle: u64,
         reply: Reply<String>,
     },
+    /// `Room.recover_thread` after the saved data was read.
+    RecoverThread(threads::Recover),
     /// `Account.kept_messages`: after the saved data was read, then with the
     /// ids that stand on the disk.
     Kept(unsent::KeptAsk),
@@ -1033,6 +1038,19 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
                 actor.ws.set_draft(&rid, kind.tmid(), &text);
             }
         }
+        RoomCmd::RecoverThread(ask) => {
+            match unsent::opened(actor, |k| k.drafts || k.messages) {
+                None => threads::recover(actor, ask),
+                // The room's stored draft is still to be read.
+                opened => {
+                    let tx = actor.done_tx.clone();
+                    tokio::spawn(async move {
+                        unsent::passed(opened).await;
+                        let _ = tx.send(Done::Room(RoomDone::RecoverThread(ask)));
+                    });
+                }
+            }
+        }
         RoomCmd::Act { handle, cmd } => super::actions::handle(actor, handle, cmd),
         RoomCmd::BlockPerson(ask) => person_block::start(actor, ask),
         RoomCmd::ReportUser {
@@ -1141,6 +1159,7 @@ pub(super) fn done(actor: &mut Actor, done: RoomDone) {
     match done {
         RoomDone::Quick(done) => quick::done(actor, done),
         RoomDone::Draft { handle, reply } => draft(actor, handle, reply),
+        RoomDone::RecoverThread(ask) => threads::recover(actor, ask),
         RoomDone::Kept(ask) => unsent::tell_kept(actor, ask),
         RoomDone::Early => send_early(actor),
         RoomDone::Unsent { reply } => unsent::tell(actor, reply),
