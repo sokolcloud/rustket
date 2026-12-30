@@ -28,6 +28,8 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var actionsAnswer: (@Sendable (_ message: String) async throws -> [MessageAction])?
     private var whoAnswer: (@Sendable (_ message: String) async throws -> WhoReacted)?
     private var linkAnswer: (@Sendable (_ message: String) async throws -> String)?
+    private var threadsAnswer: (@Sendable (_ list: FakeThreadList) async throws -> Void)?
+    private var madeThreads: [FakeThreadList] = []
     let edits = FakeEdits()
     private let held = HeldDetach()
     private var given: [String] = []
@@ -387,6 +389,29 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     func followThread(_ messageId: String, follow: Bool) async throws {
         try await change("\(follow ? "follow" : "unfollow") \(messageId)")
+    }
+
+    /// The lists of threads that were given out, in the order of the answers.
+    var threadLists: [FakeThreadList] { lock.withLock { madeThreads } }
+
+    /// Runs with each list of threads that is asked for, before anybody has it, and can throw in its place.
+    func onThreadList(_ answer: (@Sendable (_ list: FakeThreadList) async throws -> Void)?) {
+        lock.withLock { threadsAnswer = answer }
+    }
+
+    func threadList(
+        _ filter: ThreadFilter, words: String, observer: any ThreadListObserver
+    ) async throws -> any ThreadListCalls {
+        let answer = lock.withLock {
+            made.append("threads \(filter)")
+            return threadsAnswer
+        }
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        let list = FakeThreadList(id, filter, words, observer: observer)
+        try list.publish(list.next(isLoading: true))
+        try await answer?(list)
+        lock.withLock { madeThreads.append(list) }
+        return list
     }
 
     func react(_ messageId: String, reaction: String, on: Bool) async throws {

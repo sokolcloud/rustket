@@ -9,6 +9,9 @@ struct ThreadsTable: Decodable {
     let follow: [NamedKey]
     let bell: [BellCase]
     let alsoSend: [AlsoSendCase]
+    let button: [ButtonCase]
+    let filters: [FilterCase]
+    let list: [ListCase]
     let closed: [ClosedCase]
 
     static func read() throws -> ThreadsTable {
@@ -21,7 +24,6 @@ struct ThreadsTable: Decodable {
 
     static func read(_ data: Data) throws -> ThreadsTable { try JSONDecoder().decode(ThreadsTable.self, from: data) }
 
-    /// `button`, `filters` and `list` are of the list of threads, which this app does not have yet.
     private enum Member: String, CodingKey, CaseIterable {
         case opening, follow, bell, alsoSend, button, filters, list, closed
     }
@@ -32,6 +34,9 @@ struct ThreadsTable: Decodable {
         follow = try members.decode([NamedKey].self, forKey: .follow)
         bell = try members.decode([BellCase].self, forKey: .bell)
         alsoSend = try members.decode([AlsoSendCase].self, forKey: .alsoSend)
+        button = try members.decode([ButtonCase].self, forKey: .button)
+        filters = try members.decode([FilterCase].self, forKey: .filters)
+        list = try members.decode([ListCase].self, forKey: .list)
         closed = try members.decode([ClosedCase].self, forKey: .closed)
     }
 }
@@ -171,6 +176,186 @@ struct AlsoSendCase: Decodable {
         steps = try members.decode([Step].self, forKey: .steps)
         checked = try members.decode([Bool].self, forKey: .checked)
         guard steps.count == checked.count else { throw Unknown(what: "number of steps") }
+    }
+}
+
+enum FilterWord: String, Decodable {
+    case all, following, unread
+
+    var filter: ThreadFilter {
+        switch self {
+        case .all: .all
+        case .following: .following
+        case .unread: .unread
+        }
+    }
+}
+
+struct FilterCase: Decodable {
+    let name: FilterWord
+    let key: String
+
+    private enum Member: String, CodingKey, CaseIterable { case name, key }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(FilterWord.self, forKey: .name)
+        key = try members.decode(String.self, forKey: .key)
+    }
+}
+
+struct ButtonCase: Decodable {
+    /// The kind of an indicator, and the colour of a mark.
+    enum Kind: String, Decodable {
+        case mention, groupMention, thread, unread, muted
+
+        var variant: BadgeVariant {
+            switch self {
+            case .mention: .mention
+            case .groupMention: .groupMention
+            case .thread: .thread
+            case .unread: .unread
+            case .muted: .muted
+            }
+        }
+
+        var tone: BadgeTone {
+            switch self {
+            case .mention: .mention
+            case .groupMention: .groupMention
+            case .thread: .thread
+            case .unread: .unread
+            case .muted: .muted
+            }
+        }
+    }
+
+    struct Mark: Decodable {
+        let count: UInt64
+        let variant: Kind?
+        let dot: Bool
+
+        private enum Member: String, CodingKey, CaseIterable { case count, variant, dot }
+
+        init(from decoder: Decoder) throws {
+            let members = try decoder.members(Member.self)
+            count = try members.decode(UInt64.self, forKey: .count)
+            variant = try members.decode(Kind?.self, forKey: .variant)
+            dot = try members.decode(Bool.self, forKey: .dot)
+        }
+
+        var indicator: Indicator {
+            Indicator(count: count, variant: variant?.variant, dot: dot, highlighted: false, marked: false)
+        }
+    }
+
+    struct Number: Decodable {
+        let count: UInt64
+        let tone: Kind
+
+        private enum Member: String, CodingKey, CaseIterable { case count, tone }
+
+        init(from decoder: Decoder) throws {
+            let members = try decoder.members(Member.self)
+            count = try members.decode(UInt64.self, forKey: .count)
+            tone = try members.decode(Kind.self, forKey: .tone)
+        }
+    }
+
+    struct Shows: Decodable {
+        let badge: Number?
+        let dot: Kind?
+        let opens: FilterWord
+
+        private enum Member: String, CodingKey, CaseIterable { case badge, dot, opens }
+
+        init(from decoder: Decoder) throws {
+            let members = try decoder.members(Member.self)
+            badge = try members.decode(Number?.self, forKey: .badge)
+            dot = try members.decode(Kind?.self, forKey: .dot)
+            opens = try members.decode(FilterWord.self, forKey: .opens)
+        }
+    }
+
+    let name: String
+    let threads: Bool
+    let unread: Int
+    let indicator: Mark?
+    let shows: Shows?
+
+    private enum Member: String, CodingKey, CaseIterable { case name, threads, unread, indicator, shows }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        threads = try members.decode(Bool.self, forKey: .threads)
+        unread = try members.decode(Int.self, forKey: .unread)
+        indicator = try members.decode(Mark?.self, forKey: .indicator)
+        shows = try members.decode(Shows?.self, forKey: .shows)
+    }
+}
+
+struct ListCase: Decodable {
+    enum Footer: String, Decodable { case none, loading, error, empty, failed }
+
+    struct List: Decodable {
+        let rows: Int
+        let total: UInt64
+        let hasMore, loading, error: Bool
+
+        private enum Member: String, CodingKey, CaseIterable { case rows, total, hasMore, loading, error }
+
+        init(from decoder: Decoder) throws {
+            let members = try decoder.members(Member.self)
+            rows = try members.decode(Int.self, forKey: .rows)
+            total = try members.decode(UInt64.self, forKey: .total)
+            hasMore = try members.decode(Bool.self, forKey: .hasMore)
+            loading = try members.decode(Bool.self, forKey: .loading)
+            error = try members.decode(Bool.self, forKey: .error)
+        }
+
+        var snapshot: ThreadListSnapshot {
+            ThreadListSnapshot(
+                rid: "general", filter: .all, version: 1, rows: (0..<rows).map { Records.threadRow("p\($0)") },
+                total: total, hasMore: hasMore, loading: loading,
+                error: error ? ErrorInfo(kind: .network, reason: nil) : nil)
+        }
+    }
+
+    struct Spoken: Decodable {
+        let key: String
+        let count: Int64?
+
+        private enum Member: String, CodingKey, CaseIterable { case key, count }
+
+        init(from decoder: Decoder) throws {
+            let members = try decoder.members(Member.self)
+            key = try members.decode(String.self, forKey: .key)
+            count = try members.decode(Int64?.self, forKey: .count)
+        }
+    }
+
+    let name: String
+    let state: ThreadListState
+    let rows, asksMore: Bool
+    let footer: Footer
+    let spoken: Spoken?
+
+    private enum Member: String, CodingKey, CaseIterable {
+        case name, failed, paging, list, rows, footer, asksMore, spoken
+    }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        state = ThreadListState(
+            list: try members.decode(List?.self, forKey: .list)?.snapshot,
+            failed: try members.decode(Bool.self, forKey: .failed) ? L10n.mobile_error_internal : nil,
+            isPaging: try members.decode(Bool.self, forKey: .paging))
+        rows = try members.decode(Bool.self, forKey: .rows)
+        footer = try members.decode(Footer.self, forKey: .footer)
+        asksMore = try members.decode(Bool.self, forKey: .asksMore)
+        spoken = try members.decode(Spoken?.self, forKey: .spoken)
     }
 }
 

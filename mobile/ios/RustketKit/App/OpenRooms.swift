@@ -1,14 +1,17 @@
 import Observation
 import RustketCore
 
-/// The models of the rooms and threads on the path of the shown workspace, one for each page. One lives as long as its
-/// page is there, also under another one.
+/// The models of the rooms, the threads and the lists of threads on the path of the shown workspace, one for each page.
+/// One lives as long as its page is there, also under another one.
 @MainActor
 @Observable
 final class OpenRooms {
     private var models: [Chat: RoomModel] = [:]
+    /// By their rooms.
+    private var lists: [String: ThreadListModel] = [:]
     @ObservationIgnored private var server: String?
     @ObservationIgnored private var chats: [Chat] = []
+    @ObservationIgnored private var rids: [String] = []
     /// The scene is active, which it is not under a pull of Notification Center either.
     private(set) var isActive = false
     @ObservationIgnored private var watch = 0
@@ -21,25 +24,39 @@ final class OpenRooms {
 
     func model(_ chat: Chat) -> RoomModel? { models[chat] }
 
+    func threads(of rid: String) -> ThreadListModel? { lists[rid] }
+
+    var allThreads: [ThreadListModel] { Array(lists.values) }
+
     /// Closes the rooms that have left the path and opens those that are new there. `make` gives nil where no
-    /// room can be opened. `leave` closes a room of this workspace, or keeps it while something of it is on its way.
+    /// room can be opened; `makeThreads` is asked once the list's room has its model. `leave` closes a room of this
+    /// workspace, or keeps it while something of it is on its way.
     func follow(
         _ path: HomePath?, make: (Chat) -> RoomModel?,
+        makeThreads: (String) -> ThreadListModel? = { _ in nil },
         leave: (String, RoomModel) -> Void = { $1.close() }
     ) {
         let chats = (path?.places ?? []).compactMap { if case .chat(let chat) = $0 { chat } else { nil } }
+        let rids = (path?.places ?? []).compactMap { if case .threads(let rid) = $0 { rid } else { nil } }
         let isSame = path?.server == server
+        for (rid, list) in lists where !isSame || !rids.contains(rid) {
+            lists[rid] = nil
+            list.close()
+        }
         for (chat, model) in models where !isSame || !chats.contains(chat) {
             models[chat] = nil
             if let server { leave(server, model) } else { model.close() }
         }
         server = path?.server
-        self.chats = chats
+        (self.chats, self.rids) = (chats, rids)
         unlisted.formIntersection(models.keys)
         for chat in chats where models[chat] == nil {
             let model = make(chat)
             // One that had ended by then has left the path while it was made.
             if self.chats.contains(chat), self.server == path?.server { models[chat] = model } else { model?.close() }
+        }
+        for rid in rids where lists[rid] == nil && self.rids.contains(rid) && self.server == path?.server {
+            lists[rid] = makeThreads(rid)
         }
     }
 
@@ -75,6 +92,8 @@ final class OpenRooms {
             model.reading.stopSeek()
             model.closeOver()
         }
+        // The end of a touch that has opened another page never comes.
+        for (rid, list) in lists where top != .threads(rid: rid) { list.letGo() }
     }
 
     /// A question of the app comes.

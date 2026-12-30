@@ -42,6 +42,8 @@ final class Composers {
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
     /// The threads of this room in which one waits are others: `threads(of:)`.
     var onThreads: @MainActor (String) -> Void = { _ in }
+    /// What waits in a thread may be another one: `waiting(in:)`.
+    var onTexts: @MainActor () -> Void = {}
     /// True: the disk refuses, and something would go with the process of which no field tells. False: that is over.
     var onUnsaved: @MainActor (Bool) -> Void = { _ in }
     /// A message went with its room, and nothing has told of the room's end. Nil: its name is not known.
@@ -181,6 +183,7 @@ final class Composers {
             if isOtherWord { desk.texts.asksForLeft() }
         }
         if isTold || !said.isEmpty, isAllSaved { isSaved() }
+        defer { onTexts() }
         let (before, chats) = (marked, store.chats)
         guard chats != before else { return }
         marked = chats
@@ -191,6 +194,9 @@ final class Composers {
 
     /// The threads of a room in which a text of the person's waits, by their ids.
     func threads(of rid: String) -> Set<String> { Set(marked.lazy.filter { $0.rid == rid }.compactMap(\.thread)) }
+
+    /// The texts of the person's that wait in the threads of a room, for their rows.
+    func waiting(in rid: String) -> [WaitingText] { store.waiting(rid) }
 
     /// After a try that has failed. The field of a page tells of its draft, never of a message. While nobody is signed
     /// in the page belongs to the sign-in: whoever comes back is told, with the next try.

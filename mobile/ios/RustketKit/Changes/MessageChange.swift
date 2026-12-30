@@ -81,6 +81,8 @@ struct ChangeTold: Sendable, Unprinted {
     let message: String
     let change: MessageChange
     let end: End
+    /// It was asked for in the list of the room's threads.
+    var isOfList = false
 }
 
 /// A change that is done, once for each number.

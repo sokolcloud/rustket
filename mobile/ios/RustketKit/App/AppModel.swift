@@ -32,7 +32,7 @@ public final class AppModel {
                 way.end()
             }
             if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
-            openRooms.follow(navigator.path, make: opened, leave: letGo)
+            openRooms.follow(navigator.path, make: opened, makeThreads: openedThreads, leave: letGo)
             openRooms.covered(by: top)
         }
     }
@@ -451,6 +451,12 @@ public final class AppModel {
             },
             isOnTop: { [weak self] in
                 self?.navigator.path?.server == id && self?.places.last == .chat($0)
+            },
+            areThreadsOnTop: { [weak self] in
+                self?.navigator.path?.server == id && self?.places.last == .threads(rid: $0)
+            },
+            openThreads: { [weak self] in
+                self?.navigator.path?.server == id ? self?.openRooms.allThreads ?? [] : []
             },
             named: { [weak self] in self?.named($0, of: id) ?? $0 },
             onShow: { [weak self] in

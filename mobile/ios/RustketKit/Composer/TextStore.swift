@@ -393,7 +393,27 @@ final class TextStore {
     var rooms: Set<String> { Set(chats.map(\.rid)) }
 
     /// The same, each room and each thread by itself.
-    var chats: Set<Chat> { draftChats.union(messageChats { $0 == .stays || $0 == .left && coreWord != .waits }) }
+    var chats: Set<Chat> { draftChats.union(messageChats { waits($0) }) }
+
+    private func waits(_ state: State?) -> Bool { state == .stays || state == .left && coreWord != .waits }
+
+    /// What waits in the threads of the room, one text of each that `chats` has, the newest first: a message before the
+    /// draft, and the draft before an edit.
+    func waiting(_ rid: String) -> [WaitingText] {
+        let all = chats.filter { $0.rid == rid }.compactMap { chat -> (at: Int64, text: WaitingText)? in
+            guard let thread = chat.thread else { return nil }
+            if let message = messages.last(where: { $0.chat == chat && waits(states[$0.number]) }) {
+                let isFailed = failed.contains(message.number)
+                return (message.at, WaitingText(thread: thread, text: message.text, isFailed: isFailed))
+            }
+            if let draft = drafts[chat], !draft.text.isEmpty {
+                return (draft.at, WaitingText(thread: thread, text: draft.text, isFailed: false))
+            }
+            guard let edit = edits[chat]?.max(by: { $0.at < $1.at }) else { return nil }
+            return (edit.at, WaitingText(thread: thread, text: edit.text, isFailed: false))
+        }
+        return all.sorted { ($1.at, $0.text.thread) < ($0.at, $1.text.thread) }.map(\.text)
+    }
 
     /// Of the drafts and the edits.
     var draftRooms: Set<String> { Set(draftChats.map(\.rid)) }

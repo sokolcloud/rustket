@@ -53,17 +53,19 @@ public final class MessageChanges {
         let room: String
         let change: MessageChange
         let state: MessageState
+        let isOfList: Bool
         var isSlow = false
         var timer: Task<Void, Never>?
         var ended: Ended?
 
         init(
             _ message: String, by row: String, in chat: Chat, room: String, _ change: MessageChange,
-            _ state: MessageState
+            _ state: MessageState, isOfList: Bool
         ) {
             (self.message, self.row, self.chat, self.room, self.change, self.state) = (
                 message, row, chat, room, change, state
             )
+            self.isOfList = isOfList
         }
     }
 
@@ -128,17 +130,51 @@ public final class MessageChanges {
         _ change: MessageChange, of message: String, by row: String? = nil, atMs: Int64? = nil, in room: any RoomCalls,
         named name: String, ended: Ended? = nil
     ) -> Bool {
+        begin(change, of: message, by: row, in: room, named: name, isOfList: false, ended: ended) { one in
+            room.beginChange()
+            return { [tracker, row = one.row] in await Self.ask(change, row, atMs, room, tracker) }
+        }
+    }
+
+    /// The same of a thread in the list of the threads of `room`, whose own handle knows only the threads among its
+    /// rows. Whoever asks for it on another page meanwhile finds it on its way.
+    @discardableResult
+    func begin(
+        _ change: MessageChange, of thread: String, in room: any RoomCalls, by list: any ThreadListCalls,
+        named name: String
+    ) -> Bool {
+        guard case .follow(let on) = change else { return false }
+        return begin(change, of: thread, by: nil, in: room, named: name, isOfList: true, ended: nil) { _ in
+            list.beginChange()
+            return { [tracker] in
+                try? await tracker.run { () -> Failure? in
+                    defer { list.endChange() }
+                    do {
+                        try await list.followThread(thread, follow: on)
+                        return nil
+                    } catch {
+                        return Failure(error: error, send: room.snapshot().header.send, isNotLoaded: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private func begin(
+        _ change: MessageChange, of message: String, by row: String?, in room: any RoomCalls, named name: String,
+        isOfList: Bool, ended: Ended?, _ asks: (Running) -> @Sendable () async -> Failure?
+    ) -> Bool {
         let chat = room.chat
         let state = state(chat.rid, message)
         guard !isClosed, change == .markUnread || !state.changes.contains(where: change.isSame) else { return false }
-        let one = Running(message, by: row ?? message, in: chat, room: name, change, state)
+        let one = Running(message, by: row ?? message, in: chat, room: name, change, state, isOfList: isOfList)
         one.ended = ended
         running.append(one)
         show(state)
         time(one)
-        room.beginChange()
-        Task { [weak self, tracker] in
-            let failure = await Self.ask(change, one.row, atMs, room, tracker)
+        let ask = asks(one)
+        Task { [weak self] in
+            let failure = await ask()
             self?.ended(one, failure)
         }
         return true
@@ -199,7 +235,8 @@ public final class MessageChanges {
                     one.change, failure.error, send: failure.send, isNotLoaded: failure.isNotLoaded))
         }
         let ended = ChangeTold(
-            chat: one.chat, room: one.room, message: one.message, change: one.change, end: end)
+            chat: one.chat, room: one.room, message: one.message, change: one.change, end: end,
+            isOfList: one.isOfList)
         if kept == nil { told(ended) } else { kept?.append(ended) }
     }
 

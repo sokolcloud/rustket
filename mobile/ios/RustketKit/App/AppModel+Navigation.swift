@@ -45,10 +45,22 @@ extension AppModel {
         return account(id)?.room(
             chat, by: openRooms.opener(of: chat), opened: openRooms.takeEarly(chat),
             isInFront: { [weak self] in self?.chatInFront == chat },
-            goesOn: { [weak self] in self?.goesOn(in: chat, of: id) },
+            goesOn: { [weak self] in self?.goesOn(at: .chat(chat), of: id) },
             elsewhere: { [weak self] in self?.goes(to: $0, from: chat, of: id) },
             onGone: { [weak self] in self?.leaveGoneRoom(chat.rid, of: id, hasEnded: true) },
             onThreadGone: { [weak self] in self?.leaveGoneThread(chat, of: id, saying: $0) })
+    }
+
+    /// The model of the list of a room's threads among `places`: as `room`.
+    public func threads(of rid: String) -> ThreadListModel? { openRooms.threads(of: rid) }
+
+    /// The model of a list of threads that came among `places`, over its room.
+    func openedThreads(of rid: String) -> ThreadListModel? {
+        guard !closed, let id = navigator.path?.server else { return nil }
+        return account(id)?.threads(
+            of: rid, over: openRooms.model(Chat(rid: rid)),
+            goesOn: { [weak self] in self?.goesOn(at: .threads(rid: rid), of: id) },
+            onEnd: { [weak self] in self?.leaveThreads(of: rid, in: id) })
     }
 
     /// The model of a room that is not among `places` any more.
@@ -128,7 +140,13 @@ extension AppModel {
         let gone = path.chats(of: rid)
         guard !gone.isEmpty else { return }
         let name = gone.lazy.compactMap { self.openRooms.model($0)?.writing.headerNow()?.name }.first
-        let places = path.places.filter { if case .chat(let chat) = $0 { chat.rid != rid } else { true } }
+        let places = path.places.filter {
+            switch $0 {
+            case .chat(let chat): chat.rid != rid
+            case .threads(let other): other != rid
+            case .account: true
+            }
+        }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
         messages.post(account(id)?.saysGone(rid, name, hasEnded: hasEnded) ?? L10n.mobile_room_closed_gone)
     }
@@ -140,6 +158,14 @@ extension AppModel {
         let places = path.places.filter { $0 != .chat(chat) }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
         if let sentence { messages.post(sentence) }
+    }
+
+    /// The list of the room's threads has ended by itself. Whatever was opened from it stays, over the room; what there
+    /// is to be said the room says.
+    private func leaveThreads(of rid: String, in id: String) {
+        guard !closed, let path = navigator.path, path.server == id else { return }
+        let places = path.places.filter { $0 != .threads(rid: rid) }
+        if places != path.places { navigator.path = HomePath(server: id, places: places) }
     }
 
     /// False when there is nothing to close.

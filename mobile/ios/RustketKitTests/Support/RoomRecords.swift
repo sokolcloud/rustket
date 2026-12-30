@@ -8,16 +8,17 @@ extension Records {
     static func header(
         _ name: String = "Lounge", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
         join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off, marked: Bool = false,
-        canReact: Bool = true
+        canReact: Bool = true, threads: Bool = true, unreadThreads: [String] = [], mark: Indicator? = nil,
+        search: SearchBlock? = nil
     ) -> RoomHeader {
         RoomHeader(
             name: name, kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: canReact, dmStatus: nil,
-            threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: join,
-            detailsDigest: 0,
+            threads: threads, threadsUnread: mark, unreadThreads: unreadThreads, upload: .allowed, uploadMaxBytes: nil,
+            join: join, detailsDigest: 0,
             encryption: RoomEncryption(
                 encrypted: encrypted || body != nil, key: .off, body: body, sending: sending, canToggle: false,
                 canResetKey: false,
-                filesEncrypted: false, marked: marked),
+                filesEncrypted: false, marked: marked, search: search),
             videoCall: nil)
     }
 

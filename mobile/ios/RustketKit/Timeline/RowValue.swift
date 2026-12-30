@@ -93,6 +93,15 @@ public struct RowAuthor: Equatable, Sendable, Unprinted {
     public let ground: UInt32
 }
 
+extension RowAuthor {
+    init(_ author: Author) {
+        name = SpokenRules.said(author.name) ?? author.username.flatMap(SpokenRules.said) ?? ""
+        avatarUrl = author.avatarUrl
+        letter = AvatarRules.letter(name)
+        ground = AvatarRules.ground(name)
+    }
+}
+
 /// A small mark beside the time.
 public struct MessageMark: Equatable, Sendable, Unprinted {
     public enum Kind: Hashable, CaseIterable, Sendable {
@@ -176,6 +185,17 @@ public struct ThreadDot: Equatable, Sendable, Unprinted {
     /// Its colours: `BadgePalette`.
     public let tone: BadgeTone
     public let words: String
+}
+
+extension ThreadDot {
+    init(_ mark: ThreadMark, texts: Texts) {
+        tone = RowRules.tone(mark.variant)
+        switch mark.variant {
+        case .mention where mark.filled: words = texts.resolve(L10n.room_timeline_rc_thread_dot_mention)
+        case .groupMention where mark.filled: words = texts.resolve(L10n.room_timeline_rc_thread_dot_all)
+        default: words = texts.resolve(L10n.room_timeline_rc_thread_dot_unread)
+        }
+    }
 }
 
 public struct ThreadLine: Equatable, Sendable, Unprinted {
@@ -445,12 +465,9 @@ private struct RowBuilding {
         self.row = row
         self.context = context
         if case .system = row.body { isSystem = true } else { isSystem = false }
-        let name = SpokenRules.said(row.author.name) ?? row.author.username.flatMap(SpokenRules.said) ?? ""
         header = RowHeader(
-            author: RowAuthor(
-                name: name, avatarUrl: row.author.avatarUrl, letter: AvatarRules.letter(name),
-                ground: AvatarRules.ground(name)),
-            time: context.formats.time(row.tsMs) ?? "", marks: Self.marks(row, context.texts))
+            author: RowAuthor(row.author), time: context.formats.time(row.tsMs) ?? "",
+            marks: Self.marks(row, context.texts))
     }
 
     private static func marks(_ row: MessageRow, _ texts: Texts) -> [MessageMark] {
@@ -606,17 +623,7 @@ private struct RowBuilding {
             lastReply: thread.lastReplyMs.flatMap(context.recent).map {
                 texts.resolve(L10n.room_timeline_last_reply(time: $0))
             },
-            unread: thread.unread.map {
-                ThreadDot(tone: RowRules.tone($0.variant), words: texts.resolve(Self.text($0)))
-            })
-    }
-
-    private static func text(_ mark: ThreadMark) -> LocalizedText {
-        switch mark.variant {
-        case .mention where mark.filled: return L10n.room_timeline_rc_thread_dot_mention
-        case .groupMention where mark.filled: return L10n.room_timeline_rc_thread_dot_all
-        default: return L10n.room_timeline_rc_thread_dot_unread
-        }
+            unread: thread.unread.map { ThreadDot($0, texts: texts) })
     }
 
     private var failed: FailedLine? {

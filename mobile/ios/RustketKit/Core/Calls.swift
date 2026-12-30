@@ -144,8 +144,30 @@ protocol RoomCalls: AnyObject, Sendable {
     func editSource(_ messageId: String) async throws -> String
     /// `base`: of `editSource`; nil: the text replaces whatever is there.
     func edit(_ messageId: String, text: String, base: String?) async throws
+    /// The threads of the room that `filter` lets through and whose first message has these words. The first snapshot,
+    /// which is loading, is given to `observer` before this returns, and the first page follows by itself. The list is
+    /// there until its `detach()`, also one that nobody waits for any more, and does not need this handle any longer.
+    func threadList(
+        _ filter: ThreadFilter, words: String, observer: any ThreadListObserver
+    ) async throws -> any ThreadListCalls
     /// The room is unread from the message on, in the list at once, and no open handle counts as seen any more.
     func markUnread(_ messageId: String) async throws
+    /// No callback begins afterwards. While a change is under way it is done with the end of that.
+    func detach()
+}
+
+/// An open list of a room's threads. While it is there each thread of it can be opened without a request.
+protocol ThreadListCalls: AnyObject, Sendable {
+    /// As last published; copies every row.
+    func snapshot() -> ThreadListSnapshot?
+    /// Asks for the next page, also for one that failed. True also when it added no row. False at the end and while a
+    /// page is loading.
+    func loadMore() async throws -> Bool
+    /// By the thread's id, for a row of the list, also one whose first message is deleted. Only `MessageChanges` calls
+    /// this and the two below, which are as in `RoomCalls`.
+    func followThread(_ id: String, follow: Bool) async throws
+    func beginChange()
+    func endChange()
     /// No callback begins afterwards. While a change is under way it is done with the end of that.
     func detach()
 }

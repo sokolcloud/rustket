@@ -79,6 +79,8 @@ public final class RoomModel {
     public private(set) var parent: ThreadParent?
     /// The threads of this room in which a text of the person's waits, by their ids.
     @ObservationIgnored private var threadTexts: Set<String> = []
+    /// There is one.
+    private(set) var hasThreadText = false
 
     /// What of the room is read, and the ways through its unread messages.
     public let reading: ReadingModel
@@ -114,7 +116,9 @@ public final class RoomModel {
     @ObservationIgnored let changes: MessageChanges
     /// Nil once closed: the core of an account ends only with its last reference.
     @ObservationIgnored private var account: (any AccountCalls)?
-    @ObservationIgnored private(set) var calls: (any RoomCalls)?
+    @ObservationIgnored private(set) var calls: (any RoomCalls)? { didSet { threadList?.roomChanged(calls) } }
+    /// Of a room: the open list of its threads, which asks by the handle of this one.
+    @ObservationIgnored weak var threadList: ThreadListModel?
     @ObservationIgnored private var feed: RoomFeed?
     /// Another one after each opening and each end: the answer to an older one counts no more.
     @ObservationIgnored private var number = 0
@@ -230,6 +234,12 @@ public final class RoomModel {
                 self?.drawTop()
                 self?.draw()
             })
+    }
+
+    /// The button in the bar that opens the list of the room's threads, `AppModel.openThreads(of:)`; nil: there is
+    /// none, as in a thread.
+    public var threadsButton: ThreadsButton? {
+        chat.thread == nil ? ThreadListRules.button(header, hasText: hasThreadText) : nil
     }
 
     /// Nobody has it any more, and nothing has ended it: its page slides away as it was.
@@ -432,6 +442,7 @@ public final class RoomModel {
     func texts(in threads: Set<String>) {
         guard chat.thread == nil, threads != threadTexts else { return }
         threadTexts = threads
+        if hasThreadText == threads.isEmpty { hasThreadText = !threads.isEmpty }
         draw()
     }
 
@@ -448,6 +459,7 @@ public final class RoomModel {
         divider = DividerRules.drawn(
             snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
         newest = snapshot
+        threadList?.headerChanged(snapshot.header)
         dropOver()
         followWho()
         if let id = writing.edit.message, isDeleted(id, atMs: writing.edit.atMs) { writing.edit.messageIsGone() }

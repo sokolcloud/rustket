@@ -211,6 +211,12 @@ final class FacadeRoom: RoomCalls {
         try await room.followThread(messageId: messageId, follow: follow)
     }
 
+    func threadList(
+        _ filter: ThreadFilter, words: String, observer: any ThreadListObserver
+    ) async throws -> any ThreadListCalls {
+        FacadeThreadList(try await room.threadList(filter: filter, text: words, observer: observer))
+    }
+
     func retrySend(_ id: String) async throws { try await room.retrySend(messageId: id) }
 
     func writeUnencrypted(_ why: UnencryptedReason) async throws { try await room.writeUnencrypted(why: why) }
@@ -254,4 +260,25 @@ final class FacadeRoom: RoomCalls {
     func markUnread(_ messageId: String) async throws { try await room.markUnread(messageId: messageId) }
 
     func detach() { if held.detach() { room.detach() } }
+}
+
+final class FacadeThreadList: ThreadListCalls {
+    private let list: ThreadList
+    private let held = HeldDetach()
+
+    init(_ list: ThreadList) {
+        self.list = list
+    }
+
+    func snapshot() -> ThreadListSnapshot? { list.snapshot() }
+
+    func loadMore() async throws -> Bool { try await list.loadMore() }
+
+    func followThread(_ id: String, follow: Bool) async throws { try await list.followThread(tmid: id, follow: follow) }
+
+    func beginChange() { held.beginChange() }
+
+    func endChange() { if held.endChange() { list.detach() } }
+
+    func detach() { if held.detach() { list.detach() } }
 }

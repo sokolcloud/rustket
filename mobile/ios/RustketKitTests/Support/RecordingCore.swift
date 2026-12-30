@@ -313,8 +313,45 @@ private final class RecordingRoom: RoomCalls {
         try await real.markUnread(messageId)
     }
 
+    func threadList(
+        _ filter: ThreadFilter, words: String, observer: any ThreadListObserver
+    ) async throws -> any ThreadListCalls {
+        record("threads \(filter)")
+        return RecordingThreadList(
+            try await real.threadList(filter, words: words, observer: observer), record: record)
+    }
+
     func detach() {
         record("detach")
+        real.detach()
+    }
+}
+
+private final class RecordingThreadList: ThreadListCalls {
+    private let real: any ThreadListCalls
+    private let record: @Sendable (String) -> Void
+
+    init(_ real: any ThreadListCalls, record: @escaping @Sendable (String) -> Void) {
+        (self.real, self.record) = (real, record)
+    }
+
+    func snapshot() -> ThreadListSnapshot? { real.snapshot() }
+
+    func loadMore() async throws -> Bool {
+        record("threads more")
+        return try await real.loadMore()
+    }
+
+    func followThread(_ id: String, follow: Bool) async throws {
+        record(follow ? "follow" : "unfollow")
+        try await real.followThread(id, follow: follow)
+    }
+
+    func beginChange() { real.beginChange() }
+    func endChange() { real.endChange() }
+
+    func detach() {
+        record("threads detach")
         real.detach()
     }
 }

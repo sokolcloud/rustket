@@ -248,6 +248,9 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     func editSource(_ messageId: String) async throws -> String { "" }
     func edit(_ messageId: String, text: String, base: String?) async throws {}
     func markUnread(_ messageId: String) async throws {}
+    func threadList(
+        _ filter: ThreadFilter, words: String, observer: any ThreadListObserver
+    ) async throws -> any ThreadListCalls { throw FfiError.UnknownRoom }
 
     func detach() {}
 }

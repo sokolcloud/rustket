@@ -52,6 +52,50 @@ final class ThreadsTableTests: XCTestCase {
         }
     }
 
+    func testTheButtonOfTheRoom() throws {
+        let cases = try ThreadsTable.read().button
+        XCTAssertFalse(cases.isEmpty)
+        for one in cases {
+            let header = Records.header(
+                threads: one.threads, unreadThreads: (0..<one.unread).map { "p\($0)" }, mark: one.indicator?.indicator)
+            let button = ThreadListRules.button(header)
+            XCTAssertEqual(button == nil, one.shows == nil, one.name)
+            XCTAssertEqual(
+                button?.badge, one.shows?.badge.map { Badge(count: $0.count, tone: $0.tone.tone) }, one.name)
+            XCTAssertEqual(button?.dot, one.shows?.dot?.tone, one.name)
+            XCTAssertEqual(button?.opens, one.shows?.opens.filter, one.name)
+            XCTAssertNil(button?.mark, one.name)
+        }
+        XCTAssertNil(ThreadListRules.button(nil))
+    }
+
+    func testTheFilters() throws {
+        let cases = try ThreadsTable.read().filters
+        XCTAssertEqual(ThreadListRules.filters, cases.map(\.name.filter))
+        XCTAssertEqual(ThreadListRules.filters.map { ThreadListRules.name($0).key }, cases.map(\.key))
+    }
+
+    func testTheStatesOfTheList() throws {
+        let cases = try ThreadsTable.read().list
+        XCTAssertFalse(cases.isEmpty)
+        for one in cases {
+            XCTAssertEqual(ThreadListRules.showsRows(one.state), one.rows, one.name)
+            XCTAssertEqual(ThreadListRules.asksMore(one.state), one.asksMore, one.name)
+            let footer: ListCase.Footer =
+                switch ThreadListRules.footer(one.state) {
+                case .none: .none
+                case .loading: .loading
+                case .error: .error
+                case .empty: .empty
+                case .failed: .failed
+                }
+            XCTAssertEqual(footer, one.footer, one.name)
+            let outcome = ThreadListRules.outcome(one.state)
+            XCTAssertEqual(outcome?.key, one.spoken?.key, one.name)
+            if let count = one.spoken?.count { XCTAssertEqual(outcome, L10n.mobile_find_found(count: count), one.name) }
+        }
+    }
+
     func testTheEndOfAPage() throws {
         let cases = try ThreadsTable.read().closed
         XCTAssertEqual(Set(cases.map(\.name)), Set(ClosedCase.Word.allCases))
@@ -68,12 +112,25 @@ final class ThreadsTableTests: XCTestCase {
             "follow": [{"name": "follow", "key": "k"}],
             "bell": [{"name": "n", "following": null, "busy": [], "shows": null}],
             "alsoSend": [{"name": "n", "steps": [{"says": null}], "checked": [false]}],
-            "button": [], "filters": [], "list": [],
+            "button": [{"name": "n", "threads": true, "unread": 1,
+            "indicator": {"count": 1, "variant": "mention", "dot": false},
+            "shows": {"badge": {"count": 1, "tone": "thread"}, "dot": null, "opens": "unread"}}],
+            "filters": [{"name": "following", "key": "k"}],
+            "list": [{"name": "n", "failed": false, "paging": false,
+            "list": {"rows": 1, "total": 1, "hasMore": false, "loading": false, "error": false},
+            "rows": true, "footer": "none", "asksMore": false, "spoken": {"key": "k", "count": 1}}],
             "closed": [{"name": "gone", "key": "k", "room": true}]}
             """
         XCTAssertNoThrow(try ThreadsTable.read(Data(whole.utf8)))
         for (old, new) in [
-            ("\"button\"", "\"knob\""), ("\"button\": [],", "\"button\": [], \"more\": [],"),
+            ("\"button\"", "\"knob\""), ("\"filters\": [", "\"more\": [], \"filters\": ["),
+            ("\"unread\": 1", "\"unread\": 1, \"x\": 1"), ("\"variant\": \"mention\"", "\"variant\": \"loud\""),
+            ("\"dot\": false", "\"dot\": false, \"x\": 1"), ("\"tone\": \"thread\"", "\"tone\": \"loud\""),
+            ("\"dot\": null", "\"dot\": \"loud\""), ("\"opens\": \"unread\"", "\"opens\": \"some\""),
+            ("\"opens\": \"unread\"", "\"opens\": \"unread\", \"x\": 1"),
+            ("\"name\": \"following\"", "\"name\": \"some\""), ("\"footer\": \"none\"", "\"footer\": \"some\""),
+            ("\"paging\": false", "\"paging\": false, \"x\": 1"), ("\"hasMore\": false,", ""),
+            ("\"count\": 1}}],", "\"count\": 1, \"x\": 1}}],"),
             ("\"delivery\": \"sent\"", "\"delivery\": \"lost\""), ("\"tmid\": null", "\"tmid\": null, \"x\": 1"),
             ("\"thread\": \"p\"", "\"thread\": \"p\", \"x\": 1"), ("\"name\": \"follow\"", "\"name\": \"ring\""),
             ("\"following\": null", "\"following\": \"maybe\""), ("\"says\"", "\"hears\""), ("[false]", "[]"),

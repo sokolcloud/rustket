@@ -19,6 +19,8 @@ public struct Navigator: Equatable, Sendable {
 /// A screen over a workspace's rooms.
 public enum HomePlace: Hashable, Sendable, Unprinted {
     case chat(Chat)
+    /// The list of the threads of a room, over the room.
+    case threads(rid: String)
     case account
 
     /// The page of the room itself.
@@ -38,11 +40,22 @@ public struct HomePath: Equatable, Sendable, Unprinted {
 
 enum PathRules {
     /// The places with this chat on top. One that is open is gone back to: none is there twice. A thread stands on its
-    /// room, in place of whatever was over that.
+    /// room, in place of whatever was over that, also of the list of the room's threads.
     static func reaching(_ chat: Chat, from places: [HomePlace]) -> [HomePlace] {
         if let at = places.firstIndex(of: .chat(chat)) { return Array(places[...at]) }
         guard chat.thread != nil else { return places + [.chat(chat)] }
         return reaching(Chat(rid: chat.rid), from: places) + [.chat(chat)]
+    }
+
+    /// The places with the list of the room's threads on top, over the room. One that is there keeps its place, and
+    /// with it its model.
+    static func listing(_ rid: String, from places: [HomePlace]) -> [HomePlace] {
+        reaching(Chat(rid: rid), from: places) + [.threads(rid: rid)]
+    }
+
+    /// The places with a thread on top that was chosen in that list: back leads to the list.
+    static func choosing(_ thread: Chat, from places: [HomePlace]) -> [HomePlace] {
+        listing(thread.rid, from: places) + [.chat(thread)]
     }
 }
 

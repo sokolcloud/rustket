@@ -22,6 +22,7 @@ struct HomeStack: View {
             Group {
                 switch place {
                 case .chat(let chat): RoomScreen(app: app, account: account, chat: chat).id(chat)
+                case .threads: ThreadListScreen()
                 case .account: AccountScreen(title: title, app: app, account: account)
                 }
             }

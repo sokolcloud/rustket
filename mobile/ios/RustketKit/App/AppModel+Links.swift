@@ -57,6 +57,23 @@ extension AppModel {
         if toWrite { openRooms.model(chat)?.writing.asksForField() }
     }
 
+    /// The room's button (`RoomModel.threadsButton`): the list of its threads, on "Unread" while some are.
+    public func openThreads(of room: RoomModel) {
+        guard room.threadsButton != nil, let (account, _, _) = setOut(from: room) else { return }
+        way.end()
+        navigator.path = HomePath(server: account.id, places: PathRules.listing(room.rid, from: places))
+    }
+
+    /// A tap on a row of the list on top: its thread, over the list.
+    public func openThread(_ id: String, from list: ThreadListModel) {
+        guard !closed, let path = navigator.path, path.places.last == .threads(rid: list.rid),
+            openRooms.threads(of: list.rid) === list, list.rows.contains(where: { $0.id == id })
+        else { return }
+        dropRequest()
+        let next = PathRules.choosing(Chat(rid: list.rid, thread: id), from: places)
+        navigator.path = HomePath(server: path.server, places: next)
+    }
+
     /// A message that was looked for on the page of `chat` is one of a thread of its room, or of the room and not of the
     /// thread.
     func goes(to found: FoundElsewhere, from chat: Chat, of id: String) {
@@ -312,10 +329,10 @@ extension AppModel {
         isCalm = false
     }
 
-    /// The person goes on in this room (`RoomSurroundings.goesOn`): what is looked for from outside while its page stays
-    /// does not take it away any more.
-    func goesOn(in chat: Chat, of id: String) {
-        guard navigator.path?.server == id, places.last == .chat(chat) else { return }
+    /// The person goes on in this page (`RoomSurroundings.goesOn`): what is looked for from outside while its page
+    /// stays does not take it away any more.
+    func goesOn(at place: HomePlace, of id: String) {
+        guard navigator.path?.server == id, places.last == place else { return }
         let request = roomRequest ?? (way.server == nil ? nil : way.request)
         if request?.isUnderPage == true { dropRequest() }
     }

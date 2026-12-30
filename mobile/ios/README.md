@@ -1069,9 +1069,9 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   page (`RoomKeeper.opensThread`), and VoiceOver is sent there when the page is back; a sheet that goes under a thread
   sends it nowhere.
 - **Marks.** A text that waits in a thread marks its room in the list and the thread's line under its first message
-  (`TimelineLine.hasThreadText`). So does a reply that the core has and did not send (`MessageRow.threadUnsent`). It is
-  one mark by the rule of the list (`RowRules.typedMark`), in place of "Last reply", also where the thread has no reply
-  yet.
+  (`TimelineLine.hasThreadText`), and the button of the list (`RoomModel.threadsButton`). So does a reply that the core
+  has and did not send (`MessageRow.threadUnsent`). It is one mark by the rule of the list (`RowRules.typedMark`), in
+  place of "Last reply", also where the thread has no reply yet.
 - An edit ends, and a deletion counts, on every page of the room: the same message can be shown in the room and its
   thread.
 - Known: a reply that the core still has when its thread goes, and that then fails, stays with the core, which marks the
@@ -1080,6 +1080,31 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   text that was moved stays the same way when the process ends before the room was open: the words are in the field and
   in the core. A first message that the room has not shown since it was opened and has asked for already can be deleted
   without the room noticing before it is opened again.
+
+### The list of a room's threads
+
+`ThreadListModel` in `RustketKit/Threads/`, its rules in `ThreadListRules` (`mobile/rules/threads.json`: `button`,
+`filters`, `list`), a row in `ThreadListRowValue`.
+
+- **Its place** is `HomePlace.threads`, over the room (`PathRules.listing`) and under a thread that was chosen in it
+  (`PathRules.choosing`): back leads to the list, then to the room. Every other way to a thread of the room takes the
+  list's place, but one to the thread that already stands over the list. `OpenRooms` makes and closes the model with the
+  place. The room under it is open and hidden.
+- **One list of the core at a time.** Another filter, or other words once the typing pauses, are another list: the old
+  one is detached as the new one is asked for, a late one when it comes. During the pause the old rows stay, then they
+  go, as on Android. Only when the room has another handle the old rows stay until the new list has some, and nothing is
+  said.
+- **The view** names `number` when the end of the list is in view (`endReached`, after each layout), begins at the top
+  with each `listNumber`, says each `outcome` once, and tells of the finger (`touch`) and the movement (`scroll`).
+- **What waits unsent stands first**, over the rows of the filter, from `TextStore` alone (`waiting`): also without a
+  network and for threads that the list has not loaded. A thread that the filter shows too is one row, and while
+  something is searched for each stands in its place. These rows come and go only while no finger is on the list and it
+  stands still.
+- **The bell** of a row asks the list and not the room, which knows only the threads among its own rows and refuses one
+  whose first message is deleted. It is a change of `MessageChanges`, so the thread's page, the menu and the row show
+  the same one on its way.
+- `UnknownRoom`, `NotSignedIn` and the end of the list close the page without a word: the room says what there is to
+  say.
 
 ### An edit
 

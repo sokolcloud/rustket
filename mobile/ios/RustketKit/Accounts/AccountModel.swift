@@ -33,6 +33,7 @@ public final class AccountModel: Identifiable {
     /// Which sign-out `signingOut` belongs to.
     @ObservationIgnored private var signOuts = 0
     @ObservationIgnored private let isOnTop: @MainActor (Chat) -> Bool
+    @ObservationIgnored private let areThreadsOnTop: @MainActor (String) -> Bool
     @ObservationIgnored private let named: @MainActor (String) -> String
     @ObservationIgnored private let onShow: @MainActor () -> Void
     @ObservationIgnored private let onLeft: @MainActor () -> Void
@@ -60,6 +61,7 @@ public final class AccountModel: Identifiable {
     /// account's browser window gave back, with the window's number; `tell` posts a message; `onUnsaved`: the
     /// disk refuses, and something typed here goes with the process, or that is over; `openPages`: those of this
     /// room and its threads on which it is open; `isOnTop`: a page of this one is there and nothing lies over it;
+    /// `areThreadsOnTop`: the same of the list of this room's threads; `openThreads`: the lists that are open;
     /// `named`: a room's name for a sentence that can stand over another workspace; `onUnseen`: a room that was before
     /// the person's eyes is not any more, and what is taken away for a room that is seen has to know it now;
     /// `notifies`: the phone shows the notifications that servers send.
@@ -68,6 +70,8 @@ public final class AccountModel: Identifiable {
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
         openPages: @escaping @MainActor (String) -> [RoomModel] = { _ in [] },
         isOnTop: @escaping @MainActor (Chat) -> Bool = { _ in false },
+        areThreadsOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
+        openThreads: @escaping @MainActor () -> [ThreadListModel] = { [] },
         named: @escaping @MainActor (String) -> String = { $0 },
         onShow: @escaping @MainActor () -> Void, onLeft: @escaping @MainActor () -> Void = {},
         onReachable: @escaping @MainActor () -> Void = {},
@@ -110,6 +114,7 @@ public final class AccountModel: Identifiable {
             threadIsGone: { [weak composers] in composers?.threadIsGone($0) })
         changes = MessageChanges(tracker: tracker, clock: clock, log: log)
         self.isOnTop = isOnTop
+        self.areThreadsOnTop = areThreadsOnTop
         self.named = named
         self.onShow = onShow
         self.onLeft = onLeft
@@ -133,6 +138,7 @@ public final class AccountModel: Identifiable {
             guard let composers else { return }
             for page in openPages(rid) { page.texts(in: composers.threads(of: rid)) }
         }
+        composers.onTexts = { for list in openThreads() { list.textsChanged() } }
         composers.onUnsaved = onUnsaved
         composers.isOnTop = isOnTop
         login = LoginModel(
@@ -319,6 +325,21 @@ public final class AccountModel: Identifiable {
         return model
     }
 
+    /// The list of the threads of a room, over its page `room`. Whoever asks closes the model; `goesOn`, `onEnd`:
+    /// `ThreadListModel`.
+    func threads(
+        of rid: String, over room: RoomModel?, goesOn: @escaping @MainActor () -> Void,
+        onEnd: @escaping @MainActor () -> Void
+    ) -> ThreadListModel? {
+        guard calls != nil else { return nil }
+        let list = ThreadListModel(
+            rid: rid, room: room?.calls, header: room?.newest?.header, tracker: tracker, clock: clock,
+            changes: changes, texts: { [weak composers] in composers?.waiting(in: rid) ?? [] }, goesOn: goesOn,
+            onEnd: onEnd, log: log)
+        room?.threadList = list
+        return list
+    }
+
     /// Closes the model of a room whose page is gone. The room itself stays while something of it is on its way.
     func leave(_ room: RoomModel) {
         leftRooms.take(room)
@@ -347,7 +368,8 @@ public final class AccountModel: Identifiable {
             let one = ChangeDone(number: number, rid: told.chat.rid, message: told.message, change: told.change)
             lastDones = lastDones.suffix(Self.mostDones - 1) + [one]
         case .failed(_, let sentence):
-            tell(isOnTop(told.chat) ? sentence : L10n.mobile_notice_in_room(room: named(told.room), text: sentence))
+            let isSeen = told.isOfList ? areThreadsOnTop(told.chat.rid) : isOnTop(told.chat)
+            tell(isSeen ? sentence : L10n.mobile_notice_in_room(room: named(told.room), text: sentence))
         }
     }
 

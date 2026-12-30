@@ -111,8 +111,8 @@ final class MockServer: Sendable {
         case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send, file
         /// All that a message's menu changes, and each by itself.
         case change, react, delete, edit, pin, star, unread, follow
-        /// The replies of a thread.
-        case thread
+        /// The replies of a thread, and the threads of a room.
+        case thread, threads
     }
     enum Answer: String {
         case ok, hold, cut, error
