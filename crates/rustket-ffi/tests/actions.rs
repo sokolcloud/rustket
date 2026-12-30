@@ -1010,12 +1010,15 @@ fn an_edit_that_goes_on_replaces_its_own_text() {
     let w = world("actions-edit-goes-on");
     let id = own(1);
     let updates = || w.s.mock.requests_to("POST", "/api/v1/chat.update");
-    let elsewhere = |text: &str| {
-        let m = message(MAIN, &id, T0 + 201_000, (UID, "alice"), text);
-        push_message(&w.s.mock, edited_elsewhere(m));
+    let shows = |text: &str| {
         w._obs.wait_timeline("the change", |t| {
             row(t, &id).is_some_and(|r| format!("{:?}", r.body).contains(text))
         });
+    };
+    let elsewhere = |text: &str| {
+        let m = message(MAIN, &id, T0 + 201_000, (UID, "alice"), text);
+        push_message(&w.s.mock, edited_elsewhere(m));
+        shows(text);
     };
     let base = edit_source(&w.room, &id).unwrap();
     let save = |text: &str| edit_of(&w.room, &id, text, Some(&base));
@@ -1042,6 +1045,8 @@ fn an_edit_that_goes_on_replaces_its_own_text() {
     assert_eq!(updates().len() - before, 6);
     // An edit begun anew knows nothing of the one before.
     assert_eq!(edit_source(&w.room, &id).unwrap(), "and on");
+    // The text that comes now was shown before: not to be taken for the change.
+    shows("and on");
     elsewhere("as-stored");
     let r = edit_of(&w.room, &id, "new", Some("and on"));
     assert_eq!(refused(r), Refusal::ChangedMeanwhile);
