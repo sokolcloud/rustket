@@ -36,7 +36,7 @@ use rocketchat::RcDate;
 use rustket_core::cache::drafts::room_plaintext_on_disk;
 use rustket_core::cache::outbox::persistable;
 use rustket_core::cache::{Batch, CacheHandle, CachedDraft, Opened, OutboxEntry};
-use rustket_core::timeline::{DeliveryState, WaitFor};
+use rustket_core::timeline::{DeliveryState, TimelineItem, WaitFor};
 use rustket_core::workspace::GoneUnsent;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -122,14 +122,35 @@ pub(crate) struct KeptAsk {
 pub(crate) struct Named {
     /// `AccountSnapshot.kept_revision`.
     revision: u64,
-    /// Whether the message's room went, by its id.
-    ids: HashMap<String, bool>,
+    /// How the message stands, by its id.
+    ids: HashMap<String, Standing>,
     /// A question was answered `Storage` since, or the saved data was read.
     again: bool,
     /// Whose session the messages of `gone` are of.
     user: Option<String>,
     gone: Vec<GoneUnsent>,
     read: Option<Read>,
+}
+
+/// What a host is told of a named message that the state counts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// On its way, or it goes out by itself.
+    Pending,
+    /// Left to the person: its row says `Delivery::Failed`.
+    Failed,
+    /// Its room went.
+    Gone,
+}
+
+impl Standing {
+    fn of(message: &TimelineItem) -> Self {
+        if message.needs_user() {
+            Self::Failed
+        } else {
+            Self::Pending
+        }
+    }
 }
 
 /// The messages that the first read of a session found on the disk, by which a
@@ -483,13 +504,13 @@ pub(in crate::account) fn kept_revision(actor: &Actor) -> u64 {
     }
     let ws = &actor.ws;
     let now = || {
-        let pending = ws.outbox_items().map(|i| (&i.message.id, false));
-        pending.chain(ws.gone_unsent().iter().map(|g| (&g.id, true)))
+        let pending = ws.outbox_items().map(|i| (&i.message.id, Standing::of(i)));
+        pending.chain(ws.gone_unsent().iter().map(|g| (&g.id, Standing::Gone)))
     };
     let same = now().count() == named.ids.len()
-        && now().all(|(id, gone)| named.ids.get(id) == Some(&gone));
+        && now().all(|(id, standing)| named.ids.get(id) == Some(&standing));
     if !same {
-        named.ids = now().map(|(id, gone)| (id.clone(), gone)).collect();
+        named.ids = now().map(|(id, standing)| (id.clone(), standing)).collect();
         named.gone = ws.gone_unsent().to_vec();
         named.user = named_user(actor);
     }
@@ -840,6 +861,7 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             room_name: None,
             settled: false,
             tmid: m.tmid.clone(),
+            failed: Standing::of(i) == Standing::Failed,
         };
         (m.ts, told)
     });
@@ -853,6 +875,7 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             room_name: name.filter(|n| !n.is_empty()),
             settled: false,
             tmid: g.tmid.clone(),
+            failed: false,
         };
         (g.ts, told)
     });
@@ -873,6 +896,7 @@ pub(in crate::account) fn tell_kept(actor: &mut Actor, ask: KeptAsk) {
             room_name: None,
             settled: true,
             tmid: m.tmid,
+            failed: false,
         };
         (m.ts, told)
     }));

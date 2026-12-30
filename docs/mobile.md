@@ -2732,7 +2732,7 @@ What was typed survives).
 - A failed write: a send, a suspension and the pass that hears of the failure
   do not wait for the pause of the other writes.
 - `Account.kept_messages() -> [KeptMessage { rid, id, on_disk, room_gone,
-  room_name, settled, tmid }]`: every
+  room_name, settled, tmid, failed }]`: every
   message of the person's in the outbox (on its way, waiting, failed; encrypted
   rooms too), ids only, in the order of writing. After a start it answers once the
   saved data was read, with the 2 s and the `Storage` of `unsent()` (below).
@@ -2741,7 +2741,9 @@ What was typed survives).
   disk within those 2 s, or of a host that keeps no messages. While nothing
   may be read it says what the suspension left there. `tmid`: the thread it was
   written in, also of one that goes to the room too; `None` for one of the room
-  itself. Every kind below has it as well.
+  itself. Every kind below has it as well. `failed`: its row says
+  `Delivery::Failed`, also where no open handle has the row, as of a reply whose
+  thread went; false for one on its way or waiting and for the kinds below.
 - One whose room went (left, removed, deleted) is not sent any more, but stays
   named: `room_gone`, `on_disk` false, `room_name` the name the room had (`None`
   when none was known). So is one that was on its way then: nobody knows
@@ -2760,8 +2762,8 @@ What was typed survives).
   `Storage`). One written in this process is not named `settled`: `send` has
   answered for it.
 - `AccountSnapshot.kept_revision` goes up when what `kept_messages()` would
-  name changes: an id comes or goes, `room_gone` or `settled` turns true. Not for `on_disk`
-  alone, which only the disk knows. It also goes up once the call can be
+  name changes: an id comes or goes, `room_gone` or `settled` turns true,
+  `failed` turns either way. Not for `on_disk` alone, which only the disk knows. It also goes up once the call can be
   answered after it said `Storage`. It never goes down in a process, also over
   a sign-out and a restart of the account's actor. A host reads it before it
   asks, remembers that number, also with a `Storage`, and asks again when a

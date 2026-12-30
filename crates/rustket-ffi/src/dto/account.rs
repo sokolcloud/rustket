@@ -415,8 +415,9 @@ pub struct AccountSnapshot {
     #[uniffi(default = 0)]
     pub uploads_active: u32,
     /// Goes up when what `Account.kept_messages` names changes: a message
-    /// comes or goes, or its room went (`KeptMessage.room_gone`); also once
-    /// that call can be answered after it said `Storage`. A host remembers the
+    /// comes or goes, its room went (`KeptMessage.room_gone`), or it failed or
+    /// is tried again (`KeptMessage.failed`); also once that call can be
+    /// answered after it said `Storage`. A host remembers the
     /// one it read before it asked, not after. Not for a change of
     /// `on_disk` alone, which only the disk knows. Never goes down in a
     /// process, also over a sign-out and a restart of the account.
@@ -843,6 +844,11 @@ pub struct KeptMessage {
     /// message of the room itself.
     #[uniffi(default = None)]
     pub tmid: Option<String>,
+    /// `Delivery::Failed`: it does not go out by itself. False for one on its
+    /// way or waiting, and once `room_gone` or `settled`. For one whose row no
+    /// open handle shows, as a reply whose thread went.
+    #[uniffi(default = false)]
+    pub failed: bool,
 }
 
 /// One-off events of an account, delivered in order and never coalesced.

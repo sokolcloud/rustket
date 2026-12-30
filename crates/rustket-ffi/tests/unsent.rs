@@ -1357,6 +1357,18 @@ fn kept(a: &Arc<Account>) -> Result<Vec<KeptMessage>, FfiError> {
     call("kept_messages", async move { a.kept_messages().await })
 }
 
+/// The same where it is not known yet whether a send has failed.
+fn kept_so_far(a: &Arc<Account>) -> Result<Vec<KeptMessage>, FfiError> {
+    kept(a).map(not_judged)
+}
+
+fn not_judged(mut list: Vec<KeptMessage>) -> Vec<KeptMessage> {
+    for m in &mut list {
+        m.failed = false;
+    }
+    list
+}
+
 fn in_quiet(id: &str, on_disk: bool) -> KeptMessage {
     KeptMessage {
         rid: QUIET.to_owned(),
@@ -1366,6 +1378,7 @@ fn in_quiet(id: &str, on_disk: bool) -> KeptMessage {
         room_name: None,
         settled: false,
         tmid: None,
+        failed: false,
     }
 }
 
@@ -1440,11 +1453,11 @@ fn kept_messages_are_named_with_what_the_disk_holds() {
     w.mock.route("POST", SEND, unclear());
     let id = send(&room, "kept-marker").unwrap();
     room.set_draft("draft-marker".to_owned());
-    assert_eq!(kept(&r.account), Ok(vec![in_quiet(&id, true)]));
+    assert_eq!(kept_so_far(&r.account), Ok(vec![in_quiet(&id, true)]));
     let rk = r.rk.clone();
     call("suspend", async move { rk.suspend().await }).unwrap();
     assert_eq!(r.account.state().phase, AccountPhase::Suspended);
-    assert_eq!(kept(&r.account), Ok(vec![in_quiet(&id, true)]));
+    assert_eq!(kept_so_far(&r.account), Ok(vec![in_quiet(&id, true)]));
     w.killed();
     assert!(!w.on_disk("draft-marker"));
     drop((room, r));
@@ -1452,12 +1465,12 @@ fn kept_messages_are_named_with_what_the_disk_holds() {
     let r = run_with(&w.dirs, &w.store, messages);
     // `Storage` while the token is still being read.
     wait_until("the saved data", || kept(&r.account).is_ok());
-    assert_eq!(kept(&r.account), Ok(vec![in_quiet(&id, true)]));
+    assert_eq!(kept_so_far(&r.account), Ok(vec![in_quiet(&id, true)]));
     online(&r);
     let (room, _obs) = look_at(&r, QUIET);
     says_encrypted(&w, QUIET);
     wait_until("off the disk", || {
-        kept(&r.account) == Ok(vec![in_quiet(&id, false)])
+        kept_so_far(&r.account) == Ok(vec![in_quiet(&id, false)])
     });
     let a = room.clone();
     a.discard(id.clone());
@@ -1686,7 +1699,7 @@ fn an_empty_list_comes_with_the_end_of_its_session() {
         drafts: 0,
     };
     for (told, after) in asker.told.lock().unwrap().iter() {
-        let there = *told == Ok(vec![in_quiet(&id, true)]);
+        let there = told.clone().map(not_judged) == Ok(vec![in_quiet(&id, true)]);
         let ended = match &after.phase {
             AccountPhase::SignedOut { .. } => {
                 after.login.as_ref().and_then(|l| l.lost.as_ref()) == Some(&lost)
@@ -1741,7 +1754,12 @@ fn a_message_whose_room_went_is_named_until_the_server_has_it() {
         let ids = [&failed, &on_way, &waiting];
         assert_eq!(
             kept(&r.account),
-            Ok(ids.map(|id| in_quiet(id, true)).to_vec())
+            Ok(ids
+                .map(|id| KeptMessage {
+                    failed: *id == failed,
+                    ..in_quiet(id, true)
+                })
+                .to_vec())
         );
         let before = count(&r);
         let lister = Arc::new(Lister(r.account.clone(), Mutex::default()));
@@ -1832,6 +1850,9 @@ fn a_kept_message_of_a_thread_names_the_thread() {
     let of = |id: &String| (id.clone(), Some(tmid.clone()));
     let all = BTreeMap::from([of(&failed), of(&on_way), of(&waiting), (plain, None)]);
     wait_until("all four", || named(&r) == all);
+    let list = kept(&r.account).unwrap();
+    let left: Vec<_> = list.iter().filter(|m| m.failed).map(|m| &m.id).collect();
+    assert_eq!(left, [&failed]);
     subscription_event(&w, "removed", QUIET);
     wait_until("gone", || {
         let list = kept(&r.account).unwrap();
@@ -1934,9 +1955,9 @@ fn a_saved_message_whose_room_went_meanwhile_is_told() {
     assert_eq!(w.sends(&id), 1);
 }
 
-/// The count over a send, its confirmation, a discard, a room that goes, a
-/// sign-out and the next sign-in: up at each that changes what is named, by
-/// the time the call returns, and never down.
+/// The count over a send, its confirmation, a failure, a discard, a room that
+/// goes, a sign-out and the next sign-in: up at each that changes what is
+/// told, by the time a call returns, and never down.
 #[test]
 fn the_count_goes_up_with_what_is_named() {
     let w = world("unsent-count");
@@ -1952,24 +1973,26 @@ fn the_count_goes_up_with_what_is_named() {
     wait_until("confirmed", || count(&r) == 2);
     w.rooms.send_fail.store(1, SeqCst);
     let id = send(&room, "two").unwrap();
+    assert!(count(&r) >= 3);
     wait_until("failed", || failure(&room, &id).is_some());
-    assert_eq!(count(&r), 3);
+    wait_until("told of the failure", || count(&r) == 4);
     room.discard(id);
-    wait_until("discarded", || count(&r) == 4);
+    wait_until("discarded", || count(&r) == 5);
     w.rooms.send_fail.store(1, SeqCst);
     let id = send(&room, "three").unwrap();
-    assert_eq!(count(&r), 5);
+    assert!(count(&r) >= 6);
     wait_until("failed", || failure(&room, &id).is_some());
+    wait_until("told of the failure", || count(&r) == 7);
     subscription_event(&w, "removed", QUIET);
-    wait_until("the room went", || count(&r) == 6);
+    wait_until("the room went", || count(&r) == 8);
     let a = r.account.clone();
     call("logout", async move { a.logout(false).await }).unwrap();
-    assert_eq!(count(&r), 7);
+    assert_eq!(count(&r), 9);
     r.rec.wait_state("the sign-in options", |s| {
         s.login.as_ref().is_some_and(|l| l.options.is_some())
     });
     sign_in(&r.account, &r.rec);
-    assert_eq!(count(&r), 7);
+    assert_eq!(count(&r), 9);
     let counts: Vec<u64> = r.rec.wait("the states", |s| {
         Some(s.states.iter().map(|s| s.kept_revision).collect())
     });

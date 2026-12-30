@@ -1212,8 +1212,8 @@ fn a_gone_room_is_off_the_list_before_it_is_told() {
     assert_eq!(m.room_name.as_deref(), Some("one"));
 }
 
-/// What changes nothing that is named publishes nothing: a send that fails or
-/// waits, a batch without a change, a message off the disk.
+/// What changes nothing that is told publishes nothing: a message that waits, a
+/// batch without a change, a message off the disk.
 #[test]
 fn the_count_stands_still_without_a_change() {
     let (_rk, app, _listener) = app();
@@ -1227,9 +1227,9 @@ fn the_count_stands_still_without_a_change() {
     assert_eq!(now.revision, before.revision + 1);
 
     end_batch(&mut actor);
-    actor.ws.mark_pending_failed("r1", None, &id, "refused");
-    end_batch(&mut actor);
     (actor.ws).mark_pending_waiting("r1", None, &id, WaitFor::Connection);
+    end_batch(&mut actor);
+    (actor.ws).mark_pending_waiting("r1", None, &id, WaitFor::NextTry);
     end_batch(&mut actor);
     flush(&actor);
     let file = dir(&app, &actor).join(rustket_core::cache::FILE_NAME);
@@ -1244,6 +1244,43 @@ fn the_count_stands_still_without_a_change() {
     let last = state(&actor);
     end_batch(&mut actor);
     assert_eq!(state(&actor), last);
+}
+
+/// A failure and what follows it are told, whether a row shows it or not. One
+/// that waits for the person alone is a failure too.
+#[test]
+fn a_message_that_failed_is_told_as_one() {
+    let (_rk, app, _listener) = app();
+    let mut actor = kept_actor(&app, "kept-failed");
+    let id = sending(&mut actor, "one");
+    end_batch(&mut actor);
+    let mut count = state(&actor).kept_revision;
+    let mut told = |actor: &mut Actor, failed: bool, what: &str| {
+        end_batch(actor);
+        let named = kept_list(actor).unwrap();
+        assert_eq!(named.len(), 1, "{what}");
+        assert_eq!(named[0].failed, failed, "{what}");
+        let now = state(actor).kept_revision;
+        assert_eq!(now, count + 1, "{what}");
+        end_batch(actor);
+        assert_eq!(state(actor).kept_revision, now, "{what}: once");
+        count = now;
+    };
+    actor.ws.mark_pending_failed("r1", None, &id, "refused");
+    told(&mut actor, true, "refused");
+    (actor.ws).mark_pending_waiting("r1", None, &id, WaitFor::Connection);
+    told(&mut actor, false, "it goes out by itself");
+    // The queue finds another reason in the next turn: the room is not encrypted.
+    (actor.ws).mark_pending_waiting("r1", None, &id, WaitFor::Consent);
+    let standing = Standing::of(actor.ws.outbox_item(&id).unwrap());
+    assert!(
+        standing == Standing::Failed,
+        "not without the person's word"
+    );
+    actor.ws.mark_pending_failed("r1", None, &id, "refused");
+    told(&mut actor, true, "refused again");
+    left(&mut actor);
+    told(&mut actor, false, "its room went");
 }
 
 /// `Storage` names nothing: once the question can be answered the host hears
@@ -1300,7 +1337,7 @@ fn a_restart_of_the_account_names_on() {
         wait_until("stopped", || account.shared.is_stopped());
         *account.shared.named() = Named {
             revision: 7,
-            ids: [("m1".to_owned(), true)].into(),
+            ids: [("m1".to_owned(), Standing::Gone)].into(),
             again: false,
             user: Some(user.to_owned()),
             gone: vec![GoneUnsent {
@@ -1421,7 +1458,7 @@ fn a_restart_without_a_token_names_nothing() {
     wait_until("stopped", || account.shared.is_stopped());
     *account.shared.named() = Named {
         revision: 7,
-        ids: [("m1".to_owned(), true)].into(),
+        ids: [("m1".to_owned(), Standing::Gone)].into(),
         again: false,
         user: Some("u1".to_owned()),
         gone: vec![GoneUnsent {
