@@ -27,6 +27,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case selectText
         /// Shows all that can be done with it.
         case more
+        /// Opens the card of its author, of this id.
+        case author(String)
     }
 
     public let name: String
@@ -52,8 +54,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
 
     /// Made of what is drawn and of nothing else, so it cannot tell what is covered. `lead` comes first:
     /// who and when, which a row within a group does not show.
-    init(lead: String, _ parts: [RowPart], choices: RowChoices, texts: Texts) {
-        var words = Words(texts: texts, choices: choices)
+    /// `author`: whose card it offers.
+    init(lead: String, _ parts: [RowPart], choices: RowChoices, author: RowAuthor? = nil, texts: Texts) {
+        var words = Words(texts: texts, choices: choices, author: author)
         words.add(lead)
         for part in parts { words.add(part) }
         (lines, threadAt, actions) = (words.lines, words.threadAt, words.actions)
@@ -131,6 +134,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
     private struct Words {
         let texts: Texts
         let choices: RowChoices
+        let author: RowAuthor?
         private(set) var lines: [String] = []
         private(set) var threadAt: Int?
         private var links: [Way] = []
@@ -142,7 +146,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         private var failed: [FailedAction] = []
         private var thread: String?
 
-        init(texts: Texts, choices: RowChoices) { (self.texts, self.choices) = (texts, choices) }
+        init(texts: Texts, choices: RowChoices, author: RowAuthor?) {
+            (self.texts, self.choices, self.author) = (texts, choices, author)
+        }
 
         var actions: [RowAction] {
             // While something is covered a tap anywhere shows it, on a quote too.
@@ -151,7 +157,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + opened + chosen + ways
                 + (thread.map { [RowAction(name: $0, kind: .openThread)] } ?? [])
                 + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
-                + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : [])
+                + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : []) + card
         }
 
         private var opened: [RowAction] {
@@ -172,6 +178,13 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 (.more, L10n.room_timeline_more, choices.more),
             ]
             return all.filter(\.2).map { RowAction(name: texts.resolve($0.1), kind: $0.0) }
+        }
+
+        private var card: [RowAction] {
+            guard let author, let id = author.id else { return [] }
+            let what = texts.resolve(L10n.room_panel_user_info)
+            let name = SpokenRules.said(author.name).map { SpokenRules.about(shortened($0) ?? $0, what) }
+            return [RowAction(name: name ?? what, kind: .author(id))]
         }
 
         private var spoiler: String { texts.resolve(L10n.mobile_room_spoiler) }

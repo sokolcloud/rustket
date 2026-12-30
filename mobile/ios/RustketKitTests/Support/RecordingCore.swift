@@ -332,6 +332,21 @@ private final class RecordingRoom: RoomCalls {
             try await real.threadList(filter, words: words, observer: observer), record: record)
     }
 
+    func memberAction(_ userId: String, username: String, _ action: MemberAction) async throws {
+        record("member")
+        try await real.memberAction(userId, username: username, action)
+    }
+
+    func reportMessage(_ messageId: String, _ description: String) async throws {
+        record("report")
+        try await real.reportMessage(messageId, description)
+    }
+
+    func reportAuthor(ofMessage messageId: String, _ description: String) async throws {
+        record("reportAuthor")
+        try await real.reportAuthor(ofMessage: messageId, description)
+    }
+
     func detach() {
         record("detach")
         real.detach()
@@ -469,6 +484,25 @@ private final class RecordingAccount: AccountCalls {
         try await keepingErrors {
             await opened(try await real.openTarget(room, observer: RecordingRoomObserver(observer, see: rooms.see)))
         }
+    }
+
+    func openPerson(_ username: String, observer: any RoomObserver) async throws -> any RoomCalls {
+        try await keepingErrors {
+            await opened(
+                try await real.openPerson(username, observer: RecordingRoomObserver(observer, see: rooms.see)))
+        }
+    }
+
+    func userCard(_ who: UserRef, in rid: String?) async throws -> UserCard {
+        try await real.userCard(who, in: rid)
+    }
+
+    func blockPerson(_ userId: String, username: String, in rid: String?, block: Bool) async throws -> BlockOutcome {
+        try await real.blockPerson(userId, username: username, in: rid, block: block)
+    }
+
+    func reportUser(_ userId: String, _ description: String) async throws {
+        try await real.reportUser(userId, description)
     }
 
     private func opened(_ room: any RoomCalls) async -> any RoomCalls {

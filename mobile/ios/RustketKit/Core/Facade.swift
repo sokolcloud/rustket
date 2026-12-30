@@ -162,6 +162,22 @@ final class FacadeAccount: AccountCalls {
         return FacadeRoom(try await account.openTarget(target: target, observer: observer))
     }
 
+    func openPerson(_ username: String, observer: any RoomObserver) async throws -> any RoomCalls {
+        FacadeRoom(try await account.openTarget(target: .user(username: username), observer: observer))
+    }
+
+    func userCard(_ who: UserRef, in rid: String?) async throws -> UserCard {
+        try await account.userCard(who: who, rid: rid)
+    }
+
+    func blockPerson(_ userId: String, username: String, in rid: String?, block: Bool) async throws -> BlockOutcome {
+        try await account.blockPerson(userId: userId, username: username, rid: rid, block: block)
+    }
+
+    func reportUser(_ userId: String, _ description: String) async throws {
+        try await account.reportUser(userId: userId, description: description)
+    }
+
     func keptMessages() async throws -> [CoreMessage] {
         try await account.keptMessages().map {
             CoreMessage(
@@ -271,6 +287,18 @@ final class FacadeRoom: RoomCalls {
     }
 
     func markUnread(_ messageId: String) async throws { try await room.markUnread(messageId: messageId) }
+
+    func memberAction(_ userId: String, username: String, _ action: MemberAction) async throws {
+        try await room.memberAction(userId: userId, username: username, action: action)
+    }
+
+    func reportMessage(_ messageId: String, _ description: String) async throws {
+        try await room.reportMessage(messageId: messageId, description: description)
+    }
+
+    func reportAuthor(ofMessage messageId: String, _ description: String) async throws {
+        try await room.reportAuthor(messageId: messageId, description: description)
+    }
 
     func detach() { if held.detach() { room.detach() } }
 }

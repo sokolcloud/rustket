@@ -66,6 +66,16 @@ protocol AccountCalls: AnyObject, Sendable {
     /// As `openRoom`, also of a room that is not in the list: one the user is no member of opens as a preview,
     /// a hidden one is in the list again.
     func openTarget(_ room: AskedRoom, observer: any RoomObserver) async throws -> any RoomCalls
+    /// The direct message with the person of this user name, which the core begins on the server when there is none. Only
+    /// "Message" on a card calls it, never a link.
+    func openPerson(_ username: String, observer: any RoomObserver) async throws -> any RoomCalls
+    /// As the server knows the person now. `rid`: the room that the card is opened from, for what may be done there.
+    func userCard(_ who: UserRef, in rid: String?) async throws -> UserCard
+    /// Blocks the person in the direct message of the two, or takes that back; with `rid` their messages in that room are
+    /// ignored first. It can end half-way. Only `CardModel` calls it.
+    func blockPerson(_ userId: String, username: String, in rid: String?, block: Bool) async throws -> BlockOutcome
+    /// Only `ReportModel` calls it, as those of a room.
+    func reportUser(_ userId: String, _ description: String) async throws
     /// The messages that the core has taken and not sent yet, once it has read what it keeps. Empty also when the session
     /// has ended: `state()` says that by then. `AccountSnapshot.keptRevision` tells when to ask again.
     func keptMessages() async throws -> [CoreMessage]
@@ -143,7 +153,8 @@ protocol RoomCalls: AnyObject, Sendable {
     /// For the pasteboard alone: it names the server and the room.
     func messageLink(_ messageId: String) async throws -> String
     /// A change of a message is about to be asked for, by the task that is made next: a `detach()` from now on waits for
-    /// its `endChange()`. Only `MessageChanges` calls these two and the changes themselves.
+    /// its `endChange()`. Only `MessageChanges` calls these two and the changes themselves, and `PersonCalls` for the three
+    /// after them.
     func beginChange()
     func endChange()
     /// `reaction`: a key of the message's reactions, or an emoji. This and those below return once the server took it
@@ -167,6 +178,10 @@ protocol RoomCalls: AnyObject, Sendable {
     ) async throws -> any ThreadListCalls
     /// The room is unread from the message on, in the list at once, and no open handle counts as seen any more.
     func markUnread(_ messageId: String) async throws
+    /// What is done to a member of the room, and in a direct message to block the other one. Only `CardModel` calls it.
+    func memberAction(_ userId: String, username: String, _ action: MemberAction) async throws
+    func reportMessage(_ messageId: String, _ description: String) async throws
+    func reportAuthor(ofMessage messageId: String, _ description: String) async throws
     /// No callback begins afterwards. While a change is under way it is done with the end of that.
     func detach()
 }

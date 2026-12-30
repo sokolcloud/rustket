@@ -85,6 +85,8 @@ final class RoomOver {
         case .follow: model.follow(true, threadOf: id, atMs: atMs)
         case .unfollow: model.follow(false, threadOf: id, atMs: atMs)
         case .delete: open { $0.askDelete(id, atMs: atMs) }
+        // The views of the people come next.
+        case .report, .reportUser: break
         case .quote, .copyText, .selectText: break
         }
     }

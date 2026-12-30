@@ -7,7 +7,8 @@ second factor or in the browser, several workspaces side by side, and the list o
 live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
 messages can be written, quoted and edited. The menu of a message edits and quotes it, copies its text or its link, pins and
 stars it, marks it unread and deletes it, and one can react to it and see who did. The rest of what the facade offers for a
-message (`MessageAction`: forward, a discussion, report and others) is shown nowhere yet. A thread has a page of its own.
+message (`MessageAction`: forward, a discussion and others) is shown nowhere yet. A thread has a page of its own. The card of
+a person and the sheet of a report (`RustketKit/People/`) have no views yet.
 
 ## Prerequisites
 
@@ -1210,6 +1211,27 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   the finger is a gesture recognizer's (`TouchWatch`), the movement the delegate's of the scroll view.
 - `UnknownRoom`, `NotSignedIn` and the end of the list close the page without a word: the room says what there is to
   say.
+
+### People and reports
+
+In `RustketKit/People/`, opened through `AppModel+People.swift`. What the rules say stands in
+`mobile/rules/people.json`.
+
+- **One card or one report at a time** (`People.over`, of the account): opening one takes away what lies over the messages
+  (`RoomModel.over`), and a question about an edit waits under it. Both go when the page on top or the workspace changes, not
+  when only a room under the page goes, and with the question about a link, a sign-out and the end of the session; the
+  background closes neither. The question before somebody is muted,
+  removed or blocked belongs to the card (`CardModel.question`) and goes with it.
+- **A card is read, never made of the row**: when it opens, at "Retry" and after an action whose end says so. It is not
+  live. An answer for a card that has gone is dropped.
+- **What is asked for belongs to the account** (`PersonCalls`), with the contract of `MessageChanges` for a sign-out:
+  nothing that has gone ends it, and nothing is asked again by itself. A closed card tells only a failure, a block that could
+  not ignore, and that nobody knows, if nobody has heard it yet. Where nobody knows whether a block
+  was done, the card that is read afterwards says it.
+- "Message" (`AppModel.write(to:)`) is the only place that opens a direct message with a person. It has a call of its own
+  (`AccountCalls.openPerson`), not a case of `AskedRoom`, so that no link can do it.
+- The text of a report stands in `ReportModel` and in the call that sends it. It goes with the sheet, also while the report
+  is on its way: then the end is told once.
 
 ### An edit
 

@@ -35,14 +35,20 @@ public struct RichRun: Equatable, Sendable, Unprinted {
     public let role: RunRole
     /// Where a tap leads: only an address that `LinkRules` opens.
     public let link: URL?
+    /// The user name of a mention whose tap opens a card: not of the reader's own.
+    public let person: String?
     /// It is covered until the spoilers of the row are shown.
     let isSpoiler: Bool
 
-    init(_ text: String, style: RunStyle = [], role: RunRole = .plain, link: URL? = nil, isSpoiler: Bool = false) {
+    init(
+        _ text: String, style: RunStyle = [], role: RunRole = .plain, link: URL? = nil, person: String? = nil,
+        isSpoiler: Bool = false
+    ) {
         self.text = text
         self.style = style
         self.role = role
         self.link = link
+        self.person = person
         self.isSpoiler = isSpoiler
     }
 
@@ -62,6 +68,7 @@ public struct RichRun: Equatable, Sendable, Unprinted {
 
     fileprivate func looksLike(_ other: RichRun) -> Bool {
         style == other.style && role == other.role && isSpoiler == other.isSpoiler && link == other.link
+            && person == other.person
     }
 }
 
@@ -479,7 +486,8 @@ public enum RichRules {
         if span.code || inCode { style.insert(.code) }
         let link = LinkRules.link(span.link)
         let role = link != nil ? .link : span.mention.map { mention($0, me: me) } ?? .plain
-        return RichRun("", style: style, role: role, link: link, isSpoiler: span.spoiler)
+        let person = link == nil ? span.mention.flatMap { CardRules.ofMention($0, me: me) } : nil
+        return RichRun("", style: style, role: role, link: link, person: person, isSpoiler: span.spoiler)
     }
 
     private static func mention(_ mention: MentionRef, me: String?) -> RunRole {
@@ -487,8 +495,7 @@ public enum RichRules {
         case .all, .here: return .mentionOfAll
         case .room: return .mention
         case .user:
-            return me.map { mention.target.caseInsensitiveCompare($0) == .orderedSame } ?? false
-                ? .mentionOfMe : .mention
+            return CardRules.isMe(mention.target, me) ? .mentionOfMe : .mention
         }
     }
 }

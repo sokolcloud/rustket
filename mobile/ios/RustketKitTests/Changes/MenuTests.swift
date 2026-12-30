@@ -51,10 +51,9 @@ final class MenuTests: WritingAppTestCase {
             menu.groups,
             [
                 [.replyThread, .quote, .reactions], [.copyText, .selectText, .copyLink],
-                [.pin, .unpin, .star, .unstar, .markUnread, .follow, .unfollow], [.delete],
+                [.pin, .unpin, .star, .unstar, .markUnread, .follow, .unfollow], [.delete, .report, .reportUser],
             ])
         XCTAssertEqual(menu.quick.map(\.emoji), QuickRules.emoji)
-        XCTAssertEqual(menu.groups.last?.last, .delete)
         XCTAssertEqual(MenuEntry.allCases.filter(\.isDestructive), [.delete])
         XCTAssertEqual(
             menu.groups.joined().map { Texts.english.resolve($0.name) }.prefix(6),

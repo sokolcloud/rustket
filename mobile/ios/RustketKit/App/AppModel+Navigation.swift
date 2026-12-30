@@ -80,7 +80,7 @@ extension AppModel {
     /// A page, a sheet or a question of the room on top lies over the app.
     public var isRoomCovered: Bool {
         guard case .chat(let chat)? = places.last else { return false }
-        return openRooms.model(chat)?.isCovered == true
+        return openRooms.model(chat)?.isCovered == true || people?.over != nil
     }
 
     /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.

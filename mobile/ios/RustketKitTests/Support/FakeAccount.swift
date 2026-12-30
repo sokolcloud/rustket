@@ -29,6 +29,7 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     typealias Begin = @Sendable (_ service: String?) async throws -> BrowserLoginRequest
 
     let id: String
+    let people = FakePeople()
     private let lock = NSLock()
     private var shownInfo: AccountInfo
     private var shownState: AccountSnapshot
@@ -430,6 +431,24 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         try opened.publish(timeline)
         lock.withLock { openedRooms.append(opened) }
         return opened
+    }
+
+    func openPerson(_ username: String, observer: any RoomObserver) async throws -> any RoomCalls {
+        let timeline = try await people.open(username)
+        let opened = FakeRoom(timeline.rid, observer: observer)
+        try opened.publish(timeline)
+        lock.withLock { openedRooms.append(opened) }
+        return opened
+    }
+
+    func userCard(_ who: UserRef, in rid: String?) async throws -> UserCard { try await people.card(who, rid) }
+
+    func blockPerson(_ userId: String, username: String, in rid: String?, block: Bool) async throws -> BlockOutcome {
+        try await people.block(userId, username, rid, block)
+    }
+
+    func reportUser(_ userId: String, _ description: String) async throws {
+        try await people.report(.reportUser(userId), description)
     }
 
     private func read<T>(_ value: () -> T) -> T {

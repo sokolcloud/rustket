@@ -40,7 +40,8 @@ extension RoomModel {
     /// Not on the page that slides away from under another one of this room.
     private var asked: OverRoom? {
         let edit = writing.edit
-        guard edit.room === self, let question = edit.question, let message = question.next?.message ?? edit.message
+        guard edit.room === self, !around.isUnderPerson(), let question = edit.question,
+            let message = question.next?.message ?? edit.message
         else { return nil }
         let atMs = message == edit.message ? edit.atMs : nil
         return OverRoom(number: question.over, message: message, atMs: atMs, kind: .edit(question))
@@ -52,8 +53,9 @@ extension RoomModel {
     /// "Who reacted" over the room. Nil: it is not open.
     public var who: ReactedModel? { if case .reacted(let who)? = over?.kind { who } else { nil } }
 
-    /// In place of what was there.
+    /// In place of what was there, but never beside a card or a report.
     func lay(_ kind: OverRoom.Kind, _ id: String, atMs: Int64?) {
+        guard !around.isUnderPerson() else { return }
         overs += 1
         viewer = nil
         files.close()

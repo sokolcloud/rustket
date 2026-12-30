@@ -57,7 +57,7 @@ final class RoomEarTests: RoomReadingTestCase {
             R.card(title: "secret", link: Self.link, text: "secret"),
         ]
         let ear = try await open(last: R.row(body, attachments: within, collapsed: .ignoredAuthor))
-        XCTAssertEqual(ear.actions.map(\.name), ["Show message"])
+        XCTAssertEqual(ear.actions.map(\.name), ["Show message", "Bob: User info"])
         XCTAssertFalse(ear.label.contains("secret"))
         XCTAssertEqual(ear.object.accessibilityValue ?? "", "")
         try XCTUnwrap(ear.own.first).act()

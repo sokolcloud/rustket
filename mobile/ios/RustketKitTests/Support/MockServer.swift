@@ -113,6 +113,8 @@ final class MockServer: Sendable {
         case change, react, delete, edit, pin, star, unread, follow
         /// The replies of a thread, and the threads of a room.
         case thread, threads
+        /// Of the scene `people`: `member` is all that is done to a person, the rest a part of it.
+        case people, roles, member, ignore, block, create, hide, report
     }
     enum Answer: String {
         case ok, hold, cut, error
@@ -247,6 +249,38 @@ final class MockServer: Sendable {
     func changes() async throws -> [Changed] {
         let all: AllChanged = try await ask("GET", "changes")
         return all.changes
+    }
+
+    /// Something that was done to a person, in order of arrival.
+    struct Deed: Decodable, Sendable {
+        /// The last part of its path.
+        let what: String
+        let done: Bool
+        /// Of an ignore or a block: whether it begins or ends.
+        let on: Bool?
+        /// Of a direct message that was asked for: it was not there before.
+        let made: Bool?
+    }
+
+    private struct AllDeeds: Decodable { let members: [Deed] }
+
+    func members() async throws -> [Deed] {
+        let all: AllDeeds = try await ask("GET", "members")
+        return all.members
+    }
+
+    struct Reported: Decodable, Sendable {
+        /// "message" or "user".
+        let what: String
+        let length: Int
+        let done: Bool
+    }
+
+    private struct AllReported: Decodable { let reports: [Reported] }
+
+    func reports() async throws -> [Reported] {
+        let all: AllReported = try await ask("GET", "reports")
+        return all.reports
     }
 
     struct Stored: Decodable, Sendable {

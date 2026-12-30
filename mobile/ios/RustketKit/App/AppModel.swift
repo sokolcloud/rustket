@@ -25,11 +25,11 @@ public final class AppModel {
             defer { openRooms.refresh() }
             guard oldValue.path != navigator.path else { return }
             let top = navigator.path?.places.last
-            // A link from outside does not hang on the page: only the person ends its way (`dropRequest`).
-            if way.request == nil,
-                oldValue.path?.places.last != top || oldValue.path?.server != navigator.path?.server
-            {
-                way.end()
+            // Not when only a room under the page has gone.
+            if oldValue.path?.places.last != top || oldValue.path?.server != navigator.path?.server {
+                // A link from outside does not hang on the page: only the person ends its way (`dropRequest`).
+                if way.request == nil { way.end() }
+                closePeople()
             }
             if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
             openRooms.follow(navigator.path, make: opened, makeThreads: openedThreads, leave: letGo)
@@ -717,6 +717,7 @@ public final class AppModel {
     private func warn(_ next: LinkRoute.Warning) {
         warnings += 1
         openRooms.closeOvers()
+        closePeople()
         warning = LinkWarning(id: warnings, title: next.title, body: next.body)
     }
 

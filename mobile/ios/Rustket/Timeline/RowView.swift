@@ -117,6 +117,8 @@ struct RowView: View, Unprinted {
         case .copy: acts.choose(.copyText, row.id, atMs: row.atMs)
         case .selectText: acts.choose(.selectText, row.id, atMs: row.atMs)
         case .more: acts.more(row.id, row.atMs, nil)
+        // The views of the people come next.
+        case .author: break
         }
     }
 

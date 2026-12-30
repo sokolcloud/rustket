@@ -162,7 +162,8 @@ final class ReadingFlowTests: TimelineFlowTestCase {
         let sentence = Texts.english.resolve(L10n.room_render_sys_rm)
         XCTAssertTrue(removed.parts.last == .placeholder(RowPlaceholder(text: sentence, symbol: nil)))
         XCTAssertTrue(removed.spoken.label.hasSuffix("9:20\n\(sentence)"))
-        XCTAssertEqual(removed.spoken.actions.count, 0)
+        XCTAssertEqual(removed.spoken.actions.count, 1, "its author's card")
+        XCTAssertEqual(removed.spoken.ways.count, 0)
     }
 
     func testWhatIsSpecialInSomeRows() async throws {

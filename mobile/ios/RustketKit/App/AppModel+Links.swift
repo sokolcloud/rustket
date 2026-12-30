@@ -112,9 +112,38 @@ extension AppModel {
             return arrive(
                 Chat(rid: rid, thread: thread), message: message, of: account, isOver: isOver, from: start)
         }
+        await enter(
+            thread: thread, message: message, of: account, number, isOver: isOver, from: start,
+            open: { try await account.open(asked) }, sentence: RoomLinks.sentence(unopened:))
+    }
+
+    /// To the direct message with a person, over the rooms that are open.
+    func go(to person: CardMessage, of account: AccountModel, _ number: Int) async {
+        let open: @MainActor () async throws -> OpenedRoom
+        switch person {
+        case .room(let rid):
+            guard way.isOn(number) else { return }
+            if isAtHand(rid, of: account, isOver: true) {
+                way.end()
+                return arrive(Chat(rid: rid), message: nil, of: account, isOver: true)
+            }
+            open = { try await account.open(.id(rid)) }
+        case .person(let username): open = { try await account.openPerson(username) }
+        }
+        await enter(
+            message: nil, of: account, number, isOver: true, open: open, sentence: CardRules.unopened)
+    }
+
+    /// `open`: the server is asked for the room; `sentence`: why it has not come, nil: nothing is said.
+    private func enter(
+        thread: String? = nil, message: String?, of account: AccountModel, _ number: Int, isOver: Bool,
+        from start: Start? = nil, open: @MainActor () async throws -> OpenedRoom,
+        sentence: (any Error) -> LocalizedText?
+    ) async {
+        guard way.isOn(number) else { return }
         way.opens()
         do {
-            let opened = try await account.open(asked)
+            let opened = try await open()
             guard way.isOn(number) else { return opened.close() }
             way.end()
             let chat = Chat(rid: opened.chat.rid, thread: thread)
@@ -128,7 +157,7 @@ extension AppModel {
         } catch {
             guard way.isOn(number) else { return }
             way.end()
-            if let sentence = RoomLinks.sentence(unopened: error) { messages.post(sentence) }
+            if let sentence = sentence(error) { messages.post(sentence) }
         }
     }
 

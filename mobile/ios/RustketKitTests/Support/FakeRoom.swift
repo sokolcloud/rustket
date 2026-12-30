@@ -105,6 +105,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var threadsAnswer: (@Sendable (_ list: FakeThreadList) async throws -> Void)?
     private var madeThreads: [FakeThreadList] = []
     let edits = FakeEdits()
+    let people = FakePeople()
     private let held = HeldDetach()
     private var given: [String] = []
     private var givenIds: [String] = []
@@ -566,6 +567,21 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         guard count("detach") == 0 else { throw FfiError.UnknownRoom }
         lock.withLock { made.append("edit \(messageId)") }
         try await edits.save(messageId, text, base: base)
+    }
+
+    func memberAction(_ userId: String, username: String, _ action: MemberAction) async throws {
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        try await people.member(userId, username, action)
+    }
+
+    func reportMessage(_ messageId: String, _ description: String) async throws {
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        try await people.report(.reportMessage(messageId), description)
+    }
+
+    func reportAuthor(ofMessage messageId: String, _ description: String) async throws {
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        try await people.report(.reportAuthor(messageId), description)
     }
 
     func detach() { if held.detach() { detached() } }

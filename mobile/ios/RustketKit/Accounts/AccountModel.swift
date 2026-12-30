@@ -26,6 +26,9 @@ public final class AccountModel: Identifiable {
     public var lastDone: ChangeDone? { lastDones.last }
     static let mostDones = 8
 
+    /// The card of a person and the report.
+    public let people: People
+
     @ObservationIgnored private let composers: Composers
     @ObservationIgnored private let leftRooms: LeftRooms
     @ObservationIgnored private let files: AccountFiles
@@ -119,6 +122,7 @@ public final class AccountModel: Identifiable {
         files = AccountFiles(
             downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
             copies: SharedCopies(disk), disk: disk)
+        people = People(calls: PersonCalls(calls, tracker: tracker), clock: clock, log: log)
         self.isOnTop = isOnTop
         self.areThreadsOnTop = areThreadsOnTop
         self.named = named
@@ -154,6 +158,7 @@ public final class AccountModel: Identifiable {
             tell: tell, log: log)
         owner.account = self
         changes.told = { [weak self] in self?.changed($0) }
+        people.tell = { [weak self] in self?.tells($0, of: $1?.chat, named: $1?.name) }
         let feed = AccountFeed(
             calls: calls,
             onState: { [weak self] in self?.show($0) },
@@ -204,8 +209,10 @@ public final class AccountModel: Identifiable {
             composers.entered()
             if let user = state.me?.userId { composers.signedIn(user) }
             changes.release()
+            people.release()
         } else if number == signOuts {
             changes.drop()
+            people.drop()
         }
         if let failure {
             isUnsaid = false
@@ -285,10 +292,23 @@ public final class AccountModel: Identifiable {
 
     /// Whoever asks closes the room, also when it is not wanted any more.
     func open(_ room: AskedRoom) async throws -> OpenedRoom {
+        try await opened("room of a link") { try await $0.openTarget(room, observer: $1) }
+    }
+
+    /// The same, the direct message with this person.
+    func openPerson(_ username: String) async throws -> OpenedRoom {
+        try await opened("direct message") { try await $0.openPerson(username, observer: $1) }
+    }
+
+    /// `what`: for the log.
+    private func opened(
+        _ what: String,
+        _ open: @Sendable (any AccountCalls, any RoomObserver) async throws -> any RoomCalls
+    ) async throws -> OpenedRoom {
         guard let calls else { throw FfiError.AccountStopped }
         let feed = RoomFeed()
         do {
-            let opened = try await tracker.run { try await calls.openTarget(room, observer: feed.relay) }
+            let opened = try await tracker.run { try await open(calls, feed.relay) }
             let room = OpenedRoom(calls: opened, feed: feed)
             guard self.calls != nil else {
                 room.close()
@@ -300,7 +320,7 @@ public final class AccountModel: Identifiable {
             // Nor is the app's own end a failure, or that there is no such room.
             guard self.calls != nil else { throw error }
             if case .unknownRoom? = (error as? FfiError)?.info().kind { throw error }
-            log("room of a link not opened: \(ErrorName.of(error))")
+            log("\(what) not opened: \(ErrorName.of(error))")
             throw error
         }
     }
@@ -327,7 +347,8 @@ public final class AccountModel: Identifiable {
             saidLost: { [weak leftRooms] in leftRooms?.saidGone(chat) },
             lostByLeft: { [weak leftRooms] in leftRooms?.end(ofGone: chat) },
             isThreadOnTop: { [isOnTop] in isOnTop(Chat(rid: chat.rid, thread: $0)) },
-            threadIsGone: { [weak composers] in composers?.threadIsGone(chat) }, elsewhere: elsewhere)
+            threadIsGone: { [weak composers] in composers?.threadIsGone(chat) }, elsewhere: elsewhere,
+            isUnderPerson: { [weak people] in people?.over != nil })
         let desk = composers.desk(chat)
         let model =
             if let opened {
@@ -377,7 +398,12 @@ public final class AccountModel: Identifiable {
         room.map { L10n.mobile_room_left_gone(room: $0) } ?? L10n.mobile_room_left_gone_unnamed
     }
 
-    /// The room's name stands before the sentence wherever the message is not on screen.
+    /// The room's name stands before the sentence wherever that is not on top. Nil: it is of no room, or has no name.
+    private func tells(_ sentence: LocalizedText, of chat: Chat?, named name: String?) {
+        guard let chat, let name, !isOnTop(chat) else { return tell(sentence) }
+        tell(L10n.mobile_notice_in_room(room: named(name), text: sentence))
+    }
+
     private func changed(_ told: ChangeTold) {
         switch told.end {
         case .done:
@@ -405,9 +431,15 @@ public final class AccountModel: Identifiable {
 
     private func end(_ end: End) {
         switch end {
-        case .signedOut: changes.hold()
-        case .sessionEnded: changes.drop()
-        case .removed, .closed: changes.close()
+        case .signedOut:
+            changes.hold()
+            people.hold()
+        case .sessionEnded:
+            changes.drop()
+            people.drop()
+        case .removed, .closed:
+            changes.close()
+            people.close()
         }
         switch end {
         case .signedOut, .removed: composers.signedOut()

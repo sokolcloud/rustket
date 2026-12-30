@@ -115,10 +115,11 @@ final class QuoteRulesTests: XCTestCase {
         func actions(_ row: MessageRow) -> [String] {
             RowValue(row, in: R.context()).face(startsGroup: true).spoken.actions.map(\.name)
         }
-        XCTAssertEqual(actions(R.row(body)), ["Quote", "Copy text", "Select text…", "More", "Link: the plan"])
+        XCTAssertEqual(
+            actions(R.row(body)), ["Quote", "Copy text", "Select text…", "More", "Link: the plan", "Bob: User info"])
         XCTAssertEqual(
             actions(R.row(body, delivery: failure)),
-            ["Retry", "Discard", "Copy text", "Select text…", "Link: the plan"])
+            ["Retry", "Discard", "Copy text", "Select text…", "Link: the plan", "Bob: User info"])
     }
 
     // Words

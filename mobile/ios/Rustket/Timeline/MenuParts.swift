@@ -20,6 +20,7 @@ extension MenuEntry {
         case .markUnread: "envelope.badge"
         case .follow: "bell"
         case .unfollow: "bell.slash"
+        case .report, .reportUser: "flag"
         case .delete: "trash"
         }
     }

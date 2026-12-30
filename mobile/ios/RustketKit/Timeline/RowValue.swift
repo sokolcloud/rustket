@@ -21,6 +21,13 @@ public struct RowFormats: Equatable, Sendable, Unprinted {
     /// The time of day; nil for a moment no calendar is meant for, which a message can name.
     func time(_ ms: Int64) -> String? { Self.date(ms)?.formatted(timeStyle) }
 
+    /// The time of day so far from UTC.
+    func time(_ ms: Int64, offsetMs: Int64) -> String? {
+        var style = timeStyle
+        style.timeZone = .gmt
+        return Self.date(ms + offsetMs)?.formatted(style)
+    }
+
     /// With its date.
     func stamp(_ ms: Int64) -> String? { Self.date(ms)?.formatted(stampStyle) }
 
@@ -85,6 +92,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
 }
 
 public struct RowAuthor: Equatable, Sendable, Unprinted {
+    /// For their card. Nil: there is none.
+    public let id: String?
     /// Empty when the server named nobody.
     public let name: String
     public let avatarUrl: String?
@@ -95,6 +104,7 @@ public struct RowAuthor: Equatable, Sendable, Unprinted {
 
 extension RowAuthor {
     init(_ author: Author) {
+        id = CardRules.ofAuthor(author)
         name = SpokenRules.said(author.name) ?? author.username.flatMap(SpokenRules.said) ?? ""
         avatarUrl = author.avatarUrl
         letter = AvatarRules.letter(name)
@@ -485,7 +495,8 @@ private struct RowBuilding {
         // The marks are of the message.
         let quiet = RowHeader(author: header.author, time: header.time, marks: [])
         let spoken = RowSpoken(
-            lead: RowRules.joined([quiet.author.name, quiet.time]), parts, choices: .none, texts: context.texts)
+            lead: RowRules.joined([quiet.author.name, quiet.time]), parts, choices: .none, author: quiet.author,
+            texts: context.texts)
         return RowValue.Look(
             first: RowFace(parts: [.header(quiet)] + parts, spoken: spoken, choices: .none),
             following: RowFace(parts: parts, spoken: spoken, choices: .none))
@@ -503,7 +514,7 @@ private struct RowBuilding {
         }
         let first = parts(content, header: header)
         let lead = RowRules.joined([header.author.name, header.time] + header.marks.map(\.words))
-        let spoken = RowSpoken(lead: lead, first, choices: choices, texts: context.texts)
+        let spoken = RowSpoken(lead: lead, first, choices: choices, author: header.author, texts: context.texts)
         return RowValue.Look(
             first: RowFace(parts: first, spoken: spoken, choices: choices),
             following: RowFace(parts: parts(content, header: nil), spoken: spoken, choices: choices))

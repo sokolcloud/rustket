@@ -5,6 +5,7 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
     case replyThread, quote, reactions
     case copyText, selectText, copyLink
     case edit, pin, unpin, star, unstar, markUnread, follow, unfollow
+    case report, reportUser
     case delete
 
     public var name: LocalizedText {
@@ -23,6 +24,8 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
         case .markUnread: return L10n.room_timeline_act_mark_unread
         case .follow: return L10n.room_timeline_act_follow
         case .unfollow: return L10n.room_timeline_act_unfollow
+        case .report: return L10n.room_timeline_act_report
+        case .reportUser: return L10n.moderation_act_report_user
         case .delete: return L10n.room_timeline_act_delete
         }
     }
@@ -36,7 +39,7 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
         case .replyThread, .quote, .reactions: return 0
         case .copyText, .selectText, .copyLink: return 1
         case .edit, .pin, .unpin, .star, .unstar, .markUnread, .follow, .unfollow: return 2
-        case .delete: return 3
+        case .report, .reportUser, .delete: return 3
         }
     }
 }
@@ -103,13 +106,15 @@ public enum MenuRules {
         case .star: return .star
         case .unstar: return .unstar
         case .markUnread: return .markUnread
+        case .report: return .report
+        case .reportUser: return .reportUser
         case .delete: return .delete
         case .replyInThread: return .replyThread
         case .follow: return .follow
         case .unfollow: return .unfollow
         // The quick reactions.
         case .react: return nil
-        case .report, .reportUser, .forward, .startDiscussion: return nil
+        case .forward, .startDiscussion: return nil
         }
     }
 }

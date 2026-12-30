@@ -63,7 +63,8 @@ final class OneReporterTests: XCTestCase {
         XCTAssertEqual(opens, ["RustketKit/Timeline/RoomModel.swift"])
     }
 
-    /// The core begins a direct message with a person whom it is asked to open: nothing here names one to it.
+    /// The core begins a direct message with a person whom it is asked to open: only "Message" on a card names one to it,
+    /// by a call that no link has.
     func testNoLinkOpensAPerson() throws {
         let sources = try sources()
         let opens = try Self.callers(of: "openTarget", in: sources)
@@ -75,7 +76,19 @@ final class OneReporterTests: XCTestCase {
         let facade = try String(
             contentsOf: Self.ios.appendingPathComponent("RustketKit/Core/Facade.swift"), encoding: .utf8)
         XCTAssertTrue(facade.contains("func openTarget(_ room: AskedRoom,"))
-        XCTAssertFalse(facade.contains(person))
+        XCTAssertEqual(facade.matches(of: person).count, 1)
+        let own = try Regex("func openPerson\\([^{]*\\{[^}]*\\.user\\(username")
+        XCTAssertTrue(facade.contains(own))
+        XCTAssertEqual(
+            try Self.callers(of: "openPerson", in: sources),
+            ["RustketKit/Accounts/AccountModel.swift", "RustketKit/App/AppModel+Links.swift"])
+        // Whom, only a card says, and only `write(to:)` goes there.
+        XCTAssertEqual(
+            sources.filter { $0.text.contains("CardRules.message(") }.map(\.file),
+            ["RustketKit/App/AppModel+People.swift"])
+        XCTAssertEqual(
+            sources.filter { $0.text.contains("go(to: message") }.map(\.file),
+            ["RustketKit/App/AppModel+People.swift"])
     }
 
     func testACallIsFound() throws {

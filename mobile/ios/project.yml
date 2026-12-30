@@ -192,7 +192,7 @@ targets:
       - path: RustketKitTests/Support/Resolved.swift
       # A whole core without a server, for a room's screen.
       - path: RustketKitTests/Support
-        includes: [FakeAccount.swift, FakeCore.swift, FakeEdits.swift, FakeLife.swift, FakeLog.swift,
+        includes: [FakeAccount.swift, FakeCore.swift, FakeEdits.swift, FakeLife.swift, FakeLog.swift, FakePeople.swift,
           FakePictures.swift, FakePush.swift, FakeRoom.swift, FakeServers.swift, FakeThreadList.swift, Gate.swift,
           HeldFiles.swift, ManualClock.swift, Records.swift, RoomRecords.swift, TempDirs.swift]
     dependencies:

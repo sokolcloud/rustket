@@ -258,7 +258,7 @@ final class RowValueTests: XCTestCase {
                 XCTAssertFalse(strings(in: face).contains { $0.lowercased().contains("not sent") }, "\(reason)")
                 XCTAssertEqual(
                     face.spoken.actions.map(\.name),
-                    (isOn && mayWrite ? ["Send now"] : []) + ["Discard", "Copy text", "Select text…"])
+                    (isOn && mayWrite ? ["Send now"] : []) + ["Discard", "Copy text", "Select text…", "Bob: User info"])
             }
         }
     }
@@ -290,7 +290,9 @@ final class RowValueTests: XCTestCase {
             XCTAssertEqual(face.failed?.text, Texts.english.resolve(L10n.cache_waiting_key), "case \(index)")
             XCTAssertEqual(face.failed?.reason, why.map(Texts.english.resolve), "case \(index)")
             XCTAssertEqual(face.failed?.actions.map(\.isOn), [false, true], "case \(index)")
-            XCTAssertEqual(face.spoken.actions.map(\.name), ["Discard", "Copy text", "Select text…"], "case \(index)")
+            XCTAssertEqual(
+                face.spoken.actions.map(\.name), ["Discard", "Copy text", "Select text…", "Bob: User info"],
+                "case \(index)")
             XCTAssertFalse(strings(in: face).contains { $0.contains("Send now") && $0 != "Send now" }, "case \(index)")
         }
     }

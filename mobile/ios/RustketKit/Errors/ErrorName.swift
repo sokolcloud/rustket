@@ -4,8 +4,11 @@ import RustketCore
 /// `FfiError`. Never a value: a kind can carry a host or an id, and the reason the server's words.
 enum ErrorName {
     static func of(_ error: any Error) -> String {
-        guard let kind = (error as? FfiError)?.info().kind else { return "\(type(of: error))" }
+        (error as? FfiError).map { of($0.info()) } ?? "\(type(of: error))"
+    }
+
+    static func of(_ info: ErrorInfo) -> String {
         // The name of a case with values is the label of its only child.
-        return Mirror(reflecting: kind).children.first?.label ?? "\(kind)"
+        Mirror(reflecting: info.kind).children.first?.label ?? "\(info.kind)"
     }
 }
