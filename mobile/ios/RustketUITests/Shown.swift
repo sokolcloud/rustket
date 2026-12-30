@@ -37,7 +37,7 @@ struct Shown {
     private(set) var controls: [Part] = []
     /// The lines of an open menu, whose height the system decides.
     private(set) var menu: [Part] = []
-    /// Its place: the tree has lines beyond it, too.
+    /// The part of it that shows: at a large text its list and the lines reach beyond the box around them.
     private(set) var menuPlace = CGRect.zero
     /// The system's search field, its "Clear text" and "close", whose sizes the system decides.
     private(set) var search: [Part] = []
@@ -71,7 +71,7 @@ struct Shown {
     private static let idsOfLines = ["composer.line", "composer.agree", "bar.jump", "bar.words"]
 
     init(_ snapshot: any XCUIElementSnapshot) {
-        add(snapshot, inKeyboard: false, inMenu: false, inSearch: false, inRow: false)
+        add(snapshot, within: snapshot.frame, inKeyboard: false, inMenu: false, inSearch: false, inRow: false)
         takeCloseOfSearch()
         guard let close = controls.first(where: { Self.idsOfClose.contains($0.id) }) else { return }
         func isOfBar(_ part: Part) -> Bool {
@@ -127,7 +127,8 @@ struct Shown {
     }
 
     private mutating func add(
-        _ element: any XCUIElementSnapshot, inKeyboard: Bool, inMenu: Bool, inSearch: Bool, inRow: Bool
+        _ element: any XCUIElementSnapshot, within box: CGRect, inKeyboard: Bool, inMenu: Bool, inSearch: Bool,
+        inRow: Bool
     ) {
         let part = Part(element)
         // Beside the keyboard its window holds "Next keyboard" and "Dictate".
@@ -140,7 +141,7 @@ struct Shown {
         let isOurs = part.type == .collectionView && ["rooms.list", "timeline"].contains(part.id)
         if isOurs, part.id == "timeline" { hasTimeline = true } else if isOurs { hasRooms = true }
         let isMenu = !inMenu && part.type == .collectionView && !isOurs && !Self.holdsChoices(element)
-        if isMenu { menuPlace = part.frame }
+        if isMenu { menuPlace = part.frame.intersection(box) }
         let inMenu = inMenu || isMenu
         // A field of ours has an identifier, and so has every button of ours.
         let inSearch = inSearch || part.type == .searchField && part.id.isEmpty
@@ -163,7 +164,7 @@ struct Shown {
             if inMenu { menu.append(part) } else { controls.append(part) }
         }
         for child in element.children {
-            add(child, inKeyboard: inKeyboard, inMenu: inMenu, inSearch: inSearch, inRow: inRow)
+            add(child, within: part.frame, inKeyboard: inKeyboard, inMenu: inMenu, inSearch: inSearch, inRow: inRow)
         }
     }
 
