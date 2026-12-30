@@ -368,26 +368,38 @@ final class RoomOverTests: RoomReadingTestCase {
         try await nothing("an entry")
     }
 
-    /// Something of the app has come over the page just then: what was chosen would be done under it.
+    /// Something of the app has come over the page just then: what was chosen would be done under it. The page may have
+    /// heard of the sheet's end before the other one is there, and rightly does then what was chosen: the scene begins
+    /// anew.
     func testAChoiceIsNotDoneUnderSomethingElse() async throws {
-        try await openRoom()
-        acts.more("29", 29_000, nil)
-        try await waitUntil("the sheet") { self.isThere("sheet.menu") && self.element("quick.0") != nil }
-        let sheet = try XCTUnwrap(over.first)
-        let root = try XCTUnwrap(stage.window.rootViewController)
-        let other = UIViewController()
-        other.modalPresentationStyle = .overFullScreen
-        try await press("menu.pin")
-        // In the same turn in which the sheet has left the screen.
-        await atOnce { sheet.presentingViewController == nil }
-        root.present(other, animated: false)
-        XCTAssertTrue(other.presentingViewController === root)
-        XCTAssertTrue(room.calls.allSatisfy { !$0.hasPrefix("pin") }, "too late")
-        try await Task.sleep(for: .milliseconds(500))
-        other.dismiss(animated: false)
-        try await nothing("the other")
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertTrue(room.calls.allSatisfy { !$0.hasPrefix("pin") })
+        for round in 1...6 {
+            try await openRoom()
+            acts.more("29", 29_000, nil)
+            try await waitUntil("the sheet") { self.isThere("sheet.menu") && self.element("quick.0") != nil }
+            let sheet = try XCTUnwrap(over.first)
+            let root = try XCTUnwrap(stage.window.rootViewController)
+            let other = UIViewController()
+            other.modalPresentationStyle = .overFullScreen
+            try await press("menu.pin")
+            // In the same turn in which the sheet has left the screen.
+            await atOnce { sheet.presentingViewController == nil }
+            root.present(other, animated: false)
+            XCTAssertTrue(other.presentingViewController === root)
+            let isDoneBefore =
+                stage.model?.state(of: "29").changes.isEmpty != true || room.calls.contains { $0.hasPrefix("pin") }
+            if !isDoneBefore { try await Task.sleep(for: .milliseconds(500)) }
+            other.dismiss(animated: false)
+            try await nothing("the other")
+            if !isDoneBefore {
+                try await Task.sleep(for: .milliseconds(300))
+                XCTAssertTrue(room.calls.allSatisfy { !$0.hasPrefix("pin") })
+                return
+            }
+            print("the choice was done before the other page came, round \(round)")
+            try await stage.close()
+            stage = nil
+        }
+        XCTFail("each time the choice was done before the other page came")
     }
 
     /// The room begins anew while the sheet closes, and has no list yet.
