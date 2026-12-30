@@ -46,7 +46,7 @@ private enum ViewSourceRules {
     static let heldSizes = [
         "Rustket/Screens/RoomListScreen.swift": ["...DynamicTypeSize.xxLarge", "...DynamicTypeSize.accessibility1"],
         "Rustket/Screens/RoomScreen.swift": ["...DynamicTypeSize.xxLarge"],
-        "Rustket/Screens/ThreadBar.swift": ["...DynamicTypeSize.xxLarge"],
+        "Rustket/Screens/ThreadBar.swift": ["...DynamicTypeSize.xxLarge", "...DynamicTypeSize.xxLarge"],
         "Rustket/Screens/WorkspaceMenu.swift": ["...DynamicTypeSize.accessibility1"],
         "Rustket/Screens/RoomLine.swift": ["...DynamicTypeSize.accessibility3"],
     ]

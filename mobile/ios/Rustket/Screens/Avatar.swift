@@ -58,6 +58,28 @@ struct Avatar: View, Unprinted {
     }
 }
 
+/// The picture of somebody whose name is not known: until it is there only the ground.
+struct NamelessFace: View, Unprinted {
+    let address: String
+    let ground: UInt32
+    let side: CGFloat
+
+    @Environment(\.avatars) private var avatars
+
+    var body: some View {
+        Group {
+            if let avatars {
+                ServerAvatar(source: avatars, address: address, side: side) { Color(rgb: ground) }
+            } else {
+                Color(rgb: ground)
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(.rect(cornerRadius: side / 5))
+        .accessibilityHidden(true)
+    }
+}
+
 /// What the loader has for the address, and `letter` until then. It alone is drawn again when a picture comes.
 private struct ServerAvatar<Letter: View>: View, Unprinted {
     let source: AvatarSource

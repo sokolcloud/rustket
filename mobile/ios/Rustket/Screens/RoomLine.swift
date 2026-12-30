@@ -184,7 +184,7 @@ struct RoomName: View, Unprinted {
 }
 
 /// The whole number, never "99+".
-private struct Pill: View {
+struct Pill: View {
     let badge: Badge
 
     @Environment(\.colorScheme) private var scheme
@@ -204,7 +204,7 @@ private struct Pill: View {
     }
 }
 
-private struct Dot: View {
+struct Dot: View {
     let tone: BadgeTone
 
     @Environment(\.colorScheme) private var scheme

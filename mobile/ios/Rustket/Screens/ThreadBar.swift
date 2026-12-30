@@ -42,27 +42,42 @@ struct ThreadBellButton: View, Unprinted {
 
     var body: some View {
         if let bell = model.bell {
-            let words = [bell.label, bell.isBusy ? L10n.mobile_details_busy : nil].compactMap(\.self)
-            choices(bell)
+            BellChoices(bell: bell) { model.ring($0) }
                 .disabled(bell.isBusy)
                 .accessibilityLabel(Text(verbatim: texts.resolve(L10n.mobile_thread_follow_bell)))
-                .accessibilityValue(Text(verbatim: words.map(texts.resolve).joined(separator: ", ")))
+                .accessibilityValue(Text(verbatim: bell.spoken(texts)))
                 .accessibilityIdentifier("thread.bell")
         }
     }
+}
 
-    @ViewBuilder private func choices(_ bell: ThreadBell) -> some View {
+extension ThreadBell {
+    fileprivate func spoken(_ texts: Texts) -> String {
+        [label, isBusy ? L10n.mobile_details_busy : nil].compactMap(\.self).map(texts.resolve).joined(separator: ", ")
+    }
+}
+
+/// One offer is a tap, two are a menu.
+struct BellChoices: View, Unprinted {
+    let bell: ThreadBell
+    /// The least that takes a finger; nil: whoever holds the button gives it room.
+    var side: CGFloat?
+    let ring: @MainActor (MenuEntry) -> Void
+
+    @Environment(\.texts) private var texts
+
+    var body: some View {
         if bell.offers.count == 1, let only = bell.offers.first {
             Button {
-                model.ring(only)
+                ring(only)
             } label: {
-                Image(systemName: only == .unfollow ? "bell.fill" : "bell.slash")
+                BellSymbol(bell: bell, side: side)
             }
         } else {
             Menu {
                 ForEach(bell.offers, id: \.self) { entry in
                     Button {
-                        model.ring(entry)
+                        ring(entry)
                     } label: {
                         Label {
                             Text(verbatim: texts.resolve(entry.name))
@@ -72,8 +87,86 @@ struct ThreadBellButton: View, Unprinted {
                     }
                 }
             } label: {
-                Image(systemName: "bell")
+                BellSymbol(bell: bell, side: side)
             }
         }
+    }
+}
+
+/// By what it offers.
+struct BellSymbol: View, Unprinted {
+    let bell: ThreadBell
+    var side: CGFloat?
+
+    var body: some View {
+        Image(systemName: bell.offers.count != 1 ? "bell" : bell.offers == [.unfollow] ? "bell.fill" : "bell.slash")
+            .frame(minWidth: side, minHeight: side)
+            .contentShape(.rect)
+    }
+}
+
+/// What the button to the list of threads shows.
+struct ThreadListMarks: View {
+    let button: ThreadsButton
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "bubble.left.and.bubble.right")
+            if let mark = button.mark {
+                Image(systemName: mark.symbol)
+                    .imageScale(.small)
+                    .foregroundStyle(Color(.secondaryText))
+            }
+            if let badge = button.badge {
+                Pill(badge: badge)
+            } else if let tone = button.dot {
+                Dot(tone: tone)
+            }
+        }
+        .fixedSize()
+        .frame(minWidth: 44, minHeight: 44)
+        // The bar does not grow.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+}
+
+/// As wide as what stands in it, and no wider than this.
+struct NoWider: Layout {
+    private let width: CGFloat
+
+    init(than width: CGFloat) { self.width = width }
+
+    private func size(_ proposal: ProposedViewSize, _ view: LayoutSubview) -> CGSize {
+        view.sizeThatFits(ProposedViewSize(width: min(proposal.width ?? .infinity, width), height: proposal.height))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first.map { size(proposal, $0) } ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// The way to the list of the room's threads, in the room's bar.
+struct ThreadListButton: View {
+    static let id = "room.threads"
+
+    let button: ThreadsButton
+    let open: @MainActor () -> Void
+
+    @Environment(\.texts) private var texts
+
+    var body: some View {
+        let spoken = button.spoken(texts)
+        Button(action: open) {
+            ThreadListMarks(button: button).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: spoken.label))
+        .accessibilityValue(Text(verbatim: spoken.value))
+        .accessibilityShowsLargeContentViewer { Label(spoken.label, systemImage: "bubble.left.and.bubble.right") }
+        .accessibilityIdentifier(Self.id)
     }
 }

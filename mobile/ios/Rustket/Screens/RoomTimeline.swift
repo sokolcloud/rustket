@@ -37,6 +37,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let goToQuoted: @MainActor (_ quoted: String, _ message: String) -> Void
     let markUnread: @MainActor (_ message: String) -> Void
     let openThread: @MainActor (_ message: String, _ atMs: Int64, _ toWrite: Bool) -> Void
+    /// What lay over the page has gone, and it was no thread of one of its lines.
+    let comesBack: @MainActor () -> Void
 
     func makeCoordinator() -> RoomKeeper { RoomKeeper(model) }
 
@@ -99,6 +101,7 @@ final class RoomKeeper {
     /// The line of the message whose edit was ended by the button in its bar.
     private var left: String?
     private var openThread: @MainActor (String, Int64, Bool) -> Void = { _, _, _ in }
+    private var isBack: @MainActor () -> Void = {}
     /// The line of the message whose thread lies over the page.
     private var opened: String?
 
@@ -185,7 +188,7 @@ final class RoomKeeper {
         page.stands = new.stands
         over.markUnread = new.markUnread
         over.drawing = new.drawing
-        openThread = new.openThread
+        (openThread, isBack) = (new.openThread, new.comesBack)
         over.replyInThread = { [weak self] in self?.opensThread($0, $1, toWrite: true) }
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
@@ -231,7 +234,7 @@ final class RoomKeeper {
 
     /// The thread has gone, whoever closed it.
     private func comesBack() {
-        guard let line = opened else { return }
+        guard let line = opened else { return isBack() }
         opened = nil
         if let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: line)) { Say.changed(cell) }
     }

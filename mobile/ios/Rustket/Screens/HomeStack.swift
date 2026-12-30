@@ -22,7 +22,7 @@ struct HomeStack: View {
             Group {
                 switch place {
                 case .chat(let chat): RoomScreen(app: app, account: account, chat: chat).id(chat)
-                case .threads: ThreadListScreen()
+                case .threads(let rid): ThreadListScreen(app: app, account: account, rid: rid).id(rid)
                 case .account: AccountScreen(title: title, app: app, account: account)
                 }
             }

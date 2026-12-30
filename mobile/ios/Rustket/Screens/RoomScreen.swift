@@ -51,14 +51,11 @@ struct RoomPage: View, Unprinted {
     @State private var fieldEnd = FieldEnd()
     @State private var noteEar = NoteEar()
     @State private var told: Failures?
-
-    /// What the rows are made with. Another one makes them all anew.
-    private struct Look: Equatable {
-        let language: TextLanguage
-        let formats: RoomFormats
-        let me: String?
-        let day: Date
-    }
+    /// The list of the threads was opened by its button: VoiceOver comes back there.
+    @State private var hasLeftByButton = false
+    @AccessibilityFocusState private var onThreads: Bool
+    @State private var pageWidth: CGFloat = 0
+    @State private var buttonWidth: CGFloat = 0
 
     var body: some View {
         // The clock tells nobody: the return to the front draws the page anew as well.
@@ -125,14 +122,16 @@ struct RoomPage: View, Unprinted {
             }
         }
         .barWithGround()
+        .background { measures }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if model.chat.thread == nil {
-                    RoomTitle(account: account, model: model)
+                    NoWider(than: titleRoom) { RoomTitle(account: account, model: model) }
                 } else if let thread = model.thread {
                     ThreadTitle(thread: thread)
                 }
             }
+            if let button = model.threadsButton { threads(button) }
             if let thread = model.chat.thread, model.bell != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     ThreadBellButton(model: model, state: model.state(of: thread))
@@ -161,17 +160,46 @@ struct RoomPage: View, Unprinted {
         .onChange(of: model.writing.composer.sent) {
             model.reading.sent()
         }
-        .onChange(of: look(formats), initial: true) { _, look in draw(look) }
+        .onChange(of: RowsLook(texts, formats, account), initial: true) { _, look in
+            model.draw(in: look.setting(texts))
+        }
         .onChange(of: model.reading.said) { _, said in
             if let said { Say.sentence(said.text, in: texts) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
-            changes += 1
+        .onOtherDates { changes += 1 }
+    }
+
+    /// The bar gives a title that stands there already no less room when the button beside it grows: the button would
+    /// then lie over it and over the edge.
+    private var titleRoom: CGFloat {
+        // The way back, and what the bar keeps free around the three.
+        model.threadsButton == nil || pageWidth == 0 ? .infinity : max(44, pageWidth - buttonWidth - 120)
+    }
+
+    private var measures: some View {
+        Color.clear
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { pageWidth = $0 }
+            .overlay {
+                if let button = model.threadsButton {
+                    ThreadListMarks(button: button)
+                        .onGeometryChange(for: CGFloat.self, of: \.size.width) { buttonWidth = $0 }
+                }
+            }
+            .hidden()
+    }
+
+    @ToolbarContentBuilder private func threads(_ button: ThreadsButton) -> some ToolbarContent {
+        let shown = ThreadListButton(button: button) {
+            app.openThreads(of: model)
+            hasLeftByButton = model.isUnderPage
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in
-            changes += 1
+        .accessibilityFocused($onThreads)
+        if #available(iOS 26, *) {
+            // Without the bar's glass, as the buttons over the rooms.
+            ToolbarItem(placement: .topBarTrailing) { shown }.sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { shown }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in changes += 1 }
     }
 
     /// How many there were so far.
@@ -300,6 +328,10 @@ struct RoomPage: View, Unprinted {
         } openThread: { [app, weak model] message, atMs, toWrite in
             guard let model else { return }
             app.openThread(of: message, in: model, toWrite: toWrite, atMs: atMs)
+        } comesBack: { [left = $hasLeftByButton, focus = $onThreads] in
+            guard left.wrappedValue else { return }
+            left.wrappedValue = false
+            Say.go(to: focus, named: ThreadListButton.id)
         }
     }
 
@@ -336,21 +368,39 @@ struct RoomPage: View, Unprinted {
             .foregroundStyle(Color(.secondaryText))
             .accessibilityIdentifier("timeline.state")
     }
+}
 
-    private func look(_ formats: RoomFormats) -> Look {
+/// What the rows of messages and of threads are made with. Another one makes them all anew.
+struct RowsLook: Equatable {
+    private let language: TextLanguage
+    private let formats: RoomFormats
+    private let me: String?
+    private let day: Date
+
+    @MainActor
+    init(_ texts: Texts, _ formats: RoomFormats, _ account: AccountModel) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = RowClock.zone
-        return Look(
-            language: texts.language, formats: formats, me: account.state.me?.username ?? account.info.username,
-            day: calendar.startOfDay(for: RowClock.now))
+        (language, self.formats) = (texts.language, formats)
+        me = account.state.me?.username ?? account.info.username
+        day = calendar.startOfDay(for: RowClock.now)
     }
 
-    private func draw(_ look: Look) {
-        let (texts, rows, me) = (texts, look.formats.rows, look.me)
-        model.draw(
-            in: TimelineSetting(zone: RowClock.zone, now: { RowClock.now }) {
-                RowContext($0, formats: rows, texts: texts, me: me, now: RowClock.now)
-            })
+    func setting(_ texts: Texts) -> TimelineSetting {
+        let (rows, me) = (formats.rows, me)
+        return TimelineSetting(
+            zone: RowClock.zone, now: { RowClock.now },
+            rows: { RowContext($0, formats: rows, texts: texts, me: me, now: RowClock.now) })
+    }
+}
+
+extension View {
+    /// The phone may say dates and times in another way from now on.
+    func onOtherDates(_ changed: @escaping @MainActor () -> Void) -> some View {
+        let center = NotificationCenter.default
+        return onReceive(center.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in changed() }
+            .onReceive(center.publisher(for: NSLocale.currentLocaleDidChangeNotification)) { _ in changed() }
+            .onReceive(center.publisher(for: .NSSystemTimeZoneDidChange)) { _ in changed() }
     }
 }
 

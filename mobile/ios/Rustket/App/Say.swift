@@ -15,6 +15,8 @@ enum Say {
         static var told: ((String) -> Void)?
         /// What VoiceOver stands on.
         static var standing: (() -> NSObject?)?
+        /// Where VoiceOver is sent that is no view of UIKit.
+        static var went: ((String) -> Void)?
     #endif
 
     /// Another screen has taken the place of the last one, without a navigation push that VoiceOver
@@ -30,6 +32,22 @@ enum Say {
             heard?(place)
         #endif
         AccessibilityNotification.LayoutChanged(place).post()
+    }
+
+    /// The same for what is no view of UIKit; `id`: its identifier.
+    static func go(to place: AccessibilityFocusState<Bool>.Binding, named id: String) {
+        #if DEBUG
+            went?(id)
+        #endif
+        place.wrappedValue = true
+    }
+
+    /// Whether anybody hears where VoiceOver is sent.
+    static var isListenedTo: Bool {
+        #if DEBUG
+            if heard != nil { return true }
+        #endif
+        return UIAccessibility.isVoiceOverRunning
     }
 
     /// VoiceOver stands on it, or on something in it.

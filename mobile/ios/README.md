@@ -710,6 +710,12 @@ What the walks find on the pages by its identifier:
 | `composer.kept` | what was typed, where there is no field |
 | `composer.question`, `composer.agree` | the question in place of the field, and its button |
 | `thread.bar`, `thread.bell` | the bar of a thread: its title, whose value is how many replies there are; whether one follows it, not there where nothing is offered |
+| `room.threads` | the way to the list of the room's threads, in the bar of a room that has it; its value: how many are unread, and that a text waits |
+| `threads.list` | the list of the threads |
+| `threads.filter.all`, `threads.filter.following`, `threads.filter.unread` | the filters, its first line; the chosen one is selected |
+| `threads.search`, `threads.search.clear`, `threads.block` | the search field below them and its cross, or why nobody searches here |
+| `threads.row.<id>`, `threads.row.<id>.bell` | a thread, and its bell within its row; the row's value while the bell's change is on its way: "Working…" |
+| `threads.loading`, `threads.empty`, `threads.retry` | what stands after the rows or in their place |
 | `thread.parent.loading`, `thread.parent.retry` | in place of a thread's first message |
 | `thread.replies` | the line with the number of the replies, under the first message; `timeline.retry` and `timeline.older` stand in it as in a room |
 | `row.<message id>.thread`, `row.<message id>.inThread` | the ways to the thread, within a row of the room: "3 replies" under a message, and "Replied in a thread" over a reply |
@@ -1110,6 +1116,12 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
 - **The bell** of a row asks the list and not the room, which knows only the threads among its own rows and refuses one
   whose first message is deleted. It is a change of `MessageChanges`, so the thread's page, the menu and the row show
   the same one on its way.
+- **The page** is one list (`ThreadCollection`, a `PlacedListController` as the list of the rooms): the filters and the
+  field are its first line and scroll with it, what `footer` says is its last. The filters wrap: a segmented control
+  cuts their names. The place is kept as in the list of the rooms. While the bell's change is on its way it
+  keeps the finger, or the row below it would open.
+- `endReached` is told in the turn after `viewDidLayoutSubviews`, for a model must not change within SwiftUI's update;
+  the finger is a gesture recognizer's (`TouchWatch`), the movement the delegate's of the scroll view.
 - `UnknownRoom`, `NotSignedIn` and the end of the list close the page without a word: the room says what there is to
   say.
 
@@ -1387,7 +1399,8 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page
   around them over a core without a server; `RoomScreenPicturesTests`: its states, only with that folder;
   `LayoutRulesTests`: its heights; `KeptTextTests`: a room with a text from before, in its first frames, and the line
-  beside the text), the questions before one leaves (`LeaveDialogsTests`, by the system's alerts),
+  beside the text), the list of a room's threads (`ThreadListPageTests`, and with the folder
+  `ThreadListPicturesTests`), the questions before one leaves (`LeaveDialogsTests`, by the system's alerts),
   its dates (`RoomFormatsTests`), the touches (`TouchWatchTests`), and `CleanFirstStartTests` on the system's
   keychain. The last one deletes every secret of the app and is compiled for the simulator only.
 - As the host of tests the app makes no core (`RUSTKET_UI_NO_CORE`, set in the scheme's test action):
@@ -1810,6 +1823,10 @@ the rules below that can be read there.
   name after three; the room's page has the whole name. At those sizes the marks stand under the name, which
   would have no room beside them, and all five grow no further than fits a row. The bar does not grow: a long
   press shows its buttons large.
+- A thread in the list is one element, as a room is; what its bell offers are actions. How a list ended is said once,
+  each failure when it comes, or at the return to the page if it still stands there; that it loads only once for a list
+  that takes more than a second. Back from a thread VoiceOver goes to its row, or to the first one; back from the list
+  to the button in the room's bar.
 - One's own avatar stands in the bar without the glass of iOS 26, which lightens it: in the dark its letter had
   3.1:1 to 3.8:1.
 - Words have at least 4.5:1 on the ground they stand on, grey ones too (`SecondaryText`, not the
@@ -1847,6 +1864,7 @@ the rules below that can be read there.
 - The search field stands at the lower edge, with the system's button to cancel. On a turned phone the bar goes
   while it is open.
 - "Room list display" is a sheet, not a menu.
+- The filters and the search field of the threads scroll with them.
 - The menu of a message is the system's and fills no more once it is open; its "More…" opens the whole of it as a sheet.
 - For half a second after a tap on a reaction no other tap on one counts.
 - A picture that failed for its server's certificate or TLS is asked for again soon: it may have been the login
