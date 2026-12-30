@@ -378,6 +378,19 @@ final class OverRoomTests: WritingAppTestCase {
         }
     }
 
+    /// The same room was opened again, and has the edit, while the page before slides away.
+    func testTheQuestionOfAnEditIsNotOverThePageThatSlidesAway() async throws {
+        let (old, _) = try await edited()
+        leave()
+        let (model, _) = try await drawn()
+        XCTAssertTrue(old !== model && old.writing.edit === model.writing.edit)
+        model.endEdit()
+        XCTAssertTrue(isOfEdit(model.over))
+        XCTAssertNil(old.over)
+        old.closeOver()
+        XCTAssertTrue(isOfEdit(model.over), "its end is no answer")
+    }
+
     /// The model stays until its page has slid away.
     func testARoomThatWasLeftIsNotOneThatHasEnded() async throws {
         let (model, _) = try await drawn()

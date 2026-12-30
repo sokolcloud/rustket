@@ -40,8 +40,11 @@ final class RoomEditTests: RoomReadingTestCase {
         return gates[gates.count - 1]
     }
 
-    private func begin(_ size: UIContentSizeCategory = .large) async throws {
-        try await open(Records.timeline(rows(0..<30)), size)
+    /// `more`: behind the others.
+    private func begin(
+        _ size: UIContentSizeCategory = .large, _ more: MessageRow..., clock: ModelClock = .system
+    ) async throws {
+        try await open(Records.timeline(rows(0..<30) + more), size, clock: clock)
         room.onActions { _ in [.react, .edit, .quote, .copyLink, .pin, .delete] }
         field.keyboardType = .asciiCapable
         Say.heard = { [unowned self] in
@@ -213,6 +216,122 @@ final class RoomEditTests: RoomReadingTestCase {
         XCTAssertEqual(composer.quotes.count, 0)
     }
 
+    /// One that ends at once, and one that asks first.
+    func testASecondTapOnTheCrossOfTheEditDoesNothing() async throws {
+        try await begin()
+        field.insertText("a draft")
+        XCTAssertEqual(model.quote("28"), .added)
+        try await waitUntil("the quote") { self.value.quotes.count == 1 }
+        var now = ContinuousClock.now
+        page.composer.line.now = { now }
+        try await choose()
+        now += QuestionGate.delay
+        try tapCancel()
+        try await waitUntil("the draft") { self.value.edit == nil }
+        now += QuestionGate.delay - .milliseconds(1)
+        try tapCancel()
+        XCTAssertEqual(composer.quotes.count, 1, "the draft's quote")
+
+        try await choose()
+        field.insertText("er")
+        now += QuestionGate.delay
+        try tapCancel()
+        let first = try XCTUnwrap(edit.question?.id)
+        now += QuestionGate.delay - .milliseconds(1)
+        try tapCancel()
+        XCTAssertEqual(edit.question?.id, first, "asked once")
+        try await answer(false)
+        XCTAssertTrue(edit.isOpen)
+    }
+
+    private func discard() throws {
+        let actions = try XCTUnwrap(part("row.30")).own
+        try XCTUnwrap(actions.first { $0.name == label(L10n.room_timeline_discard) }).act()
+    }
+
+    /// The bar moves the lines: "Discard" may come under a finger that was meant for something else.
+    func testDiscardRestsWhenTheBarOfTheEditComesAndGoes() async throws {
+        let failure = Delivery.failed(error: ErrorInfo(kind: .network, reason: nil))
+        try await begin(
+            .large, Records.message("30", at: 30_000, body: RowRecords.plain("words"), mine: true, delivery: failure))
+        var now = ContinuousClock.now
+        acts.now = { now }
+        func rests(_ what: String, line: UInt = #line) throws {
+            try discard()
+            now += QuestionGate.delay - .milliseconds(1)
+            try discard()
+            XCTAssertEqual(room.count("discard 30"), 0, what, line: line)
+            now += .milliseconds(1)
+        }
+        try await choose()
+        try rests("the bar has come")
+        try tapCancel()
+        try rests("the tap on the cross")
+        try await waitUntil("the end") { self.value.edit == nil }
+        try rests("the bar has gone")
+
+        try await choose()
+        field.insertText("er")
+        let gate = hold()
+        try await tapSaveOnceItIsOn()
+        try await waitUntil("asked") { self.room.edits.saves.count == 1 }
+        now += QuestionGate.delay
+        gate.open()
+        try await waitUntil("saved") { self.value.edit == nil }
+        try rests("the bar has gone by itself")
+        try discard()
+        XCTAssertEqual(room.count("discard 30"), 1)
+    }
+
+    // The keyboard that is waited for
+
+    /// Something lies over the page for long.
+    func testAKeyboardThatWasHiddenDoesNotComeAgain() async throws {
+        try await begin()
+        try await stage.openKeyboard()
+        page.isFree = { false }
+        acts.choose(.edit, "29", atMs: 29_000)
+        try await waitUntil("the field is awaited") { self.value.edit != nil && self.page.isFieldAwaited }
+        page.hideButton.sendActions(for: .primaryActionTriggered)
+        XCTAssertFalse(page.isFieldAwaited)
+        page.isFree = { true }
+        try await settle(700)
+        XCTAssertFalse(field.isFirstResponder)
+        XCTAssertTrue(edit.isOpen)
+    }
+
+    func testAnEditThatHasEndedOpensNoKeyboardForTheDraft() async throws {
+        try await begin()
+        page.isFree = { false }
+        acts.choose(.edit, "29", atMs: 29_000)
+        try await waitUntil("the field is awaited") { self.value.edit != nil && self.page.isFieldAwaited }
+        try tapCancel()
+        try await waitUntil("the end") { self.value.edit == nil }
+        XCTAssertFalse(page.isFieldAwaited)
+        page.isFree = { true }
+        try await settle(700)
+        XCTAssertFalse(field.isFirstResponder)
+    }
+
+    /// The system takes the keyboard away once more while its menu ends.
+    func testTheFieldIsAwaitedUntilTheMenuHasEnded() async throws {
+        try await begin()
+        let menu = try XCTUnwrap(try MadeMenu(controller, on: "m:29"))
+        try await menu.open(over: page)
+        acts.choose(.edit, "29", atMs: 29_000)
+        try await waitUntil("the bar") { self.value.edit != nil }
+        XCTAssertFalse(field.isFirstResponder, "under the menu")
+        try await menu.fades()
+        try await waitUntil("the keyboard") { self.field.isFirstResponder }
+        XCTAssertTrue(page.isFieldAwaited, "the menu has not ended")
+        field.resignFirstResponder()
+        try await waitUntil("the keyboard again") { self.field.isFirstResponder }
+        menu.ends()
+        try await waitUntil("the end of the wait") { !self.page.isFieldAwaited }
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertEqual(heard.count { $0 === field }, 1)
+    }
+
     func testAnEditFromTheDiskAsksForNoKeyboard() async throws {
         try await begin()
         edit.restore([KeptTexts.Edit(message: "29", base: "old", text: "new", atMs: 29_000)])
@@ -245,6 +364,92 @@ final class RoomEditTests: RoomReadingTestCase {
         XCTAssertTrue(field.text == "a draft")
         try await waitUntil("said") { self.said.contains(self.label(L10n.account_saved)) }
         XCTAssertEqual(said.count { $0 == label(L10n.account_saved) }, 1)
+    }
+
+    /// The model has gone on, and the page is not drawn anew yet. That the button rests does not help: the test's clock
+    /// is past it.
+    func testATapCountsForTheButtonThatWasDrawn() async throws {
+        let clock = ManualClock()
+        try await begin(clock: clock.model)
+        func isOn(line: UInt = #line) async throws {
+            clock.advance(by: QuestionGate.delay)
+            try await waitUntil("the button is on", line: line) { self.page.sendButton.isEnabled }
+        }
+        /// The edit ends, with what is changed.
+        func end() throws {
+            model.endEdit()
+            model.answer(try XCTUnwrap(edit.question).id, yes: true)
+            clock.advance(by: QuestionGate.delay)
+        }
+        field.insertText("a draft")
+        // Both wait, for something was typed.
+        edit.restore([
+            KeptTexts.Edit(message: "29", base: "old", text: "new", atMs: 29_000),
+            KeptTexts.Edit(message: "28", base: "old", text: " ", atMs: 28_000),
+        ])
+        try await isOn()
+        edit.begin("29", atMs: 29_000)
+        clock.advance(by: QuestionGate.delay)
+        XCTAssertNil(value.edit, "drawn for the draft")
+        tapSave()
+        XCTAssertFalse(edit.isSaving)
+        XCTAssertTrue(edit.isOpen && field.text == "new")
+
+        try await waitUntil("the bar") { self.value.edit != nil }
+        try await isOn()
+        try end()
+        XCTAssertNotNil(value.edit, "drawn for the edit")
+        tapSave()
+        XCTAssertEqual(composer.state, .ready)
+        XCTAssertTrue(field.text == "a draft" && composer.text == "a draft")
+
+        try await waitUntil("the draft") { self.value.edit == nil }
+        try await choose()
+        while !field.text.isEmpty { field.deleteBackward() }
+        try await isOn()
+        try end()
+        edit.begin("28", atMs: 28_000)
+        clock.advance(by: QuestionGate.delay)
+        XCTAssertEqual(value.edit?.id, "m:29", "drawn for the other one")
+        tapSave()
+        XCTAssertTrue(edit.message == "28")
+        XCTAssertNil(edit.question)
+        try await settle()
+        XCTAssertEqual(room.edits.saves.count + room.texts.count, 0)
+    }
+
+    func testVoiceOverGoesFromTheBarToTheMessageThatIsSaved() async throws {
+        try await begin()
+        try await choose()
+        field.insertText("er")
+        let gate = hold()
+        try await tapSaveOnceItIsOn()
+        try await waitUntil("asked") { self.room.edits.saves.count == 1 }
+        let words = page.composer.line.bars.first?.words
+        Say.standing = { words }
+        gate.open()
+        try await waitUntil("back at the row") { self.heard.last.map { $0 === self.controller.cell("m:29") } ?? false }
+        XCTAssertNil(value.edit)
+    }
+
+    func testTheEndOfASaveSendsVoiceOverNowhereUnderASheet() async throws {
+        try await begin()
+        try await choose()
+        field.insertText("er")
+        let gate = hold()
+        try await tapSaveOnceItIsOn()
+        try await waitUntil("asked") { self.room.edits.saves.count == 1 }
+        let words = page.composer.line.bars.first?.words
+        Say.standing = { words }
+        acts.more("28", 28_000, nil)
+        try await waitUntil("the sheet") { self.over.count == 1 && !self.over[0].isBeingPresented }
+        heard = []
+        gate.open()
+        try await waitUntil("saved") { self.value.edit == nil }
+        XCTAssertEqual(heard.count, 0)
+        model.closeOver(try XCTUnwrap(model.over).number)
+        try await waitUntil("at the message of the sheet") { !self.heard.isEmpty }
+        XCTAssertTrue(over.isEmpty && heard.count == 1 && heard[0] === controller.cell("m:28"))
     }
 
     /// The text stays, with the cursor in it and what can be undone, and a key goes on.
@@ -330,20 +535,25 @@ final class RoomEditTests: RoomReadingTestCase {
         try await begin()
         try await choose()
         while !field.text.isEmpty { field.deleteBackward() }
-        let gate = Gate()
-        gates.append(gate)
+        let (gate, end) = (Gate(), Gate())
+        gates += [gate, end]
         let room = room!
         room.onChange { call in
             guard call.hasPrefix("delete") else { return }
             await gate.pass()
             try room.publish(room.snapshot().with(rows: Array(room.snapshot().rows.dropLast())))
+            await end.pass()
         }
         try await tapSaveOnceItIsOn()
         Say.standing = { [unowned self] in heard.last }
         try await answer(true)
         try await settle(1500)
         gate.open()
-        try await waitUntil("the end") { self.controller.cell("m:29") == nil && self.value.edit == nil }
+        // The row first: the other way round VoiceOver would be at it again.
+        try await waitUntil("the message has gone") { self.controller.cell("m:29") == nil }
+        XCTAssertNotNil(value.edit)
+        end.open()
+        try await waitUntil("the end") { self.value.edit == nil }
         try await settle(500)
         XCTAssertTrue(heard.last === controller.cell("m:28"), "the neighbour")
     }
@@ -424,13 +634,69 @@ final class RoomEditTests: RoomReadingTestCase {
         XCTAssertEqual(over.count, 1)
     }
 
+    /// The person has emptied the field meanwhile: that question is another one.
+    func testAYesIsForTheQuestionThatWasRead() async throws {
+        try await begin()
+        try await choose()
+        field.insertText("er")
+        try tapCancel()
+        let first = try await question()
+        try await waitUntil("the yes works") { first.actions.last?.isEnabled == true }
+        while !field.text.isEmpty { field.deleteBackward() }
+        edit.save()
+        XCTAssertEqual(edit.question?.kind, .delete)
+        try press(first.actions.last)
+        XCTAssertEqual(edit.question?.kind, .delete)
+        try await waitUntil("the other one") { self.alert.map { $0 !== first } ?? false }
+        XCTAssertEqual(alert?.title, label(try XCTUnwrap(edit.question).title))
+        try await answer(false)
+        XCTAssertTrue(edit.isOpen)
+        XCTAssertEqual(room.calls.count { $0.hasPrefix("delete") }, 0)
+    }
+
+    func testAQuestionWhereThereIsNoList() async throws {
+        stage = try await RoomStage()
+        room = try await stage.open(Records.timeline([]))
+        edit.restore([KeptTexts.Edit(message: "29", base: "old", text: "new", atMs: 29_000)])
+        try await waitUntil("the bar") { self.value.edit != nil }
+        XCTAssertNil(stage.controller)
+        try tapCancel()
+        try await answer(false)
+        XCTAssertTrue(edit.isOpen)
+        try await settle(700)
+        try tapCancel()
+        try await answer(true)
+        try await waitUntil("the end") { self.value.edit == nil }
+    }
+
+    /// The text of the message comes when a sheet of another one is there.
+    func testVoiceOverGoesFromASheetToTheFieldThatIsAwaited() async throws {
+        try await begin()
+        let gate = Gate()
+        gates.append(gate)
+        room.edits.onSource { _ in
+            await gate.pass()
+            return "old"
+        }
+        acts.choose(.edit, "29", atMs: 29_000)
+        acts.more("28", 28_000, nil)
+        try await waitUntil("the sheet") { self.over.count == 1 && !self.over[0].isBeingPresented }
+        gate.open()
+        try await waitUntil("the field is awaited") { self.value.edit != nil && self.page.isFieldAwaited }
+        heard = []
+        model.closeOver(try XCTUnwrap(model.over).number)
+        try await waitUntil("the keyboard") { self.isKeyboardUp && !self.page.isFieldAwaited }
+        XCTAssertTrue(heard.count == 1 && heard[0] === field)
+    }
+
     // The line over the field
 
     func testAFailureStandsOverTheFieldAndIsSaidOnce() async throws {
         try await begin()
         try await choose()
         let errors: [(FfiError, LocalizedText?)] = [
-            (.NotConnected, nil), (.Refused(refusal: .changedMeanwhile), L10n.mobile_composer_edit_changed),
+            (.NotConnected, nil), (.Timeout, L10n.mobile_composer_edit_maybe_saved),
+            (.Refused(refusal: .changedMeanwhile), L10n.mobile_composer_edit_changed),
         ]
         for (error, text) in errors {
             room.edits.fail(error)
@@ -448,8 +714,79 @@ final class RoomEditTests: RoomReadingTestCase {
             XCTAssertEqual(said.count { $0 == shown }, 1)
         }
         try await tapSaveOnceItIsOn()
-        try await waitUntil("asked") { self.room.edits.saves.count == 3 }
-        XCTAssertNil(room.edits.saves[2].base, "it takes the place of whatever is there")
+        try await waitUntil("asked") { self.room.edits.saves.count == 4 }
+        XCTAssertNil(room.edits.saves[3].base, "it takes the place of whatever is there")
+    }
+
+    func testTheSameFailureTwiceIsTwo() async throws {
+        try await begin()
+        try await choose()
+        field.insertText("er")
+        room.edits.fail(FfiError.NotConnected)
+        var lines: [ComposerValue.Line] = []
+        said = []
+        for count in 1...2 {
+            try await tapSaveOnceItIsOn()
+            try await waitUntil("line \(count)") { self.value.line?.kind == .error && self.value.line != lines.last }
+            lines.append(try XCTUnwrap(value.line))
+            try await waitUntil("said") { self.said.count { $0 == lines[0].text } == count }
+        }
+        XCTAssertTrue(lines[0].text == lines[1].text)
+    }
+
+    /// Under another page, and with the app in the background.
+    func testAFailureThatNobodySeesIsSaidOnceThePageIsSeen() async throws {
+        for isCovered in [false, true] {
+            try await begin()
+            try await choose()
+            field.insertText("er")
+            let gate = hold(FfiError.NotConnected)
+            try await tapSaveOnceItIsOn()
+            try await waitUntil("asked") { self.room.edits.saves.count == 1 }
+            let (old, edit) = (page, edit)
+            if isCovered {
+                stage.app.navigator.path = HomePath(server: "a", places: [.room(rid: "general"), .account])
+                try await waitUntil("covered") { old.view.window == nil }
+            } else {
+                stage.shown.phase = .background
+                try await settle()
+            }
+            said = []
+            gate.open()
+            try await waitUntil("failed") { edit.error != nil }
+            let text = label(try XCTUnwrap(edit.error))
+            try await settle(500)
+            XCTAssertEqual(said.count { $0 == text }, 0, "covered \(isCovered)")
+            if isCovered { stage.app.setPath([.room(rid: "general")], for: "a") } else { stage.shown.phase = .active }
+            try await waitUntil("said") { self.said.contains(text) }
+            XCTAssertEqual(value.line?.text, text)
+            try await settle(500)
+            XCTAssertEqual(said.count { $0 == text }, 1, "covered \(isCovered)")
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// A short message tells of it.
+    func testWhyTheDraftCameBackIsNotSaidUnderAnEdit() async throws {
+        try await begin()
+        let gate = Gate()
+        gates.append(gate)
+        room.onSend { _ in
+            await gate.pass()
+            throw FfiError.NotConnected
+        }
+        field.insertText("a draft")
+        try await tapSaveOnceItIsOn()
+        try await waitUntil("it is on its way") { self.composer.state == .taking }
+        try await choose()
+        said = []
+        gate.open()
+        try await waitUntil("it is back") { self.composer.error != nil }
+        try await waitUntil("the short message") { self.stage.app.messages.current != nil }
+        try await settle(500)
+        XCTAssertFalse(said.contains(label(try XCTUnwrap(composer.error))))
+        XCTAssertNil(value.line)
     }
 
     /// An edit from an earlier process, whose sentence nobody has read.
@@ -487,6 +824,23 @@ final class RoomEditTests: RoomReadingTestCase {
             XCTAssertGreaterThanOrEqual(label.bounds.height + 0.5, wanted)
             XCTAssertEqual(label.numberOfLines, 0)
         }
+    }
+
+    /// Of a draft with quotes the area stood at its end.
+    func testTheBarComesIntoSightAtTheLargestText() async throws {
+        try await begin(.accessibilityExtraExtraExtraLarge)
+        room.edits.onSource { _ in String(repeating: "many words ", count: 6) }
+        for id in ["28", "27"] { XCTAssertEqual(model.quote(id), .added) }
+        try await waitUntil("the quotes") { self.value.quotes.count == 2 }
+        try await stage.openKeyboard()
+        let line = page.composer.line
+        line.contentOffset.y = line.contentSize.height - line.bounds.height
+        line.layoutIfNeeded()
+        XCTAssertGreaterThan(line.contentOffset.y, 0)
+        try await choose()
+        let bar = try XCTUnwrap(line.bars.first)
+        XCTAssertGreaterThan(line.contentSize.height, line.bounds.height + 1, "it scrolls")
+        XCTAssertEqual(line.contentOffset.y, bar.frame.minY, accuracy: 0.5)
     }
 
     // The page goes
