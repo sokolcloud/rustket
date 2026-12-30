@@ -25,7 +25,9 @@ public struct EditQuestion: Equatable, Sendable, Identifiable, Unprinted {
         kind == .discard ? L10n.mobile_composer_unsaved_edit : L10n.room_composer_delete_body
     }
     /// It takes something away: in red.
-    public var yes: LocalizedText { kind == .discard ? L10n.account_revert : L10n.room_composer_delete_confirm }
+    public var yes: LocalizedText {
+        kind == .discard ? L10n.mobile_composer_discard_edit : L10n.room_composer_delete_confirm
+    }
     public var no: LocalizedText {
         kind == .discard ? L10n.mobile_composer_keep_editing : L10n.room_composer_cancel
     }

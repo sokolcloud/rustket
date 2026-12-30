@@ -125,7 +125,7 @@ final class EditGalleryWalk: WalkCase {
         try await walk.closeKeyboardByButton()
         try await walk.touch(walk.button("edit.cancel"), "edit.cancel")
         try await walk.needDiscardQuestion()
-        try await walk.needYes("account.revert")
+        try await walk.needYes("mobile.composer.discard_edit")
         try await both(walk) { turned in try await walk.shoot("discard\(turned)") }
         try await walk.answerInSight("mobile.composer.keep_editing")
         XCTAssertTrue(walk.isEditing, "the edit goes with the answer to keep it")

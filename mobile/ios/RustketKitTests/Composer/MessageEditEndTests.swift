@@ -27,7 +27,7 @@ final class MessageEditEndTests: EditTestCase {
         XCTAssertEqual(
             [first.title, first.text, first.yes, first.no].map(Texts.english.resolve),
             [
-                L10n.admin_unsaved_title, L10n.mobile_composer_unsaved_edit, L10n.account_revert,
+                L10n.admin_unsaved_title, L10n.mobile_composer_unsaved_edit, L10n.mobile_composer_discard_edit,
                 L10n.mobile_composer_keep_editing,
             ].map(Texts.english.resolve))
         model.answer(first.id, yes: false)

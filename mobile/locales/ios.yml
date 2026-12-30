@@ -66,3 +66,10 @@ mobile.ios.room.in_thread_later:
   es: "Este mensaje está en un hilo. Esta versión de prueba todavía no puede abrir hilos."
   th: "ข้อความนี้อยู่ในเธรด เวอร์ชันทดสอบนี้ยังเปิดเธรดไม่ได้"
   zh: "此消息在讨论串中。此测试版本暂时无法打开讨论串。"
+# With the word of its yes, `mobile.composer.discard_edit`.
+mobile.ios.composer.unsaved_edit:
+  en: "The message you are editing has unsaved changes. Discard them?"
+  ru: "В редактируемом сообщении есть несохранённые изменения. Сбросить их?"
+  es: "El mensaje que estás editando tiene cambios sin guardar. ¿Descartarlos?"
+  th: "ข้อความที่คุณกำลังแก้ไขมีการเปลี่ยนแปลงที่ยังไม่บันทึก ละทิ้งหรือไม่"
+  zh: "你正在编辑的消息有未保存的更改。要放弃吗？"

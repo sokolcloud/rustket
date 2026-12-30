@@ -1240,6 +1240,14 @@ mobile.composer.keep_editing:
   es: "Seguir editando"
   th: "แก้ไขต่อ"
   zh: "继续编辑"
+# The yes to `mobile.composer.unsaved_edit`. At a large text only its first word may be in sight: not one that reads as
+# "Cancel".
+mobile.composer.discard_edit:
+  en: "Discard changes"
+  ru: "Сбросить изменения"
+  es: "Descartar cambios"
+  th: "ละทิ้งการเปลี่ยนแปลง"
+  zh: "放弃更改"
 # A save refused because the message has another text by now (`Refusal::ChangedMeanwhile`).
 mobile.composer.edit_changed:
   en: "This message was changed elsewhere meanwhile. Saving again replaces that text."

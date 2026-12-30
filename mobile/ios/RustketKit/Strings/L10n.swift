@@ -1342,6 +1342,9 @@ public enum L10n {
     /// Commands cannot be sent with quotes. Remove the quotes to run it.
     public static let mobile_composer_command_with_quotes = LocalizedText(key: "mobile.composer.command_with_quotes", args: [])
 
+    /// Discard changes
+    public static let mobile_composer_discard_edit = LocalizedText(key: "mobile.composer.discard_edit", args: [])
+
     /// The newest messages are still being loaded: nothing was changed. Save again in a moment.
     public static let mobile_composer_edit_catching_up = LocalizedText(key: "mobile.composer.edit_catching_up", args: [])
 

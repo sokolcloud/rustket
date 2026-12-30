@@ -416,6 +416,7 @@
     "mobile.composer.command_may_have_run": "The command may have run. Check before you send it again.",
     "mobile.composer.command_not_connected": "Not connected to the server: the command was not sent. Send it again when the connection is back.",
     "mobile.composer.command_with_quotes": "Commands cannot be sent with quotes. Remove the quotes to run it.",
+    "mobile.composer.discard_edit": "Discard changes",
     "mobile.composer.edit_catching_up": "The newest messages are still being loaded: nothing was changed. Save again in a moment.",
     "mobile.composer.edit_changed": "This message was changed elsewhere meanwhile. Saving again replaces that text.",
     "mobile.composer.edit_maybe_saved": "No answer came: the change may have been saved. Saving it again does no harm.",
