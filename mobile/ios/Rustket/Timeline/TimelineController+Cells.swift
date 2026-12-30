@@ -18,7 +18,9 @@ extension TimelineController {
         else { return nil }
         return (
             row,
-            row.face(startsGroup: line.startsGroup, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers)
+            row.face(
+                startsGroup: line.startsGroup, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers,
+                hasThreadText: line.hasThreadText)
         )
     }
 

@@ -48,6 +48,8 @@ public final class MessageChanges {
     private final class Running {
         let chat: Chat
         let message: String
+        /// Whom the core is asked for.
+        let row: String
         let room: String
         let change: MessageChange
         let state: MessageState
@@ -55,8 +57,13 @@ public final class MessageChanges {
         var timer: Task<Void, Never>?
         var ended: Ended?
 
-        init(_ message: String, in chat: Chat, room: String, _ change: MessageChange, _ state: MessageState) {
-            (self.message, self.chat, self.room, self.change, self.state) = (message, chat, room, change, state)
+        init(
+            _ message: String, by row: String, in chat: Chat, room: String, _ change: MessageChange,
+            _ state: MessageState
+        ) {
+            (self.message, self.row, self.chat, self.room, self.change, self.state) = (
+                message, row, chat, room, change, state
+            )
         }
     }
 
@@ -115,23 +122,23 @@ public final class MessageChanges {
     /// False: the same is on its way already, and nothing is said. Once this returns the room may be detached: the
     /// change is asked for all the same. `named`: the room's name. `ended`: whoever asks tells of a failure too. "Mark
     /// unread" is asked for each time: its page went with it, so the person has opened the room again since, and the core
-    /// has marked it read after the first.
+    /// has marked it read after the first. `row`: by which the core knows the thread `message`; nil: by itself.
     @discardableResult
     func begin(
-        _ change: MessageChange, of message: String, atMs: Int64? = nil, in room: any RoomCalls, named name: String,
-        ended: Ended? = nil
+        _ change: MessageChange, of message: String, by row: String? = nil, atMs: Int64? = nil, in room: any RoomCalls,
+        named name: String, ended: Ended? = nil
     ) -> Bool {
         let chat = room.chat
         let state = state(chat.rid, message)
         guard !isClosed, change == .markUnread || !state.changes.contains(where: change.isSame) else { return false }
-        let one = Running(message, in: chat, room: name, change, state)
+        let one = Running(message, by: row ?? message, in: chat, room: name, change, state)
         one.ended = ended
         running.append(one)
         show(state)
         time(one)
         room.beginChange()
         Task { [weak self, tracker] in
-            let failure = await Self.ask(change, message, atMs, room, tracker)
+            let failure = await Self.ask(change, one.row, atMs, room, tracker)
             self?.ended(one, failure)
         }
         return true

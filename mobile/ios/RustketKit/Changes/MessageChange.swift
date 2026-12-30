@@ -10,8 +10,10 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
     case markUnread
     /// `base`: the text that it takes the place of; nil: whatever is there. Only `MessageEdit` asks for it.
     case edit(String, base: String?)
+    /// Of the thread that the message begins or is in. `RoomModel.follow` asks for it, by the thread.
+    case follow(Bool)
 
-    public enum Kind: Hashable, CaseIterable, Sendable { case react, pin, star, delete, markUnread, edit }
+    public enum Kind: Hashable, CaseIterable, Sendable { case react, pin, star, delete, markUnread, edit, follow }
 
     public var kind: Kind {
         switch self {
@@ -21,6 +23,7 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
         case .delete: return .delete
         case .markUnread: return .markUnread
         case .edit: return .edit
+        case .follow: return .follow
         }
     }
 
@@ -33,6 +36,7 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
         case .delete: return L10n.room_timeline_act_delete
         case .markUnread: return L10n.room_timeline_act_mark_unread
         case .edit: return L10n.room_timeline_act_edit
+        case .follow(let on): return on ? L10n.room_timeline_act_follow : L10n.room_timeline_act_unfollow
         }
     }
 
@@ -57,6 +61,7 @@ public enum MessageChange: Equatable, Sendable, Unprinted {
             // Stricter than the core, as `ComposerLine` is.
             if ComposerLine.refusesPlainText(room.snapshot().header) { throw FfiError.EncryptionRequired }
             try await room.edit(message, text: text, base: base)
+        case .follow(let on): try await room.followThread(message, follow: on)
         }
     }
 }
@@ -122,7 +127,9 @@ enum ChangeFailure {
         // The page is gone with the choice: it has sentences of its own.
         if change == .markUnread { return isOpen ? L10n.mobile_action_maybe_unread : L10n.app_mark_unread_failed }
         if isNotLoaded, isGone(error) { return L10n.room_timeline_action_failed(action: change.name) }
-        return text(change.name, isOpen ? L10n.mobile_action_maybe_done : why(error, send: send))
+        // Whether it was to be followed or not: the bell shows which of the two it is.
+        let name = change.kind == .follow ? L10n.room_panel_thread_follow_failed : change.name
+        return text(name, isOpen ? L10n.mobile_action_maybe_done : why(error, send: send))
     }
 
     /// The core has no row of the message. Whether it was deleted the timeline knows.

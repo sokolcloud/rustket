@@ -40,7 +40,8 @@ final class MenuTests: WritingAppTestCase {
             .markUnread, .startDiscussion, .follow, .unfollow, .delete, .report, .reportUser,
         ]
         XCTAssertEqual(
-            MenuRules.menu(all, own: own, line: .field).groups[2], [.edit, .pin, .unpin, .star, .unstar, .markUnread])
+            MenuRules.menu(all, own: own, line: .field).groups[2],
+            [.edit, .pin, .unpin, .star, .unstar, .markUnread, .follow, .unfollow])
         for line in [ComposerLine.unknown, .question(.roomOff), .closed(L10n.mobile_room_no_encrypted_writing)] {
             XCTAssertFalse(MenuRules.menu(all, own: own, line: line).groups.joined().contains(.edit))
         }
@@ -49,15 +50,19 @@ final class MenuTests: WritingAppTestCase {
         XCTAssertEqual(
             menu.groups,
             [
-                [.quote, .reactions], [.copyText, .selectText, .copyLink],
-                [.pin, .unpin, .star, .unstar, .markUnread], [.delete],
+                [.replyThread, .quote, .reactions], [.copyText, .selectText, .copyLink],
+                [.pin, .unpin, .star, .unstar, .markUnread, .follow, .unfollow], [.delete],
             ])
         XCTAssertEqual(menu.quick.map(\.emoji), QuickRules.emoji)
         XCTAssertEqual(menu.groups.last?.last, .delete)
         XCTAssertEqual(MenuEntry.allCases.filter(\.isDestructive), [.delete])
         XCTAssertEqual(
-            menu.groups.joined().map { Texts.english.resolve($0.name) }.prefix(5),
-            ["Quote", "Who reacted", "Copy text", "Select text…", "Copy link"])
+            menu.groups.joined().map { Texts.english.resolve($0.name) }.prefix(6),
+            ["Reply in thread", "Quote", "Who reacted", "Copy text", "Select text…", "Copy link"])
+        // A thread has none of its own, and its first message is quoted there.
+        XCTAssertEqual(MenuRules.menu(all, own: own, isInThread: true).groups.first, [.quote, .reactions])
+        XCTAssertEqual(
+            MenuRules.menu([.replyInThread], own: own, isInThread: true).groups.first, [.quote])
         // Where the core lists it.
         XCTAssertEqual(MenuRules.menu([.delete, .pin], own: .none).groups, [[.delete], [.pin]])
         XCTAssertEqual(MenuRules.menu([.delete, .pin], own: .none).quick, [])

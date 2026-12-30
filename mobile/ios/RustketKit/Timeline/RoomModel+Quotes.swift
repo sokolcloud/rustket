@@ -19,7 +19,7 @@ enum MessageStanding { case there, deleted, notLoaded }
 extension TimelineSnapshot {
     /// `atMs`: the message's time, by whoever knows it. One that may only stand above the loaded ones is not deleted.
     func standing(_ id: String, atMs: Int64?) -> MessageStanding {
-        if let row = rows.first(where: { $0.id == id }) { return row.body == .removed ? .deleted : .there }
+        if let row = row(id) { return row.body == .removed ? .deleted : .there }
         return QuoteRules.place(Quote(id: id, atMs: atMs, words: nil), in: self) == .gone ? .deleted : .notLoaded
     }
 }
@@ -49,7 +49,7 @@ extension RoomModel {
         guard ComposerLine.of(newest?.header) == .field, !saysGone(id, atMs: row?.atMs ?? atMs) else { return false }
         // As it was drawn, and as it is now. One that is not loaded any more is quoted like one from the file.
         guard row?.face(startsGroup: true, showsAnyway: shownAnyway.contains(id)).choices.quote ?? true,
-            newest?.rows.first(where: { $0.id == id }).map({ QuoteRules.canQuote($0, .field) }) ?? true
+            newest?.row(id).map({ QuoteRules.canQuote($0, .field) }) ?? true
         else { return false }
         // Before an open edit is thrown away for it.
         guard writing.edit.isOpen, writing.composer.isFull(for: id) else { return true }
@@ -124,7 +124,7 @@ extension RoomModel {
 
     /// Of the message, by whoever knows it: also of one that has no row any more.
     func time(of id: String) -> Int64? {
-        newest?.rows.first { $0.id == id }?.tsMs ?? drawnRow(id)?.atMs
+        newest?.row(id)?.tsMs ?? drawnRow(id)?.atMs
             ?? over.flatMap { $0.message == id ? $0.atMs : nil }
     }
 

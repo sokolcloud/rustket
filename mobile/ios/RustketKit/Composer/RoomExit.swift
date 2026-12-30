@@ -277,6 +277,15 @@ final class RoomExit: RoomOut {
         return (last.header.name, end(isGone: true))
     }
 
+    /// Of an open page: what of the person's has not reached the server. As in `end()`.
+    func unsent() -> LeftEnd? {
+        var end = line.holds(self) ? isCalling ? LeftEnd.maybeSent : .notSent : nil
+        for row in snapshot().rows where row.delivery != .sent {
+            end = LeftEnd.worse(end, row.isUnsent && !row.maybeSent ? .notSent : .maybeSent)
+        }
+        return end
+    }
+
     /// Of an earlier handle of the same room, which was left as well: it is told once.
     func inherit(_ end: LeftEnd) { left?.add(end) }
 }

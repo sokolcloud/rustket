@@ -7,7 +7,7 @@ second factor or in the browser, several workspaces side by side, and the list o
 live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
 messages can be written, quoted and edited. The menu of a message edits and quotes it, copies its text or its link, pins and
 stars it, marks it unread and deletes it, and one can react to it and see who did. The rest of what the facade offers for a
-message (`MessageAction`: threads, forward, report and others) is shown nowhere yet.
+message (`MessageAction`: forward, a discussion, report and others) is shown nowhere yet. A thread has a page of its own.
 
 ## Prerequisites
 
@@ -767,15 +767,16 @@ the room of its notification. In the background the system shows what comes with
   and anew after the background. Until then and after it what is open stays, as for a link, then with a sentence; where
   nobody is signed in its sign-in stays, without one. What the person does ends the wait as it ends a link's,
   and the line shows as there.
-- A room that is on top already stays. A thread's notification opens its room; the message is not gone to. One that
+- A room that is on top already stays. A thread's notification opens the thread over its room; the message is not
+  gone to. One that
   names no room, or one that cannot be (an id of more than 255 bytes or with a control character), opens the list of its
   workspace.
 - What goes from the Notification Center by itself (`PushShelf`, `PushRules.isSeen` and `isNobodys`, `ReadElsewhere`):
   - everything, once the switch is off;
-  - the notifications of a room, and of its threads, once that room has been before the person's eyes for half a second
-    without a break, with nothing over it and no way to another room begun, and shows what the server has: the list of
-    the rooms has caught up, the first page is the server's and not saved rows, and the reading is not catching up. Again
-    when that comes true again;
+  - the notifications of a room, and of its threads, or before a thread only those of that thread, once that page has
+    been before the person's eyes for half a second without a break, with nothing over it and no way to another room
+    begun, and shows what the server has: the list of the rooms has caught up, the first page is the server's and not
+    saved rows, and the reading is not catching up. Again when that comes true again;
   - the notifications of a room that was read on another device, all of them or none, by the newest list of the rooms
     when it is `caught_up` and has no filter: the room is read, nothing in it but the person's own is later than the
     reading, and no push was made after it (`PushNote.sent_ms`, by the server's clock as the reading is; the phone's
@@ -843,7 +844,7 @@ In `RustketKit/Composer/`; the page is above. `RoomModel.writing` is what a page
 A page is a `Chat`: a room, or a thread of it. Each has a composer, a line, an edit, texts, unsent messages and handles
 of its own. By the room alone, for all its chats together, go the rights, whether it is encrypted, its end, its name,
 its mark in the list and how long its texts are kept. Below, "room" stands for the page where it is about a field, a
-line, a text or a handle. No page of a thread is opened yet.
+line, a text or a handle. What is a thread's alone stands under "Threads".
 
 - **Whether one may write** is decided by `ComposerLine.of` alone, with the newest header, in this order: the person's
   rights (no member, archived, muted, read-only, blocked) with their sentence; an encrypted room, which has no field
@@ -1003,6 +1004,39 @@ In `RustketKit/Changes/`, on the room through `RoomModel+Changes.swift`.
   its notifications is taken away.
 - A link goes from the core to the pasteboard and nowhere else, and not once its room was left. That there is none is told
   wherever the person is.
+
+### Threads
+
+In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and held by `mobile/rules/threads.json`.
+
+- **The page** is a `RoomModel` with the handle of a thread. It lies over its room (`PathRules.reaching`): a way to a chat
+  that is on the path goes back to its page, a thread opened from a thread of the same room takes its place, a room opened
+  from a thread stands above it. A thread without its room on the path brings the room along.
+- **It is opened by a message**, the parent or a reply (`AppModel.openThread`, `ThreadRules.opening`); the core finds the
+  thread. A handle that comes when the page is gone is let go of once. An opening that is refused closes the page and is
+  told once. `UnknownRoom` and `NotSignedIn` it does not tell: the room's page does. An opening that the background
+  breaks off takes its page with it; one from outside the app is asked for anew at the return.
+- **How it ends.** `threadGone` closes the thread alone; the room, its other threads and what is on its way there stay. The
+  end of the room closes both, and the room says it, once. If something in the thread was not known to be sent, the sentence
+  about a left room says so with the room's name.
+- **The parent** stands first and is no reply. While it is not there `RoomModel.parent` says so, loading or failed, in its
+  place; `loadOlder` asks for it again.
+- **Reading.** Each page reports the rows that are before the eyes, and only the page on top does. The app never calls
+  `mark_read` for a thread: the core marks it by its rows. There is no divider, no bar of unread messages and no line for
+  the beginning; there is the button to the newest reply. While a reply is looked for nothing counts as seen, or the
+  newest replies, which stand there first, would mark the thread read. A finger ends that.
+- **To a message elsewhere.** `MessagePlace.threadId` says where a message belongs: a reply goes on in its thread
+  (`RoomSurroundings.goesOn`), a message of the room in the room that lies under it.
+- **Writing.** The composer is the thread's, with the box "Also send to channel" (`RoomModel.alsoToRoom`, `AlsoSendBox`): it
+  follows the server's word until the person chooses. A message that comes back brings its box back. The box is not on the
+  disk. `RoomWriting.wantsField` says that one came to write, until the field has the focus (`fieldHasFocus`).
+- **The bell** (`RoomModel.bell`, `ring`) and "Follow" and "Unfollow" of the menu are changes of a message as above, one
+  at a time for a thread.
+- **Marks.** A text that waits in a thread marks its room in the list and the thread's line under its first message
+  (`TimelineLine.hasThreadText`).
+- An edit ends, and a deletion counts, on every page of the room: the same message can be shown in the room and its thread.
+- Known: what was typed in a thread that is deleted stays on the disk, and its room keeps the mark, with no page that shows
+  the text.
 
 ### An edit
 
@@ -1752,7 +1786,8 @@ the rules below that can be read there.
 - Until the rooms are loaded a link in a message to its own server opens in the browser, as does one to a room without
   a message.
 - A link to a room that lies under the one on screen goes back to it, and the pages over it are gone.
-- A reply in a thread is gone to only when it stands in the room too: there are no threads yet.
+- A link or a quote that leads to a reply opens its thread, also when the room shows the reply too.
+- A thread that cannot be opened closes its page and says why, whatever the reason; there is no "Retry" on it.
 - There is no button to join a room that is only looked at.
 - A failed message can also say that it may have been sent, and "Retry" is not offered where nobody may write.
 - That "Copy text" has copied only the beginning of a text is said by ear alone. On the screen the row says that its text

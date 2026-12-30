@@ -6,8 +6,8 @@ final class MessageSeek {
     enum End: Equatable, Sendable, Unprinted {
         /// Its row is in the timeline since then.
         case shown(epoch: UInt64, version: UInt64)
-        /// It is a reply in a thread, which a room's pages need not have.
-        case inThread
+        /// It is a reply in a thread, which a room's pages need not have, or of the room and not of this thread.
+        case elsewhere(FoundElsewhere)
         /// Nil: nothing is to be said.
         case none(LocalizedText?)
         /// A page failed, which the timeline shows too.
@@ -41,18 +41,24 @@ final class MessageSeek {
         self.ended = ended
     }
 
-    /// `isQuote`: it is asked for by a quote, which may be of any room.
-    func start(_ message: String, isQuote: Bool) {
+    /// `isQuote`: it is asked for by a quote, which may be of any room. `atMs`: it is known to be on this page, and when
+    /// it was sent.
+    func start(_ message: String, isQuote: Bool, atMs: Int64? = nil) {
         Task {
             // The core cannot be stopped, but an older one must not take the place of a newer one there.
             guard ended != nil else { return }
+            if let atMs { return await load(message, atMs: atMs) }
             let place: MessagePlace
             do {
                 place = try await tracker.run { [calls] in try await calls.locate(message) }
             } catch {
                 return failed("message not located", error, SeekRules.sentence(unlocated: error, isQuote: isQuote))
             }
-            guard place.threadId == nil else { return end(.inThread) }
+            let thread = calls.tmid()
+            // The first message of a thread is of the room, and shown here too.
+            guard place.threadId == thread || place.threadId == nil && message == thread else {
+                return end(.elsewhere(FoundElsewhere(message: message, atMs: place.tsMs, thread: place.threadId)))
+            }
             await load(message, atMs: place.tsMs)
         }
     }

@@ -138,11 +138,11 @@ final class FacadeAccount: AccountCalls {
 
     func fetchAsset(_ url: String) async throws -> Asset { try await account.fetchAsset(url: url) }
 
-    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls {
+    func openRoom(_ chat: Chat, by message: String?, observer: any RoomObserver) async throws -> any RoomCalls {
         guard let thread = chat.thread else {
             return FacadeRoom(try await account.openRoom(rid: chat.rid, observer: observer))
         }
-        return FacadeRoom(try await account.openThread(rid: chat.rid, messageId: thread, observer: observer))
+        return FacadeRoom(try await account.openThread(rid: chat.rid, messageId: message ?? thread, observer: observer))
     }
 
     func linkTarget(_ url: String) async -> LinkTarget? { await account.linkTarget(url: url) }
@@ -203,8 +203,12 @@ final class FacadeRoom: RoomCalls {
         try await room.quoteTarget(messageId: messageId, quotedMessageId: quoted)
     }
 
-    func send(_ text: String, quoting: [String], id: String?) async throws -> String {
-        try await room.send(text: text, options: SendOptions(quoting: quoting, id: id))
+    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String {
+        try await room.send(text: text, options: SendOptions(quoting: quoting, alsoToRoom: alsoToRoom, id: id))
+    }
+
+    func followThread(_ messageId: String, follow: Bool) async throws {
+        try await room.followThread(messageId: messageId, follow: follow)
     }
 
     func retrySend(_ id: String) async throws { try await room.retrySend(messageId: id) }

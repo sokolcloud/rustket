@@ -2,13 +2,14 @@ import RustketCore
 
 /// What may be chosen for a message.
 public enum MenuEntry: Hashable, CaseIterable, Sendable {
-    case quote, reactions
+    case replyThread, quote, reactions
     case copyText, selectText, copyLink
-    case edit, pin, unpin, star, unstar, markUnread
+    case edit, pin, unpin, star, unstar, markUnread, follow, unfollow
     case delete
 
     public var name: LocalizedText {
         switch self {
+        case .replyThread: return L10n.room_timeline_act_reply_thread
         case .quote: return L10n.room_timeline_act_quote
         case .reactions: return L10n.room_timeline_act_reactions
         case .copyText: return L10n.room_timeline_act_copy_text
@@ -20,6 +21,8 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
         case .star: return L10n.room_timeline_act_star
         case .unstar: return L10n.room_timeline_act_unstar
         case .markUnread: return L10n.room_timeline_act_mark_unread
+        case .follow: return L10n.room_timeline_act_follow
+        case .unfollow: return L10n.room_timeline_act_unfollow
         case .delete: return L10n.room_timeline_act_delete
         }
     }
@@ -30,9 +33,9 @@ public enum MenuEntry: Hashable, CaseIterable, Sendable {
     /// A line stands between two groups.
     var group: Int {
         switch self {
-        case .quote, .reactions: return 0
+        case .replyThread, .quote, .reactions: return 0
         case .copyText, .selectText, .copyLink: return 1
-        case .edit, .pin, .unpin, .star, .unstar, .markUnread: return 2
+        case .edit, .pin, .unpin, .star, .unstar, .markUnread, .follow, .unfollow: return 2
         case .delete: return 3
         }
     }
@@ -61,14 +64,17 @@ public enum MenuRules {
 
     /// `actions`: the core's, in its order; `own`: what the row offers by itself, which is all there is before they
     /// come. `reactions`: what the message has. `line`: what stands at the room's end: only a field takes an edit.
+    /// `isInThread`: the page is the thread that a reply would go to.
     static func menu(
-        _ actions: [MessageAction], own: RowChoices, reactions: [ReactionStub] = [], line: ComposerLine = .unknown
+        _ actions: [MessageAction], own: RowChoices, reactions: [ReactionStub] = [], line: ComposerLine = .unknown,
+        isInThread: Bool = false
     ) -> MessageMenu {
         var entries = actions.compactMap(entry)
         if line != .field { entries.removeAll { $0 == .edit } }
+        if isInThread { entries.removeAll { $0 == .replyThread } }
         // Whether the row can be quoted here it knows itself: the core knows nothing of a covered text.
         if !own.quote { entries.removeAll { $0 == .quote } }
-        if own.quote, !entries.contains(.quote) { entries.insert(.quote, at: 0) }
+        if own.quote, !entries.contains(.quote) { entries.insert(.quote, at: entries.first == .replyThread ? 1 : 0) }
         if own.copy {
             let place = entries.firstIndex { $0.group >= MenuEntry.copyText.group } ?? entries.endIndex
             entries.insert(contentsOf: [.copyText, .selectText], at: place)
@@ -98,9 +104,12 @@ public enum MenuRules {
         case .unstar: return .unstar
         case .markUnread: return .markUnread
         case .delete: return .delete
+        case .replyInThread: return .replyThread
+        case .follow: return .follow
+        case .unfollow: return .unfollow
         // The quick reactions.
         case .react: return nil
-        case .replyInThread, .follow, .unfollow, .report, .reportUser, .forward, .startDiscussion: return nil
+        case .report, .reportUser, .forward, .startDiscussion: return nil
         }
     }
 }

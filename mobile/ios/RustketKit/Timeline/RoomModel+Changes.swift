@@ -17,7 +17,8 @@ extension RoomModel {
     /// time, by whoever offered the choice.
     @discardableResult
     public func change(_ id: String, _ change: MessageChange, atMs: Int64? = nil) -> Bool {
-        change != .markUnread && begin(change, of: id, atMs: atMs)
+        if case .follow(let on) = change { return follow(on, threadOf: id, atMs: atMs) }
+        return change != .markUnread && begin(change, of: id, atMs: atMs)
     }
 
     private func begin(_ change: MessageChange, of id: String, atMs: Int64? = nil) -> Bool {
@@ -30,8 +31,43 @@ extension RoomModel {
             saysNotLoaded(change.name)
             return false
         }
-        if change == .delete { writing.edit.deletes(id) }
+        if change == .delete {
+            writing.edit.deletes(id)
+            around.deletes(id)
+        }
         return changes.begin(change, of: id, atMs: atMs, in: calls, named: newest.header.name)
+    }
+
+    /// "Follow thread" and "Unfollow thread" of a message. Nothing is shown before the server has it, and of each thread
+    /// one is asked for at a time. False: as for `change`.
+    @discardableResult
+    public func follow(_ on: Bool, threadOf id: String, atMs: Int64? = nil) -> Bool {
+        guard let calls, let newest else { return false }
+        around.goesOn()
+        known = nil
+        guard let row = newest.row(id) else {
+            // The bell is there also without the thread's first message.
+            guard id == chat.thread else {
+                if !saysGone(id, atMs: atMs) { saysNotLoaded(MessageChange.follow(on).name) }
+                return false
+            }
+            return changes.begin(.follow(on), of: id, in: calls, named: newest.header.name)
+        }
+        return changes.begin(
+            .follow(on), of: ThreadRules.opening(row).thread, by: id, atMs: row.tsMs, in: calls,
+            named: newest.header.name)
+    }
+
+    /// The bell of this thread; nil: there is none.
+    public var bell: ThreadBell? {
+        guard let id = chat.thread, let thread else { return nil }
+        return ThreadRules.bell(thread.following, isBusy: state(of: id).isUnderWay(.follow))
+    }
+
+    /// What the bell offers, chosen.
+    public func ring(_ entry: MenuEntry) {
+        guard let id = chat.thread, let bell, !bell.isBusy, bell.offers.contains(entry) else { return }
+        follow(entry == .follow, threadOf: id)
     }
 
     /// The message is there and only not loaded: this was not done.
@@ -90,10 +126,11 @@ extension RoomModel {
         around.goesOn()
         opening?.end()
         let own = drawnFace(id)?.choices ?? .none
-        let revision = newest?.rows.first { $0.id == id }?.revision
+        let revision = newest?.row(id)?.revision
         if known?.message != id || known?.revision != revision { known = nil }
         let first = MenuRules.menu(
-            known?.actions ?? [], own: own, reactions: reactions(id), line: ComposerLine.of(newest?.header))
+            known?.actions ?? [], own: own, reactions: reactions(id), line: ComposerLine.of(newest?.header),
+            isInThread: chat.thread != nil)
         let next = MenuOpening(id, first)
         opening = next
         guard let calls, own.more else {
@@ -108,7 +145,9 @@ extension RoomModel {
                     known = KnownActions(message: id, revision: revision, actions: actions)
                 }
                 let line = ComposerLine.of(newest?.header)
-                next?.end(MenuRules.menu(actions, own: own, reactions: reactions(id), line: line))
+                next?.end(
+                    MenuRules.menu(
+                        actions, own: own, reactions: reactions(id), line: line, isInThread: chat.thread != nil))
             } catch {
                 log("menu not filled: \(ErrorName.of(error))")
                 next?.end(failure: ChangeFailure.why(error, send: calls.snapshot().header.send))
@@ -123,14 +162,14 @@ extension RoomModel {
         around.goesOn()
         let atMs = atMs ?? time(of: id)
         if newest?.standing(id, atMs: atMs) == .notLoaded { return saysNotLoaded(L10n.room_timeline_act_reactions) }
-        let revision = newest?.rows.first { $0.id == id }?.revision
+        let revision = newest?.row(id)?.revision
         lay(
             .reacted(ReactedModel((id, revision, atMs), calls: calls, tracker: tracker, log: log)), id, atMs: atMs)
     }
 
     /// With each timeline that has rows.
     func followWho() {
-        guard let who, let row = newest?.rows.first(where: { $0.id == who.message }) else { return }
+        guard let who, let row = newest?.row(who.message) else { return }
         who.take(revision: row.revision)
     }
 
@@ -142,5 +181,5 @@ extension RoomModel {
         change(id, reaction.change, atMs: atMs)
     }
 
-    private func reactions(_ id: String) -> [ReactionStub] { newest?.rows.first { $0.id == id }?.reactions ?? [] }
+    private func reactions(_ id: String) -> [ReactionStub] { newest?.row(id)?.reactions ?? [] }
 }

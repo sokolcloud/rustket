@@ -39,6 +39,34 @@ extension AppModel {
         await go(to: asked, message: target.messageId, of: account, number, isOver: true, from: (room, since))
     }
 
+    /// A tap on the line of a thread or on "Replied in a thread", and "Reply in thread" of the menu: the thread of the
+    /// message `id` in the room on top, at that message when it is a reply. `toWrite`: its field gets the focus once it
+    /// can (`RoomWriting.wantsField`). `atMs`: as in `RoomModel.quote`.
+    public func openThread(of id: String, in room: RoomModel, toWrite: Bool = false, atMs: Int64? = nil) {
+        guard let row = room.newest?.row(id) else {
+            if !room.saysGone(id, atMs: atMs) { room.saysNotLoaded(L10n.room_timeline_act_reply_thread) }
+            return
+        }
+        guard let (account, _, _) = setOut(from: room) else { return }
+        way.end()
+        let opening = ThreadRules.opening(row)
+        let chat = Chat(rid: room.rid, thread: opening.thread)
+        arrive(
+            chat, by: opening.message, message: opening.message == opening.thread ? nil : opening.message,
+            atMs: row.tsMs, of: account, isOver: true)
+        if toWrite { openRooms.model(chat)?.writing.asksForField() }
+    }
+
+    /// A message that was looked for on the page of `chat` is one of a thread of its room, or of the room and not of the
+    /// thread.
+    func goes(to found: FoundElsewhere, from chat: Chat, of id: String) {
+        guard !closed, navigator.path?.server == id, places.last == .chat(chat), let account = account(id)
+        else { return }
+        arrive(
+            Chat(rid: chat.rid, thread: found.thread), message: found.message, atMs: found.atMs, of: account,
+            isOver: true)
+    }
+
     /// Whatever ran before ends. Nil: the room is not on top.
     private func setOut(from room: RoomModel) -> (AccountModel, Int, ListWishes.Moment)? {
         guard !closed, let path = navigator.path, path.places.last == .chat(room.chat),
@@ -52,28 +80,30 @@ extension AppModel {
     /// The room in which the person has set out, and when.
     private typealias Start = (room: RoomModel, since: ListWishes.Moment)
 
-    /// `isOver`: the room comes over those that are open, else in their place.
+    /// `isOver`: the room comes over those that are open, else in their place. `thread`: of the room, to be opened there.
     private func go(
-        to asked: AskedRoom, message: String?, of account: AccountModel, _ number: Int, isOver: Bool,
-        from start: Start? = nil
+        to asked: AskedRoom, thread: String? = nil, message: String?, of account: AccountModel, _ number: Int,
+        isOver: Bool, from start: Start? = nil
     ) async {
         guard way.isOn(number) else { return }
-        if case .id(let rid) = asked, isAtHand(Chat(rid: rid), of: account, isOver: isOver) {
+        if case .id(let rid) = asked, isAtHand(rid, of: account, isOver: isOver) {
             way.end()
-            return arrive(Chat(rid: rid), message: message, of: account, isOver: isOver, from: start)
+            return arrive(
+                Chat(rid: rid, thread: thread), message: message, of: account, isOver: isOver, from: start)
         }
         way.opens()
         do {
             let opened = try await account.open(asked)
             guard way.isOn(number) else { return opened.close() }
             way.end()
-            if !isOver, let room = onTop(opened.chat, of: account) {
+            let chat = Chat(rid: opened.chat.rid, thread: thread)
+            if !isOver, let room = onTop(chat, of: account) {
                 // Only the server knew that the link means it.
                 opened.close()
                 if let message { room.reading.show(message) }
                 return
             }
-            arrive(opened.chat, opened, message: message, of: account, isOver: isOver, from: start)
+            arrive(chat, opened, message: message, of: account, isOver: isOver, from: start)
         } catch {
             guard way.isOn(number) else { return }
             way.end()
@@ -90,31 +120,29 @@ extension AppModel {
     }
 
     /// It is in the list, or open where one comes back to it: one that comes in place of the pages closes them first.
-    private func isAtHand(_ chat: Chat, of account: AccountModel, isOver: Bool) -> Bool {
-        if isOver, places.contains(.chat(chat)) { return true }
-        if case .shown = account.rooms.place(chat.rid) { return true }
+    private func isAtHand(_ rid: String, of account: AccountModel, isOver: Bool) -> Bool {
+        if isOver, places.contains(.chat(Chat(rid: rid))) { return true }
+        if case .shown = account.rooms.place(rid) { return true }
         return false
     }
 
-    /// Back to the room where it is open already, else to a new page.
+    /// Back to the room or the thread where it is open already, else to a new page. `opened`: the room, also for a thread
+    /// of it. `opener`: as for `RoomModel`; `atMs`: as for `MessageSeek`.
     private func arrive(
-        _ chat: Chat, _ opened: OpenedRoom? = nil, message: String?, of account: AccountModel, isOver: Bool,
-        from start: Start? = nil
+        _ chat: Chat, _ opened: OpenedRoom? = nil, by opener: String? = nil, message: String?, atMs: Int64? = nil,
+        of account: AccountModel, isOver: Bool, from start: Start? = nil
     ) {
-        let place = HomePlace.chat(chat)
         // One from outside is entered anew, also when it was among those that are open.
         if !isOver, navigator.path != nil { navigator.path = nil }
-        let below = isOver ? places.prefix { $0 != place } : []
-        openRooms.bring(opened) {
-            navigator.path = HomePath(server: account.id, places: below + [place])
-        }
+        let next = PathRules.reaching(chat, from: isOver ? places : [])
+        openRooms.bring(opened, by: opener) { navigator.path = HomePath(server: account.id, places: next) }
         if case .shown(let row) = account.rooms.place(chat.rid) {
             openRooms.listHas(chat.rid)
             account.rooms.open(row)
         }
         account.rooms.letGo()
         guard let message, let room = openRooms.model(chat) else { return }
-        room.reading.show(message, since: start?.room === room ? start?.since : nil)
+        room.reading.show(message, atMs: atMs, since: start?.room === room ? start?.since : nil)
     }
 
     /// The app goes to the background: a person who comes back finds the place that they left. What was tapped there
@@ -124,13 +152,21 @@ extension AppModel {
         way.end()
         // What came meanwhile is known only once the core has gone on again.
         endPatience()
-        guard case .chat(let chat)? = places.last, let reading = openRooms.model(chat)?.reading else { return }
-        if reading.seeks, let request = way.request {
-            // The room is there already: only its message is gone to.
-            roomRequest = RoomRequest(
-                server: request.server, rid: chat.rid, thread: chat.thread, path: nil, message: request.message)
+        guard case .chat(let chat)? = places.last, let room = openRooms.model(chat) else { return }
+        // Nobody can say when it comes, and nothing is told of it: its room is there.
+        let isComing = chat.thread != nil && room.phase == .opening
+        if room.reading.seeks || isComing, let request = way.request {
+            // The room is there already: only its message or its thread is gone to.
+            roomRequest =
+                request.isFromList
+                ? RoomRequest(server: request.server, room: chat.rid, thread: chat.thread)
+                : RoomRequest(
+                    server: request.server, rid: chat.rid, thread: chat.thread, path: nil, message: request.message)
         }
-        reading.stopSeek(isLeft: true)
+        room.reading.stopSeek(isLeft: true)
+        if isComing, let path = navigator.path {
+            navigator.path = HomePath(server: path.server, places: path.places.dropLast())
+        }
     }
 
     // From outside
@@ -205,12 +241,16 @@ extension AppModel {
             // It keeps the number of the wait.
             let number = way.begin(on: account.id, for: request)
             roomRequest = nil
-            Task { await go(to: asked, message: request.message, of: account, number, isOver: false) }
+            let thread = request.chat?.thread
+            Task {
+                await go(
+                    to: asked, thread: thread, message: request.message, of: account, number, isOver: false)
+            }
         }
     }
 
-    /// The room of a notification. A new conversation comes only with what the server tells after the return, so until
-    /// some time has passed the list's lack of it says nothing; then it is given up.
+    /// The room of a notification, with its thread. A new conversation comes only with what the server tells after the
+    /// return, so until some time has passed the list's lack of it says nothing; then it is given up.
     private func look(for request: RoomRequest, in list: RoomListSnapshot, of account: AccountModel, isIn: Bool) {
         if case .open(let row) = RoomLinks.decide(request, list: list, loaded: list.loaded, signedIn: isIn) {
             way.passes(on: account.id, for: request)

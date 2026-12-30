@@ -83,9 +83,14 @@ final class PushTapFlowTests: WritingFlowTestCase {
         // The server has sent the push once more: Apple gives it the same identifier.
         tap(payload, at: 65)
         try await reaches(Self.quiet)
-        // A thread's opens its room.
+        // A thread's opens it over its room.
         tap(try await mock.push(.thread, in: "demo-blocks", from: "leo", "Still wet"), "2")
-        try await reaches("demo-blocks")
+        try await waitUntil("both", timeout: 30) { app.places.count == 2 }
+        XCTAssertTrue(app.places.first == .room(rid: "demo-blocks"))
+        guard case .chat(let chat)? = app.places.last, chat.rid == "demo-blocks" else { return XCTFail("no thread") }
+        let thread = try XCTUnwrap(app.room(chat))
+        try await waitUntil("its first page", timeout: 30) { thread.newest?.firstPageLoaded == true }
+        XCTAssertNil(app.messages.current)
         // One that names only the message: the list.
         tap(try await mock.push(.idOnly, in: Self.quiet, from: "leo", "Did the kettle boil"), "3")
         try await looked(4)

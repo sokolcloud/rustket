@@ -228,7 +228,9 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     func locate(_ messageId: String) async throws -> MessagePlace { throw FfiError.UnknownRoom }
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal { .gone }
     func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget? { nil }
-    func send(_ text: String, quoting: [String], id: String?) async throws -> String { throw FfiError.UnknownRoom }
+    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String {
+        throw FfiError.UnknownRoom
+    }
     func retrySend(_ id: String) async throws {}
     func writeUnencrypted(_ why: UnencryptedReason) async throws {}
     func discard(_ id: String) {}
@@ -238,6 +240,7 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     func messageLink(_ messageId: String) async throws -> String { "" }
     func beginChange() {}
     func endChange() {}
+    func followThread(_ messageId: String, follow: Bool) async throws {}
     func react(_ messageId: String, reaction: String, on: Bool) async throws {}
     func pinMessage(_ messageId: String, pin: Bool) async throws {}
     func starMessage(_ messageId: String, star: Bool) async throws {}

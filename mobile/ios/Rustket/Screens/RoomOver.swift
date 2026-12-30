@@ -34,6 +34,8 @@ final class RoomOver {
     var drawing: TimelineDrawing?
     /// "Mark unread" ends the page, which is the app's matter.
     var markUnread: @MainActor (String) -> Void = { _ in }
+    /// "Reply in thread", which is the app's matter too.
+    var replyInThread: @MainActor (String, Int64) -> Void = { _, _ in }
 
     init(_ page: WritingController, _ model: RoomModel) { (self.page, self.model) = (page, model) }
 
@@ -74,6 +76,9 @@ final class RoomOver {
         case .star: model.change(id, .star(true), atMs: atMs)
         case .unstar: model.change(id, .star(false), atMs: atMs)
         case .markUnread: markUnread(id)
+        case .replyThread: replyInThread(id, atMs)
+        case .follow: model.follow(true, threadOf: id, atMs: atMs)
+        case .unfollow: model.follow(false, threadOf: id, atMs: atMs)
         case .delete: open { $0.askDelete(id, atMs: atMs) }
         case .quote, .copyText, .selectText: break
         }

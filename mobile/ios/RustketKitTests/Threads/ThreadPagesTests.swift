@@ -1,0 +1,367 @@
+import RustketCore
+import XCTest
+
+@testable import RustketKit
+
+/// The place of a thread among the pages, its opening and its end.
+@MainActor
+final class ThreadPagesTests: ThreadTestCase {
+    func testAThreadShowsOverItsRoomAndBackReturnsToTheRoom() async throws {
+        let room = try await enterRoom()
+        XCTAssertEqual(room.seen, ["p", "r2", "q"])
+        let thread = try await enterThread(from: room)
+        isAt(Self.general, Self.thread)
+        XCTAssertEqual(a.openers, [nil, "p"])
+        XCTAssertNil(thread.model.reading.lit)
+        // The room is open still, and nobody sees it.
+        try await waitUntil("hidden") { !room.room.isShown }
+        XCTAssertEqual(room.detached, 0)
+        let seenBefore = room.room.viewings.count
+        try await publish([parent, second, question, Records.message("new", at: 50)], in: room)
+        room.list.toEnd()
+        room.list.lay()
+        XCTAssertFalse(room.room.calls.contains("shown new"))
+        XCTAssertEqual(thread.seen, ["p", "r1", "r2"])
+        back()
+        isAt(Self.general)
+        XCTAssertEqual(thread.detached, 1)
+        XCTAssertTrue(app.room(Self.general) === room.model)
+        try await waitUntil("shown") { room.room.isShown }
+        try await room.list.stand()
+        XCTAssertGreaterThan(room.room.viewings.count, seenBefore)
+        XCTAssertEqual(room.seen, ["p", "r2", "q", "new"])
+        XCTAssertEqual(messages(), [])
+    }
+
+    func testEveryWayToAnOpenChatGoesBackToIt() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        // From the thread to the room and back to the thread, by messages that stand elsewhere.
+        app.goes(to: FoundElsewhere(message: "q", atMs: 40, thread: nil), from: Self.thread, of: "a")
+        isAt(Self.general)
+        XCTAssertTrue(app.room(Self.general) === room.model)
+        XCTAssertEqual(thread.detached, 1)
+        let again = try await enterThread(from: room)
+        XCTAssertFalse(again.model === thread.model)
+        // A room over it, and from there to the thread.
+        app.navigator.path = HomePath(server: "a", places: app.places + [.room(rid: "random")])
+        try await waitUntil("open") { app.room("random")?.phase == .open }
+        a.onLink { _ in LinkTarget(target: .room(rid: "general"), messageId: "r1") }
+        room.room.onLocate { _ in MessagePlace(threadId: "p", tsMs: 20) }
+        let isOut = await app.follow(link: "x", in: try XCTUnwrap(app.room("random")))
+        XCTAssertFalse(isOut)
+        try await waitUntil("the thread") { app.places.count == 2 }
+        isAt(Self.general, Self.thread)
+        XCTAssertTrue(app.room(Self.general) === room.model)
+        XCTAssertEqual(messages(), [])
+    }
+
+    /// What was looked for in the room, and what lies over it, end when a thread of it comes over it: the room is not in
+    /// front, though its id is that of the page that is.
+    func testARoomUnderItsThreadHasNothingOnTheWayAndNothingOverIt() async throws {
+        let room = try await enterRoom()
+        let gate = Gate()
+        room.room.onLocate { _ in
+            await gate.pass()
+            return MessagePlace(threadId: nil, tsMs: 1)
+        }
+        a.onLink { _ in LinkTarget(target: .room(rid: "general"), messageId: "old") }
+        _ = await app.follow(link: "x", in: room.model)
+        try await waitUntil("looks for it") { room.model.reading.isSeeking }
+        room.model.showMenu("q")
+        XCTAssertNotNil(room.model.over)
+        let thread = try await enterThread(from: room)
+        XCTAssertFalse(room.model.reading.isSeeking)
+        XCTAssertNil(room.model.over)
+        XCTAssertEqual([room.room.isShown, thread.room.isShown], [false, true])
+        gate.open()
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [])
+        isAt(Self.general, Self.thread)
+    }
+
+    func testAThreadFromAThreadOfTheSameRoomTakesItsPlace() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        app.goes(to: FoundElsewhere(message: "x1", atMs: 50, thread: "q"), from: Self.thread, of: "a")
+        let other = Chat(rid: "general", thread: "q")
+        isAt(Self.general, other)
+        XCTAssertEqual(thread.detached, 1)
+        XCTAssertEqual(room.detached, 0)
+        let next = try await page(other, [Records.message("x1", at: 50, tmid: "q")])
+        back()
+        isAt(Self.general)
+        XCTAssertEqual(next.detached, 1)
+        // One that came for a page which has gone leads nowhere.
+        app.goes(to: FoundElsewhere(message: "x1", atMs: 50, thread: "q"), from: other, of: "a")
+        app.goes(to: FoundElsewhere(message: "x1", atMs: 50, thread: "q"), from: Self.general, of: "b")
+        isAt(Self.general)
+    }
+
+    func testARoomOpenedFromAThreadStandsAboveAndBothAreFoundAsTheyWere() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        type("half a reply", thread.composer)
+        a.onLink { _ in LinkTarget(target: .room(rid: "random"), messageId: "z") }
+        _ = await app.follow(link: "x", in: thread.model)
+        let random = Chat(rid: "random")
+        try await waitUntil("the room") { app.places.count == 3 }
+        isAt(Self.general, Self.thread, random)
+        let above = try await page(random, [Records.message("z")])
+        try await waitUntil("the way") { above.model.reading.target != nil }
+        try await above.list.go()
+        XCTAssertEqual([room.seen, thread.seen, above.seen], [[], [], ["z"]])
+        back()
+        XCTAssertTrue(app.room(Self.thread) === thread.model)
+        XCTAssertTrue(thread.composer.text == "half a reply")
+        try await waitUntil("shown") { thread.room.isShown }
+        XCTAssertFalse(room.room.isShown)
+        back()
+        XCTAssertTrue(app.room(Self.general) === room.model)
+        XCTAssertEqual([room.detached, thread.detached, above.detached], [0, 1, 1])
+    }
+
+    /// A link to a message of a thread in a room that is not open: the room comes with it, and is under it.
+    func testAThreadWithoutItsRoomComesWithIt() async throws {
+        let room = try await enterRoom()
+        a.onLink { _ in LinkTarget(target: .room(rid: "random"), messageId: "r9") }
+        a.onOpen { _ in }
+        _ = await app.follow(link: "x", in: room.model)
+        let random = Chat(rid: "random")
+        let above = try await page(random, [Records.message("z")])
+        app.goes(to: FoundElsewhere(message: "r9", atMs: 5, thread: "t9"), from: random, of: "a")
+        isAt(Self.general, random, Chat(rid: "random", thread: "t9"))
+        app.navigator.path = HomePath(server: "a", places: [.chat(Self.general)])
+        XCTAssertEqual(above.detached, 1)
+        app.goes(to: FoundElsewhere(message: "r1", atMs: 5, thread: "p"), from: Self.general, of: "a")
+        isAt(Self.general, Self.thread)
+    }
+
+    func testAnotherRoomOrASignOutClosesTheThread() async throws {
+        var room = try await enterRoom()
+        var thread = try await enterThread(from: room)
+        app.navigator.path = HomePath(server: "a", places: [.room(rid: "random")])
+        XCTAssertEqual([room.detached, thread.detached], [1, 1])
+        leave()
+        room = try await enterRoom()
+        thread = try await enterThread(from: room)
+        app.select("b")
+        XCTAssertEqual([room.detached, thread.detached], [1, 1])
+        app.select("a")
+        room = try await enterRoom()
+        thread = try await enterThread(from: room)
+        // The session ends, and the handles hear of it.
+        try room.room.end(.signedOut)
+        try thread.room.end(.signedOut)
+        a.set(Records.state(30, id: "a", phase: .signedOut(reason: nil), connection: .online))
+        try a.publish()
+        try await waitUntil("closed") { room.detached == 1 && thread.detached == 1 }
+        XCTAssertTrue(app.places.isEmpty)
+        XCTAssertEqual(messages(), [])
+    }
+
+    // The opening
+
+    /// Whoever asked is not there any more: the handle that comes is let go of once, and nothing is said.
+    func testALateHandleIsDetachedOnce() async throws {
+        let ways: [(String, @MainActor () async throws -> Void)] = [
+            ("back", { self.back() }),
+            (
+                "another room",
+                { self.app.navigator.path = HomePath(server: "a", places: [.room(rid: "random")]) }
+            ),
+            ("another workspace", { self.app.select("b") }),
+            (
+                "another message",
+                {
+                    let found = FoundElsewhere(message: "q", atMs: 40, thread: nil)
+                    self.app.goes(to: found, from: Self.thread, of: "a")
+                }
+            ),
+            ("the background", { try await self.inBackground() }),
+            (
+                "a sign-out",
+                {
+                    self.a.set(Records.state(40, id: "a", phase: .signedOut(reason: nil), connection: .online))
+                    try self.a.publish()
+                    try await waitUntil("signed out") { self.app.places.isEmpty }
+                }
+            ),
+        ]
+        for (what, act) in ways {
+            app.select("a")
+            let room = try await enterRoom()
+            let gate = Gate()
+            a.onOpenChat { chat in if chat.thread != nil { await gate.pass() } }
+            let (asked, before) = (a.openers.count, a.opened.count)
+            app.openThread(of: "p", in: room.model)
+            isAt(Self.general, Self.thread)
+            try await waitUntil("asked") { a.openers.count == asked + 1 }
+            try await act()
+            gate.open()
+            try await waitUntil("the handle after \(what)") { a.opened[before...].contains { $0.tmid() == "p" } }
+            let late = try XCTUnwrap(a.opened.last { $0.tmid() == "p" })
+            try await waitUntil("let go after \(what)") { late.count("detach") > 0 }
+            try await quietWindow(0.02)
+            XCTAssertEqual(late.calls, ["detach"], what)
+            XCTAssertNil(app.room(Self.thread), what)
+            XCTAssertEqual(messages(), [], what)
+            a.onOpenChat(nil)
+            leave()
+        }
+        _ = log.taken()
+    }
+
+    private func inBackground() async throws {
+        app.scene(.inactive)
+        try await FakeLife.returns("the background") { [app] in await app!.scene(.background)?.value }
+        // The room is there when the person comes back.
+        isAt(Self.general)
+        app.scene(.active)
+    }
+
+    func testARefusedOpeningClosesThePageAndSaysWhyOnce() async throws {
+        let room = try await enterRoom()
+        let ends: [(FfiError, LocalizedText?)] = [
+            (.Refused(refusal: .messageGone), Sentences.inRoom(FfiError.Refused(refusal: .messageGone))),
+            (.Refused(refusal: .threadsOff), Sentences.inRoom(FfiError.Refused(refusal: .threadsOff))),
+            (.Timeout, Sentences.inRoom(FfiError.Timeout)), (.UnknownRoom, nil), (.NotSignedIn, nil),
+        ]
+        for (error, sentence) in ends {
+            a.onOpenChat { chat in if chat.thread != nil { throw error } }
+            app.openThread(of: "p", in: room.model)
+            isAt(Self.general, Self.thread)
+            try await waitUntil("closed") { app.places.count == 1 }
+            XCTAssertTrue(app.room(Self.general) === room.model)
+            try await quietWindow(0.02)
+            XCTAssertEqual(messages(), sentence.map { [$0] } ?? [])
+        }
+        _ = log.taken()
+    }
+
+    /// Opened from under another page, its place goes and that one stays.
+    func testARefusedOpeningUnderAnotherPage() async throws {
+        let room = try await enterRoom()
+        let gate = Gate()
+        a.onOpenChat { chat in
+            guard chat.thread != nil else { return }
+            await gate.pass()
+            throw FfiError.Timeout
+        }
+        app.openThread(of: "p", in: room.model)
+        app.navigator.path = HomePath(server: "a", places: app.places + [.room(rid: "random")])
+        gate.open()
+        try await waitUntil("gone") { app.places.count == 2 }
+        isAt(Self.general, Chat(rid: "random"))
+        XCTAssertEqual(messages().count, 1)
+        _ = log.taken()
+    }
+
+    /// One that has not been sent yet names its thread by the first message.
+    func testAThreadOpensAsItsOwnThreadAndAnUnsentReplyByItsParent() async throws {
+        let room = try await enterRoom()
+        let own = Records.message("own", at: 50, mine: true, delivery: Self.failure, tmid: "p")
+        try await publish([parent, second, own], in: room)
+        app.openThread(of: "own", in: room.model)
+        isAt(Self.general, Self.thread)
+        try await waitUntil("asked") { a.openers.count == 2 }
+        XCTAssertEqual(a.openers.last, "p")
+        back()
+        // A reply that is shown in the room: the thread, at that reply.
+        app.openThread(of: "r2", in: room.model)
+        try await waitUntil("asked") { a.openers.count == 3 }
+        XCTAssertEqual(a.openers.last, "r2")
+        let thread = try await page(Self.thread, [first, second])
+        try await waitUntil("there") { thread.model.reading.target != nil }
+        XCTAssertFalse(thread.room.calls.contains { $0.hasPrefix("locate") })
+        // One that is not there any more opens nothing.
+        app.openThread(of: "gone", in: thread.model)
+        isAt(Self.general, Self.thread)
+        XCTAssertEqual(messages().count, 1)
+    }
+
+    // The end
+
+    func testAThreadThatIsGoneClosesAlone() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        try thread.room.end(.threadGone)
+        try await waitUntil("closed") { app.places.count == 1 }
+        isAt(Self.general)
+        XCTAssertEqual([room.detached, thread.detached], [0, 1])
+        XCTAssertEqual(messages(), [L10n.mobile_thread_closed_gone])
+        try await waitUntil("shown") { room.room.isShown }
+    }
+
+    /// Under another page the sentence says where.
+    func testAThreadThatIsGoneUnderAnotherPage() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        app.navigator.path = HomePath(server: "a", places: app.places + [.room(rid: "random")])
+        try await waitUntil("open") { app.room("random")?.phase == .open }
+        try thread.room.end(.threadGone)
+        try await waitUntil("closed") { app.places.count == 2 }
+        isAt(Self.general, Chat(rid: "random"))
+        XCTAssertEqual(
+            messages(), [L10n.mobile_notice_in_room(room: Self.named, text: L10n.mobile_thread_closed_gone)])
+    }
+
+    func testARoomThatEndsSaysItOnceNotAlsoForItsThread() async throws {
+        for isThreadFirst in [false, true] {
+            let room = try await enterRoom()
+            let thread = try await enterThread(from: room)
+            for page in isThreadFirst ? [thread, room] : [room, thread] { try page.room.end(.gone) }
+            try await waitUntil("closed") { app.places.isEmpty }
+            try await quietWindow(0.02)
+            XCTAssertEqual([room.detached, thread.detached], [1, 1])
+            XCTAssertEqual(messages(), [L10n.mobile_room_closed_gone])
+        }
+    }
+
+    /// A message that did not go out: the thread's own sentence would not say so.
+    func testAMessageThatWaitsInAThreadThatIsGone() async throws {
+        let ends: [(MessageRow, LocalizedText)] = [
+            (failed("own"), L10n.mobile_room_left_not_sent(room: Self.named)),
+            (sending("own"), L10n.mobile_room_left_maybe_sent(room: Self.named)),
+        ]
+        for (row, sentence) in ends {
+            let room = try await enterRoom()
+            let thread = try await enterThread(from: room, "p", [first, row])
+            try thread.room.end(.threadGone)
+            try await waitUntil("closed") { app.places.count == 1 }
+            try await quietWindow(0.02)
+            XCTAssertEqual(messages(), [sentence])
+            XCTAssertEqual(room.detached, 0)
+        }
+    }
+
+    /// While its page was left already: the room and its other messages stay.
+    func testAThreadThatWasLeftIsGone() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let gate = Gate()
+        thread.room.onSend { _ in
+            await gate.pass()
+            throw FfiError.UnknownRoom
+        }
+        tap("Pecans", thread.composer)
+        try await waitUntil("called") { thread.room.count("send") == 1 }
+        back()
+        tap("Walnuts", room.composer)
+        try await waitUntil("a row") { room.room.snapshot().onItsWay.count == 1 }
+        leave()
+        gate.open()
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [])
+        try thread.room.end(.threadGone)
+        try await waitUntil("told") { app.messages.current != nil }
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: Self.named)])
+        XCTAssertEqual([room.detached, thread.detached], [0, 1])
+        // The room's own message is told of as ever.
+        try room.room.settle(try XCTUnwrap(room.room.snapshot().onItsWay.first), Self.failure)
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: Self.named)])
+        _ = log.taken()
+    }
+}

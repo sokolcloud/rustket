@@ -128,6 +128,10 @@ public final class AccountModel: Identifiable {
         self.strip = strip
         self.rooms = rooms
         composers.onMarks = { [weak rooms] in rooms?.offer(texts: $0) }
+        composers.onThreads = { [weak composers] rid in
+            guard let composers else { return }
+            for page in openPages(rid) { page.texts(in: composers.threads(of: rid)) }
+        }
         composers.onUnsaved = onUnsaved
         composers.isOnTop = isOnTop
         login = LoginModel(
@@ -277,12 +281,14 @@ public final class AccountModel: Identifiable {
     }
 
     /// Opens a room or a thread of this workspace, or goes on with the `opened` one. Whoever asks closes the model;
-    /// `isInFront`: the room's page is on top of everything; `goesOn`: `RoomSurroundings`; `onGone`: the room is not
-    /// there any more.
+    /// `isInFront`: the room's page is on top of everything; `goesOn`, `elsewhere`: `RoomSurroundings`; `opener`,
+    /// `onGone`, `onThreadGone`: `RoomModel`.
     func room(
-        _ chat: Chat, opened: OpenedRoom? = nil, isInFront: @escaping @MainActor () -> Bool,
+        _ chat: Chat, by opener: String? = nil, opened: OpenedRoom? = nil, isInFront: @escaping @MainActor () -> Bool,
         goesOn: @escaping @MainActor () -> Void = {},
-        onGone: @escaping @MainActor () -> Void
+        elsewhere: @escaping @MainActor (FoundElsewhere) -> Void = { _ in },
+        onGone: @escaping @MainActor () -> Void,
+        onThreadGone: @escaping @MainActor (LocalizedText?) -> Void = { _ in }
     ) -> RoomModel? {
         guard let calls else {
             opened?.close()
@@ -291,15 +297,21 @@ public final class AccountModel: Identifiable {
         let around = RoomSurroundings(
             clock: clock, isInFront: isInFront, isOnTop: { [isOnTop] in isOnTop(chat) },
             row: { [rooms] in if case .shown(let row) = rooms.place(chat.rid) { row } else { nil } },
-            named: named, unseen: onUnseen, tell: tell, goesOn: goesOn)
-        if let opened {
-            return RoomModel(
-                opened, account: calls, tracker: tracker, around: around, desk: composers.desk(chat),
-                changes: changes, onGone: onGone, log: log)
-        }
-        return RoomModel(
-            chat: chat, account: calls, tracker: tracker, around: around, desk: composers.desk(chat),
-            changes: changes, onGone: onGone, log: log)
+            named: named, unseen: onUnseen, tell: tell, goesOn: goesOn,
+            deletes: { [weak composers] in composers?.deletes($0, in: chat) }, elsewhere: elsewhere)
+        let desk = composers.desk(chat)
+        let model =
+            if let opened {
+                RoomModel(
+                    opened, account: calls, tracker: tracker, around: around, desk: desk, changes: changes,
+                    onGone: onGone, onThreadGone: onThreadGone, log: log)
+            } else {
+                RoomModel(
+                    chat: chat, by: opener, account: calls, tracker: tracker, around: around, desk: desk,
+                    changes: changes, onGone: onGone, onThreadGone: onThreadGone, log: log)
+            }
+        model.texts(in: composers.threads(of: chat.rid))
+        return model
     }
 
     /// Closes the model of a room whose page is gone. The room itself stays while something of it is on its way.
@@ -322,7 +334,7 @@ public final class AccountModel: Identifiable {
     private func changed(_ told: ChangeTold) {
         switch told.end {
         case .done:
-            if told.change == .delete { composers.deleted(told.message, in: told.chat) }
+            if told.change == .delete { composers.deleted(told.message, in: told.chat.rid) }
             let number = (lastDone?.number ?? 0) + 1
             let one = ChangeDone(number: number, rid: told.chat.rid, message: told.message, change: told.change)
             lastDones = lastDones.suffix(Self.mostDones - 1) + [one]

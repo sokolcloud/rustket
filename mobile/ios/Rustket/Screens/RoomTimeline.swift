@@ -36,6 +36,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let open: @MainActor (URL) -> Void
     let goToQuoted: @MainActor (_ quoted: String, _ message: String) -> Void
     let markUnread: @MainActor (_ message: String) -> Void
+    let openThread: @MainActor (_ message: String, _ atMs: Int64, _ toWrite: Bool) -> Void
 
     func makeCoordinator() -> RoomKeeper { RoomKeeper(model) }
 
@@ -62,6 +63,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.isRetrying = { [weak model] in model?.writing.isRetrying($0) ?? false }
         acts.open = open
         acts.goToQuoted = goToQuoted
+        acts.openThread = { [openThread] in openThread($0, $1, false) }
         context.coordinator.update(self)
         return context.coordinator.page
     }
@@ -174,6 +176,7 @@ final class RoomKeeper {
         page.stands = new.stands
         over.markUnread = new.markUnread
         over.drawing = new.drawing
+        over.replyInThread = { [openThread = new.openThread] in openThread($0, $1, true) }
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
         show()

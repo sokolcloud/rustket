@@ -15,6 +15,7 @@ extension ReadingModel {
     struct Sought: Unprinted {
         let message: String
         let isQuote: Bool
+        var atMs: Int64?
     }
 
     static let litTime = Duration.seconds(3)

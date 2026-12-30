@@ -8,9 +8,7 @@ import XCTest
 final class MessageActionsTableTests: XCTestCase {
     /// Entries of the table that nothing here can do yet: an action of the core for one of them brings none. One that
     /// comes goes from here.
-    private static let later: Set<String> = [
-        "replyThread", "forward", "startDiscussion", "follow", "unfollow", "report", "reportUser",
-    ]
+    private static let later: Set<String> = ["forward", "startDiscussion", "report", "reportUser"]
 
     /// By the table's name.
     private static let entries = Dictionary(uniqueKeysWithValues: MenuEntry.allCases.map { ("\($0)", $0) })

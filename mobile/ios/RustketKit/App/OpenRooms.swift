@@ -14,6 +14,8 @@ final class OpenRooms {
     @ObservationIgnored private var watch = 0
     /// A room that was opened before its place is there.
     @ObservationIgnored private var early: OpenedRoom?
+    /// The message by which a thread is asked for that gets a place.
+    @ObservationIgnored private var opener: String?
     /// Those that the list has not had since they were opened by a link: that it lacks them says nothing.
     @ObservationIgnored private var unlisted: Set<Chat> = []
 
@@ -42,13 +44,18 @@ final class OpenRooms {
     }
 
     /// Runs `move`, which gives this room a place. When that place has a room already, or there is none, the new
-    /// one is let go of: a room is never open twice.
-    func bring(_ opened: OpenedRoom?, _ move: () -> Void) {
+    /// one is let go of: a room is never open twice. `opener`: as for `RoomModel`, of a thread on top.
+    func bring(_ opened: OpenedRoom?, by opener: String? = nil, _ move: () -> Void) {
         early = opened
+        self.opener = opener
         move()
         early?.close()
         early = nil
+        self.opener = nil
     }
+
+    /// Of `bring`, for the thread that is made.
+    func opener(of chat: Chat) -> String? { chat.thread == nil ? nil : opener }
 
     /// The room of `bring`, for the model that is made for it.
     func takeEarly(_ chat: Chat) -> OpenedRoom? {

@@ -16,6 +16,9 @@ public final class RoomWriting {
     /// says why it was not done. Nil: it takes one.
     public private(set) var restsUntil: ContinuousClock.Instant?
     @ObservationIgnored private var rest: Task<Void, Never>?
+    /// The person has come here to write: the field is to have the focus once it is there. `fieldHasFocus()` ends it, and
+    /// anything that stands in the field's place.
+    public private(set) var wantsField = false
 
     /// The tap on "Send" has taken a message.
     @ObservationIgnored var taken: @MainActor () -> Void = {}
@@ -100,6 +103,11 @@ public final class RoomWriting {
         around.tell(Sentences.inRoom(error))
     }
 
+    /// The person has chosen to answer in this thread.
+    func asksForField() { wantsField = true }
+
+    public func fieldHasFocus() { if wantsField { wantsField = false } }
+
     // The button
 
     /// As it is to be drawn now.
@@ -158,6 +166,11 @@ public final class RoomWriting {
         tellMissed()
         texts.look(room)
         composer.saw(room.header)
+        composer.thread(room.thread)
+        switch ComposerLine.of(room.header) {
+        case .unknown, .field: break
+        case .question, .closed: fieldHasFocus()
+        }
         sayFailures()
     }
 
@@ -174,6 +187,13 @@ public final class RoomWriting {
     func refresh() {
         sayFailures()
         tellMissed()
+    }
+
+    /// The thread is gone: what is to be said when something of the person's was not sent there, with the room's name.
+    /// Before `ended`.
+    func lostWithThread() -> LocalizedText? {
+        guard let exit, let end = exit.unsent() else { return nil }
+        return end.text(around.named(exit.snapshot().header.name))
     }
 
     /// The core has ended the room. A message that has arrived by its last timeline does not go with it.

@@ -24,6 +24,8 @@ public final class ReadingModel {
     /// The room is before the person's eyes with what the server has, as far as the room can tell.
     private(set) var showsAll = false
 
+    /// Of the thread whose page it is; nil: a room's.
+    @ObservationIgnored private let thread: String?
     @ObservationIgnored let around: RoomSurroundings
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let log: @Sendable (String) -> Void
@@ -64,7 +66,10 @@ public final class ReadingModel {
     @ObservationIgnored private var found: (line: String, epoch: UInt64, version: UInt64)?
     /// What a link or a quote names, until the list has gone there. It outlives the background, and a room that is
     /// not open yet.
-    @ObservationIgnored private var sought: Sought?
+    @ObservationIgnored private var sought: Sought? {
+        // However the way ends: the list stands there, or it stays where it is.
+        didSet { if sought == nil { reporter.resume(.way) } }
+    }
     @ObservationIgnored private var seek: MessageSeek?
     /// It is not looked for yet: the room is not open, or it cannot be read before the person has joined.
     @ObservationIgnored private var seekWaits = false
@@ -81,8 +86,9 @@ public final class ReadingModel {
     @ObservationIgnored private(set) var wishes = ListWishes()
 
     init(
-        around: RoomSurroundings, tracker: CallTracker, log: @escaping @Sendable (String) -> Void
+        thread: String? = nil, around: RoomSurroundings, tracker: CallTracker, log: @escaping @Sendable (String) -> Void
     ) {
+        self.thread = thread
         self.around = around
         self.tracker = tracker
         self.log = log
@@ -102,9 +108,9 @@ public final class ReadingModel {
 
     // For the screen
 
-    /// The bar over the messages; nil: there is none.
+    /// The bar over the messages; nil: there is none. A thread has none: what is unread there the room's line says.
     public var bar: UnreadBar? {
-        guard let facts else { return nil }
+        guard thread == nil, let facts else { return nil }
         let row = around.row()
         let now = UnreadBarRules.bar(kind: row?.kind, count: row?.indicator.count ?? 0, facts)
         return UnreadBarRules.shown(now, atTap: isJumping ? barAtTap : nil)
@@ -113,13 +119,17 @@ public final class ReadingModel {
     /// The words of the button to the newest message; nil: there is none.
     public var toNewest: LocalizedText? {
         guard isAway else { return nil }
-        return below > 0
-            ? L10n.room_timeline_new_messages(count: "\(below)") : L10n.room_timeline_jump_to_latest
+        return below > 0 ? newMessages(below) : L10n.room_timeline_jump_to_latest
+    }
+
+    private func newMessages(_ count: Int) -> LocalizedText {
+        thread == nil
+            ? L10n.room_timeline_new_messages(count: "\(count)") : L10n.room_panel_thread_new_replies(count: "\(count)")
     }
 
     /// The bar's "jump to the first unread". One at a time, but each tap is a wish.
     public func jumpToFirstUnread() {
-        guard isOnScreen else { return }
+        guard thread == nil, isOnScreen else { return }
         wishes.elsewhere()
         guard jump == nil, sought != nil || found == nil else { return }
         stopSeek()
@@ -154,7 +164,7 @@ public final class ReadingModel {
 
     /// The bar's "mark as read". One at a time. The threads stay as they are.
     public func markRead() {
-        guard let calls, !isMarking else { return }
+        guard thread == nil, let calls, !isMarking else { return }
         isMarking = true
         // Nothing is unread any more: there is nowhere to go.
         if sought == nil { stopJump() }
@@ -260,11 +270,11 @@ public final class ReadingModel {
 
     /// Goes to a message of this room, however far back; the newest one counts. `isQuote`: a quote names it, which
     /// may be of any room. The list goes there once the room is before the person's eyes. `since`: the person has asked
-    /// for it then; nil: now.
-    func show(_ message: String, isQuote: Bool = false, since: ListWishes.Moment? = nil) {
+    /// for it then; nil: now. `atMs`: as for `MessageSeek`.
+    func show(_ message: String, isQuote: Bool = false, atMs: Int64? = nil, since: ListWishes.Moment? = nil) {
         if let since, wishes.areOver(since: since) { return }
         if since == nil { stopSeek() }
-        look(for: Sought(message: message, isQuote: isQuote))
+        look(for: Sought(message: message, isQuote: isQuote, atMs: atMs))
     }
 
     private func look(for next: Sought) {
@@ -272,6 +282,8 @@ public final class ReadingModel {
         endSeek()
         litTimer?.cancel()
         if lit != nil { lit = nil }
+        // A thread is read to its newest reply, and that is what the list shows until then.
+        if thread != nil { reporter.pause(.way) }
         sought = next
         seekWaits = true
         startSeek()
@@ -534,7 +546,7 @@ public final class ReadingModel {
             self?.sought($0)
         }
         self.seek = seek
-        seek.start(sought.message, isQuote: sought.isQuote)
+        seek.start(sought.message, isQuote: sought.isQuote, atMs: sought.atMs)
         showSeek()
     }
 
@@ -545,13 +557,9 @@ public final class ReadingModel {
         case .shown(let epoch, let version):
             found = (TimelineLines.id(ofMessage: sought.message), epoch, version)
             goToFound()
-        case .inThread:
-            if newest?.rows.contains(where: { $0.id == sought.message }) == true {
-                goWhenDrawn(TimelineLines.id(ofMessage: sought.message))
-            } else {
-                self.sought = nil
-                around.tell(L10n.mobile_room_in_thread_later)
-            }
+        case .elsewhere(let found):
+            self.sought = nil
+            around.elsewhere(found)
         case .none(let sentence):
             self.sought = nil
             if let sentence { around.tell(sentence) }
@@ -599,7 +607,7 @@ public final class ReadingModel {
         let clock = around.clock
         guard isOnScreen, arrivalTimer == nil, let next = arrivals.next(clock.now()) else { return }
         guard next > clock.now() else {
-            say(L10n.room_timeline_new_messages(count: "\(arrivals.take(clock.now()))"))
+            say(newMessages(arrivals.take(clock.now())))
             return
         }
         arrivalTimer = after(clock.now().duration(to: next)) { model in

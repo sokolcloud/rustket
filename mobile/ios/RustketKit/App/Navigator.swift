@@ -36,6 +36,16 @@ public struct HomePath: Equatable, Sendable, Unprinted {
     }
 }
 
+enum PathRules {
+    /// The places with this chat on top. One that is open is gone back to: none is there twice. A thread stands on its
+    /// room, in place of whatever was over that.
+    static func reaching(_ chat: Chat, from places: [HomePlace]) -> [HomePlace] {
+        if let at = places.firstIndex(of: .chat(chat)) { return Array(places[...at]) }
+        guard chat.thread != nil else { return places + [.chat(chat)] }
+        return reaching(Chat(rid: chat.rid), from: places) + [.chat(chat)]
+    }
+}
+
 public enum Screen: Equatable, Sendable {
     case starting
     case startFailed(LocalizedText)

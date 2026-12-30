@@ -6,7 +6,8 @@ public enum RoomPhase: Equatable, Sendable, Unprinted {
     case open
     /// It could not be opened, with the sentence that says why; `retry()` tries again.
     case failed(LocalizedText)
-    /// Ended for good, not by the person: the room is gone or nobody is signed in any more.
+    /// Ended for good, not by the person: the room is gone or nobody is signed in any more. A thread also when it alone
+    /// is gone or could not be opened.
     case closed(LocalizedText)
 }
 
@@ -58,7 +59,7 @@ public final class RoomModel {
     /// timeline that ends the ring.
     @ObservationIgnored public private(set) var lastFailure: LocalizedText?
     /// The last of them stands on the page.
-    public var isFailing: Bool { if case .failed = phase { true } else { top.isFailed } }
+    public var isFailing: Bool { if case .failed = phase { true } else { top.isFailed || parent?.isFailed == true } }
     /// "Load older messages" stands at the top: the last page showed nothing.
     public private(set) var offersOlder = false
     public private(set) var typing: LocalizedText?
@@ -71,6 +72,13 @@ public final class RoomModel {
 
     /// In place of the messages: why someone who is no member cannot read the room. Nil: it can be read.
     public private(set) var unreadable: LocalizedText?
+
+    /// Of a thread, for its bar. Nil: it is a room, or no timeline has come.
+    public private(set) var thread: ThreadFace?
+    /// What stands in place of a thread's first message.
+    public private(set) var parent: ThreadParent?
+    /// The threads of this room in which a text of the person's waits, by their ids.
+    @ObservationIgnored private var threadTexts: Set<String> = []
 
     /// What of the room is read, and the ways through its unread messages.
     public let reading: ReadingModel
@@ -98,6 +106,9 @@ public final class RoomModel {
     @ObservationIgnored let tracker: CallTracker
     @ObservationIgnored let around: RoomSurroundings
     @ObservationIgnored private let onGone: @MainActor () -> Void
+    @ObservationIgnored private let onThreadGone: @MainActor (LocalizedText?) -> Void
+    /// What names the thread to the core, for the first opening.
+    @ObservationIgnored private let opener: String?
     @ObservationIgnored let log: @Sendable (String) -> Void
     /// The account's.
     @ObservationIgnored let changes: MessageChanges
@@ -130,6 +141,8 @@ public final class RoomModel {
     /// Without the ways to a message, whose pages the top line shows as loading.
     @ObservationIgnored private var restingTop = TopState.more
     @ObservationIgnored private var tops = 0
+    /// `parent` as the timeline has it, whatever is asked for.
+    @ObservationIgnored private var parentHere: ThreadParent?
     @ObservationIgnored private var openSpoilers: Set<String> = []
     @ObservationIgnored private(set) var shownAnyway: Set<String> = []
 
@@ -144,13 +157,19 @@ public final class RoomModel {
     /// The number of the lines whose top was reached while a page was asked for.
     @ObservationIgnored private var waitingTop: Int?
 
-    /// `onGone`: the room is not there any more; called once, after `phase` says so. `desk`: the account's for this
-    /// page.
+    /// `opener`: as `message` of `AccountCalls.openRoom`. `onGone`: the room is not there any more; `onThreadGone`: only
+    /// this thread is not, or could not be opened, with what is to be said of it; one of them is called once, after
+    /// `phase` says so. `desk`: the account's for this page.
     init(
-        chat: Chat, account: any AccountCalls, tracker: CallTracker, around: RoomSurroundings = RoomSurroundings(),
+        chat: Chat, by opener: String? = nil, account: any AccountCalls, tracker: CallTracker,
+        around: RoomSurroundings = RoomSurroundings(),
         desk: Composers.Desk? = nil, changes: MessageChanges? = nil,
-        onGone: @escaping @MainActor () -> Void, log: @escaping @Sendable (String) -> Void
+        onGone: @escaping @MainActor () -> Void,
+        onThreadGone: @escaping @MainActor (LocalizedText?) -> Void = { _ in },
+        log: @escaping @Sendable (String) -> Void
     ) {
+        self.opener = opener
+        self.onThreadGone = onThreadGone
         self.chat = chat
         self.account = account
         self.tracker = tracker
@@ -159,7 +178,7 @@ public final class RoomModel {
         self.log = log
         self.changes = changes ?? MessageChanges(tracker: tracker, clock: around.clock, log: log)
         phase = .opening
-        reading = ReadingModel(around: around, tracker: tracker, log: log)
+        reading = ReadingModel(thread: chat.thread, around: around, tracker: tracker, log: log)
         writing = RoomWriting(
             desk ?? Composers(log: log).desk(chat), around: around, tracker: tracker, log: log)
         connect()
@@ -171,9 +190,12 @@ public final class RoomModel {
         _ opened: OpenedRoom, account: any AccountCalls, tracker: CallTracker,
         around: RoomSurroundings = RoomSurroundings(), desk: Composers.Desk? = nil, changes: MessageChanges? = nil,
         onGone: @escaping @MainActor () -> Void,
+        onThreadGone: @escaping @MainActor (LocalizedText?) -> Void = { _ in },
         log: @escaping @Sendable (String) -> Void
     ) {
         chat = opened.chat
+        opener = nil
+        self.onThreadGone = onThreadGone
         self.account = account
         self.tracker = tracker
         self.around = around
@@ -183,7 +205,7 @@ public final class RoomModel {
         phase = .open
         calls = opened.calls
         feed = opened.feed
-        reading = ReadingModel(around: around, tracker: tracker, log: log)
+        reading = ReadingModel(thread: chat.thread, around: around, tracker: tracker, log: log)
         writing = RoomWriting(
             desk ?? Composers(log: log).desk(chat), around: around, tracker: tracker, log: log)
         connect()
@@ -245,8 +267,8 @@ public final class RoomModel {
         guard let calls, let before = newest.map(PagePlace.init), !isAsking, !isHeld else { return }
         isAsking = true
         // The timeline that says so may never be drawn, since a newer one is there before it.
-        if restingTop.isFailed {
-            drawTop(.loading)
+        if restingTop.isFailed || parentHere?.isFailed == true {
+            drawTop(restingTop.isFailed ? .loading : nil)
             draw()
         }
         let number = number
@@ -333,9 +355,11 @@ public final class RoomModel {
         phase = .opening
         let feed = RoomFeed()
         self.feed = feed
-        Task { [weak self, tracker, chat, number] in
+        Task { [weak self, tracker, chat, opener, number] in
             do {
-                let room = try await tracker.run { try await account.openRoom(chat, observer: feed.relay) }
+                let room = try await tracker.run {
+                    try await account.openRoom(chat, by: opener, observer: feed.relay)
+                }
                 guard let self, self.number == number else { return room.detach() }
                 calls = room
                 phase = .open
@@ -350,10 +374,17 @@ public final class RoomModel {
 
     private func failed(_ error: any Error, _ number: Int) {
         guard number == self.number else { return }
-        log("room not opened: \(ErrorName.of(error))")
+        log("\(chat.thread == nil ? "room" : "thread") not opened: \(ErrorName.of(error))")
         feed?.close()
         feed = nil
-        switch (error as? FfiError)?.info().kind {
+        let kind = (error as? FfiError)?.info().kind
+        // Of a thread there is nothing to be tried again: its room lies under it, and hears by itself that it is gone or
+        // that nobody is signed in.
+        guard chat.thread == nil else {
+            let isOfRoom = kind == .unknownRoom || kind == .notSignedIn || !Sentences.worthTelling(error)
+            return leaves(saying: isOfRoom ? nil : Sentences.inRoom(error))
+        }
+        switch kind {
         case .unknownRoom: closed(.gone)
         case .notSignedIn: closed(.signedOut)
         default:
@@ -369,14 +400,29 @@ public final class RoomModel {
 
     /// The core has ended the room, or never had it.
     private func closed(_ reason: RoomClosedReason) {
-        writing.ended(isGone: reason == .gone)
+        // What was sent there and did not get out has no row any more.
+        let lost = reason == .threadGone ? writing.lostWithThread() : nil
+        writing.ended(isGone: reason != .signedOut)
         close()
-        if reason == .signedOut {
-            phase = .closed(L10n.mobile_room_closed_signed_out)
-            return
-        }
-        phase = .closed(L10n.mobile_room_closed_gone)
-        onGone()
+        let (closed, isOfRoom) = ThreadRules.closed(reason)
+        let sentence = lost ?? closed
+        phase = .closed(sentence)
+        guard reason != .signedOut else { return }
+        if isOfRoom { onGone() } else { onThreadGone(lost ?? around.said(closed, of: header?.name)) }
+    }
+
+    /// The thread did not open.
+    private func leaves(saying sentence: LocalizedText?) {
+        close()
+        phase = .closed(sentence ?? L10n.mobile_thread_closed_gone)
+        onThreadGone(sentence.map { around.said($0, of: around.row()?.name) })
+    }
+
+    /// The threads in which a text of the person's waits are others.
+    func texts(in threads: Set<String>) {
+        guard chat.thread == nil, threads != threadTexts else { return }
+        threadTexts = threads
+        draw()
     }
 
     // The timeline
@@ -441,6 +487,9 @@ public final class RoomModel {
         if self.hasLocked != hasLocked { self.hasLocked = hasLocked }
         let unreadable = Self.unreadable(snapshot)
         if self.unreadable != unreadable { self.unreadable = unreadable }
+        let thread = snapshot.thread.map(ThreadFace.init)
+        if self.thread != thread { self.thread = thread }
+        parentHere = ThreadParent.of(snapshot)
         let content = Self.content(snapshot)
         if self.content != content { self.content = content }
         drawTop(top(of: snapshot))
@@ -450,6 +499,10 @@ public final class RoomModel {
     }
 
     private static func content(_ snapshot: TimelineSnapshot) -> RoomContent {
+        // A thread begins with a message, or with what stands for it.
+        if let thread = snapshot.thread {
+            return snapshot.firstPageLoaded || thread.parent != nil || thread.parentError != nil ? .lines : .loading
+        }
         if snapshot.firstPageLoaded {
             return snapshot.rows.isEmpty && TopState.of(snapshot) == .start ? .empty : .lines
         }
@@ -488,6 +541,15 @@ public final class RoomModel {
         if offersOlder != offers { offersOlder = offers }
     }
 
+    private func drawParent() {
+        // As for the top: a failure is the last one's while it is tried again.
+        let state = parentHere?.isFailed == true && isAsking ? .loading : parentHere
+        guard state != parent else { return }
+        tops += 1
+        if case .failed(let sentence)? = state { count(sentence) }
+        parent = state
+    }
+
     private func count(_ failure: LocalizedText) {
         lastFailure = failure
         failures += 1
@@ -504,22 +566,29 @@ public final class RoomModel {
             nameQuotes()
         }
         let epoch = epoch ?? view.epoch
+        drawParent()
         var lines = built.lines
-        if let old = lines.first {
-            lines[0] = TimelineLine(
+        for index in lines.indices.prefix(2) where [TimelineLines.top, TimelineLines.parent].contains(lines[index].id) {
+            let old = lines[index]
+            lines[index] = TimelineLine(
                 id: old.id, revision: UInt64(tops), look: old.look, atMs: old.atMs, isMessage: false)
         }
-        if !openSpoilers.isEmpty || !shownAnyway.isEmpty {
+        if !openSpoilers.isEmpty || !shownAnyway.isEmpty || !threadTexts.isEmpty {
             let spoilers = Set(openSpoilers.map(TimelineLines.id(ofMessage:)))
             let anyway = Set(shownAnyway.map(TimelineLines.id(ofMessage:)))
-            lines = lines.map { $0.opened(spoilers: spoilers.contains($0.id), anyway: anyway.contains($0.id)) }
+            let texts = Set(threadTexts.map(TimelineLines.id(ofMessage:)))
+            lines = lines.map { line in
+                let id = line.id
+                return line.opened(
+                    spoilers: spoilers.contains(id), anyway: anyway.contains(id), text: texts.contains(id))
+            }
         }
         guard
             view.number == 0 || epoch != view.epoch || drawnViewing != view.viewing || lines != view.lines
         else { return }
         view = TimelineView(
             epoch: epoch, number: view.number + 1, viewing: drawnViewing, lines: lines, items: built.items,
-            top: (top, offersOlder), tapped: tapped)
+            top: (top, offersOlder), isThread: chat.thread != nil, parent: parent, tapped: tapped)
     }
 
     // Older messages

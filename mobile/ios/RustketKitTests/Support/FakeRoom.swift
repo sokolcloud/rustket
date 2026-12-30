@@ -33,6 +33,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var given: [String] = []
     private var givenIds: [String] = []
     private var quoted: [[String]] = []
+    private var alsoGiven: [Bool] = []
     private var givenDrafts: [String] = []
     private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
@@ -41,13 +42,14 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         id = rid
         self.thread = thread
         self.observer = observer
-        shown = Records.timeline(rid: rid, loading: true, loaded: false)
+        shown = Records.timeline(
+            rid: rid, loading: true, loaded: false, thread: thread.map { Records.thread($0, waiting: true) })
     }
 
     /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "reveal <id>",
     /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "actions <id>", "who <id>", "link <id>",
     /// "react <key> <id>", "unreact <key> <id>", "pin <id>", "unpin <id>", "star <id>", "unstar <id>", "delete <id>",
-    /// "unread <id>", "source <id>", "edit <id>", "detach", in order. What the core
+    /// "unread <id>", "follow <id>", "unfollow <id>", "source <id>", "edit <id>", "detach", in order. What the core
     /// would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
 
@@ -97,9 +99,11 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         lock.withLock { quoteAnswer = answer }
     }
 
-    /// What `snapshot()` shows, without the observer.
+    /// What `snapshot()` shows, without the observer. A thread's says of which it is.
     func set(_ timeline: TimelineSnapshot) {
-        lock.withLock { shown = Records.numbered(timeline, UInt64(told.count)) }
+        lock.withLock {
+            shown = Records.numbered(timeline, UInt64(told.count), thread: thread.map { Records.thread($0) })
+        }
     }
 
     /// As the facade: after `detach()` nobody is told.
@@ -125,6 +129,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     /// What each of them quoted.
     var quotes: [[String]] { lock.withLock { quoted } }
+
+    /// Whether each of them was for the room too.
+    var alsoToRoom: [Bool] { lock.withLock { alsoGiven } }
 
     /// The longest message in UTF-16 units.
     func limit(_ units: Int) { lock.withLock { most = units } }
@@ -238,12 +245,13 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     }
 
     /// Refuses what the core refuses, in its order, and then leaves no row.
-    func send(_ text: String, quoting: [String], id given: String?) async throws -> String {
+    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id given: String?) async throws -> String {
         let answer = lock.withLock {
             made.append("send")
             self.given.append(text)
             if let given { givenIds.append(given) }
             quoted.append(quoting)
+            alsoGiven.append(alsoToRoom)
             return sendAnswer
         }
         try await answer?(text)
@@ -375,6 +383,10 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
             return changeAnswer
         }
         try await answer?(call)
+    }
+
+    func followThread(_ messageId: String, follow: Bool) async throws {
+        try await change("\(follow ? "follow" : "unfollow") \(messageId)")
     }
 
     func react(_ messageId: String, reaction: String, on: Bool) async throws {

@@ -43,9 +43,12 @@ extension AppModel {
     func opened(_ chat: Chat) -> RoomModel? {
         guard !closed, let id = navigator.path?.server else { return nil }
         return account(id)?.room(
-            chat, opened: openRooms.takeEarly(chat), isInFront: { [weak self] in self?.chatInFront == chat },
+            chat, by: openRooms.opener(of: chat), opened: openRooms.takeEarly(chat),
+            isInFront: { [weak self] in self?.chatInFront == chat },
             goesOn: { [weak self] in self?.goesOn(in: chat, of: id) },
-            onGone: { [weak self] in self?.leaveGoneRoom(chat.rid, of: id, hasEnded: true) })
+            elsewhere: { [weak self] in self?.goes(to: $0, from: chat, of: id) },
+            onGone: { [weak self] in self?.leaveGoneRoom(chat.rid, of: id, hasEnded: true) },
+            onThreadGone: { [weak self] in self?.leaveGoneThread(chat, of: id, saying: $0) })
     }
 
     /// The model of a room that is not among `places` any more.
@@ -77,12 +80,14 @@ extension AppModel {
     public func open(_ place: HomePlace) {
         guard case .home(let id) = screen, showsRooms(of: id), let rooms = account(id)?.rooms else { return }
         var row: RoomRow?
+        var places = [place]
         if case .chat(let chat) = place {
             row = rooms.row(chat.rid)
             guard row != nil else { return }
+            places = PathRules.reaching(chat, from: [])
         }
         dropRequest()
-        navigator.path = HomePath(server: id, places: [place])
+        navigator.path = HomePath(server: id, places: places)
         rooms.open(row)
         rooms.letGo()
     }
@@ -126,6 +131,15 @@ extension AppModel {
         let places = path.places.filter { if case .chat(let chat) = $0 { chat.rid != rid } else { true } }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
         messages.post(account(id)?.saysGone(rid, name, hasEnded: hasEnded) ?? L10n.mobile_room_closed_gone)
+    }
+
+    /// The thread alone is not there any more, or could not be opened: its page goes, and whatever was opened from it
+    /// stays. `sentence`: why; nil: there is nothing to be said.
+    func leaveGoneThread(_ chat: Chat, of id: String, saying sentence: LocalizedText?) {
+        guard !closed, let path = navigator.path, path.server == id, path.places.contains(.chat(chat)) else { return }
+        let places = path.places.filter { $0 != .chat(chat) }
+        navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)
+        if let sentence { messages.post(sentence) }
     }
 
     /// False when there is nothing to close.

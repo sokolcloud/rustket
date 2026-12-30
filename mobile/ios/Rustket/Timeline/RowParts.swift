@@ -279,6 +279,7 @@ private struct ThreadParts: View, Unprinted {
                 Text(verbatim: line.replies).fontWeight(.semibold).whole()
             }
             if let last = line.lastReply { Text(verbatim: last).comesAtOnce() }
+            if let mark = line.text { Text(verbatim: mark).fontWeight(.semibold).comesAtOnce() }
             if let unread = line.unread {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Circle()

@@ -123,7 +123,9 @@ final class PushTapTests: XCTestCase {
         try await open("a random")
         isAt("a", "random")
         try await open("b other thread")
-        isAt("b", "other")
+        // A thread's is over its room.
+        XCTAssertEqual(app.selectedAccount?.id, "b")
+        XCTAssertTrue(app.places == [.room(rid: "other"), .chat(Chat(rid: "other", thread: "thread"))])
         app.open(.account)
         // Without a room: the list of its workspace.
         try await open("a")
@@ -132,6 +134,61 @@ final class PushTapTests: XCTestCase {
         try await open("a")
         isAt("a")
         XCTAssertNil(app.roomRequest)
+        XCTAssertNil(app.messages.current)
+    }
+
+    /// The thread waits as a room does, and what is on screen is left only for both.
+    func testAThreadWaitsForItsRoom() async throws {
+        try await start()
+        app.open(.room(rid: "general"))
+        try await open("a new thread")
+        isAt("a", "general")
+        try await publish(a, list(20, "general", "new"))
+        XCTAssertTrue(app.places == [.room(rid: "new"), .chat(Chat(rid: "new", thread: "thread"))])
+        try await waitUntil("open") { app.room(Chat(rid: "new", thread: "thread"))?.phase == .open }
+        // On top already.
+        let model = app.room(Chat(rid: "new", thread: "thread"))
+        try await open("a new thread")
+        XCTAssertTrue(app.room(Chat(rid: "new", thread: "thread")) === model)
+        XCTAssertNil(app.messages.current)
+        // Its room alone.
+        try await open("a new")
+        isAt("a", "new")
+        // Of a room that never comes: told as for a room.
+        try await open("a other thread")
+        try await givenUp()
+        try toldNotFound()
+        isAt("a", "new")
+    }
+
+    /// One that is gone says so over its room.
+    func testAThreadThatIsGone() async throws {
+        try await start()
+        a.onOpenChat { chat in if chat.thread != nil { throw FfiError.Refused(refusal: .messageGone) } }
+        try await open("a random thread")
+        try await waitUntil("told") { app.messages.current != nil }
+        isAt("a", "random")
+        XCTAssertEqual(
+            app.messages.current?.text, Sentences.inRoom(FfiError.Refused(refusal: .messageGone)))
+        _ = log.taken()
+    }
+
+    /// The person comes back to the thread that they had tapped for.
+    func testTheBackgroundWhileAThreadOpens() async throws {
+        try await start()
+        let gate = Gate()
+        a.onOpenChat { chat in if chat.thread != nil { await gate.pass() } }
+        try await open("a random thread")
+        try await waitUntil("asked") { a.openers.count == 2 }
+        try await FakeLife.returns("the background") { [app] in await app!.scene(.background)?.value }
+        isAt("a", "random")
+        gate.open()
+        a.onOpenChat(nil)
+        try await waitUntil("let go") { a.opened.contains { $0.tmid() != nil && $0.count("detach") == 1 } }
+        isAt("a", "random")
+        app.scene(.active)
+        try await waitUntil("the thread") { app.places.count == 2 }
+        XCTAssertTrue(app.places.last == .chat(Chat(rid: "random", thread: "thread")))
         XCTAssertNil(app.messages.current)
     }
 

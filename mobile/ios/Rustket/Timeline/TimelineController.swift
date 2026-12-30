@@ -257,8 +257,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     }
 
     private func tellTop() {
-        guard isPlaced, !isCovered, view.window != nil, let shown, !shown.lines.isEmpty,
-            layout.frame(0).maxY > list.contentOffset.y + list.adjustedContentInset.top
+        guard isPlaced, !isCovered, view.window != nil, let shown, let top = shown.topIndex,
+            layout.frame(top).maxY > list.contentOffset.y + list.adjustedContentInset.top
         else { return }
         topShown?(shown.number)
     }

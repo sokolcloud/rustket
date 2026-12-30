@@ -13,6 +13,8 @@ final class TimelineActs {
     var open: (URL) -> Void = { _ in }
     /// Goes to a quoted message; both by their ids: it, and the one that quotes it.
     var goToQuoted: (_ quoted: String, _ message: String) -> Void = { _, _ in }
+    /// Opens the thread of a message; by its id and its time.
+    var openThread: (String, Int64) -> Void = { _, _ in }
     /// Sends a message that failed once more, by its id.
     var retry: (String) -> Void = { _ in }
     /// Takes it away, by its id.
@@ -158,6 +160,12 @@ struct TimelineLineView: View, Unprinted {
         switch item {
         case .top(let state, let offersOlder):
             TopLine(state: state, offersOlder: offersOlder, load: drawing.acts.loadOlder)
+        case .replies(let state, let offersOlder):
+            TopLine(state: state, offersOlder: offersOlder, isThread: true, load: drawing.acts.loadOlder)
+        case .parent(.loading):
+            BusyLine(sentence: L10n.sidebar_thread_loading).frame(maxWidth: .infinity, minHeight: 60)
+        case .parent(.failed(let sentence)):
+            FailedTop(sentence: sentence, load: drawing.acts.loadOlder).frame(maxWidth: .infinity, minHeight: 60)
         case .day(let label):
             DayLine(text: label.text(long: drawing.formats.day))
                 // "d:2026-12-21", with more behind it when the day comes back.
@@ -168,7 +176,8 @@ struct TimelineLineView: View, Unprinted {
             RowView(
                 row: row,
                 face: row.face(
-                    startsGroup: line.startsGroup, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers),
+                    startsGroup: line.startsGroup, showsAnyway: line.showsAnyway, showsSpoilers: line.opensSpoilers,
+                    hasThreadText: line.hasThreadText),
                 startsGroup: line.startsGroup, acts: drawing.acts, state: drawing.acts.state(row.id))
         }
     }
@@ -178,6 +187,7 @@ struct TimelineLineView: View, Unprinted {
 private struct TopLine: View {
     let state: TopState
     let offersOlder: Bool
+    var isThread = false
     let load: @MainActor () -> Void
 
     @Environment(\.texts) private var texts
@@ -204,6 +214,8 @@ private struct TopLine: View {
                         .accessibilityIdentifier("timeline.older")
                         .comesAtOnce()
                 }
+            case .start where isThread:
+                Divider().comesAtOnce()
             case .start:
                 VStack(spacing: 4) {
                     Text(verbatim: texts.resolve(L10n.room_timeline_start_of_conversation))
@@ -217,7 +229,7 @@ private struct TopLine: View {
         .font(.subheadline)
         .padding(.horizontal, 24)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 60)
+        .frame(maxWidth: .infinity, minHeight: isThread && state == .start ? nil : 60)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("timeline.top")
         .onChange(of: state, initial: true) {

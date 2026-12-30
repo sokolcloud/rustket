@@ -51,6 +51,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     let line: ComposerLine
     /// Whether the reader can react here.
     let canReact: Bool
+    /// The page is a thread's: that its messages are of one is not said there.
+    var isInThread = false
     /// The start of the day it is.
     private let today: Date
 
@@ -71,7 +73,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     public static func == (one: RowContext, other: RowContext) -> Bool {
         one.texts.language == other.texts.language && one.formats == other.formats && one.me == other.me
             && one.isExplained == other.isExplained && one.send == other.send
-            && one.line == other.line && one.canReact == other.canReact && one.today == other.today
+            && one.line == other.line && one.canReact == other.canReact && one.isInThread == other.isInThread
+            && one.today == other.today
     }
 
     /// The time of day today, else with the date.
@@ -179,6 +182,8 @@ public struct ThreadLine: Equatable, Sendable, Unprinted {
     public let replies: String
     public let lastReply: String?
     public let unread: ThreadDot?
+    /// The mark of the person's text that waits there; nil: there is none.
+    public var text: String?
 }
 
 /// What the person can do with a message that did not go out, or not yet.
@@ -284,6 +289,23 @@ public struct RowFace: Equatable, Sendable, Unprinted {
         }
     }
 
+    /// The line of its thread has the mark of a text, also where there would be none. `line`: that one.
+    fileprivate func marked(_ line: ThreadLine) -> RowFace {
+        guard let mark = line.text else { return self }
+        var (parts, spoken) = (parts, spoken)
+        let place = parts.firstIndex { if case .thread = $0 { true } else { false } }
+        if let place, case .thread(var known) = parts[place] {
+            known.text = mark
+            parts[place] = .thread(known)
+            spoken = spoken.saying(mark)
+        } else {
+            let end = parts.firstIndex { if case .failed = $0 { true } else { false } } ?? parts.endIndex
+            parts.insert(.thread(line), at: end)
+            spoken = spoken.saying(mark).opening(line.replies)
+        }
+        return RowFace(parts: parts, spoken: spoken, choices: choices)
+    }
+
     /// What is heard. `isRetrying`: a ring stands in place of the buttons, and they are no actions either.
     public func spoken(isRetrying: Bool) -> RowSpoken {
         guard isRetrying, let failed else { return spoken }
@@ -311,6 +333,8 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
     private let covered: Look
     /// Nil: it has no spoiler.
     private let uncovered: Look?
+    /// The line of its thread as it is without a reply, with the mark of a text. Nil: it begins none here.
+    private let textOnly: ThreadLine?
 
     public init(_ row: MessageRow, in context: RowContext) {
         id = row.id
@@ -327,18 +351,23 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
         isTextCut = content.isTextCut
         covered = builder.look(content.covered)
         uncovered = content.hasSpoiler ? builder.look(content) : nil
+        textOnly = builder.textOnly
     }
 
     /// What to draw now. `startsGroup`: the line's; `showsAnyway`: the reader showed the collapsed row;
-    /// `showsSpoilers`: and its spoilers. Nothing is built here, and what is not shown is not in it.
-    public func face(startsGroup: Bool, showsAnyway: Bool = false, showsSpoilers: Bool = false) -> RowFace {
+    /// `showsSpoilers`: and its spoilers; `hasThreadText`: the line's. Nothing is built here, and what is not shown is
+    /// not in it.
+    public func face(
+        startsGroup: Bool, showsAnyway: Bool = false, showsSpoilers: Bool = false, hasThreadText: Bool = false
+    ) -> RowFace {
         var look = covered
         if let collapsed, !showsAnyway {
-            look = collapsed
+            return startsGroup ? collapsed.first : collapsed.following
         } else if let uncovered, showsSpoilers {
             look = uncovered
         }
-        return startsGroup ? look.first : look.following
+        let face = startsGroup ? look.first : look.following
+        return hasThreadText ? textOnly.map(face.marked) ?? face : face
     }
 
     /// For the bar of a quote. Its spoilers stay covered, whatever of them is shown; `showsAnyway` as for `face`.
@@ -493,8 +522,10 @@ private struct RowBuilding {
                 .placeholder(RowPlaceholder(text: texts.resolve(L10n.room_render_sys_rm), symbol: nil))
             ]
         }
-        content.inThread = row.inThread.map {
-            texts.resolve($0.isEmpty ? L10n.room_timeline_in_thread : L10n.room_timeline_in_thread_of(text: $0))
+        if !context.isInThread {
+            content.inThread = row.inThread.map {
+                texts.resolve($0.isEmpty ? L10n.room_timeline_in_thread : L10n.room_timeline_in_thread_of(text: $0))
+            }
         }
         let cutNote = RowPart.note(texts.resolve(L10n.room_render_text_cut))
         content.isTextCut = isCut
@@ -531,9 +562,17 @@ private struct RowBuilding {
                             ? nil : texts.resolve(L10n.mobile_room_more_reactions(count: String(row.moreReactions))),
                         canReact: context.canReact)))
         }
-        if let thread = row.thread { parts.append(.thread(line(thread))) }
+        if let thread = row.thread, !context.isInThread { parts.append(.thread(line(thread))) }
         if let failed { parts.append(.failed(failed)) }
         return parts
+    }
+
+    var textOnly: ThreadLine? {
+        guard !context.isInThread, !isSystem, row.tmid == nil, row.delivery == .sent else { return nil }
+        let texts = context.texts
+        return ThreadLine(
+            replies: texts.resolve(L10n.room_timeline_replies(count: 0)), lastReply: nil, unread: nil,
+            text: texts.resolve(L10n.mobile_room_mark_draft))
     }
 
     private func line(_ thread: ThreadSummary) -> ThreadLine {

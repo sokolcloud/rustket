@@ -22,7 +22,8 @@ enum SendCall {
     ) async throws -> (id: String, after: TimelineSnapshot) {
         let now = try ask(room)
         guard now.onItsWay.isEmpty else { throw NotYet(room: now) }
-        let id = try await room.send(message.text, quoting: message.quotes.map(\.id), id: newId)
+        let id = try await room.send(
+            message.text, quoting: message.quotes.map(\.id), alsoToRoom: message.alsoToRoom, id: newId)
         return (id, room.snapshot())
     }
 

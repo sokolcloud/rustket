@@ -2391,9 +2391,6 @@ public enum L10n {
     /// The picture did not load. Tap to try again.
     public static let mobile_room_image_failed = LocalizedText(key: "mobile.room.image_failed", args: [])
 
-    /// This message is in a thread. This test version cannot open threads yet.
-    public static let mobile_room_in_thread_later = LocalizedText(key: "mobile.room.in_thread_later", args: [])
-
     /// %{room} is not available any more. Your message there may not have been sent.
     public static func mobile_room_left_gone(room: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.room.left_gone", args: [TextArg(name: "room", value: room.textValue)])
@@ -2458,7 +2455,7 @@ public enum L10n {
     /// This test version cannot show messages yet. Nothing is marked as read.
     public static let mobile_room_not_yet = LocalizedText(key: "mobile.room.not_yet", args: [])
 
-    /// This test version cannot join rooms, open threads, send files or make calls yet.
+    /// This test version cannot join rooms, send files or make calls yet.
     public static let mobile_room_only_reading = LocalizedText(key: "mobile.room.only_reading", args: [])
 
     /// Couldn't open the room: %{error}

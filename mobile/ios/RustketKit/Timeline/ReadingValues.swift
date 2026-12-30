@@ -38,6 +38,14 @@ public struct RoomSaid: Equatable, Sendable, Unprinted {
     public let text: LocalizedText
 }
 
+/// Where a message is shown that was looked for in its room or in a thread of it.
+struct FoundElsewhere: Equatable, Sendable, Unprinted {
+    let message: String
+    let atMs: Int64
+    /// Nil: in the room itself.
+    let thread: String?
+}
+
 /// What a room's reading needs of what is around the room.
 struct RoomSurroundings {
     var clock = ModelClock.system
@@ -55,10 +63,19 @@ struct RoomSurroundings {
     var tell: @MainActor (LocalizedText) -> Void = { _ in }
     /// The person writes in the room, or does something with one of its messages. To scroll is not that.
     var goesOn: @MainActor () -> Void = {}
+    /// The person has said yes to the deletion of a message, whose edit can be open on another page of the room as well.
+    var deletes: @MainActor (String) -> Void = { _ in }
+    /// A message that was looked for on this page stands on another one of the same room.
+    var elsewhere: @MainActor (FoundElsewhere) -> Void = { _ in }
 
     /// The room's name stands before the sentence wherever its page is not on top.
     @MainActor
-    func tell(_ sentence: LocalizedText, of room: String) {
-        tell(isOnTop() ? sentence : L10n.mobile_notice_in_room(room: named(room), text: sentence))
+    func tell(_ sentence: LocalizedText, of room: String) { tell(said(sentence, of: room)) }
+
+    /// Nil: no name is known.
+    @MainActor
+    func said(_ sentence: LocalizedText, of room: String?) -> LocalizedText {
+        guard let room, !isOnTop() else { return sentence }
+        return L10n.mobile_notice_in_room(room: named(room), text: sentence)
     }
 }

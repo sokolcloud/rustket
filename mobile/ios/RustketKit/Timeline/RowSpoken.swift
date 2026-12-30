@@ -11,6 +11,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case show
         /// Shows the row's spoilers.
         case uncover
+        /// Opens its thread, at this message when it is a reply: `AppModel.openThread(of:in:)`.
+        case openThread
         /// Of a message that did not go out.
         case failed(FailedAction.Kind)
         /// Asks once more for its pictures that failed.
@@ -56,9 +58,15 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
 
     /// While a retry waits for its turn.
     func waiting(_ words: String) -> RowSpoken {
-        RowSpoken(
-            label: "\(label)\n\(words)",
-            actions: actions.filter { if case .failed = $0.kind { false } else { true } })
+        let rest = actions.filter { if case .failed = $0.kind { false } else { true } }
+        return RowSpoken(label: label, actions: rest).saying(words)
+    }
+
+    func saying(_ words: String) -> RowSpoken { RowSpoken(label: "\(label)\n\(words)", actions: actions) }
+
+    /// With the way to a thread that has no reply yet.
+    func opening(_ name: String) -> RowSpoken {
+        RowSpoken(label: label, actions: actions + [RowAction(name: name, kind: .openThread)])
     }
 
     /// With what has become of the row's pictures, at its end.
@@ -111,6 +119,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         private var shows: String?
         private var isCovered = false
         private var failed: [FailedAction] = []
+        private var thread: String?
 
         init(texts: Texts, choices: RowChoices) { (self.texts, self.choices) = (texts, choices) }
 
@@ -119,6 +128,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             let ways = Way.named(links.filter { !isCovered || !$0.isQuote })
             // First what the person has to decide.
             return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + chosen + ways
+                + (thread.map { [RowAction(name: $0, kind: .openThread)] } ?? [])
                 + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
                 + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : [])
         }
@@ -145,7 +155,10 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             switch part {
             // Said by the lead.
             case .header, .marks: break
-            case .inThread(let text), .system(let text), .call(let text), .note(let text), .warning(let text): add(text)
+            case .inThread(let text):
+                add(text)
+                thread = texts.resolve(L10n.room_timeline_in_thread)
+            case .system(let text), .call(let text), .note(let text), .warning(let text): add(text)
             case .collapsed(let line):
                 add(line.text)
                 shows = line.show
@@ -153,7 +166,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             case .placeholder(let placeholder): add(placeholder.text)
             case .attachments(let nodes): for node in nodes { add(node) }
             case .reactions(let reactions): add(reactions.chips.map(reaction) + [reactions.more])
-            case .thread(let line): add([line.replies, line.lastReply, line.unread?.words])
+            case .thread(let line):
+                add([line.replies, line.lastReply, line.unread?.words])
+                thread = line.replies
             case .failed(let line):
                 add([line.text, line.reason])
                 failed = line.actions.filter(\.isOn)

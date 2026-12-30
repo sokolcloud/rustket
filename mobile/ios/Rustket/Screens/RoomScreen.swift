@@ -283,6 +283,9 @@ struct RoomPage: View, Unprinted {
             Task { await app.follow(quote: quoted, of: message, in: model) }
         } markUnread: { [app, chat = model.chat] in
             app.markUnread($0, in: chat)
+        } openThread: { [app, weak model] message, atMs, toWrite in
+            guard let model else { return }
+            app.openThread(of: message, in: model, toWrite: toWrite, atMs: atMs)
         }
     }
 

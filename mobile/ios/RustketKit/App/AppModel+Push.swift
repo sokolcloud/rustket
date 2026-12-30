@@ -76,9 +76,8 @@ extension AppModel {
         lead(to: target)
     }
 
-    /// A thread's notification opens its room.
     private func lead(to target: PushTarget) {
-        var request = target.room.map { RoomRequest(server: target.account, room: $0) }
+        var request = target.room.map { RoomRequest(server: target.account, room: $0, thread: target.thread) }
         if let request, stays(for: request) { return }
         dropRequest()
         let isKept = keepsPage(for: request)

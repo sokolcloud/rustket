@@ -106,6 +106,7 @@ struct RowView: View, Unprinted {
         switch kind {
         case .open(let link): acts.open(link)
         case .goToQuoted(let id): acts.goToQuoted(id, row.id)
+        case .openThread: acts.openThread(row.id, row.atMs)
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)

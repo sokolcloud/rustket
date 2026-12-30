@@ -31,10 +31,10 @@ struct RoomRequest: Equatable, Sendable, Unprinted {
         isFromList = false
     }
 
-    /// The room of a notification.
-    init(server: String, room: String) {
+    /// The room of a notification, or the thread there.
+    init(server: String, room: String, thread: String? = nil) {
         self.server = server
-        chat = Chat(rid: room)
+        chat = Chat(rid: room, thread: thread)
         (name, kind, message, asked) = (nil, nil, nil, nil)
         isFromList = true
     }

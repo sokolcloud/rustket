@@ -20,7 +20,7 @@ final class Composers {
     private let log: @Sendable (String) -> Void
     /// Nil: nobody tells what the core has, or the account has closed.
     private var outbox: CoreOutbox?
-    private var marked: Set<String> = []
+    private var marked: Set<Chat> = []
     /// Since the disk refuses: the rooms and threads whose field has said it, and whether `onUnsaved` was told.
     private var said: Set<Chat> = []
     private var isTold = false
@@ -34,6 +34,8 @@ final class Composers {
 
     /// The rooms in which a text of the person's waits are others.
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
+    /// The threads of this room in which one waits are others: `threads(of:)`.
+    var onThreads: @MainActor (String) -> Void = { _ in }
     /// True: the disk refuses, and something would go with the process of which no field tells. False: that is over.
     var onUnsaved: @MainActor (Bool) -> Void = { _ in }
     /// A message went with its room, and nothing has told of the room's end. Nil: its name is not known.
@@ -92,8 +94,15 @@ final class Composers {
         desks.contains { $0.key.rid == rid && isSo($0.value.texts) }
     }
 
-    /// The person has deleted this message.
-    func deleted(_ message: String, in chat: Chat) { desks[chat]?.edit.deleted(message) }
+    /// The person has said yes to its deletion on the page of `chat`: the room's other pages take it as said there.
+    func deletes(_ message: String, in chat: Chat) {
+        for (other, desk) in desks where other.rid == chat.rid && other != chat { desk.edit.deletes(message) }
+    }
+
+    /// The person has deleted this message, which can be shown in the room and in its thread: its edit ends in both.
+    func deleted(_ message: String, in rid: String) {
+        for (chat, desk) in desks where chat.rid == rid { desk.edit.deleted(message) }
+    }
 
     private func opened() {
         for desk in desks.values { desk.texts.opened() }
@@ -107,11 +116,16 @@ final class Composers {
             if isOtherWord { desk.texts.coreWordChanged() }
         }
         if isTold || !said.isEmpty, isAllSaved { isSaved() }
-        let rooms = store.rooms
-        guard rooms != marked else { return }
-        marked = rooms
-        onMarks(rooms)
+        let (before, chats) = (marked, store.chats)
+        guard chats != before else { return }
+        marked = chats
+        let rooms = Set(chats.map(\.rid))
+        if rooms != Set(before.map(\.rid)) { onMarks(rooms) }
+        for rid in Set(chats.symmetricDifference(before).filter { $0.thread != nil }.map(\.rid)) { onThreads(rid) }
     }
+
+    /// The threads of a room in which a text of the person's waits, by their ids.
+    func threads(of rid: String) -> Set<String> { Set(marked.lazy.filter { $0.rid == rid }.compactMap(\.thread)) }
 
     /// After a try that has failed. The field of a page tells of its draft, never of a message. While nobody is signed
     /// in the page belongs to the sign-in: whoever comes back is told, with the next try.

@@ -50,6 +50,8 @@ final class ShownReporter {
         case movement
         /// The menu of a row is open: without the keyboard rows come into sight that nobody reads.
         case menu
+        /// The person has come for a message of the thread that the list does not show yet.
+        case way
     }
     private var pauses: Set<Pause> = []
 

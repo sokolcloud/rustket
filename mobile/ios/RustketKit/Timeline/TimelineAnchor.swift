@@ -43,9 +43,15 @@ public struct TimelineStanding: Sendable, Unprinted {
     }
 
     /// The topmost message that begins in the free area; when one fills it, that one. At large text only a day or
-    /// the like may lie there: then the next message below.
+    /// the like may lie there: then the next message below. The first message of a thread only without a reply in
+    /// sight: older ones come right under it, and would push down what one reads.
     public var anchor: Line? {
-        let messages = lines.filter(\.line.isMessage)
+        var messages = lines.filter(\.line.isMessage)
+        if let top = lines.first(where: { $0.line.id == TimelineLines.top }), let first = messages.first,
+            first.top < top.top, messages.dropFirst().contains(where: isInSight)
+        {
+            messages.removeFirst()
+        }
         let seen = messages.filter(isInSight)
         return seen.first { $0.top >= free.lowerBound - TimelineAnchor.tolerance } ?? seen.last
             ?? messages.first { $0.top >= free.upperBound }

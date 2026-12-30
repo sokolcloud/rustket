@@ -8,7 +8,7 @@ extension RoomModel: EditRoom {
         // The menu was opened while one could write there still.
         guard mayEdit else { return saysNotLoaded(MenuEntry.edit.name) }
         around.goesOn()
-        let atMs = newest?.rows.first { $0.id == id }?.tsMs ?? atMs
+        let atMs = newest?.row(id)?.tsMs ?? atMs
         if isDeleted(id, atMs: atMs) { return around.tell(L10n.mobile_refusal_message_gone) }
         writing.edit.begin(id, atMs: atMs)
     }
@@ -50,6 +50,14 @@ extension RoomModel: EditRoom {
         toldOfEdit = edit.failures
         return edit.error
     }
+
+    /// "Also send to channel" over the field of a thread; nil: it is not there.
+    public var alsoToRoom: Bool? {
+        guard thread != nil, ComposerLine.of(header) == .field, !writing.edit.isOpen else { return nil }
+        return writing.composer.isAlsoToRoom
+    }
+
+    public func sendAlsoToRoom(_ on: Bool) { if alsoToRoom != nil { writing.composer.setAlsoToRoom(on) } }
 
     private var mayEdit: Bool { ComposerLine.of(newest?.header) == .field }
 

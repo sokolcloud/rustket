@@ -54,7 +54,8 @@ protocol AccountCalls: AnyObject, Sendable {
     func fetchAsset(_ url: String) async throws -> Asset
     /// The first timeline is given to `observer` before this returns; the first page follows by itself. The
     /// room is there until `detach()`, also one that nobody waits for any more.
-    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls
+    /// `message`: the thread is named by this one of it, which the core may have at hand.
+    func openRoom(_ chat: Chat, by message: String?, observer: any RoomObserver) async throws -> any RoomCalls
     /// The message of this server that a link names. Nil: the link is for the browser. Asks the server nothing.
     func linkTarget(_ url: String) async -> LinkTarget?
     /// As `openRoom`, also of a room that is not in the list: one the user is no member of opens as a preview,
@@ -107,8 +108,9 @@ protocol RoomCalls: AnyObject, Sendable {
     /// Of a quote in the message. Nil: what it quotes is in this room, if anywhere.
     func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget?
     /// The id of the row, which is there before this returns; the network comes after it. A refusal leaves no row.
-    /// Only `SendCall` calls it. `quoting`: ids of messages of the room; `id`: from `newMessageId`.
-    func send(_ text: String, quoting: [String], id: String?) async throws -> String
+    /// Only `SendCall` calls it. `quoting`: ids of messages of the room; `id`: from `newMessageId`; `alsoToRoom`: a
+    /// reply that the room shows too, nothing in the room itself.
+    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String
     /// The same message once more, by the same id. Nothing for one that is on its way. Only `SendCall` calls it.
     func retrySend(_ id: String) async throws
     /// The person agreed to write readable text into a room that was encrypted, for the reason they were shown. The
@@ -135,6 +137,8 @@ protocol RoomCalls: AnyObject, Sendable {
     func pinMessage(_ messageId: String, pin: Bool) async throws
     func starMessage(_ messageId: String, star: Bool) async throws
     func deleteMessage(_ messageId: String) async throws
+    /// The thread of a message that is a row here, by its parent's id or a reply's.
+    func followThread(_ messageId: String, follow: Bool) async throws
     /// The text with which an edit begins. The core remembers how it began: once for each edit, never for one that goes
     /// on after a new start.
     func editSource(_ messageId: String) async throws -> String

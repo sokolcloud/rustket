@@ -110,8 +110,8 @@ extension RoomModel {
     /// A page that is left keeps its phase.
     private var isThere: Bool { calls != nil && phase == .open }
 
-    private func hasRow(_ id: String) -> Bool { newest?.rows.contains { $0.id == id } == true }
+    private func hasRow(_ id: String) -> Bool { newest?.row(id) != nil }
 
     /// Of the row that the core has now.
-    func atMs(_ id: String) -> Int64? { newest?.rows.first { $0.id == id }?.tsMs }
+    func atMs(_ id: String) -> Int64? { newest?.row(id)?.tsMs }
 }

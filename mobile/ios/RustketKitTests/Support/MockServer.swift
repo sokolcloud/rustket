@@ -33,11 +33,13 @@ final class MockServer: Sendable {
 
     private struct Sent: Decodable { let id: String }
 
-    /// A room that the app has marked as read.
+    /// A room that the app has marked as read, or a thread of it.
     struct Read: Decodable, Sendable {
         let rid: String
+        /// Nil: the room.
+        let tmid: String?
         let readThreads: Bool
-        /// The newest message of the room at that time.
+        /// The newest message of the room at that time, or the thread's newest reply.
         let newest: String?
     }
 
@@ -108,7 +110,9 @@ final class MockServer: Sendable {
     enum Asked: String {
         case options, login, code, mail, me, rooms, avatars, history, read, sync, info, message, send, file
         /// All that a message's menu changes, and each by itself.
-        case change, react, delete, edit, pin, star, unread
+        case change, react, delete, edit, pin, star, unread, follow
+        /// The replies of a thread.
+        case thread
     }
     enum Answer: String {
         case ok, hold, cut, error
@@ -132,6 +136,14 @@ final class MockServer: Sendable {
     @discardableResult
     func message(in rid: String, from user: String, _ text: String, mention: Mention? = nil) async throws -> String {
         let values = ["do": "message", "rid": rid, "from": user, "text": text, "mention": mention?.rawValue]
+        let sent: Sent = try await ask("POST", "rooms", Self.query(values))
+        return sent.id
+    }
+
+    /// Somebody answers in the thread of this message; the id of the reply.
+    @discardableResult
+    func reply(to message: String, in rid: String, from user: String, _ text: String) async throws -> String {
+        let values = ["do": "reply", "rid": rid, "tmid": message, "from": user, "text": text]
         let sent: Sent = try await ask("POST", "rooms", Self.query(values))
         return sent.id
     }
@@ -204,6 +216,9 @@ final class MockServer: Sendable {
         let rid: String
         let id: String
         let text: String
+        /// Of a reply: its thread, and whether the room is to show it too.
+        let tmid: String?
+        let tshow: Bool?
         /// It put the message into the room.
         let stored: Bool
     }
@@ -310,10 +325,12 @@ final class MockServer: Sendable {
 
     /// Something happens in a room, and this is the notification that the phone gets of it: its `userInfo` as JSON.
     func push(
-        _ kind: Push, in rid: String? = nil, from user: String? = nil, _ text: String? = nil, byGateway: Bool = false
+        _ kind: Push, in rid: String? = nil, thread: String? = nil, from user: String? = nil, _ text: String? = nil,
+        byGateway: Bool = false
     ) async throws -> String {
         let values = [
-            "kind": kind.rawValue, "room": rid, "from": user, "text": text, "by": byGateway ? "gateway" : nil,
+            "kind": kind.rawValue, "room": rid, "tmid": thread, "from": user, "text": text,
+            "by": byGateway ? "gateway" : nil,
         ]
         let url = try XCTUnwrap(URL(string: "\(control)/__mock/push?id=\(id)\(Self.query(values))"))
         var request = URLRequest(url: url)

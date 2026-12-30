@@ -236,9 +236,14 @@ private final class RecordingRoom: RoomCalls {
         try await real.quoteTarget(messageId, quoted: quoted)
     }
 
-    func send(_ text: String, quoting: [String], id: String?) async throws -> String {
+    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String {
         record("send")
-        return try await real.send(text, quoting: quoting, id: id)
+        return try await real.send(text, quoting: quoting, alsoToRoom: alsoToRoom, id: id)
+    }
+
+    func followThread(_ messageId: String, follow: Bool) async throws {
+        record(follow ? "follow" : "unfollow")
+        try await real.followThread(messageId, follow: follow)
     }
 
     func retrySend(_ id: String) async throws {
@@ -399,8 +404,9 @@ private final class RecordingAccount: AccountCalls {
 
     func fetchAsset(_ url: String) async throws -> Asset { try await real.fetchAsset(url) }
 
-    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls {
-        await opened(try await real.openRoom(chat, observer: RecordingRoomObserver(observer, see: rooms.see)))
+    func openRoom(_ chat: Chat, by message: String?, observer: any RoomObserver) async throws -> any RoomCalls {
+        let observer = RecordingRoomObserver(observer, see: rooms.see)
+        return await opened(try await real.openRoom(chat, by: message, observer: observer))
     }
 
     func linkTarget(_ url: String) async -> LinkTarget? { await real.linkTarget(url) }

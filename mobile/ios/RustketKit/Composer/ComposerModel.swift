@@ -90,6 +90,8 @@ public final class ComposerModel {
     /// The file has the text as it stands here.
     var isOnDisk = false
 
+    /// "Also send to channel" of a thread. It stays with the text while the app runs.
+    private var alsoSend = AlsoSendBox()
     private var content = ComposerText()
     private var isTaking = false
     private var loading: Loading?
@@ -157,12 +159,15 @@ public final class ComposerModel {
     public var isKeptNowhere: Bool { isInMemoryOnly || isRefusedByDisk }
 
     /// The text with a word that is being composed, and the quotes.
-    var whole: Written { Written(text: content.whole, quotes: quotes) }
+    var whole: Written { Written(text: content.whole, quotes: quotes, alsoToRoom: alsoSend.isOn) }
 
     // The room
 
     func open(_ out: any RoomOut) {
-        if !isDropped { self.out = out }
+        guard !isDropped else { return }
+        self.out = out
+        // What the person has not chosen follows the server's word anew with each page.
+        if !alsoSend.isChosen { alsoSend = AlsoSendBox() }
     }
 
     /// The room was left. Nothing when it is open again already.
@@ -178,6 +183,23 @@ public final class ComposerModel {
     /// The room as it was published. Where nobody can write any more nothing waits to be sent.
     func saw(_ header: RoomHeader) {
         if loading != nil, ComposerLine.of(header) != .field { stopLoading() }
+    }
+
+    // Of a thread
+
+    var isAlsoToRoom: Bool { alsoSend.isOn }
+
+    func thread(_ thread: ThreadInfo?) {
+        var next = alsoSend
+        next.says(thread?.alsoSendDefault)
+        if next != alsoSend { alsoSend = next }
+    }
+
+    func setAlsoToRoom(_ on: Bool) {
+        guard !isDropped else { return }
+        acted()
+        alsoSend.set(on)
+        stopLoading()
     }
 
     // The field
@@ -236,7 +258,7 @@ public final class ComposerModel {
 
     /// The field has given `text` away.
     private func goes(_ text: String, _ out: any RoomOut, _ room: TimelineSnapshot, _ place: Int) {
-        let message = Written(text: text, quotes: quotes)
+        let message = Written(text: text, quotes: quotes, alsoToRoom: alsoSend.isOn)
         forgetError()
         quotes = []
         inFlight = message
@@ -303,7 +325,8 @@ public final class ComposerModel {
         number += 1
         let number = number
         loading = Loading(
-            number: number, place: out.takePlace(), out: out, message: Written(text: content.text, quotes: quotes))
+            number: number, place: out.takePlace(), out: out,
+            message: Written(text: content.text, quotes: quotes, alsoToRoom: alsoSend.isOn))
         Task {
             guard let loading, loading.number == number else { return }
             let end = await out.load(loading.message.quotes)
@@ -352,6 +375,7 @@ public final class ComposerModel {
             guard number == self.number else { return .gone() }
             settle()
             sent += 1
+            alsoSend.sent(out.snapshot().thread?.alsoSendDefault)
             return .gone()
         } catch {
             guard number == self.number else { return .gone() }
@@ -397,6 +421,7 @@ public final class ComposerModel {
             $0.id == newId || newId == nil && (!known.contains($0.id) && Self.isMade($0, of: message.text))
         }) {
             sent += 1
+            alsoSend.sent(room.thread?.alsoSendDefault)
             if let kept { keeper?.noted(kept, row.id, in: room) }
             return .gone(row: row.id)
         } else {
@@ -408,6 +433,7 @@ public final class ComposerModel {
 
     private func comesBack(_ message: Written, _ kept: Int?) {
         stands(message)
+        if message.alsoToRoom != alsoSend.isOn { alsoSend.set(message.alsoToRoom) }
         if let kept { keeper?.returned(kept) } else { keeper?.changed() }
     }
 
@@ -480,6 +506,7 @@ public final class ComposerModel {
         words = { _ in nil }
         content.clear()
         quotes = []
+        alsoSend = AlsoSendBox()
         chosen = nil
         link?.tell()
     }

@@ -12,6 +12,7 @@ final class MessageSeekTests: XCTestCase {
     private let log = FakeLog()
     private var isInFront = true
     private var messages: [LocalizedText] = []
+    private var elsewhere: [FoundElsewhere] = []
     private var model: RoomModel!
     private var room: FakeRoom!
     private var list: ScreenList!
@@ -29,7 +30,8 @@ final class MessageSeekTests: XCTestCase {
     private func make() {
         let around = RoomSurroundings(
             clock: clock.model, isInFront: { [weak self] in self?.isInFront ?? false },
-            tell: { [weak self] in self?.messages.append($0) })
+            tell: { [weak self] in self?.messages.append($0) },
+            elsewhere: { [weak self] in self?.elsewhere.append($0) })
         let log = log
         model = RoomModel(
             chat: Chat(rid: "general"), account: account, tracker: tracker, around: around, onGone: {},
@@ -318,16 +320,15 @@ final class MessageSeekTests: XCTestCase {
         try await open()
         room.onLocate { _ in MessagePlace(threadId: "m-1", tsMs: 2000) }
         reading.show("reply")
-        try await waitUntil("the end") { !messages.isEmpty }
-        XCTAssertEqual(messages, [L10n.mobile_room_in_thread_later])
+        try await waitUntil("the end") { !elsewhere.isEmpty }
+        XCTAssertEqual(elsewhere, [FoundElsewhere(message: "reply", atMs: 2000, thread: "m-1")])
+        XCTAssertEqual(messages, [])
         XCTAssertFalse(reading.isSeeking)
         XCTAssertNil(reading.target)
-        // One that was sent to the room too, and is loaded.
+        // One that was sent to the room too, and is loaded, is shown among the others as well.
         reading.show("m-60")
-        try await target()
-        try await list.go()
-        XCTAssertEqual(reading.lit, "m:m-60")
-        XCTAssertEqual(messages.count, 1)
+        try await waitUntil("the end of the next") { elsewhere.count == 2 }
+        XCTAssertNil(reading.target)
         XCTAssertFalse(room.calls.contains { $0.hasPrefix("reveal") })
     }
 

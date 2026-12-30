@@ -758,7 +758,6 @@
     <string name="mobile_room_discarded">Mensaje descartado</string>
     <string name="mobile_room_encryption_later">Aquí todavía no se pueden desbloquear los mensajes cifrados.</string>
     <string name="mobile_room_image_failed">La imagen no se cargó. Toca para volver a intentarlo.</string>
-    <string name="mobile_room_in_thread_later">Este mensaje está en un hilo. Aquí todavía no se pueden abrir hilos.</string>
     <string name="mobile_room_left_gone">%1$s ya no está disponible. Es posible que tu mensaje no se haya enviado.</string>
     <string name="mobile_room_left_gone_unnamed">Una sala ya no está disponible. Es posible que tu mensaje no se haya enviado.</string>
     <string name="mobile_room_left_maybe_sent">%1$s: puede que tu mensaje se haya enviado. Abre la sala para comprobarlo.</string>
@@ -775,7 +774,7 @@
     <string name="mobile_room_no_encrypted_writing">Aquí todavía no se puede escribir en salas cifradas.</string>
     <string name="mobile_room_not_sent_count">Mensajes no enviados: %1$s</string>
     <string name="mobile_room_not_yet">Aquí todavía no se pueden mostrar los mensajes. Nada se marca como leído.</string>
-    <string name="mobile_room_only_reading">Aquí todavía no es posible unirse a salas, abrir hilos, enviar archivos ni hacer llamadas.</string>
+    <string name="mobile_room_only_reading">Aquí todavía no es posible unirse a salas, enviar archivos ni hacer llamadas.</string>
     <string name="mobile_room_open_failed">No se pudo abrir la sala: %1$s</string>
     <string name="mobile_room_quick_reaction">Reaccionar con %1$s</string>
     <string name="mobile_room_quick_reaction_given">Quitar tu reacción %1$s</string>

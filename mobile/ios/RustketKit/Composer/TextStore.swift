@@ -331,21 +331,24 @@ final class TextStore {
     /// The rooms in which a text of the person's waits here, in the room itself or in a thread. Quotes alone are none.
     /// The core marks the rooms of its messages itself: until it has said which these are, what was left behind has no
     /// mark, or it would come and go at each start.
-    var rooms: Set<String> {
-        draftRooms.union(messageRooms { $0 == .stays || $0 == .left && coreWord != .waits })
-    }
+    var rooms: Set<String> { Set(chats.map(\.rid)) }
+
+    /// The same, each room and each thread by itself.
+    var chats: Set<Chat> { draftChats.union(messageChats { $0 == .stays || $0 == .left && coreWord != .waits }) }
 
     /// Of the drafts and the edits.
-    var draftRooms: Set<String> {
+    var draftRooms: Set<String> { Set(draftChats.map(\.rid)) }
+
+    private var draftChats: Set<Chat> {
         guard owners.isOpen else { return [] }
-        return Set(drafts.lazy.filter { !$0.value.text.isEmpty }.map(\.key.rid)).union(edits.keys.lazy.map(\.rid))
+        return Set(drafts.lazy.filter { !$0.value.text.isEmpty }.map(\.key)).union(edits.keys)
     }
 
     /// Of the messages that failed, wait or were left behind, never of one that is on its way.
-    var messageRooms: Set<String> { messageRooms { $0 != .going } }
+    var messageRooms: Set<String> { Set(messageChats { $0 != .going }.map(\.rid)) }
 
-    private func messageRooms(_ counts: (State?) -> Bool) -> Set<String> {
-        owners.isOpen ? Set(messages.filter { counts(states[$0.number]) }.map(\.chat.rid)) : []
+    private func messageChats(_ counts: (State?) -> Bool) -> Set<Chat> {
+        owners.isOpen ? Set(messages.filter { counts(states[$0.number]) }.map(\.chat)) : []
     }
 
     /// The rooms and threads with something that goes with the process, since the disk refuses: a draft, or a message

@@ -25,13 +25,14 @@ extension Records {
     static func message(
         _ id: String, at ms: Int64 = 0, revision: UInt64 = 1, text: String = "", body: MessageBody? = nil,
         follows: Bool = false, mine: Bool = false, delivery: Delivery = .sent,
-        maybeSent: Bool = false, ephemeral: Bool = false, reactions: [ReactionStub] = []
+        maybeSent: Bool = false, ephemeral: Bool = false, reactions: [ReactionStub] = [],
+        thread: ThreadSummary? = nil, tmid: String? = nil, inThread: String? = nil
     ) -> MessageRow {
         MessageRow(
             id: id, revision: revision, tsMs: ms,
             author: Author(userId: "u", username: "leo", name: "Leo", avatarUrl: nil, isMe: mine),
             body: body ?? .system(text: L10n.mobile_text(text: text)), edited: false,
-            thread: nil, tmid: nil, inThread: nil,
+            thread: thread, tmid: tmid, inThread: inThread,
             attachments: [], moreAttachments: 0, partHidden: false, reactions: reactions, moreReactions: 0,
             delivery: delivery,
             ephemeral: ephemeral, followsPrevious: follows, maybeSent: maybeSent)
@@ -42,13 +43,14 @@ extension Records {
         more: Bool = false, loading: Bool = false, loaded: Bool = true, error: ErrorInfo? = nil,
         divider: String? = nil, typing: LocalizedText? = nil, saved: Bool = false, body: EncryptedBody? = nil,
         reading: RoomReading = .notWaiting, first: String? = nil, version: UInt64 = 1, viewing: UInt64 = 1,
-        send: SendAvailability = .allowed, join: JoinOffer? = nil, encrypted: Bool = false, from: Int64? = nil
+        send: SendAvailability = .allowed, join: JoinOffer? = nil, encrypted: Bool = false, from: Int64? = nil,
+        thread: ThreadInfo? = nil
     ) -> TimelineSnapshot {
         TimelineSnapshot(
             rid: rid, epoch: epoch, version: version,
             header: header(name, body: body, send: send, join: join, encrypted: encrypted),
             rows: rows, hasMoreBefore: more, loadingBefore: loading, firstPageLoaded: loaded, historyError: error,
-            unreadDividerId: divider, typing: typing, reading: reading, firstUnreadId: first, thread: nil,
+            unreadDividerId: divider, typing: typing, reading: reading, firstUnreadId: first, thread: thread,
             savedRows: saved,
             viewing: viewing, loadedFromMs: from)
     }
@@ -61,29 +63,47 @@ extension Records {
             error: timeline.historyError, divider: timeline.unreadDividerId, typing: typing, saved: timeline.savedRows,
             reading: timeline.reading, first: timeline.firstUnreadId, version: timeline.version,
             viewing: timeline.viewing, send: timeline.header.send, join: timeline.header.join,
-            from: timeline.loadedFromMs)
+            from: timeline.loadedFromMs, thread: timeline.thread)
     }
 
-    static func numbered(_ timeline: TimelineSnapshot, _ viewing: UInt64) -> TimelineSnapshot {
+    static func summary(_ replies: UInt64 = 1, following: FollowState = .notFollowing) -> ThreadSummary {
+        ThreadSummary(replies: replies, lastReplyMs: 0, participants: [], following: following, unread: nil)
+    }
+
+    /// Of a thread's page. Its first message is there unless `error` says why it is not, or it is still `waiting`.
+    static func thread(
+        _ id: String, parent: MessageRow? = nil, waiting: Bool = false, error: ErrorInfo? = nil,
+        title: String = "The plan", replies: UInt64 = 1, following: FollowState? = .notFollowing,
+        also: Bool? = false
+    ) -> ThreadInfo {
+        ThreadInfo(
+            tmid: id, parent: waiting || error != nil ? nil : parent ?? message(id), parentError: error,
+            title: L10n.mobile_text(text: title), replies: replies, following: following, alsoSendDefault: also)
+    }
+
+    static func numbered(
+        _ timeline: TimelineSnapshot, _ viewing: UInt64, thread: ThreadInfo? = nil
+    ) -> TimelineSnapshot {
         TimelineSnapshot(
             rid: timeline.rid, epoch: timeline.epoch, version: timeline.version, header: timeline.header,
             rows: timeline.rows, hasMoreBefore: timeline.hasMoreBefore, loadingBefore: timeline.loadingBefore,
             firstPageLoaded: timeline.firstPageLoaded, historyError: timeline.historyError,
             unreadDividerId: timeline.unreadDividerId, typing: timeline.typing, reading: timeline.reading,
-            firstUnreadId: timeline.firstUnreadId, thread: timeline.thread, savedRows: timeline.savedRows,
+            firstUnreadId: timeline.firstUnreadId, thread: timeline.thread ?? thread, savedRows: timeline.savedRows,
             viewing: viewing, loadedFromMs: timeline.loadedFromMs)
     }
 
     /// The same timeline with other rows or another header.
     static func changed(
-        _ timeline: TimelineSnapshot, rows: [MessageRow]? = nil, header: RoomHeader? = nil
+        _ timeline: TimelineSnapshot, rows: [MessageRow]? = nil, header: RoomHeader? = nil,
+        thread: ThreadInfo? = nil
     ) -> TimelineSnapshot {
         TimelineSnapshot(
             rid: timeline.rid, epoch: timeline.epoch, version: timeline.version + 1, header: header ?? timeline.header,
             rows: rows ?? timeline.rows, hasMoreBefore: timeline.hasMoreBefore, loadingBefore: timeline.loadingBefore,
             firstPageLoaded: timeline.firstPageLoaded, historyError: timeline.historyError,
             unreadDividerId: timeline.unreadDividerId, typing: timeline.typing, reading: timeline.reading,
-            firstUnreadId: timeline.firstUnreadId, thread: timeline.thread, savedRows: timeline.savedRows,
+            firstUnreadId: timeline.firstUnreadId, thread: thread ?? timeline.thread, savedRows: timeline.savedRows,
             viewing: timeline.viewing, loadedFromMs: timeline.loadedFromMs)
     }
 

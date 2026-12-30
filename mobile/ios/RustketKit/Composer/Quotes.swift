@@ -23,12 +23,16 @@ struct Written: Equatable, Sendable, Unprinted {
     var text: String
     /// In the order in which they were chosen.
     var quotes: [Quote]
+    /// A reply that the room is to show too. Not in the file.
+    var alsoToRoom = false
 
     static let none = Written(text: "", quotes: [])
 
     /// What was taken comes back in front of what was typed and chosen since.
     static func back(_ taken: Written, _ since: Written) -> Written {
-        Written(text: ComposerText.back(taken.text, since.text), quotes: QuoteRules.back(taken.quotes, since.quotes))
+        Written(
+            text: ComposerText.back(taken.text, since.text), quotes: QuoteRules.back(taken.quotes, since.quotes),
+            alsoToRoom: taken.alsoToRoom || since.alsoToRoom)
     }
 
     /// The same text with quotes of the same messages.
@@ -91,9 +95,9 @@ enum QuoteRules {
     }
 
     static func place(_ quote: Quote, in room: TimelineSnapshot) -> Place {
-        if let row = room.rows.first(where: { $0.id == quote.id }) { return isQuotable(row) ? .loaded : .gone }
-        // On a slow network it would else be called gone.
-        guard room.firstPageLoaded else { return .older }
+        if let row = room.row(quote.id) { return isQuotable(row) ? .loaded : .gone }
+        // On a slow network it would else be called gone. So with a thread's first message: a page asks for it again.
+        guard room.firstPageLoaded, !room.isMissingParent(quote.id) else { return .older }
         guard room.hasMoreBefore else { return .gone }
         guard let at = quote.atMs, let from = room.loadedFromMs else { return .older }
         return at <= from ? .older : .gone

@@ -6,6 +6,7 @@ import UIKit
 extension MenuEntry {
     var symbol: String {
         switch self {
+        case .replyThread: "arrowshape.turn.up.left"
         case .quote: "text.quote"
         case .reactions: "face.smiling"
         case .copyText: "doc.on.doc"
@@ -17,6 +18,8 @@ extension MenuEntry {
         case .unstar: "star.slash"
         case .edit: "pencil"
         case .markUnread: "envelope.badge"
+        case .follow: "bell"
+        case .unfollow: "bell.slash"
         case .delete: "trash"
         }
     }

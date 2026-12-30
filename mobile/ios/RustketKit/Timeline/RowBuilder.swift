@@ -25,23 +25,26 @@ actor RowBuilder {
     private(set) var rows: [String: RowValue] = [:]
 
     func build(_ snapshot: TimelineSnapshot, divider: String?, in setting: TimelineSetting) -> TimelineLines {
-        let context = setting.rows(snapshot.header)
+        var context = setting.rows(snapshot.header)
+        context.isInThread = snapshot.thread != nil
+        let messages = snapshot.messages
         if context != self.context {
             self.context = context
             generation += 1
             rows = [:]
         }
         var next: [String: RowValue] = [:]
-        next.reserveCapacity(snapshot.rows.count)
-        for row in snapshot.rows where next[row.id] == nil {
+        next.reserveCapacity(messages.count)
+        for row in messages where next[row.id] == nil {
             let known = rows[row.id].flatMap { $0.revision == row.revision ? $0 : nil }
             next[row.id] = known ?? RowValue(row, in: context)
         }
         rows = next
         var lines = TimelineLines.of(
-            snapshot.rows, divider: divider, zone: setting.zone, now: setting.now(),
-            look: TimelineLine.look(ofRows: generation), values: next)
-        lines.loaded = LoadedRows(snapshot.rows)
+            snapshot.rows, divider: snapshot.thread == nil ? divider : nil, zone: setting.zone, now: setting.now(),
+            look: TimelineLine.look(ofRows: generation), values: next, parent: snapshot.thread?.parent,
+            instead: ThreadParent.of(snapshot))
+        lines.loaded = LoadedRows(messages)
         return lines
     }
 }

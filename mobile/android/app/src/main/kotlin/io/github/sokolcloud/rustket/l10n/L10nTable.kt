@@ -729,7 +729,6 @@ object L10nTable {
         "mobile.room.discarded" to L10nEntry(R.string.mobile_room_discarded, false, listOf()),
         "mobile.room.encryption_later" to L10nEntry(R.string.mobile_room_encryption_later, false, listOf()),
         "mobile.room.image_failed" to L10nEntry(R.string.mobile_room_image_failed, false, listOf()),
-        "mobile.room.in_thread_later" to L10nEntry(R.string.mobile_room_in_thread_later, false, listOf()),
         "mobile.room.left_gone" to L10nEntry(R.string.mobile_room_left_gone, false, listOf("room")),
         "mobile.room.left_gone_unnamed" to L10nEntry(R.string.mobile_room_left_gone_unnamed, false, listOf()),
         "mobile.room.left_maybe_sent" to L10nEntry(R.string.mobile_room_left_maybe_sent, false, listOf("room")),

@@ -55,7 +55,11 @@ final class LeftRooms {
             onTimeline: { [weak exit] in exit?.take($0) },
             onClosed: { [weak self, weak left] reason in
                 guard let self, let left else { return }
-                if reason == .gone { return self.gone(left) }
+                switch reason {
+                case .gone: return self.gone(left)
+                case .threadGone: return threadGone(left)
+                case .signedOut: break
+                }
                 left.exit.ended(isGone: false)
                 self.letGo(left)
             })
@@ -89,10 +93,27 @@ final class LeftRooms {
         tell(L10n.mobile_room_left_gone(room: named(name)))
     }
 
+    /// Only the thread is: the room, its other threads and what is on its way there stay.
+    private func threadGone(_ left: Left) {
+        let all = rooms.filter { $0.chat == left.chat }
+        let name = left.exit.endOfRoom().name
+        let end = all.compactMap { $0.exit.endOfRoom().end }.max()
+        rooms.removeAll { $0.chat == left.chat }
+        for one in all {
+            one.exit.ended(isGone: true)
+            one.opened.close()
+        }
+        if let end { announce(end, end, in: left.chat, named: name) }
+    }
+
     private func look(_ left: Left, isOver: Bool = false) {
         guard rooms.contains(where: { $0 === left }) else { return }
         guard isOver || left.exit.isThrough else { return tellCameBack(left) }
-        if left.exit.knowsOfEnd { return gone(left) }
+        if left.exit.knowsOfEnd {
+            // A call says the same when only the thread is gone: its handle hears which of the two it is.
+            if left.chat.thread == nil { gone(left) }
+            return
+        }
         let room = left.exit.snapshot()
         // Told already: the line has heard of that timeline and has asked here. Or something waits again.
         guard rooms.contains(where: { $0 === left }), isOver || left.exit.isThrough else { return }
@@ -111,7 +132,11 @@ final class LeftRooms {
         guard left.exit.hasCameBack, left.exit.isSettled else { return }
         let name = left.exit.snapshot().header.name
         // Of a room that has ended the end tells.
-        guard !rooms.contains(where: { $0.chat.rid == left.chat.rid && $0.exit.knowsOfEnd }) else { return }
+        guard
+            !rooms.contains(where: {
+                $0.exit.knowsOfEnd && ($0.chat == left.chat || $0.chat == Chat(rid: left.chat.rid))
+            })
+        else { return }
         let all = rooms.filter { $0.chat == left.chat }.map(\.exit)
         guard all.allSatisfy(\.isSettled) else { return }
         if let end = all.compactMap({ $0.takeCameBack() }).max() { announce(end, end, in: left.chat, named: name) }

@@ -54,6 +54,9 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var assetAnswer: (@Sendable (_ url: String) async throws -> Asset)?
     private var openedRooms: [FakeRoom] = []
     private var askedRooms: [String] = []
+    private var askedBy: [String?] = []
+    private var openChatAnswer: (@Sendable (_ chat: Chat) async throws -> Void)?
+    private var openedAnswer: (@Sendable (_ room: FakeRoom) -> Void)?
     private var openAnswer: (@Sendable (_ rid: String) async throws -> Void)?
     private var firstTimeline: TimelineSnapshot?
     private var askedTargets: [AskedRoom] = []
@@ -324,13 +327,27 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         return try await answer?(url) ?? Records.asset()
     }
 
-    func openRoom(_ chat: Chat, observer: any RoomObserver) async throws -> any RoomCalls {
-        let (answer, first) = lock.withLock {
+    /// The messages by which the rooms and threads were asked for; nil: by themselves.
+    var openers: [String?] { lock.withLock { askedBy } }
+
+    /// As `onOpen`, and before it.
+    func onOpenChat(_ answer: (@Sendable (_ chat: Chat) async throws -> Void)?) {
+        lock.withLock { openChatAnswer = answer }
+    }
+
+    /// Runs with each room or thread before anybody has it.
+    func onOpened(_ answer: (@Sendable (_ room: FakeRoom) -> Void)?) { lock.withLock { openedAnswer = answer } }
+
+    func openRoom(_ chat: Chat, by message: String?, observer: any RoomObserver) async throws -> any RoomCalls {
+        let (answer, chatAnswer, first) = lock.withLock {
             askedRooms.append(chat.rid)
-            return (openAnswer, firstTimeline)
+            askedBy.append(message)
+            return (openAnswer, openChatAnswer, firstTimeline)
         }
+        try await chatAnswer?(chat)
         try await answer?(chat.rid)
         let room = FakeRoom(chat.rid, thread: chat.thread, observer: observer)
+        lock.withLock { openedAnswer }?(room)
         try room.publish(first ?? room.snapshot())
         lock.withLock { openedRooms.append(room) }
         return room

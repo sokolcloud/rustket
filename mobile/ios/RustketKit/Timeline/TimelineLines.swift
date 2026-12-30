@@ -47,6 +47,10 @@ public enum DayLabel: Equatable, Sendable {
 public enum TimelineItem: Equatable, Sendable, Unprinted {
     /// Above the oldest message. `offersOlder`: with "Load older messages", since the last page showed nothing.
     case top(TopState, offersOlder: Bool)
+    /// The same of a thread, between its first message and the replies: a line, and nothing is said of a beginning.
+    case replies(TopState, offersOlder: Bool)
+    /// In place of a thread's first message.
+    case parent(ThreadParent)
     case day(DayLabel)
     /// "New messages", above the first one that was unread.
     case divider
@@ -105,6 +109,7 @@ enum DividerRules {
 /// The lines of a timeline, oldest first, and what each shows.
 struct TimelineLines: Sendable, Unprinted {
     static let top = "top"
+    static let parent = "parent"
     static let empty = TimelineLines(lines: [], items: [:])
 
     /// The id of a message's line. No other line's id begins like it, whatever a server calls its messages.
@@ -120,25 +125,36 @@ struct TimelineLines: Sendable, Unprinted {
     /// The messages alone, for the reading.
     var loaded = LoadedRows.none
 
-    /// The first line is the top's; what it shows is not known here. `values`: the rows by message id. `look`:
+    /// The first line is the top's; what it shows is not known here. Of a thread its first message or what stands for it
+    /// comes before that. `values`: the rows by message id. `look`:
     /// of every line, another one when all of them look different. The core names no message twice;
     /// should it do so, the first stands.
     static func of(
-        _ rows: [MessageRow], divider: String?, zone: TimeZone, now: Date, look: Int = 0, values: [String: RowValue]
+        _ rows: [MessageRow], divider: String?, zone: TimeZone, now: Date, look: Int = 0, values: [String: RowValue],
+        parent: MessageRow? = nil, instead: ThreadParent? = nil
     ) -> TimelineLines {
-        var lines = [TimelineLine(id: top, look: look, atMs: rows.first?.tsMs ?? 0, isMessage: false)]
+        var lines: [TimelineLine] = []
         lines.reserveCapacity(rows.count + 8)
         var items: [String: TimelineItem] = [:]
         items.reserveCapacity(rows.count + 8)
         var hasLocked = false
+        if let parent, let value = values[parent.id] {
+            let message = id(ofMessage: parent.id)
+            hasLocked = value.isLocked
+            lines.append(
+                TimelineLine(id: message, revision: parent.revision, look: look, atMs: parent.tsMs, startsGroup: true))
+            items[message] = .message(value)
+        } else if instead != nil {
+            lines.append(TimelineLine(id: Self.parent, look: look, atMs: rows.first?.tsMs ?? 0, isMessage: false))
+        }
+        lines.append(TimelineLine(id: top, look: look, atMs: rows.first?.tsMs ?? 0, isMessage: false))
         var days = DayRules(zone: zone, now: now)
         var previous: String?
         var times: [String: Int] = [:]
         for row in rows {
             let message = id(ofMessage: row.id)
             guard let value = values[row.id], items[message] == nil else { continue }
-            if case .encrypted(.locked) = row.body { hasLocked = true }
-            if case .encrypted(.waiting) = row.body { hasLocked = true }
+            if value.isLocked { hasLocked = true }
             var startsGroup = !row.followsPrevious
             let at = DayRules.date(row.tsMs)
             let day = days.key(at)
@@ -179,16 +195,20 @@ public struct TimelineView: Sendable, Unprinted {
     /// `TimelineSnapshot.viewing` of the timeline that these lines were made of. With another one the lines are another
     /// `TimelineView`, also when they look the same: the list has to tell of them once more.
     public let viewing: UInt64
-    /// Oldest first; their ids differ from each other. The first is the top's, once there is any.
+    /// Oldest first; their ids differ from each other. The first is the top's, once there is any; of a thread the
+    /// parent's can stand before it.
     public let lines: [TimelineLine]
     /// The line that a tap has opened with this change.
     public let tapped: String?
     private let items: [String: TimelineItem]
     private let top: (state: TopState, offersOlder: Bool)
+    private let isThread: Bool
+    private let parent: ThreadParent?
 
     init(
         epoch: UInt64, number: Int, viewing: UInt64, lines: [TimelineLine], items: [String: TimelineItem],
-        top: (state: TopState, offersOlder: Bool), tapped: String?
+        top: (state: TopState, offersOlder: Bool), isThread: Bool = false, parent: ThreadParent? = nil,
+        tapped: String?
     ) {
         self.epoch = epoch
         self.number = number
@@ -196,29 +216,45 @@ public struct TimelineView: Sendable, Unprinted {
         self.lines = lines
         self.items = items
         self.top = top
+        self.isThread = isThread
+        self.parent = parent
         self.tapped = tapped
     }
 
     /// What the line of this id shows; nil: there is none.
     public func item(_ id: String) -> TimelineItem? {
-        id == TimelineLines.top && !lines.isEmpty ? .top(top.state, offersOlder: top.offersOlder) : items[id]
+        guard !lines.isEmpty else { return nil }
+        switch id {
+        case TimelineLines.top:
+            return isThread
+                ? .replies(top.state, offersOlder: top.offersOlder) : .top(top.state, offersOlder: top.offersOlder)
+        case TimelineLines.parent: return parent.map(TimelineItem.parent)
+        default: return items[id]
+        }
     }
+
+    /// Where the line of the top stands: older messages come in under it.
+    public var topIndex: Int? { lines.prefix(2).firstIndex { $0.id == TimelineLines.top } }
 }
 
 extension TimelineLine {
     private static let spoilers = 1
     private static let anyway = 2
-    /// The lowest bits belong to the two taps above, and to the name of a day.
-    static func look(ofRows generation: Int) -> Int { generation << 2 }
+    private static let text = 4
+    /// The lowest bits belong to the two taps above and to the text that waits, and to the name of a day.
+    static func look(ofRows generation: Int) -> Int { generation << 3 }
 
     /// The spoilers of this message are open.
     public var opensSpoilers: Bool { isMessage && look & Self.spoilers != 0 }
     /// The message of an ignored or blocked author is shown.
     public var showsAnyway: Bool { isMessage && look & Self.anyway != 0 }
 
-    func opened(spoilers: Bool, anyway: Bool) -> TimelineLine {
-        guard spoilers || anyway else { return self }
-        let look = look | (spoilers ? Self.spoilers : 0) | (anyway ? Self.anyway : 0)
+    /// A text of the person's waits in the thread that this message begins.
+    public var hasThreadText: Bool { isMessage && look & Self.text != 0 }
+
+    func opened(spoilers: Bool, anyway: Bool, text: Bool = false) -> TimelineLine {
+        guard spoilers || anyway || text else { return self }
+        let look = look | (spoilers ? Self.spoilers : 0) | (anyway ? Self.anyway : 0) | (text ? Self.text : 0)
         return TimelineLine(
             id: id, revision: revision, look: look, atMs: atMs, isMessage: isMessage, startsGroup: startsGroup)
     }
