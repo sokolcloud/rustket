@@ -28,7 +28,7 @@ struct Mock {
     /// `change`: all of those behind it.
     enum Asked: String {
         case options, login, rooms, avatars, history, read, sync, message, send
-        case change, react, delete, pin, star, unread
+        case change, react, edit, delete, pin, star, unread
     }
     /// `lost` and `refused`: of a send or a change alone. `limit`: of the next request alone.
     enum How: String { case ok, hold, cut, error, lost, refused, limit }

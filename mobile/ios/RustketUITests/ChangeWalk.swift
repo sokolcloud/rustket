@@ -31,7 +31,8 @@ final class ChangeWalk: WalkCase {
         try await walk.shoot("react-02-chip")
         try await walk.openMenu(room.line("own"))
         try await walk.expectMenu(
-            [.quote, .reactions, .copy, .select, .link, .pin, .star, .delete], reacts: true, given: 1, "one's own")
+            [.quote, .reactions, .copy, .select, .link, .edit, .pin, .star, .delete], reacts: true, given: 1,
+            "one's own")
         try await walk.closeMenu()
         try await walk.touch(walk.chip(own, "😍"), "a reaction")
         try await walk.needReaction(own, "😍", 0)
@@ -145,7 +146,7 @@ final class ChangeWalk: WalkCase {
         let first: [Walk.Choice] = [.quote, .copy, .select, .link]
         func now(_ pin: Walk.Choice, _ star: Walk.Choice, then choice: Walk.Choice) async throws {
             try await walk.openMenu(line)
-            try await walk.expectMenu(first + [pin, star, .unread, .delete], reacts: true, "before \(choice)")
+            try await walk.expectMenu(first + [.edit, pin, star, .unread, .delete], reacts: true, "before \(choice)")
             try await walk.choose(choice)
         }
         try await now(.pin, .star, then: .pin)
@@ -311,8 +312,8 @@ final class ChangeWalk: WalkCase {
     // What may be done where
 
     /// Every message of the six rooms: the menu has what the room allows and nothing that it forbids. By the letters:
-    /// q quote, w who reacted, c copy text, t select text, l link, p and P pin, s and S star, u unread, d delete; r: the
-    /// reactions over them.
+    /// q quote, w who reacted, c copy text, t select text, l link, e edit, p and P pin, s and S star, u unread, d delete;
+    /// r: the reactions over them.
     @MainActor
     func testRights() async throws {
         let walk = try Walk(self)
@@ -322,31 +323,31 @@ final class ChangeWalk: WalkCase {
             (
                 .workshop,
                 [
-                    ("leo", "r qwctlpsud"), ("own", "r qctlpsd"), ("quote", "r qctlpsd"), ("pinned", "r qctlPsud"),
-                    ("starred", "r qctlpSud"), ("file", "r qlpsd"), ("sam", "r qctlpsud"),
+                    ("leo", "r qwctlepsud"), ("own", "r qctlepsd"), ("quote", "r qctlepsd"), ("pinned", "r qctlePsud"),
+                    ("starred", "r qctlepSud"), ("file", "r qlepsd"), ("sam", "r qctlepsud"),
                 ]
             ),
             (
                 .kitchen,
                 [
-                    ("leo", "r qwctlsu"), ("own", "r qwctlsd"), ("parent", "r qctlsd"), ("priya", "r qctlsu"),
-                    ("own-last", "r qctlsd"),
+                    ("leo", "r qwctlsu"), ("own", "r qwctlesd"), ("parent", "r qctlesd"), ("priya", "r qctlsu"),
+                    ("own-last", "r qctlesd"),
                 ]
             ),
             (
                 .cellar,
                 [
                     ("own-older", "r qctls"), ("leo-old", "r qctlsu"), ("own-old", "r qctls"), ("priya", "r qctlsu"),
-                    ("own", "r qctlsd"),
+                    ("own", "r qctlesd"),
                 ]
             ),
             (.bulletin, [("leo", "r wctlsu"), ("own", "r ctlsd"), ("priya", "r ctlsu")]),
             (.rules, [("leo", "wctlsu"), ("own", "ctlsd"), ("priya", "ctlsu")]),
-            (.leo, [("leo", "r qctlsu"), ("own", "r qwctlsd"), ("leo-last", "r qctlsu")]),
+            (.leo, [("leo", "r qctlsu"), ("own", "r qwctlesd"), ("leo-last", "r qctlsu")]),
         ]
         let letters: [Character: Walk.Choice] = [
-            "q": .quote, "w": .reactions, "c": .copy, "t": .select, "l": .link, "p": .pin, "P": .unpin, "s": .star,
-            "S": .unstar, "u": .unread, "d": .delete,
+            "q": .quote, "w": .reactions, "c": .copy, "t": .select, "l": .link, "e": .edit, "p": .pin, "P": .unpin,
+            "s": .star, "S": .unstar, "u": .unread, "d": .delete,
         ]
         for (room, messages) in rooms {
             try await walk.enter(room)

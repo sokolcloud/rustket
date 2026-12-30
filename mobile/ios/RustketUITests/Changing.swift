@@ -94,16 +94,24 @@ extension Walk {
         XCTAssertEqual(menu.others, 0, "\(what): entries without a text of the app", file: file, line: line)
     }
 
-    /// At a large text the menu is higher than its place: a finger draws it up. `false`: that was its end.
-    private func drawMenuUp() async throws -> Bool {
+    /// At a large text the menu is higher than its place: a finger draws it up, by half of that place or by `part` of it
+    /// (down below zero). `false`: that was its end.
+    private func drawMenuUp(_ part: CGFloat = 0.5) async throws -> Bool {
         let before = Shown(try app.snapshot())
         let all = before.menuPlace.intersection(window)
         let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
-        origin.withOffset(CGVector(dx: all.midX, dy: all.midY + all.height * 0.25)).press(
-            forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: all.midX, dy: all.midY - all.height * 0.25)),
-            withVelocity: .default, thenHoldForDuration: 0.2)
-        try await Task.sleep(nanoseconds: 500_000_000)
-        return Shown(try app.snapshot()).menu != before.menu
+        let half = all.height * part / 2
+        // A finger is lost now and then: the end of the menu is where a second one does not move it either.
+        for round in 1...2 {
+            origin.withOffset(CGVector(dx: all.midX, dy: all.midY + half)).press(
+                forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: all.midX, dy: all.midY - half)),
+                withVelocity: .default, thenHoldForDuration: 0.2)
+            try await Task.sleep(nanoseconds: 500_000_000)
+            guard Shown(try app.snapshot()).menu != before.menu else { continue }
+            if round > 1 { try note("menu", "lost touch", "drawn again") }
+            return true
+        }
+        return false
     }
 
     /// From its first to its last entry. The tree has only those that are near the screen.
@@ -119,9 +127,14 @@ extension Walk {
 
     func reachEntry(_ choice: Choice) async throws {
         let entry = try entry(choice)
-        repeat {
-            if entry.exists, Shown(try app.snapshot()).menuPlace.contains(entry.frame) { return }
-        } while try await drawMenuUp()
+        for _ in 0..<20 {
+            let place = Shown(try app.snapshot()).menuPlace
+            if entry.exists, place.contains(entry.frame) { return }
+            // An entry that a finger drew too far, over the edge of a low place, comes back.
+            let way = entry.exists ? (entry.frame.midY - place.midY) / max(place.height, 1) : 0.5
+            let part = max(0.15, min(abs(way), 0.5)) * (way < 0 ? -1 : 1)
+            guard try await drawMenuUp(part) else { break }
+        }
         throw Stuck(what: "\(choice.rawValue) cannot be reached in the menu")
     }
 
@@ -251,9 +264,7 @@ extension Walk {
         }
         // One too many would come on the heels of what the walk did last.
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        let asked = try await mock.changes(server).map {
-            Asked($0.what, $0.id ?? "no id", on: $0.what == .react ? $0.on : nil, done: $0.done)
-        }
+        let asked = try await mock.changes(server).map { Asked($0) }
         XCTAssertEqual(asked, expected, "what the server was asked to change", file: file, line: line)
     }
 
@@ -261,29 +272,50 @@ extension Walk {
         let what: Mock.Change.What
         let id: String
         let on: Bool?
+        /// Of an edit's text: how long it is, and its digest.
+        let text: String?
         let done: Bool
 
-        init(_ what: Mock.Change.What, _ id: String, on: Bool? = nil, done: Bool = true) {
+        /// `text`: of an edit.
+        init(_ what: Mock.Change.What, _ id: String, on: Bool? = nil, text: String? = nil, done: Bool = true) {
             (self.what, self.id, self.on, self.done) = (what, id, on, done)
+            self.text = text.map { Self.print($0.utf16.count, Mock.digest($0)) }
         }
 
+        fileprivate init(_ came: Mock.Change) {
+            (what, id, done) = (came.what, came.id ?? "no id", came.done)
+            on = came.what == .react ? came.on : nil
+            text = came.what == .update ? Self.print(came.length ?? -1, came.digest ?? "no digest") : nil
+        }
+
+        private static func print(_ length: Int, _ digest: String) -> String { "\(length) units, \(digest)" }
+
         var description: String {
-            "\(what.rawValue)\(on.map { $0 ? " on" : " off" } ?? "") \(id)\(done ? "" : ", not done")"
+            "\(what.rawValue)\(on.map { $0 ? " on" : " off" } ?? "") \(id)\(text.map { ", \($0)" } ?? "")"
+                + (done ? "" : ", not done")
         }
     }
 
     // The question
 
-    /// The question before a message is deleted. Its yes works once it was in sight for a while.
+    /// The question before a message is deleted.
     func askToDelete(_ line: String) async throws {
         try await change(line, .delete)
         try await needAlert("room_timeline.delete_title")
     }
 
-    func confirmDelete() async throws {
-        let yes = app.alerts.buttons[try words("room_timeline.delete_confirm")].firstMatch
-        try await need("the yes stays off") { yes.exists && yes.isEnabled }
-        yes.tap()
+    func confirmDelete() async throws { try await agree(to: "room_timeline.delete_confirm") }
+
+    /// The yes of a question, by the key of its words. It works once the question was in sight for a while.
+    func agree(to key: String) async throws {
+        try await needYes(key).tap()
         try await needNoAlert()
+    }
+
+    @discardableResult
+    func needYes(_ key: String) async throws -> XCUIElement {
+        let yes = app.alerts.buttons[try words(key)].firstMatch
+        try await need("the yes stays off") { yes.exists && yes.isEnabled }
+        return yes
     }
 }

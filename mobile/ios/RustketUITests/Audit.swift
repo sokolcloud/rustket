@@ -263,6 +263,8 @@ extension Walk {
         "26": 16,
         "27": 20,
         "28": 9,
+        "29": 56,
+        "30": 9,
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.

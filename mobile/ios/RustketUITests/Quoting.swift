@@ -12,6 +12,7 @@ extension Walk {
         case copy = "room_timeline.act_copy_text"
         case select = "mobile.room.select_text"
         case link = "room_timeline.act_copy_link"
+        case edit = "room_timeline.act_edit"
         case pin = "room_timeline.act_pin"
         case unpin = "room_timeline.act_unpin"
         case star = "room_timeline.act_star"

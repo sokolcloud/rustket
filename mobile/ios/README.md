@@ -1212,7 +1212,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..28> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..30> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1271,6 +1271,8 @@ last is `stuck-<test>`.
 | `26-change-light-en` | light, English: what can be done with a message (below): reactions by the menu, a chip and the picker, two quick taps on a chip, a finger beside one; who reacted, also where one may not react and with "+N"; pin, star, the link, "Delete" with its question; three changes under way with their rings; the sentence of each failure; the menu of every message of six rooms with different rights; on iOS 27 a row's actions for VoiceOver |
 | `27-left-dark-ru` | dark, Russian: "Mark as unread", refused, and twice before the first answer; a change under way while one goes to the list, into another room and to the home screen; a message deleted after its room was left; the question, the picker and who reacted when their room or their message goes, or the message is only not loaded any more |
 | `28-change-largest-ru` | dark, Russian (the longest words), the largest text: the menu from end to end, the question, the picker, who reacted, a ring, the sentence of a failure; all but the ring also on a turned phone |
+| `29-edit-light-en` | light, English: the edit of a message (below): over a draft with a quote, which is back afterwards; in the middle of the messages, where no line moves; a blank text and its question; words typed while it is saved; the sentence of each failure, without a network and while the app catches up; the message changed elsewhere meanwhile; given up unchanged and changed, by the cross and for "Quote" and "Edit" of another one; a room left with it, over a new start; two quick taps on "Save" and on the cross, and fingers that come down as "Send" becomes "Save" and the other way round |
+| `30-edit-largest-ru` | dark, Russian, the largest text: the edit's bar with the keyboard and without, of a long message too; changed elsewhere, under way and an answer that was lost; both questions; all also on a turned phone |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1341,7 +1343,7 @@ A picture with avatars waits until the server was asked for each one that is see
 the server's (`needAvatars`, which knows the names of the mock's scene `rooms`). Pass 11 finds lines by their
 identifiers and reads the whole list after each choice of the display.
 
-Each test of passes 26 to 28 (`Changing.swift`, `MockChanges.swift`) starts on a server of its own and compares at its
+Each test of passes 26 to 30 (`Changing.swift`, `MockChanges.swift`) starts on a server of its own and compares at its
 end what that was asked to change (`expectChanges`): each change once for each tap, in their order, with its message and
 whether it was done. The entries of the system's menu have no identifiers: they are found by their words, in their order
 (`menu()`), and an entry with other words is counted and fails. The row's action "More…", which opens the menu as a
@@ -1351,6 +1353,14 @@ that the action is there, the hosted `MessageMenuTests` hold the sheet, and befo
 reacted comes without the server: no walk sees that sheet wait or fail. VoiceOver is off again after the test, and a
 walk that finds it on from a run that was cut off turns it off, with a line `voice`; until then it is on for everybody
 else in that simulator.
+
+The mock tells an edit's text by its length and its digest, which the walks of passes 29 and 30 (`Editing.swift`)
+compare with those of what they typed. The button between "Send" and "Save" rests for 0.8 seconds after each change of
+its meaning. Two tests of pass 29 bring a finger down on it within 0.6 seconds of that, by the clock of the frames, and
+try again, five times at most, with a line `button` each time that says how late it was. A third one does so with a
+second finger on the edit's cross, whose place the cross of the draft's first quote takes. Where "Edit" has made the
+change the app draws no animations: XCTest waits a second for their end before the next tap. A walk does not see where
+VoiceOver was sent at the beginning and the end of an edit, nor what was said: `RoomEditTests` hold that.
 
 The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18, 21 and 22, and wherever
 something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
@@ -1432,6 +1442,8 @@ instead. Nine more have a likely cause, not a proven one:
   | 26 | 16 |
   | 27 | 20 |
   | 28 | 9 |
+  | 29 | 56 |
+  | 30 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
@@ -1517,11 +1529,12 @@ A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test o
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine
 was too slow, and that the walk proved nothing about old presence.
 Lines `question` in pass 18 say how long after the question the first finger came down where "Send" had stood: later
-than 0.6 seconds proves nothing, since the button works after 0.8, and the walk tries again, five times at most. A
-line `held | too slow` in pass 17 says that the finger on Notification Center was lifted before the last look at the
-server: another message comes under a finger that stays longer, three times at most, and numbers that were other than
-they should be stand in the line. After the last try both end as "this machine is too slow". The app forgets who types
-after 15 seconds: while a picture or an audit of that line is made, the mock goes on saying it (`whileTyping`).
+than 0.6 seconds proves nothing, since the button works after 0.8, and the walk tries again, five times at most. A line
+`button` in pass 29 says the same of the button between "Send" and "Save". A line `held | too slow` in pass 17 says that
+the finger on Notification Center was lifted before the last look at the server: another message comes under a finger
+that stays longer, three times at most, and numbers that were other than they should be stand in the line. After the
+last try both end as "this machine is too slow". The app forgets who types after 15 seconds: while a picture or an audit
+of that line is made, the mock goes on saying it (`whileTyping`).
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 

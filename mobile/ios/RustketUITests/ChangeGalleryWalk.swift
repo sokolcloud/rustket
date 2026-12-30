@@ -13,24 +13,8 @@ final class ChangeGalleryWalk: WalkCase {
 
     override func tearDown() { Walk.end() }
 
-    /// So much of the message is on screen that a finger finds it.
     @MainActor
-    private func see(_ word: String, _ walk: Walk) async throws {
-        let line = room.line(word)
-        for older in [true, false] {
-            for _ in 0..<30 {
-                let frame = try walk.frame
-                if let free = frame.free, let shown = frame.line(line),
-                    min(free.upperBound, shown.bottom) - max(free.lowerBound, shown.top) >= 44
-                {
-                    return
-                }
-                walk.scroll(older: older)
-                try await walk.needRest()
-            }
-        }
-        try await walk.need("\(line) cannot be reached", timeout: 0) { false }
-    }
+    private func see(_ word: String, _ walk: Walk) async throws { try await walk.reach(room.line(word), least: 44) }
 
     /// Upright and turned.
     @MainActor
@@ -47,7 +31,7 @@ final class ChangeGalleryWalk: WalkCase {
     @MainActor
     func testMenu() async throws {
         let (walk, server) = try await Walk.inTalk(self, room)
-        let all: [Walk.Choice] = [.quote, .reactions, .copy, .select, .link, .pin, .star, .unread, .delete]
+        let all: [Walk.Choice] = [.quote, .reactions, .copy, .select, .link, .edit, .pin, .star, .unread, .delete]
         try await both(walk) { turned in
             try await see("leo", walk)
             try await walk.openMenu(room.line("leo"))

@@ -18,6 +18,17 @@ extension Mock {
         let done: Bool
         /// Of a reaction: set, or taken back.
         let on: Bool?
+        /// Of an edit's text, in UTF-16 units.
+        let length: Int?
+        /// Of its UTF-8 bytes (`digest`).
+        let digest: String?
+    }
+
+    /// FNV-1a with 64 bits, in 16 digits: how the server tells an edit's text, which it does not give.
+    static func digest(_ text: String) -> String {
+        let hash = text.utf8.reduce(0xcbf2_9ce4_8422_2325 as UInt64) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+        let digits = String(hash, radix: 16)
+        return String(repeating: "0", count: 16 - digits.count) + digits
     }
 
     private struct AllChanges: Decodable { let changes: [Change] }

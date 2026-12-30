@@ -233,7 +233,8 @@ final class QuoteWalk: WalkCase {
             quoted.allElementsBoundByIndex.map(\.frame).min { $0.height < $1.height }?.center ?? .zero
         }
         // One's own, too old to delete.
-        try await press(walk, server, "m:\(reply)", "the card of a quote", Self.ofOthers.dropLast(), at: card)
+        try await press(
+            walk, server, "m:\(reply)", "the card of a quote", [.quote, .copy, .select, .link, .edit, .star], at: card)
         try await leads(walk, to: Walk.message(280), at: card)
         try await walk.expectServer(server, Self.blocks, [("Who has the list?", false)])
     }
