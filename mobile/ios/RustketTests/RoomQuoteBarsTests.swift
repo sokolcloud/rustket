@@ -394,13 +394,15 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await waitUntil("no keyboard") { !self.isKeyboardUp }
         try await waitUntil("the bar") { self.page.composer.seenQuotes == ["29"] }
         XCTAssertEqual(room.quotes, [])
-        XCTAssertTrue(told == page.composer.value.quotes.map(\.spoken), "told \(told.count) times")
+        let bars = page.composer.value.quotes.map(\.spoken)
+        XCTAssertTrue(told == bars, "told \(told.count) times")
         // Seen once it may be covered again.
         try await stage.openKeyboard()
         XCTAssertTrue(area.isHidden)
         tapSend()
         try await waitUntil("sent") { self.room.quotes == [["29"]] }
-        XCTAssertEqual(told.count, 1)
+        // "Sending" is told beside it.
+        XCTAssertEqual(told.filter(bars.contains).count, 1)
     }
 
     /// The text has still lost its end, and the next tap sends it so.
