@@ -83,6 +83,8 @@ struct ComposerValue: Equatable, Unprinted {
     /// of the quotes, which are the draft's.
     var edit: Bar?
     var bars: [Bar] { edit.map { [$0] } ?? quotes }
+    /// How often the person has chosen an edit: with each choice, also of the same message, the field gets the keyboard.
+    var begun = 0
     /// Its bar comes into sight, with each choice anew.
     var chosen: ComposerModel.Chosen?
     /// Without it nothing can be written. A text that stands there can still be read, chosen and copied.

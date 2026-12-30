@@ -205,6 +205,8 @@ final class WritingController: UIViewController {
         opening?.cancel()
         opening = Task { [weak self] in
             var isSaid = false
+            // What lies over the page may stay there for long: it is asked for less and less often.
+            var pause = 50
             while let self, !Task.isCancelled {
                 if canOpenField {
                     field.openKeyboard()
@@ -214,7 +216,8 @@ final class WritingController: UIViewController {
                     }
                     if isSaid, timeline?.witness.hasMenu != true { break }
                 }
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(pause)) } catch { return }
+                pause = min(pause + 10, 500)
             }
             if !Task.isCancelled { self?.opening = nil }
         }

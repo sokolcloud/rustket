@@ -19,6 +19,7 @@ extension ComposerValue {
             hide: texts.resolve(L10n.mobile_composer_hide_keyboard))
         send = composer.state != .ready ? .waits : model.phase == .open && !composer.isDropped ? .on : .off
         (tap, rests) = (model.writing.button, model.writing.restsUntil != nil)
+        begun = model.writing.edit.begun
         let note = model.composerNote
         let failures = model.writing.edit.isOpen ? model.writing.edit.failures : composer.failures
         switch model.isEnded ? nil : ComposerLine.of(model.header) {

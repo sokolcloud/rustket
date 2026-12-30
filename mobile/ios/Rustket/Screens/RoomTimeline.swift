@@ -262,8 +262,8 @@ final class RoomKeeper {
     private func followEdit() {
         guard let edit = model?.writing.edit else { return }
         let value = page.composer.value
-        if edit.begun != begun, value.edit != nil || !value.hasField {
-            begun = edit.begun
+        if value.begun != begun, value.edit != nil || !value.hasField {
+            begun = value.begun
             left = nil
             if value.edit != nil { page.awaitField() }
         } else if !edit.isOpen {

@@ -125,9 +125,10 @@ final class RoomEditTests: RoomReadingTestCase {
         XCTAssertEqual(page.sendButton.accessibilityIdentifier, "composer.send")
         XCTAssertEqual(page.sendButton.accessibilityLabel, label(L10n.room_composer_save))
         XCTAssertTrue(heard.last === field, "the ear goes to the field")
-        // Unchanged: at once.
+        // Unchanged: at once. Its bar has taken the place of the quotes'.
         let cross = page.composer.line.bars.first?.button
         Say.standing = { cross }
+        page.composer.line.now = { .now + QuestionGate.delay }
         try tapCancel()
         try await waitUntil("the draft") { self.value.edit == nil && self.value.quotes.count == 2 }
         XCTAssertTrue(field.text == "a draft")
@@ -170,6 +171,46 @@ final class RoomEditTests: RoomReadingTestCase {
         try await settle(600)
         XCTAssertTrue(field.isFirstResponder)
         XCTAssertTrue(heard.last === field, "the ear is at the field, not back at the row")
+    }
+
+    /// By VoiceOver's own action on the row: no menu goes, and nothing else on the page changes.
+    func testEditChosenAgainOpensTheKeyboardAgain() async throws {
+        try await begin()
+        try await choose()
+        field.insertText("er")
+        page.hideButton.sendActions(for: .primaryActionTriggered)
+        try await waitUntil("no keyboard") { !self.field.isFirstResponder && !self.page.isUnderWay }
+        // Nothing of the first choice draws the page any more.
+        try await settle(1500)
+        XCTAssertFalse(field.isFirstResponder)
+        heard = []
+        try await choose()
+        XCTAssertTrue(heard.last === field, "the ear goes to the field")
+        XCTAssertTrue(field.text == "older", "what was typed stays")
+    }
+
+    /// The edit ends by itself, and the draft's quote has its button where that of the edit was.
+    func testATapMeantForTheEditTakesNoQuote() async throws {
+        try await begin()
+        field.insertText("a draft")
+        XCTAssertEqual(model.quote("28"), .added)
+        try await waitUntil("the quote") { self.value.quotes.count == 1 }
+        var now = ContinuousClock.now
+        page.composer.line.now = { now }
+        try await choose()
+        field.insertText("er")
+        let gate = hold()
+        now += QuestionGate.delay
+        try await tapSaveOnceItIsOn()
+        try await waitUntil("asked") { self.room.edits.saves.count == 1 }
+        gate.open()
+        try await waitUntil("the draft") { self.value.edit == nil }
+        now += QuestionGate.delay - .milliseconds(1)
+        try tapCancel()
+        XCTAssertEqual(composer.quotes.count, 1, "the draft's quote")
+        now += .milliseconds(1)
+        try tapCancel()
+        XCTAssertEqual(composer.quotes.count, 0)
     }
 
     func testAnEditFromTheDiskAsksForNoKeyboard() async throws {
@@ -452,6 +493,8 @@ final class RoomEditTests: RoomReadingTestCase {
             try await choose()
             if isChanged { field.insertText("er") }
             let text = isChanged ? "older" : "old"
+            // Right after the keyboard has come the system slides no page now and then.
+            try await settle(800)
             try await drag(out + out.reversed(), text)
             try await settle(800)
             // With its edit or without one, but never something in between.

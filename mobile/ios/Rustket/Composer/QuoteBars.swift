@@ -30,8 +30,9 @@ final class HostedLine: UIScrollView {
 
     /// For a test.
     var now: () -> ContinuousClock.Instant = { .now }
-    /// When a button here was tapped last. The next bar has its button under the same finger then.
-    private var tappedAt: ContinuousClock.Instant?
+    /// When a button here was tapped last, or a bar took another's place by itself, as the draft's quote does once an edit
+    /// is saved. The next bar has its button under the same finger then.
+    private var movedAt: ContinuousClock.Instant?
 
     private var aim: Aim?
     private var isAiming = false
@@ -63,7 +64,7 @@ final class HostedLine: UIScrollView {
         line.show(
             ComposerLineView(line: new) { [weak self] in
                 guard let self else { return }
-                tappedAt = now()
+                movedAt = now()
                 cancels()
             })
         // Another line has to be aimed at anew.
@@ -72,6 +73,7 @@ final class HostedLine: UIScrollView {
     }
 
     func show(_ new: [ComposerValue.Bar]) {
+        if zip(bars, new).contains(where: { $0.value.id != $1.id }) { movedAt = now() }
         let old = Dictionary(uniqueKeysWithValues: bars.map { ($0.value.id, $0) })
         bars = new.enumerated().map { index, value in
             let bar = old[value.id] ?? QuoteBar { [weak self] in self?.remove($0) }
@@ -93,8 +95,8 @@ final class HostedLine: UIScrollView {
 
     private func remove(_ id: String) {
         let now = now()
-        if let tappedAt, now - tappedAt < QuestionGate.delay { return }
-        tappedAt = now
+        if let movedAt, now - movedAt < QuestionGate.delay { return }
+        movedAt = now
         removes(id)
     }
 
