@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is no longer sent twice. "Retry" looks first whether it is in the room, and a file that
   turns up there by itself no longer stands as failed. The Android app now also says that
   such a file may have been sent all the same.
+- Android app: a picture whose loading was cut off with the connection loads by itself
+  once the connection is back. It could stay "The picture did not load" until a tap.
 
 ## [0.7.0] - 2026-12-30
 

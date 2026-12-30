@@ -361,6 +361,38 @@ class PictureLoaderTest {
         assertEquals(5, l.downloads)
     }
 
+    /** Its connection is from before the return, and ends only now. */
+    @Test
+    fun aDownloadThatFailsAfterItsAccountCameBackIsAskedAgainOnce() = runBlocking<Unit> {
+        val l = loader()
+        val (net, svg) = "/file-upload/a.png" to "/file-upload/c.svg"
+        answers[net] = FfiException.Timeout()
+        answers[svg] = FfiException.Unsupported("x")
+        val all = listOf(image(net), key(net), image(svg), image(net, server = "s2"))
+        val gate = CompletableDeferred<Unit>()
+        gates[net] = gate
+        gates[svg] = gate
+        val waiting = all.map { async(Dispatchers.Default) { l.load(it) } }
+        waitUntil("the downloads started") { fetched.size == 4 }
+        l.retry("s1")
+        val before = l.changes.value
+        gate.complete(Unit)
+        waiting.awaitAll()
+        // Whoever shows them hears of it: the message's picture and the avatar are news, once each.
+        assertEquals(before + 2, l.changes.value)
+        // They fail once more, and nobody came back meanwhile: not again.
+        repeat(3) { all.forEach { key -> assertTrue(l.load(key) is PictureLoader.Result.Failed) } }
+        assertEquals(6, l.downloads)
+        assertEquals(before + 2, l.changes.value)
+        l.retry("s1")
+        answers.clear()
+        l.load(image(net)).image()
+        l.load(key(net)).image()
+        assertTrue(l.load(image(net, server = "s2")) is PictureLoader.Result.Failed)
+        assertEquals(PictureLoader.Result.Failed(null, lasting = true), l.load(image(svg)))
+        assertEquals(8, l.downloads)
+    }
+
     @Test
     fun aPictureThatFailedOverItsCertificateIsAskedAgainOnceTheAccountIsBackOnline() = runBlocking<Unit> {
         val l = loader()

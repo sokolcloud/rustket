@@ -143,6 +143,9 @@ class PictureLoader<T : Any>(
     private val failures = HashMap<Key, Failure>()
     private val flights = HashMap<Key, Flight<T>>()
     private val epochs = HashMap<String, Long>()
+
+    /** How often each account came back ([retry]). */
+    private val returns = HashMap<String, Long>()
     private val permits = Semaphore(maxParallel)
     private val queue = PictureQueue(QUEUED, SMALL, QUEUED_BYTES, HEAVY_HELD)
 
@@ -209,7 +212,7 @@ class PictureLoader<T : Any>(
 
     private fun start(key: Key, epoch: Long): Deferred<T?> = scope.async {
         val self = currentCoroutineContext()[Job]
-        val asked = synchronized(lock) { key in tapped }
+        val (asked, back) = synchronized(lock) { (key in tapped) to (returns[key.serverId] ?: 0L) }
         var file: String? = null
         val failure = try {
             val image = fetchAndDecode(key, asked)
@@ -232,6 +235,9 @@ class PictureLoader<T : Any>(
         fail(key, epoch, self, failure, file, asked)
         // The decoder may have come back before this failure was written down.
         if (failure == PictureFailure.NO_DECODER) decoderChanged()
+        // The account came back while this one was under way: a connection from before may fail only now.
+        val cameBack = synchronized(lock) { (returns[key.serverId] ?: 0L) != back }
+        if (cameBack) forget { k, f -> k == key && f.kind.passesWithAReturn }
         null
     }
 
@@ -313,12 +319,16 @@ class PictureLoader<T : Any>(
     /**
      * Account [serverId] signed in or came back online: the failures that may have passed with
      * that (the network, signed out) are forgotten, so the views showing them ask again now
-     * instead of after their pause. An image that cannot be shown keeps its pause, and one that
-     * rests its rest.
+     * instead of after their pause; so is that of a download that is still under way, once it has failed.
+     * An image that cannot be shown keeps its pause, and one that rests its rest.
      */
-    fun retry(serverId: String) = forget { key, f ->
-        key.serverId == serverId && f.kind != PictureFailure.LASTING && f.kind != PictureFailure.RESTING
+    fun retry(serverId: String) {
+        synchronized(lock) { returns[serverId] = (returns[serverId] ?: 0L) + 1 }
+        forget { key, f -> key.serverId == serverId && f.kind.passesWithAReturn }
     }
+
+    private val PictureFailure.passesWithAReturn: Boolean
+        get() = this != PictureFailure.LASTING && this != PictureFailure.RESTING
 
     /** [available] changed: what waits for the decoder fails, or what failed for want of one is asked for again, once. */
     fun decoderChanged() {
