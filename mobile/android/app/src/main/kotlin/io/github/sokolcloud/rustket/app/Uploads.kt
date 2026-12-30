@@ -490,6 +490,8 @@ data class UploadLine(
     val waiting: Boolean,
     /** Failed: why; it offers Retry and Discard. Null otherwise (it offers Cancel). */
     val failed: FileProblem?,
+    /** Behind [failed]: it may have been sent all the same. */
+    val maybe: LocalizedText? = null,
 ) {
     override fun toString(): String = "UploadLine(id=$id, waiting=$waiting, failed=${failed != null})"
 }
@@ -509,7 +511,15 @@ object UploadStrip {
                     waiting = false,
                     failed = null,
                 )
-                is UploadState.Failed -> UploadLine(row.id, row.name, size, null, waiting = false, failed = if (row.asks) FileProblem.Said(text("cache.waiting_ask")) else UploadText.of(s.error, send, maxBytes))
+                is UploadState.Failed -> UploadLine(
+                    row.id,
+                    row.name,
+                    size,
+                    null,
+                    waiting = false,
+                    failed = if (row.asks) FileProblem.Said(text("cache.waiting_ask")) else UploadText.of(s.error, send, maxBytes),
+                    maybe = if (row.maybeSent) text("room_composer.upload.maybe_there") else null,
+                )
             }
         }
 }

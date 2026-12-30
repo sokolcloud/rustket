@@ -1014,6 +1014,7 @@ object L10nTable {
         "room_composer.too_long" to L10nEntry(R.plurals.room_composer_too_long, true, listOf("count")),
         "room_composer.upload.disabled" to L10nEntry(R.string.room_composer_upload_disabled, false, listOf()),
         "room_composer.upload.empty" to L10nEntry(R.string.room_composer_upload_empty, false, listOf()),
+        "room_composer.upload.maybe_there" to L10nEntry(R.string.room_composer_upload_maybe_there, false, listOf()),
         "room_composer.upload.message_hint" to L10nEntry(R.string.room_composer_upload_message_hint, false, listOf()),
         "room_composer.upload.send_readable" to L10nEntry(R.string.room_composer_upload_send_readable, false, listOf()),
         "room_composer.upload.too_large" to L10nEntry(R.string.room_composer_upload_too_large, false, listOf("max")),

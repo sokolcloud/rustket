@@ -1073,6 +1073,7 @@
     </plurals>
     <string name="room_composer_upload_disabled">File uploads are disabled here.</string>
     <string name="room_composer_upload_empty">The file is empty.</string>
+    <string name="room_composer_upload_maybe_there">It may have been sent all the same. A retry looks first and does not send it twice.</string>
     <string name="room_composer_upload_message_hint">Optional message with the file</string>
     <string name="room_composer_upload_send_readable">Send unencrypted</string>
     <string name="room_composer_upload_too_large">The file is too large (at most %1$s).</string>

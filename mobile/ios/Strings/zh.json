@@ -985,6 +985,7 @@
     "room_composer.send": "发送",
     "room_composer.upload.disabled": "此处已禁用文件上传。",
     "room_composer.upload.empty": "文件为空。",
+    "room_composer.upload.maybe_there": "文件可能已经发送。重试时会先检查，不会重复发送。",
     "room_composer.upload.message_hint": "随文件发送的消息（可选）",
     "room_composer.upload.send_readable": "以未加密方式发送",
     "room_composer.upload.too_large": "文件过大（最大 %{max}）。",

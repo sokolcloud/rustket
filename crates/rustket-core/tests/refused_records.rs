@@ -128,3 +128,35 @@ async fn refused_messages_reset_nothing_and_are_passed() {
     assert!(t.pagination.loaded && t.contains("m1") && t.contains("m2"));
     assert_eq!(t.last_updated_at(), Some(at("2026-01-01T00:00:50.000Z")));
 }
+
+/// The look for a file's message finds it among the changes; an answer with a
+/// message that was refused does not say that it is not there. Seen red with
+/// refused ones passed over.
+#[tokio::test]
+async fn a_look_for_a_file_does_not_pass_over_refused_messages() {
+    use rustket_core::posted_file::Confirming;
+    const AT: &str = "2026-01-01T00:00:03.000Z";
+    let small = message("m1", AT, AT, false);
+    let big = message("big", AT, AT, true);
+    let own = small.replace(r#""msg""#, r#""file":{"_id":"f","name":"n"},"msg""#);
+    for (updated, there) in [
+        (small.clone(), Some(false)),
+        (format!("{small},{own}"), Some(true)),
+        (format!("{big},{own}"), Some(true)),
+        (format!("{big},{small}"), None),
+    ] {
+        let sync = format!(r#"{{"result":{{"updated":[{updated}],"deleted":[]}},"success":true}}"#);
+        let url = mock(String::new(), sync).await;
+        let cfg = RestConfig {
+            element_weight_cap: 2 * CAP,
+            ..RestConfig::default()
+        };
+        let tls = TlsConfig::new().build().unwrap();
+        let rest = RestClient::with_config(url, &tls, cfg).unwrap();
+        let confirming = Confirming::new(&Workspace::new(), "r1", None, None);
+        assert!(confirming.begins("f"));
+        let file = confirming.left_open(None).unwrap();
+        let found = file.look(&rest).await.ok().map(|m| m.is_some());
+        assert_eq!(found, there, "{}", updated.len());
+    }
+}

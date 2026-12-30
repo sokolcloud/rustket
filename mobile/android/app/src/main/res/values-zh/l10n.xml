@@ -1051,6 +1051,7 @@
     </plurals>
     <string name="room_composer_upload_disabled">此处已禁用文件上传。</string>
     <string name="room_composer_upload_empty">文件为空。</string>
+    <string name="room_composer_upload_maybe_there">文件可能已经发送。重试时会先检查，不会重复发送。</string>
     <string name="room_composer_upload_message_hint">随文件发送的消息（可选）</string>
     <string name="room_composer_upload_send_readable">以未加密方式发送</string>
     <string name="room_composer_upload_too_large">文件过大（最大 %1$s）。</string>

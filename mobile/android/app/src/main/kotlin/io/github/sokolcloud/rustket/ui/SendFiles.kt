@@ -630,7 +630,7 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session:
             Text(line.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val failed = line.failed
             if (failed != null) {
-                val reason = problemText(failed)
+                val reason = listOfNotNull(problemText(failed), line.maybe?.let { tr(it) }).joinToString(" ")
                 val spoken = SpokenRules.about(line.name, reason)
                 // Refused again on "Retry": a screen reader goes to it. A later failure does not take it away.
                 ErrorLine(reason, spoken = spoken, live = !retried, modifier = if (retried) Modifier.readerAnswer(refused, spoken) else Modifier)

@@ -304,8 +304,9 @@ room_timeline.unsupported_media
 room_timeline.open_failed
 room_composer.upload.disabled
 room_composer.upload.empty
-# Sending files: the limit's sentence and the message field of the "Send files" sheet.
+# Sending files: the limit's sentence, one that may have been sent, and the message field of the "Send files" sheet.
 room_composer.upload.too_large
+room_composer.upload.maybe_there
 room_composer.upload.message_hint
 room_timeline.open_in_viewer
 # Finding people and rooms, opening them, previews and joining, the directory (find slice).

@@ -620,7 +620,9 @@ impl Room {
     /// can read (no path in the text); the room's refusals of `send` (`Refused {
     /// RoomNotWritable }`, `EncryptionRequired`, and on a thread handle `Refused {
     /// ThreadsOff }` or `{ MessageGone }`); `Refused { FilesMustBeEncrypted }`
-    /// where `RoomHeader.upload` is `Encrypted`; `Refused { UploadsOff }` where
+    /// where `RoomHeader.upload` is `Encrypted`; `Refused { EncryptionChanged }`
+    /// where the file would go out readable in an encrypted room and
+    /// `options.readable` was not set; `Refused { UploadsOff }` where
     /// `RoomHeader.upload` is `Off` or `OffInDirectMessages`; for `text`
     /// `Refused { CommandNotSent }` (a slash command) and `MessageTooLong`, for
     /// `description` `MessageTooLong` (both against the server's limit, as
@@ -672,16 +674,21 @@ impl Room {
     /// one that is waiting or running; `InvalidArgument` for an id the list
     /// does not hold. The room checks of `send_file` apply first
     /// (`NotSignedIn`, `Refused { RoomNotWritable }`, `EncryptionRequired`,
-    /// `Refused { FilesMustBeEncrypted }`, `Refused { UploadsOff }`,
-    /// `Refused { ThreadsOff }`,
+    /// `Refused { FilesMustBeEncrypted }`, `Refused { EncryptionChanged }`,
+    /// `Refused { UploadsOff }`, `Refused { ThreadsOff }`,
     /// `CleartextNotAllowed`), and `EncryptionRequired` for a file accepted
     /// encrypted where the room would now take it unencrypted: the upload
     /// then stays `Failed`. A file removed
-    /// or no longer readable fails again with `InvalidArgument`. After a
-    /// failure of the confirm step whose answer was lost (`Network`,
-    /// `Timeout`), the server may have posted the file already: a retry then
-    /// posts it a second time, as the desktop's does (look at the timeline
-    /// before offering one).
+    /// or no longer readable fails again with `InvalidArgument`.
+    ///
+    /// Of a row that says `maybe_sent` the retry looks for the file's message
+    /// first, before all these questions (only `NotSignedIn` and
+    /// `CleartextNotAllowed` are answered at once): `Uploading` while it asks
+    /// the server. There, the message is shown and the row leaves the list,
+    /// nothing is sent; not there, the file goes out again as above, and what
+    /// refuses it fails the row; when the server cannot be asked, the row is
+    /// `Failed` with that error and still says `maybe_sent`. A message that
+    /// appears before the new attempt has begun its last step ends it too.
     pub async fn retry_upload(&self, id: String) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Upload {

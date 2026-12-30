@@ -276,6 +276,7 @@ impl App {
                 continue;
             }
             let changes = s.workspace.take_changes();
+            crate::room::upload::arrived(sid.as_str(), &s.workspace);
             // Close views of rooms that disappeared (kicked, left, deleted).
             let gone: Vec<String> = s
                 .rooms

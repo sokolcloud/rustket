@@ -3387,6 +3387,9 @@ public enum L10n {
     /// The file is empty.
     public static let room_composer_upload_empty = LocalizedText(key: "room_composer.upload.empty", args: [])
 
+    /// It may have been sent all the same. A retry looks first and does not send it twice.
+    public static let room_composer_upload_maybe_there = LocalizedText(key: "room_composer.upload.maybe_there", args: [])
+
     /// Optional message with the file
     public static let room_composer_upload_message_hint = LocalizedText(key: "room_composer.upload.message_hint", args: [])
 

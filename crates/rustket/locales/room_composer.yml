@@ -552,11 +552,11 @@ room_composer.upload.picture_dropped:
   th: "รูปภาพไม่ได้ถูกเก็บไว้ในหน่วยความจำแล้ว โปรดเพิ่มอีกครั้ง"
   zh: "图片已不再保留在内存中，请重新添加。"
 room_composer.upload.maybe_there:
-  en: "It may have been sent all the same: look in the room before you retry."
-  ru: "Возможно, он всё же отправлен: проверьте комнату, прежде чем повторять."
-  es: "Puede que se haya enviado de todos modos: mira en la sala antes de reintentar."
-  th: "ไฟล์อาจถูกส่งไปแล้ว โปรดตรวจสอบในห้องก่อนลองอีกครั้ง"
-  zh: "文件可能已经发送：重试前请先在聊天室中查看。"
+  en: "It may have been sent all the same. A retry looks first and does not send it twice."
+  ru: "Возможно, он всё же отправлен. При повторе программа сначала проверит это и не отправит его дважды."
+  es: "Puede que se haya enviado de todos modos. Al reintentar, primero se comprueba y no se envía dos veces."
+  th: "ไฟล์อาจถูกส่งไปแล้ว เมื่อลองอีกครั้ง ระบบจะตรวจสอบก่อนและจะไม่ส่งไฟล์ซ้ำ"
+  zh: "文件可能已经发送。重试时会先检查，不会重复发送。"
 room_composer.upload.only_encrypted:
   en: "This file is only sent encrypted, and files are not encrypted here now."
   ru: "Этот файл отправляется только в зашифрованном виде, а здесь файлы сейчас не шифруются."

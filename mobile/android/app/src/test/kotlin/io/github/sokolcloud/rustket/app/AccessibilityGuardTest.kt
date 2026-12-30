@@ -665,6 +665,8 @@ class AccessibilityGuardTest {
         val line = function(files, "private fun UploadLineView(")
         // Live the first time; refused again on "Retry" a screen reader goes to it, also to the same sentence.
         assertTrue(line.contains("ErrorLine(reason, spoken = spoken, live = !retried, modifier = if (retried) Modifier.readerAnswer(refused, spoken) else Modifier)"))
+        // That it may have been sent stands behind the reason, shown and spoken.
+        assertTrue(line.contains("val reason = listOfNotNull(problemText(failed), line.maybe?.let { tr(it) }).joinToString(\" \")\n                val spoken = SpokenRules.about(line.name, reason)"))
         // Only what answers the try at once: an upload that was seen to run and then fails leaves the reader where it is.
         assertTrue(line.contains("LaunchedEffect(tries) {") && line.contains("snapshotFlow { failure }.first { it == null }\n        }\n        answered = tries\n"))
         assertTrue(line.contains(Regex("""if \(under\) \{\s+FlowRow\([^\n]+\{ FailedUploadButtons\(""")))

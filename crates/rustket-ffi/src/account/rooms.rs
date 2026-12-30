@@ -1688,6 +1688,7 @@ pub(super) fn stop_uploads(actor: &mut Actor) {
 /// messages no longer failed go, and timelines are published.
 pub(super) fn after_changes(actor: &mut Actor, changes: &Changes) {
     uploads::rooms_gone(actor);
+    uploads::arrived(actor);
     let gone: Vec<String> = actor
         .rooms
         .rooms

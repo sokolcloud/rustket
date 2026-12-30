@@ -25,6 +25,7 @@ use rocketchat::{RestClient, ServerUrl};
 
 use super::{E2eApi, E2eManager, E2eManagerError, PreparedUpload, Result, UploadSealer, blocking};
 use crate::Workspace;
+use crate::posted_file::Confirming;
 
 /// Starts the marker appended to the URLs of encrypted files.
 pub const FRAGMENT: &str = "#rustket-e2e-";
@@ -754,7 +755,9 @@ pub fn finish_upload_with(
 /// it as an encrypted message (`rooms.mediaConfirm` with `t: 'e2e'`, the
 /// encrypted `content` and `fileContent`, never `description` or
 /// `fileName`). The caption goes into the encrypted payload. The message is
-/// encrypted with the key the room has once the file is there.
+/// encrypted with the key the room has once the file is there. The message of
+/// an earlier attempt that is there by then is the result instead
+/// ([`Confirming::look_again`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn send_upload(
     mgr: &E2eManager,
@@ -766,12 +769,17 @@ pub async fn send_upload(
     caption: &str,
     dims: Option<(u32, u32)>,
     progress: Option<ProgressFn>,
+    confirming: &Confirming,
 ) -> std::result::Result<Message, UploadError> {
     let uploaded = upload_media(rest, rid, prepared, source, progress).await?;
+    let earlier = confirming.look_again(rest).await;
+    if let Some(m) = earlier.map_err(UploadError::Rest)? {
+        return Ok(m);
+    }
     let content = mgr
         .encrypt_payload(rid, &payload_for(prepared, &uploaded, caption, dims))
         .map_err(UploadError::Encrypt)?;
-    confirm_media(rest, rid, tmid, prepared, &uploaded, content).await
+    confirm_media(rest, rid, tmid, prepared, &uploaded, content, confirming).await
 }
 
 /// The first step of [`send_upload`] alone; [`confirm_upload_with`] is the
@@ -796,7 +804,8 @@ pub async fn upload_media(
 
 /// The second step of [`send_upload`] with a key the caller chose once the
 /// file was there: the metadata (sent again, as the web client does), the
-/// caption and the message go out under it.
+/// caption and the message go out under it. The caller looks for an earlier
+/// attempt's message before ([`Confirming::look_again`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn confirm_upload_with(
     sealer: &UploadSealer,
@@ -807,13 +816,14 @@ pub async fn confirm_upload_with(
     uploaded: &UploadedFile,
     caption: &str,
     dims: Option<(u32, u32)>,
+    confirming: &Confirming,
 ) -> std::result::Result<Message, UploadError> {
     let meta = serde_json::to_value(&prepared.metadata).map_err(|_| UploadError::Internal)?;
     prepared.file_content = sealer.encrypt_value(&meta).map_err(UploadError::Encrypt)?;
     let content = sealer
         .encrypt_payload(&payload_for(prepared, uploaded, caption, dims))
         .map_err(UploadError::Encrypt)?;
-    confirm_media(rest, rid, tmid, prepared, uploaded, content).await
+    confirm_media(rest, rid, tmid, prepared, uploaded, content, confirming).await
 }
 
 async fn confirm_media(
@@ -823,7 +833,11 @@ async fn confirm_media(
     prepared: &PreparedUpload,
     uploaded: &UploadedFile,
     content: serde_json::Value,
+    confirming: &Confirming,
 ) -> std::result::Result<Message, UploadError> {
+    if !confirming.begins(&uploaded.id) {
+        return Err(UploadError::Internal);
+    }
     rest.e2e_confirm_media(
         rid,
         &uploaded.id,

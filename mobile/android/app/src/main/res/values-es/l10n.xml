@@ -1095,6 +1095,7 @@
     </plurals>
     <string name="room_composer_upload_disabled">La subida de archivos está desactivada aquí.</string>
     <string name="room_composer_upload_empty">El archivo está vacío.</string>
+    <string name="room_composer_upload_maybe_there">Puede que se haya enviado de todos modos. Al reintentar, primero se comprueba y no se envía dos veces.</string>
     <string name="room_composer_upload_message_hint">Mensaje opcional con el archivo</string>
     <string name="room_composer_upload_send_readable">Enviar sin cifrar</string>
     <string name="room_composer_upload_too_large">El archivo es demasiado grande (máximo %1$s).</string>

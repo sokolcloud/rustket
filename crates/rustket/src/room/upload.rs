@@ -2,11 +2,14 @@
 //! drag and drop, clipboard images, the upload dialog (thumbnail, file name,
 //! description, message), validation against the server settings, and
 //! transfers with progress and cancel (`rooms.media` + `rooms.mediaConfirm`).
+//! One whose confirm got no clear answer may be in the room: its retry looks
+//! for the message first and once more before it confirms again, and a message
+//! that comes by itself ends it until then (`rustket_core::posted_file`).
 //! Strings: `locales/room_composer.yml` (`room_composer.upload.*`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::e2e::outgoing::{PlainNext, PlainStep, RoomSaid};
@@ -18,7 +21,9 @@ use iced::widget::{column, container, image, progress_bar, row, scrollable, text
 use iced::{Alignment, Element, Length, Task};
 use rocketchat::RestClient;
 use rocketchat::rest::{Bytes, ProgressFn, UploadRequest, UploadSource};
+use rustket_core::e2e::E2eManager;
 use rustket_core::files::mime_for;
+use rustket_core::posted_file::{Confirming, PostedFile};
 use rustket_core::settings::Settings;
 use rustket_ui::theme::{SPACE_1, SPACE_2, SPACE_3, TEXT_CAPTION, TEXT_SMALL};
 use rustket_ui::widget::{BannerKind, ellipsis, icon_button_with, text};
@@ -65,8 +70,9 @@ pub struct Dialog {
     readable_ok: bool,
     broad_seq: u64,
     /// The current file is the one of this failed upload, whose line stays
-    /// until the file goes out, and the file as its last attempt found it.
-    failed: Option<(u64, Option<Stamp>)>,
+    /// until the file goes out, the file as its last attempt found it, and
+    /// what its attempts left open.
+    failed: Option<(u64, Option<Stamp>, Option<PostedFile>)>,
 }
 
 impl Dialog {
@@ -145,9 +151,23 @@ struct Kept {
     sealed: bool,
     /// The file as an attempt found it on the disk.
     stamp: Option<Stamp>,
+    /// Attempts may have posted it: the next one looks for its message first,
+    /// unless a look found none since.
+    posted: Option<PostedFile>,
+    /// The pasted picture is not kept any more: only a look is left to do.
+    no_picture: bool,
 }
 
 impl Kept {
+    /// The next step is a look for the message.
+    fn may_be_there(&self) -> bool {
+        self.posted.as_ref().is_some_and(PostedFile::may_be_there)
+    }
+
+    fn can_retry(&self) -> bool {
+        !self.no_picture || self.may_be_there()
+    }
+
     /// What was typed with the file.
     fn texts(&self) -> Option<String> {
         let texts: Vec<&str> = [&self.message, &self.description]
@@ -163,11 +183,8 @@ impl Kept {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Failed {
     why: String,
-    /// The failure came while the message was being posted, and nobody knows
-    /// whether it was.
-    maybe_there: bool,
-    /// The pasted picture is not kept any more.
-    no_picture: bool,
+    /// The app was told ([`Message::Done`]).
+    told: bool,
 }
 
 /// The line of a failed upload.
@@ -188,6 +205,8 @@ struct Running {
     handle: iced::task::Handle,
     /// `None`: an upload of a test.
     kept: Option<Kept>,
+    /// Of its attempt. `None`: an upload of a test.
+    confirming: Option<Confirming>,
     /// The upload ended in this: kept until the person sends it again or
     /// drops it.
     failed: Option<Failed>,
@@ -234,6 +253,8 @@ pub fn failed(server: &str, rid: &str, tmid: Option<&str>) -> Vec<FailedLine> {
 impl Running {
     fn failed_line(&self) -> Option<FailedLine> {
         let f = self.failed.as_ref()?;
+        let kept = self.kept.as_ref();
+        let no_picture = kept.is_some_and(|k| k.no_picture);
         let mut reason = f.why.clone();
         let mut say = |s: std::borrow::Cow<'_, str>| {
             if !reason.is_empty() {
@@ -241,23 +262,32 @@ impl Running {
             }
             reason.push_str(&s);
         };
-        if f.maybe_there {
+        let may_be_there = kept.is_some_and(Kept::may_be_there);
+        if may_be_there {
             say(t!("room_composer.upload.maybe_there"));
         }
-        if f.no_picture {
-            say(t!("room_composer.upload.picture_dropped"));
+        // To add it again is the way only once the file is known not to be there.
+        let dropped = t!("room_composer.upload.picture_dropped");
+        if no_picture && !may_be_there && f.why != dropped {
+            say(dropped);
         }
         Some(FailedLine {
             id: self.transfer.id,
             name: self.transfer.name.clone(),
             reason,
-            can_retry: !f.no_picture,
-            has_texts: self.kept.as_ref().is_some_and(|k| k.texts().is_some()),
+            can_retry: kept.is_none_or(Kept::can_retry),
+            has_texts: kept.is_some_and(|k| k.texts().is_some()),
         })
     }
 
     fn is_of(&self, server: &str, rid: &str, tmid: Option<&str>) -> bool {
         self.server == server && self.rid == rid && self.tmid.as_deref() == tmid
+    }
+
+    /// An attempt may have posted it, and `ws` holds the message.
+    fn is_held(&self, ws: &rustket_core::Workspace) -> bool {
+        let posted = self.kept.as_ref().and_then(|k| k.posted.as_ref());
+        posted.is_some_and(|p| p.is_held(ws))
     }
 
     /// Bytes this entry holds only to be sent again.
@@ -308,6 +338,7 @@ fn register(
     transfer: Transfer,
     handle: iced::task::Handle,
     kept: Option<Kept>,
+    confirming: Option<Confirming>,
 ) {
     running().insert(
         transfer.id,
@@ -318,6 +349,7 @@ fn register(
             transfer,
             handle,
             kept,
+            confirming,
             failed: None,
         },
     );
@@ -366,6 +398,7 @@ pub(crate) fn register_pending_in(server: &str, rid: &str, name: &str) -> iced::
         },
         handle.clone(),
         None,
+        None,
     );
     handle
 }
@@ -386,6 +419,8 @@ pub(crate) fn register_failed(server: &str, rid: &str, name: &str, why: &str, me
         readable: false,
         sealed: false,
         stamp: None,
+        posted: None,
+        no_picture: false,
     };
     let (_, handle) = Task::<()>::none().abortable();
     let transfer = Transfer {
@@ -395,8 +430,16 @@ pub(crate) fn register_failed(server: &str, rid: &str, name: &str, why: &str, me
         total: 4,
     };
     let id = transfer.id;
-    register(server, rid, None, transfer, handle, Some(kept));
-    fail(id, why.into(), false);
+    register(server, rid, None, transfer, handle, Some(kept), None);
+    fail(id, why.into(), None);
+}
+
+/// Drops the pasted picture of failed upload `id`, as too many of them do.
+#[cfg(test)]
+pub(crate) fn drop_picture(id: u64) {
+    let mut one = BTreeMap::from_iter(running().remove_entry(&id));
+    drop_oldest_bytes(&mut one, 0);
+    running().append(&mut one);
 }
 
 /// Removes a finished or cancelled upload; its file name.
@@ -404,8 +447,9 @@ fn finish(id: u64) -> Option<String> {
     running().remove(&id).map(|r| r.transfer.name)
 }
 
-/// An upload failed: what it was started with is kept. Its file name.
-fn fail(id: u64, why: String, maybe_there: bool) -> Option<String> {
+/// An upload failed: what it was started with is kept. `posted`: it may have
+/// been posted all the same. Its file name.
+fn fail(id: u64, why: String, posted: Option<PostedFile>) -> Option<String> {
     let mut all = running();
     let r = all.get_mut(&id)?;
     let name = r.transfer.name.clone();
@@ -414,13 +458,29 @@ fn fail(id: u64, why: String, maybe_there: bool) -> Option<String> {
         return Some(name);
     };
     k.file.thumb = None;
-    r.failed = Some(Failed {
-        why,
-        maybe_there,
-        no_picture: false,
-    });
+    k.posted = posted;
+    r.failed = Some(Failed { why, told: false });
     drop_oldest_bytes(&mut all, MAX_KEPT_BYTES);
     Some(name)
+}
+
+/// The uploads of `server` whose message came by itself, by the stream or a
+/// resync, end as posted; one that runs again only as long as its new confirm
+/// has not begun, and one that failed only once that was told ([`done_effect`]
+/// looks itself).
+pub fn arrived(server: &str, ws: &rustket_core::Workspace) {
+    running().retain(|_, r| {
+        let there = r.server == server
+            && r.is_held(ws)
+            && match &r.failed {
+                Some(f) => f.told,
+                None => r.confirming.as_ref().is_none_or(Confirming::ends),
+            };
+        if there {
+            r.handle.abort();
+        }
+        !there
+    });
 }
 
 /// Drops the oldest pasted files of failed uploads until those left fit in
@@ -435,8 +495,8 @@ fn drop_oldest_bytes(all: &mut BTreeMap<u64, Running>, max: usize) {
         if bytes == 0 {
             continue;
         }
-        if let (Some(f), Some(k)) = (&mut r.failed, &mut r.kept) {
-            f.no_picture = true;
+        if let Some(k) = &mut r.kept {
+            k.no_picture = true;
             k.file.source = Source::Bytes(Arc::default());
             held -= bytes;
         }
@@ -447,8 +507,7 @@ fn drop_oldest_bytes(all: &mut BTreeMap<u64, Running>, max: usize) {
 fn take_failed(id: u64) -> Option<Kept> {
     let mut all = running();
     all.get(&id)
-        .and_then(|r| r.failed.as_ref())
-        .filter(|f| !f.no_picture)?;
+        .filter(|r| r.failed.is_some() && r.kept.as_ref().is_some_and(Kept::can_retry))?;
     all.remove(&id)?.kept
 }
 
@@ -485,8 +544,12 @@ async fn check_on_disk(id: u64, path: &Path) -> rocketchat::Result<()> {
 /// getting lost.
 pub fn orphan_result(msg: Message, ws: &mut rustket_core::Workspace) -> Option<Effect> {
     match msg {
-        Message::Done(_, name, r) => done_effect(name, r, ws),
+        Message::Done(id, name, r) => done_effect(id, name, r, ws),
         Message::AsksPlain(q) => {
+            q.answer(ws);
+            None
+        }
+        Message::AsksAgain(q) => {
             q.answer(ws);
             None
         }
@@ -537,7 +600,77 @@ impl AskPlain {
     }
 }
 
+/// The question of a transfer that looked for the message of an earlier attempt
+/// and found none: how does its room take the file now? Dropped unanswered, not
+/// at all.
+#[derive(Clone)]
+pub struct AskAgain {
+    id: u64,
+    reply: Arc<Mutex<Option<oneshot::Sender<Way>>>>,
+}
+
+/// Encrypted by this manager, or as it is; or why it does not go.
+type Way = Result<Option<E2eManager>, String>;
+
+impl std::fmt::Debug for AskAgain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AskAgain").finish_non_exhaustive()
+    }
+}
+
+impl AskAgain {
+    fn answer(&self, ws: &rustket_core::Workspace) {
+        let mut all = running();
+        let Some(r) = all.get_mut(&self.id) else {
+            return;
+        };
+        let Some(k) = &mut r.kept else {
+            return;
+        };
+        k.posted = k.posted.take().map(PostedFile::not_found);
+        let way = way(ws, &r.rid, crate::e2e::outgoing::upload_mode(ws, &r.rid), k);
+        k.sealed |= matches!(way, Ok(Some(_)));
+        let reply = self
+            .reply
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(reply) = reply {
+            let _ = reply.send(way);
+        }
+    }
+}
+
+/// How the file of a failed upload goes to `rid`, which takes files by `mode`.
+fn way(
+    ws: &rustket_core::Workspace,
+    rid: &str,
+    mode: crate::e2e::outgoing::UploadMode,
+    kept: &Kept,
+) -> Way {
+    use crate::e2e::outgoing::UploadMode;
+    if !rustket_core::permissions::can_upload(ws, rid) {
+        return Err(t!("room_composer.upload.disabled").into_owned());
+    }
+    if kept.no_picture {
+        return Err(t!("room_composer.upload.picture_dropped").into_owned());
+    }
+    match mode {
+        UploadMode::Refused(why) => Err(why),
+        UploadMode::Plain | UploadMode::Readable if kept.sealed => {
+            Err(t!("room_composer.upload.only_encrypted").into_owned())
+        }
+        // The next retry has the dialog ask.
+        UploadMode::Readable if !kept.readable => {
+            Err(t!("e2e.upload_encryption_changed").into_owned())
+        }
+        UploadMode::Encrypt(m) => Ok(Some(m)),
+        UploadMode::Plain | UploadMode::Readable => Ok(None),
+    }
+}
+
 fn done_effect(
+    id: u64,
     name: String,
     r: Res<Box<rocketchat::models::Message>>,
     ws: &mut rustket_core::Workspace,
@@ -547,11 +680,21 @@ fn done_effect(
             ws.apply_message(*m);
             None
         }
-        Err(e) => Some(Effect::Toast(
-            BannerKind::Error,
-            t!("room_composer.upload.failed", name = name).into_owned(),
-            e.user_text(),
-        )),
+        // The stream brought the message before its answer was lost.
+        Err(_) if running().get(&id).is_some_and(|r| r.is_held(ws)) => {
+            finish(id);
+            None
+        }
+        Err(e) => {
+            if let Some(f) = running().get_mut(&id).and_then(|r| r.failed.as_mut()) {
+                f.told = true;
+            }
+            Some(Effect::Toast(
+                BannerKind::Error,
+                t!("room_composer.upload.failed", name = name).into_owned(),
+                e.user_text(),
+            ))
+        }
     }
 }
 
@@ -600,6 +743,8 @@ pub enum Message {
     /// A transfer that goes as it is is about to send its file, or to
     /// confirm it.
     AsksPlain(AskPlain),
+    /// A transfer found no message of an earlier attempt and goes out again.
+    AsksAgain(AskAgain),
     /// A transfer finished (id, file name, result).
     Done(u64, String, Res<Box<rocketchat::models::Message>>),
     Cancel(u64),
@@ -803,10 +948,13 @@ impl Uploads {
                 let description = Some(d.description.trim().to_owned()).filter(|s| !s.is_empty());
                 let message = Some(text).filter(|s| !s.is_empty());
                 let readable = d.readable_ok;
-                let stamp = d.failed.and_then(|(id, stamp)| {
-                    finish(id);
-                    stamp
-                });
+                let (stamp, posted) = match d.failed.take() {
+                    Some((id, stamp, posted)) => {
+                        finish(id);
+                        (stamp, posted)
+                    }
+                    None => (None, None),
+                };
                 if !d.advance() {
                     self.dialog = None;
                 }
@@ -817,6 +965,8 @@ impl Uploads {
                     readable,
                     sealed: false,
                     stamp,
+                    posted,
+                    no_picture: false,
                 };
                 Action::task(launch(ctx, tmid, rest, name, kept, e2e))
             }
@@ -870,7 +1020,11 @@ impl Uploads {
                 q.answer(ctx.workspace);
                 Action::none()
             }
-            Message::Done(_, name, result) => match done_effect(name, result, ctx.workspace) {
+            Message::AsksAgain(q) => {
+                q.answer(ctx.workspace);
+                Action::none()
+            }
+            Message::Done(id, name, result) => match done_effect(id, name, result, ctx.workspace) {
                 Some(e) => Action::effect(e),
                 None => Action::none(),
             },
@@ -888,47 +1042,49 @@ impl Uploads {
     /// itself ("Send unencrypted") holds; a file that would go out readable
     /// without that word is in the dialog again, under the warning. One that was
     /// to go out encrypted never goes out readable. Refused, or its dialog
-    /// closed, it stays as it is.
+    /// closed, it stays as it is. One that may have been posted is looked for
+    /// first ([`AskAgain`]).
     fn retry(&mut self, id: u64, ctx: &mut UpdateCtx<'_>, tmid: Option<&str>) -> Action<Message> {
         use crate::e2e::outgoing::UploadMode;
-        let Some((name, kept)) = peek_failed(id) else {
+        let Some((name, kept)) = peek_failed(id).filter(|(_, k)| k.can_retry()) else {
             return Action::none();
         };
-        // The dialog is not drawn where the composer is a notice.
-        if !rustket_core::permissions::can_upload(ctx.workspace, ctx.rid) {
-            return Action::effect(toast_error(
-                t!("room_composer.upload.disabled").into_owned(),
-            ));
-        }
-        let mode = crate::e2e::outgoing::upload_mode(ctx.workspace, ctx.rid);
-        let text = kept.message.as_deref().unwrap_or_default();
-        let e2e = match mode {
-            UploadMode::Refused(why) => return Action::effect(toast_error(why)),
-            UploadMode::Plain | UploadMode::Readable if kept.sealed => {
-                return Action::effect(toast_error(
-                    t!("room_composer.upload.only_encrypted").into_owned(),
-                ));
-            }
-            UploadMode::Readable if !kept.readable => {
-                if self.dialog.is_none()
-                    && let Some(mut d) = Dialog::new(vec![kept.file])
+        // Its message is looked for before any question of the room.
+        let e2e = if kept.may_be_there() {
+            None
+        } else {
+            let mode = crate::e2e::outgoing::upload_mode(ctx.workspace, ctx.rid);
+            let text = kept.message.as_deref().unwrap_or_default();
+            match &mode {
+                // The dialog is not drawn where the composer is a notice.
+                UploadMode::Readable
+                    if !kept.readable
+                        && !kept.sealed
+                        && rustket_core::permissions::can_upload(ctx.workspace, ctx.rid) =>
                 {
-                    d.name = name;
-                    d.description = kept.description.unwrap_or_default();
-                    d.message = kept.message.unwrap_or_default();
-                    d.broad_ok = true;
-                    d.failed = Some((id, kept.stamp));
-                    self.dialog = Some(d);
+                    if self.dialog.is_none()
+                        && let Some(mut d) = Dialog::new(vec![kept.file])
+                    {
+                        d.name = name;
+                        d.description = kept.description.unwrap_or_default();
+                        d.message = kept.message.unwrap_or_default();
+                        d.broad_ok = true;
+                        d.failed = Some((id, kept.stamp, kept.posted));
+                        self.dialog = Some(d);
+                    }
+                    return Action::none();
                 }
-                return Action::none();
+                UploadMode::Encrypt(_)
+                    if crate::e2e::outgoing::too_large(ctx.workspace, ctx.rid, text) =>
+                {
+                    return Action::effect(super::composer::too_many_bytes());
+                }
+                _ => {}
             }
-            UploadMode::Encrypt(_)
-                if crate::e2e::outgoing::too_large(ctx.workspace, ctx.rid, text) =>
-            {
-                return Action::effect(super::composer::too_many_bytes());
+            match way(ctx.workspace, ctx.rid, mode, &kept) {
+                Ok(e2e) => e2e,
+                Err(why) => return Action::effect(toast_error(why)),
             }
-            UploadMode::Encrypt(m) => Some(m),
-            UploadMode::Plain | UploadMode::Readable => None,
         };
         let Some(rest) = ctx.rest() else {
             return Action::effect(toast_error(
@@ -1291,10 +1447,11 @@ fn launch(
     rest: RestClient,
     name: String,
     mut kept: Kept,
-    e2e: Option<rustket_core::e2e::E2eManager>,
+    e2e: Option<E2eManager>,
 ) -> Task<Message> {
     kept.sealed |= e2e.is_some();
     let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
+    let confirming = Confirming::new(ctx.workspace, ctx.rid, tmid, kept.posted.clone());
     let (task, handle) = start(
         id,
         rest,
@@ -1306,6 +1463,8 @@ fn launch(
         kept.message.clone(),
         e2e,
         kept.readable,
+        confirming.clone(),
+        kept.posted.clone().filter(PostedFile::may_be_there),
     )
     .abortable();
     let transfer = Transfer {
@@ -1317,11 +1476,15 @@ fn launch(
     // The task runs only once this update returns: registered before it can
     // finish (it removes itself).
     let server = ctx.server_id.as_str();
-    register(server, ctx.rid, tmid, transfer, handle, Some(kept));
+    let (kept, confirming) = (Some(kept), Some(confirming));
+    register(server, ctx.rid, tmid, transfer, handle, kept, confirming);
     task
 }
 
 /// Runs one upload, reporting progress (whole percents) and the result.
+/// `posted`: an earlier attempt may have posted the file. Its message is looked
+/// for, and with it the upload has its result; else the room is asked how it
+/// goes out ([`AskAgain`]).
 #[allow(clippy::too_many_arguments)]
 fn start(
     id: u64,
@@ -1332,19 +1495,14 @@ fn start(
     name: String,
     description: Option<String>,
     message: Option<String>,
-    e2e: Option<rustket_core::e2e::E2eManager>,
+    e2e: Option<E2eManager>,
     readable: bool,
+    confirming: Confirming,
+    posted: Option<PostedFile>,
 ) -> Task<Message> {
     let (tx, rx) = futures::channel::mpsc::unbounded::<(u64, u64)>();
     let last = Arc::new(AtomicU64::new(u64::MAX));
-    // The message may be posted from here on: before the confirm of a file
-    // that goes as it is, once an encrypted one is there whole.
-    let posting = Arc::new(AtomicBool::new(false));
-    let (posting_all, encrypted) = (posting.clone(), e2e.is_some());
     let progress: ProgressFn = Arc::new(move |sent, total| {
-        if encrypted && sent >= total {
-            posting_all.store(true, Ordering::Relaxed);
-        }
         let pct = (sent * 100).checked_div(total).unwrap_or(100);
         if last.swap(pct, Ordering::Relaxed) != pct {
             set_progress(id, sent, total);
@@ -1352,8 +1510,9 @@ fn start(
         }
     });
     let (ask, asked) = futures::channel::mpsc::unbounded();
-    let confirms = posting.clone();
-    let upload = async move {
+    let looks = rest.clone();
+    let (asks_again, confirms) = (ask.clone(), confirming.clone());
+    let upload = async move |e2e: Option<E2eManager>| {
         if let Source::Path(p) = &file.source {
             check_on_disk(id, p).await?;
         }
@@ -1374,6 +1533,7 @@ fn start(
                 caption,
                 description,
                 Some(progress),
+                &confirms,
             )
             .await;
         }
@@ -1397,21 +1557,34 @@ fn start(
         req.msg = message;
         req.tmid = tmid;
         req.progress = Some(progress);
-        let may_confirm = async {
-            may_go(PlainStep::Confirm).await?;
-            confirms.store(true, Ordering::Relaxed);
-            Ok(())
-        };
-        rest.upload_file_asking(&rid, req, may_confirm).await
+        confirms
+            .send_plain_file(&rest, req, may_go(PlainStep::Confirm))
+            .await
+    };
+    let transfer = async move {
+        let mut e2e = e2e;
+        if let Some(file) = posted {
+            match file.look(&looks).await {
+                Ok(Some(there)) => return Ok(there),
+                Ok(None) => {
+                    let way = ask_again(&asks_again, id).await;
+                    e2e = way.map_err(|e| (e, Some(file.not_found())))?;
+                }
+                Err(e) => return Err((e, Some(file))),
+            }
+        }
+        upload(e2e).await.map_err(|e| {
+            let open = confirming.left_open(Some(&e));
+            (e, open)
+        })
     };
     let progress_stream = rx.map(move |(s, t)| Message::Progress(id, s, t));
     let done = futures::stream::once(async move {
-        let r = upload.await.map(Box::new).map_err(Failure::from);
-        let name = match &r {
-            Ok(_) => finish(id),
-            Err(e) => {
-                let maybe = posting.load(Ordering::Relaxed) && e.error().may_have_arrived();
-                fail(id, e.user_text(), maybe)
+        let (name, r) = match transfer.await {
+            Ok(m) => (finish(id), Ok(Box::new(m))),
+            Err((e, open)) => {
+                let e = Failure::from(e);
+                (fail(id, e.user_text(), open), Err(e))
             }
         };
         let name = name.unwrap_or_default();
@@ -1454,6 +1627,21 @@ async fn ask_plain(
         }
     };
     crate::e2e::outgoing::ask_plain(ask, |()| rest.rooms_info(rid)).await
+}
+
+/// Asks how the room takes a file that goes out again ([`AskAgain`]).
+async fn ask_again(
+    ask: &futures::channel::mpsc::UnboundedSender<Message>,
+    id: u64,
+) -> rocketchat::Result<Option<E2eManager>> {
+    let (reply, answer) = oneshot::channel();
+    let _ = ask.unbounded_send(Message::AsksAgain(AskAgain {
+        id,
+        reply: Arc::new(Mutex::new(Some(reply))),
+    }));
+    let not_now = |_| t!("room_composer.upload.not_connected").into_owned();
+    let way = answer.await.map_err(not_now).and_then(|r| r);
+    way.map_err(crate::e2e::outgoing::local_error)
 }
 
 fn file_stream(file: tokio::fs::File) -> BoxStream<'static, std::io::Result<Bytes>> {
@@ -1648,7 +1836,7 @@ mod tests {
                 for _ in 0..200 {
                     ids.iter().for_each(again);
                     for id in &ids {
-                        fail(*id, "why".into(), false);
+                        fail(*id, "why".into(), None);
                     }
                 }
                 done.store(true, Ordering::Relaxed);
@@ -1662,6 +1850,52 @@ mod tests {
             }
         });
         cancel_server(SID);
+    }
+
+    /// The message of an upload whose confirm lost its answer comes before the
+    /// app hears of the failure: the line goes without a word of it. Coming
+    /// later, it takes the line along. Seen red with the line taken at once
+    /// (the failure was told all the same).
+    #[test]
+    fn a_failure_is_not_told_once_the_message_is_there() {
+        use rocketchat::models::{FileInfo, Room};
+        const SID: &str = "srv-told";
+        for told_first in [false, true] {
+            let mut ws = rustket_core::Workspace::new();
+            let room = Room {
+                id: "R1".into(),
+                ..Default::default()
+            };
+            ws.apply_room(rustket_core::Change::Inserted, room);
+            ws.open_room("R1");
+            register_failed(SID, "R1", "a.txt", "why", "");
+            let id = failed(SID, "R1", None)[0].id;
+            let c = Confirming::new(&ws, "R1", None, None);
+            assert!(c.begins("f"));
+            fail(id, "why".into(), c.left_open(None));
+            let e = Failure::from(rocketchat::Error::Timeout("t"));
+            let mut done = Some(Message::Done(id, "a.txt".into(), Err(e)));
+            if told_first {
+                assert!(orphan_result(done.take().unwrap(), &mut ws).is_some());
+            }
+            arrived(SID, &ws);
+            assert_eq!(failed(SID, "R1", None).len(), 1);
+            ws.apply_message(rocketchat::models::Message {
+                id: "m".into(),
+                rid: "R1".into(),
+                ts: rocketchat::RcDate::from_millis(1_000),
+                file: Some(FileInfo {
+                    id: "f".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            arrived(SID, &ws);
+            if let Some(done) = done {
+                assert!(orphan_result(done, &mut ws).is_none());
+            }
+            assert!(failed(SID, "R1", None).is_empty(), "{told_first}");
+        }
     }
 
     /// Review: switching rooms dropped the composer and aborted its running
@@ -1687,6 +1921,7 @@ mod tests {
                 total: 300,
             },
             handle,
+            None,
             None,
         );
         drop(composer);
@@ -1741,6 +1976,7 @@ mod tests {
             },
             handle,
             None,
+            None,
         );
         let mut env_ws = rustket_core::Workspace::new();
         let sid = rustket_core::ServerId("srv-outlive".into());
@@ -1781,7 +2017,7 @@ mod tests {
                 sent: 0,
                 total: 1,
             };
-            register(server, rid, None, transfer, handle, None);
+            register(server, rid, None, transfer, handle, None, None);
         }
         cancel_server("srv-signout");
         assert!(watches[0].is_aborted() && watches[1].is_aborted());
@@ -2070,6 +2306,8 @@ mod tests {
                 caption,
                 None,
                 false,
+                Confirming::new(&ws, "g", None, None),
+                None,
             );
             let mut stream = iced_runtime::task::into_stream(task).unwrap();
             let (mut end, mut asked) = (None, 0);
@@ -2133,7 +2371,10 @@ mod tests {
         let file = load_bytes("a.txt".into(), "text/plain".into(), bytes, &settings(&[]));
         let id = NEXT_TRANSFER.fetch_add(1, Ordering::Relaxed);
         let (room, name) = ("g".to_owned(), "a.txt".to_owned());
-        start(id, rest, room, None, file, name, None, None, None, false)
+        let confirming = Confirming::new(&rustket_core::Workspace::new(), "g", None, None);
+        start(
+            id, rest, room, None, file, name, None, None, None, false, confirming, None,
+        )
     }
 
     /// The room `g`, not encrypted, without a connection.
@@ -2207,7 +2448,7 @@ mod tests {
                 id,
                 ..transfer("a.txt")
             };
-            register("srv-limit", "g", None, transfer, handle, None);
+            register("srv-limit", "g", None, transfer, handle, None, None);
             let mut stream = iced_runtime::task::into_stream(task).unwrap();
             let mut ws = offline();
             // The server has refused it twice: it waits.
@@ -2441,6 +2682,8 @@ mod tests {
                 readable: false,
                 sealed: false,
                 stamp: None,
+                posted: None,
+                no_picture: false,
             };
             let r = Running {
                 server: "s".into(),
@@ -2449,10 +2692,10 @@ mod tests {
                 transfer: transfer("a.png"),
                 handle: Task::<()>::none().abortable().1,
                 kept: Some(kept),
+                confirming: None,
                 failed: failed.then(|| Failed {
                     why: String::new(),
-                    maybe_there: false,
-                    no_picture: false,
+                    told: true,
                 }),
             };
             (id, r)
@@ -2466,7 +2709,7 @@ mod tests {
         drop_oldest_bytes(&mut all, 1_000);
         let gone = |all: &BTreeMap<u64, Running>| -> Vec<u64> {
             all.iter()
-                .filter(|(_, r)| r.failed.as_ref().is_some_and(|f| f.no_picture))
+                .filter(|(_, r)| r.kept.as_ref().is_some_and(|k| k.no_picture))
                 .map(|(id, _)| *id)
                 .collect()
         };

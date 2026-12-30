@@ -14,6 +14,7 @@ pub use rustket_core::e2e::outgoing::{
     settings_loaded, slash_commands_blocked, takes_readable_text, typed_may_leave,
 };
 use rustket_core::e2e::{E2eManager, OutgoingEncrypted};
+use rustket_core::posted_file::Confirming;
 
 #[cfg(test)]
 use rustket_core::e2e::files::{PLACEHOLDER_URL_LEN, payload_for, placeholder};
@@ -287,6 +288,7 @@ pub async fn upload(
     caption: String,
     alt: Option<String>,
     progress: Option<rocketchat::rest::ProgressFn>,
+    confirming: &Confirming,
 ) -> rocketchat::Result<Message> {
     let dims = image_dimensions(&mime, &data);
     let mut prepared = mgr
@@ -296,7 +298,7 @@ pub async fn upload(
     files::finish_upload(&mgr, &rid, &mut prepared, alt, &caption, dims).map_err(upload_error)?;
     let source = rocketchat::rest::UploadSource::Bytes(prepared.encrypted.clone());
     files::send_upload(
-        &mgr, &rest, &rid, tmid, &prepared, source, &caption, dims, progress,
+        &mgr, &rest, &rid, tmid, &prepared, source, &caption, dims, progress, confirming,
     )
     .await
     .map_err(upload_error)
@@ -733,6 +735,7 @@ mod tests {
         let server = rocketchat::ServerUrl::parse("http://127.0.0.1:1").unwrap();
         let rest = RestClient::new(server, &crate::session::tls_for(&[]).unwrap()).unwrap();
         let refused = t!("room_composer.cannot_send_too_long").into_owned();
+        let confirming = Confirming::new(&Workspace::new(), "g", None, None);
         let up = |caption: String| {
             upload(
                 mgr.clone(),
@@ -745,6 +748,7 @@ mod tests {
                 caption,
                 None,
                 None,
+                &confirming,
             )
         };
         let text_of = |r: rocketchat::Result<Message>| r.err().map(|e| crate::error::user_text(&e));

@@ -21,6 +21,14 @@
 //! reads the room from the server (`outgoing::plain_next`: a word of the last
 //! seconds serves the first question, never the second).
 //!
+//! An upload whose confirm got no clear answer may be in the room
+//! ([`Entry::maybe`]): its retry looks for the message first
+//! (`rustket_core::posted_file`), as one of the two that run, whatever the
+//! room says of files now; found, the upload ends as posted, else it waits
+//! for its turn and the room is asked everything as at any start. That attempt
+//! looks once more before its confirm (`Confirming`), and until its confirm
+//! begins the message still ends it when it comes by itself ([`arrived`]).
+//!
 //! Nothing of the user's file (path, name, type, text, description) reaches
 //! a log line, an error text or a `Debug` output.
 
@@ -37,6 +45,7 @@ use rustket_core::e2e::outgoing::{
     self, Blocked, PlainStep, RoomSaid, UploadMode, UploadRefusal, kept_key_serves, newer_key_known,
 };
 use rustket_core::files::{UploadBlock, direct_uploads_off, mime_for, upload_block};
+use rustket_core::posted_file::{Confirming, PostedFile};
 
 use super::super::cache::unsent::Cut;
 use super::super::e2e::files::{
@@ -121,9 +130,24 @@ struct Entry {
     /// The app was suspended since the upload was accepted or retried: the
     /// key it holds, or runs with, may stand in for the manager that stopped.
     suspended: bool,
+    /// Of the attempt that runs or ran last.
+    confirming: Option<Confirming>,
+    /// Earlier attempts may have posted the file: its message is looked for
+    /// before the file goes out again, and kept in mind once a look found none.
+    maybe: Option<PostedFile>,
 }
 
 impl Entry {
+    /// Its task looks for the message of an earlier attempt.
+    fn looks(&self) -> bool {
+        self.may_be_there() && matches!(self.state, State::Uploading { .. })
+    }
+
+    /// The next step is a look.
+    fn may_be_there(&self) -> bool {
+        self.maybe.as_ref().is_some_and(PostedFile::may_be_there)
+    }
+
     /// No consent is missing: a sealed file is refused by its seal instead.
     fn may_go_readable(&self) -> bool {
         self.readable || self.sealed
@@ -174,6 +198,8 @@ pub(crate) enum Fail {
     Rc(rocketchat::Error),
     /// The facade's own error (an encrypted upload's storage or encryption).
     Error(FfiError),
+    /// The look found no message: the file goes out again.
+    NotThere,
 }
 
 impl From<rocketchat::Error> for Fail {
@@ -557,6 +583,8 @@ fn checked(actor: &mut Actor, epoch: u64, c: Checked) {
         asks: false,
         readable,
         suspended,
+        confirming: None,
+        maybe: None,
     });
     pump(actor);
     answer(actor, reply, Ok(id));
@@ -612,14 +640,20 @@ fn run_op(
             if !actor.is_signed_in() {
                 return Err(FfiError::NotSignedIn);
             }
+            // The look comes before every question of the room; the start
+            // asks them.
+            let looks = actor.rooms.uploads.entries[i].may_be_there();
             let readable = actor.rooms.uploads.entries[i].may_go_readable();
-            let checked =
-                room_checks(actor, rid, tmid, None, readable).and_then(|how| sealer(&how, rid));
+            let checked = if looks {
+                Ok(None)
+            } else {
+                room_checks(actor, rid, tmid, None, readable).and_then(|how| sealer(&how, rid))
+            };
             let sealer = match checked {
                 Ok(sealer) => sealer,
                 Err(e) => return Err(refuse_retry(actor, i, e)),
             };
-            if sealer.is_none() && actor.rooms.uploads.entries[i].sealed {
+            if sealer.is_none() && !looks && actor.rooms.uploads.entries[i].sealed {
                 // As `retry_send`: sealed, and the room would take it plain.
                 return Err(refuse_retry(actor, i, FfiError::EncryptionRequired));
             }
@@ -662,6 +696,18 @@ fn pump(actor: &mut Actor) {
         if actor.ws.room(&rid).is_none() {
             // The room left the account: nobody lists the upload.
             actor.rooms.uploads.entries.remove(i);
+            continue;
+        }
+        if entries[i].may_be_there() {
+            match asset_client(actor) {
+                Ok(rest) => {
+                    if lifecycle::is_suspended(actor) {
+                        session::renew_rest(actor);
+                    }
+                    look(actor, i, rest);
+                }
+                Err(e) => fail(actor, i, ErrorInfo::from(&e)),
+            }
             continue;
         }
         let held = entries[i].sealer.as_ref().filter(|_| entries[i].suspended);
@@ -718,10 +764,46 @@ pub(super) fn rooms_gone(actor: &mut Actor) {
     }
 }
 
+/// The uploads whose message came by itself, by the stream or a resync, end as
+/// posted; one that runs again only as long as its new confirm has not begun.
+pub(super) fn arrived(actor: &mut Actor) {
+    let ws = &actor.ws;
+    let there = |e: &Entry| {
+        e.maybe.as_ref().is_some_and(|m| m.is_held(ws))
+            && match (&e.state, &e.confirming) {
+                (State::Uploading { .. }, Some(c)) if !e.looks() => c.ends(),
+                _ => true,
+            }
+    };
+    let before = actor.rooms.uploads.entries.len();
+    actor.rooms.uploads.entries.retain(|e| !there(e));
+    if actor.rooms.uploads.entries.len() != before {
+        pump(actor);
+        summarize(actor);
+    }
+}
+
+/// Looks for the message of upload `i` in a task of its own.
+fn look(actor: &mut Actor, i: usize, rest: RestClient) {
+    let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
+    let e = &mut actor.rooms.uploads.entries[i];
+    let Some(file) = e.maybe.clone() else {
+        return;
+    };
+    e.attempt += 1;
+    let work = async move { file.look(&rest).await?.ok_or(Fail::NotThere) };
+    e.state = State::Uploading {
+        sent: 0,
+        _task: spawn(tx, epoch, e.id.clone(), e.attempt, work),
+    };
+}
+
 /// Runs upload `i` in a task of its own.
 fn start(actor: &mut Actor, i: usize, rest: RestClient) {
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let e = &mut actor.rooms.uploads.entries[i];
+    let confirming = Confirming::new(&actor.ws, &e.rid, e.tmid.as_deref(), e.maybe.clone());
+    e.confirming = Some(confirming.clone());
     e.attempt += 1;
     let attempt = e.attempt;
     let id = e.id.clone();
@@ -733,12 +815,18 @@ fn start(actor: &mut Actor, i: usize, rest: RestClient) {
     req.progress = Some(progress(tx.clone(), epoch, id.clone(), attempt));
     let path = e.path.clone();
     let ask = {
-        let (tx, rid, id) = (tx.clone(), rid.clone(), id.clone());
+        let (tx, id) = (tx.clone(), id.clone());
         move |step| ask_plain(tx.clone(), epoch, rid.clone(), id.clone(), attempt, step)
     };
     e.state = State::Uploading {
         sent: 0,
-        _task: spawn(tx, epoch, id, attempt, run(rest, rid, path, req, ask)),
+        _task: spawn(
+            tx,
+            epoch,
+            id,
+            attempt,
+            run(rest, path, req, ask, confirming),
+        ),
     };
 }
 
@@ -753,6 +841,8 @@ fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, sealer: Upload
     let gate = actor.shared.downloads.gate();
     let (tx, epoch) = (actor.done_tx.clone(), actor.epoch);
     let e = &mut actor.rooms.uploads.entries[i];
+    let confirming = Confirming::new(&actor.ws, &e.rid, e.tmid.as_deref(), e.maybe.clone());
+    e.confirming = Some(confirming.clone());
     e.attempt += 1;
     e.sealed = true;
     let attempt = e.attempt;
@@ -760,6 +850,7 @@ fn start_encrypted(actor: &mut Actor, i: usize, rest: RestClient, sealer: Upload
     let job = EncryptedUpload {
         sealer,
         confirm_key: ask_confirm_key(tx.clone(), epoch, id.clone(), attempt),
+        confirming,
         rest,
         rid: e.rid.clone(),
         tmid: e.tmid.clone(),
@@ -912,14 +1003,14 @@ fn spawn(
     Task(task.abort_handle())
 }
 
-/// Sends the file and confirms it. `ask`, whether it may go as it is, is
-/// asked before each of the two.
+/// Sends the file and confirms it ([`Confirming::send_plain_file`]). `ask`, whether it may
+/// go as it is, is asked before each of the two.
 async fn run<F: Future<Output = Result<(), Fail>>>(
     rest: RestClient,
-    rid: String,
     path: PathBuf,
     mut req: UploadRequest,
     ask: impl Fn(PlainStep) -> F,
+    confirming: Confirming,
 ) -> Result<Message, Fail> {
     ask(PlainStep::Leaves).await?;
     // Looked at again before it is opened (a start comes later than the
@@ -941,7 +1032,8 @@ async fn run<F: Future<Output = Result<(), Fail>>>(
         stream: file_stream(file, len),
         len,
     };
-    rest.upload_file_asking(&rid, req, ask(PlainStep::Confirm))
+    confirming
+        .send_plain_file(&rest, req, ask(PlainStep::Confirm))
         .await
 }
 
@@ -1073,6 +1165,31 @@ fn shown(actor: &Actor, rid: &str, tmid: Option<&str>) -> bool {
     }
 }
 
+/// The task of upload `i` ended in `f`.
+fn failed(actor: &mut Actor, i: usize, f: &Fail) {
+    let (ws, e) = (&actor.ws, &mut actor.rooms.uploads.entries[i]);
+    let (error, rc) = match f {
+        Fail::NotThere => {
+            e.maybe = e.maybe.take().map(PostedFile::not_found);
+            e.state = State::Waiting;
+            return;
+        }
+        Fail::File => (ErrorInfo::from(&unreadable()), None),
+        Fail::Rc(e) => (ErrorInfo::from(&FfiError::of_action(e)), Some(e)),
+        Fail::Error(e) => (ErrorInfo::from(e), None),
+    };
+    // A look that failed leaves open what it was to find out.
+    if !e.looks() {
+        e.maybe = e.confirming.as_ref().and_then(|c| c.left_open(rc));
+    }
+    if e.maybe.as_ref().is_some_and(|m| m.is_held(ws)) {
+        // The stream brought the message before its answer was lost.
+        actor.rooms.uploads.entries.remove(i);
+    } else {
+        fail(actor, i, error);
+    }
+}
+
 pub(super) fn done(actor: &mut Actor, done: UpDone) {
     match done {
         UpDone::Checked { epoch, checked: c } => checked(actor, epoch, *c),
@@ -1103,7 +1220,9 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
             held,
             reply,
         } => {
-            // Without its entry the upload was stopped: no answer.
+            // Without its entry the upload was stopped: no answer. The batch may
+            // hold the message of an earlier attempt.
+            arrived(actor);
             if epoch == actor.epoch
                 && let Some(i) = actor
                     .rooms
@@ -1124,6 +1243,7 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
             reply,
         } => {
             // As above.
+            arrived(actor);
             if epoch == actor.epoch
                 && let Some(i) = actor
                     .rooms
@@ -1159,12 +1279,7 @@ pub(super) fn done(actor: &mut Actor, done: UpDone) {
                 }
                 Err(f) => {
                     if let Some(i) = at {
-                        let error = match &f {
-                            Fail::File => ErrorInfo::from(&unreadable()),
-                            Fail::Rc(e) => ErrorInfo::from(&FfiError::of_action(e)),
-                            Fail::Error(e) => ErrorInfo::from(e),
-                        };
-                        fail(actor, i, error);
+                        failed(actor, i, &f);
                     }
                 }
             }
@@ -1198,6 +1313,7 @@ fn rows(ws: &Workspace, uploads: &Uploads, rid: &str, tmid: Option<&str>) -> Vec
                 },
             },
             asks: e.asks && crate::dto::encryption::question(ws, rid).is_some(),
+            maybe_sent: e.may_be_there() && matches!(e.state, State::Failed(_)),
         })
         .collect()
 }
@@ -1252,15 +1368,16 @@ pub(super) fn clear(actor: &mut Actor) {
 // --- the background -----------------------------------------------------------
 
 /// The app is about to be suspended, the keys' manager still runs: each
-/// waiting upload whose room encrypts files now takes the room's current
-/// key, for a start while suspended, and is sealed: decided encrypted, it
-/// never goes out as it is, whatever the room allows later.
+/// waiting upload (one that looks for its message too) whose room encrypts
+/// files now takes the room's current key, for a start while suspended, and is
+/// sealed: decided encrypted, it never goes out as it is, whatever the room
+/// allows later.
 pub(super) fn suspending(actor: &mut Actor) {
     actor.rooms.uploads.suspensions += 1;
     let ws = &actor.ws;
     for e in &mut actor.rooms.uploads.entries {
         e.suspended = true;
-        if matches!(e.state, State::Waiting)
+        if (matches!(e.state, State::Waiting) || e.looks())
             && let UploadMode::Encrypt(mgr) = crate::dto::encryption::upload_mode(ws, &e.rid)
             && let Ok(key) = mgr.upload_sealer(&e.rid)
         {
@@ -1605,6 +1722,8 @@ mod tests {
                 suspended: lifecycle::is_suspended(&self.actor),
                 asks: false,
                 readable: false,
+                confirming: None,
+                maybe: None,
             }
         }
 

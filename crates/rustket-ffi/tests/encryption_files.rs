@@ -2742,3 +2742,172 @@ fn a_mark_that_appears_when_parsed_gives_no_address() {
     }
     r.room.detach();
 }
+
+/// An encrypted file whose confirm got no answer is found by its id, which
+/// stands outside the encrypted content: one upload in all. Seen red without
+/// the look.
+#[test]
+fn a_retry_looks_for_an_encrypted_file() {
+    let (mock, _rooms) = mock();
+    upload_routes(&mock, None);
+    let posted = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let store = posted.clone();
+    mock.route_fn("POST", &confirm_path(), move |req| {
+        let now = iso(rocketchat::RcDate::now().timestamp_millis());
+        store.lock().unwrap().push(json!({
+            "_id": "m-up", "rid": ENC, "t": "e2e", "msg": "",
+            "content": req.json()["content"], "ts": now, "_updatedAt": now,
+            "u": {"_id": UID, "username": "alice", "name": "Alice"},
+            "file": {"_id": "f-up", "name": "0123", "type": "application/octet-stream"},
+        }));
+        Reply::cut()
+    });
+    mock.route_fn("GET", "/api/v1/chat.syncMessages", move |_| {
+        let updated = posted.lock().unwrap().clone();
+        Reply::json(
+            200,
+            json!({"result": {"updated": updated, "deleted": []}, "success": true}),
+        )
+    });
+    let r = reader(&mock, "e2e-files-look", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    let path = host_file("notes.txt", b"plain bytes");
+    let id = send_file(&r.room, &path, "notes.txt", "word").unwrap();
+    let rows = r
+        .obs
+        .wait_uploads("failed", |u| failed(u).is_some_and(|u| u.id == id));
+    assert!(failed(&rows).unwrap().maybe_sent);
+    upload_op(&r.room, &id, true).unwrap();
+    r.obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+    assert_eq!(mock.requests_to("POST", &media_path()).len(), 1);
+    r.obs
+        .wait_timeline("the message", |t| t.rows.iter().any(|r| r.id == "m-up"));
+}
+
+/// `chat.syncMessages` answering `updated`, the next one held by `gate`.
+fn held_look(mock: &MockRc, gate: &Gate, updated: Value) {
+    let reply = json!({"result": {"updated": updated, "deleted": []}, "success": true});
+    let reply = Reply::json(200, reply).held(gate);
+    mock.route("GET", "/api/v1/chat.syncMessages", reply);
+}
+
+/// The upload routes, but the confirms so far lose their answer; the row of a
+/// file sent then.
+fn unconfirmed(mock: &MockRc, r: &Reader, readable: bool) -> String {
+    mock.route("POST", &confirm_path(), Reply::cut());
+    let path = host_file("look.bin", &content("hedgewick-look", 5000));
+    let name = "look-secret.bin";
+    let id = send_file_as(&r.room, &path, name, "hedgewick-look", readable).unwrap();
+    let rows = r
+        .obs
+        .wait_uploads("failed", |u| failed(u).is_some_and(|u| u.id == id));
+    assert!(failed(&rows).unwrap().maybe_sent);
+    id
+}
+
+/// The app suspended while the look for an encrypted file runs: it finds
+/// nothing, and the file goes out again encrypted, under the key it took at the
+/// suspension. Seen red with a suspension that passes over a file that looks
+/// (it failed).
+#[test]
+fn a_look_over_a_suspension_keeps_the_rooms_key() {
+    let (mock, _rooms) = mock();
+    upload_routes(&mock, None);
+    let r = reader(&mock, "e2e-files-look-away", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    let id = unconfirmed(&mock, &r, false);
+    let gate = Gate::new();
+    held_look(&mock, &gate, json!([]));
+    upload_routes(&mock, None);
+    upload_op(&r.room, &id, true).unwrap();
+    mock.wait_request(|q| q.is("GET", "/api/v1/chat.syncMessages"));
+    suspend(&r);
+    let connections = mock.ddp_connections();
+    gate.open();
+    wait_active(&r, 0);
+    assert!(r.room.uploads().is_empty(), "{:?}", r.room.uploads());
+    assert_eq!(mock.requests_to("POST", &media_path()).len(), 2);
+    only_encrypted_confirms(&mock, 2);
+    only_ciphertext(&mock, &["hedgewick", "-secret.bin"]);
+    still_suspended(&mock, &r, connections);
+    r.room.detach();
+}
+
+/// A file that went as it was, and is looked for when its room has come to
+/// encrypt files: the suspension seals it, and it goes out encrypted. Seen red
+/// as above.
+#[test]
+fn a_look_over_a_suspension_seals_a_file_accepted_plain() {
+    let (mock, _rooms) = mock();
+    mock.set_setting("E2E_Allow_Unencrypted_Messages", json!(true));
+    mock.set_setting("E2E_Enable_Encrypt_Files", json!(false));
+    upload_routes(&mock, None);
+    let r = reader(&mock, "e2e-files-look-stricter", true);
+    r.obs.wait_timeline("files plain", |t| {
+        t.header.encryption.sending == SendEncryption::Encrypted
+            && !t.header.encryption.files_encrypted
+            && t.header.upload == UploadAvailability::Allowed
+    });
+    let id = unconfirmed(&mock, &r, true);
+    live_setting(&mock, "E2E_Enable_Encrypt_Files", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    let gate = Gate::new();
+    held_look(&mock, &gate, json!([]));
+    upload_routes(&mock, None);
+    upload_op(&r.room, &id, true).unwrap();
+    mock.wait_request(|q| q.is("GET", "/api/v1/chat.syncMessages"));
+    suspend(&r);
+    gate.open();
+    wait_active(&r, 0);
+    assert!(r.room.uploads().is_empty(), "{:?}", r.room.uploads());
+    let media = mock.requests_to("POST", &media_path());
+    assert_eq!(media.len(), 2);
+    assert_eq!(uploaded_plain(&media[1]), content("hedgewick-look", 5000));
+    let confirms = mock.requests_to("POST", &confirm_path());
+    assert_eq!(
+        (confirms.len(), &confirms[1].json()["t"]),
+        (2, &json!("e2e"))
+    );
+    r.room.detach();
+}
+
+/// The first attempt's message turns up at the server while the encrypted file
+/// goes out again: the look before the new confirm finds it. Seen red without
+/// that look.
+#[test]
+fn an_encrypted_file_is_looked_for_before_its_second_confirm() {
+    let (mock, _rooms) = mock();
+    upload_routes(&mock, None);
+    let r = reader(&mock, "e2e-files-look-late", true);
+    r.obs
+        .wait_timeline("files encrypted", |t| t.header.encryption.files_encrypted);
+    let id = unconfirmed(&mock, &r, false);
+    let gate = Gate::new();
+    let open = Gate::new();
+    open.open();
+    held_look(&mock, &open, json!([]));
+    upload_routes(&mock, Some(held_media(&gate)));
+    upload_op(&r.room, &id, true).unwrap();
+    wait_until("sent again", || {
+        mock.requests_to("POST", &media_path()).len() == 2
+    });
+    let now = iso(rocketchat::RcDate::now().timestamp_millis());
+    let first = &mock.requests_to("POST", &confirm_path())[0];
+    let m = json!({
+        "_id": "m-up", "rid": ENC, "t": "e2e", "msg": "",
+        "content": first.json()["content"], "ts": now, "_updatedAt": now,
+        "u": {"_id": UID, "username": "alice", "name": "Alice"},
+        "file": {"_id": "f-up", "name": "0123", "type": "application/octet-stream"},
+    });
+    held_look(&mock, &open, json!([m]));
+    gate.open();
+    wait_gone(&r, &id);
+    only_encrypted_confirms(&mock, 1);
+    r.obs
+        .wait_timeline("the message", |t| t.rows.iter().any(|r| r.id == "m-up"));
+    assert!(part_files(&r.downloads()).is_empty());
+    r.room.detach();
+}

@@ -1557,7 +1557,8 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   user may not write now: per `UploadRow` its name, a progress bar (turning while `Waiting`) and
   Cancel; a failed one its sentence with Retry and Discard (under the text from font scale 1.3 on,
   but not in a low window). It draws what `on_uploads` says and
-  changes nothing before (`UploadStrip`).
+  changes nothing before (`UploadStrip`). A failed file that may have been sent all the same says so
+  behind its reason (`UploadRow.maybe_sent`); "Retry" looks for it first.
 - The copies (`StagedFiles`, one per account in `AppCore`): a copy the facade took is deleted once
   its row has left the list of its room or thread (sent, cancelled, discarded, or gone with the
   room) and never before (a retry reads it again): a list from a handle opened after the send is

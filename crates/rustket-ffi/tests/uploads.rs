@@ -7,7 +7,8 @@
 //! or replaced before a retry, the room checks again at a start and a retry,
 //! uploads of a room that went, nothing of the user's file in a log line;
 //! the account's count and summary of its uploads, all of them cancelled at
-//! once, and uploads that go on while the app is suspended.
+//! once, uploads that go on while the app is suspended, and the look for a file
+//! whose confirm got no answer.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -43,15 +44,30 @@ struct Up {
     /// Answers of the next `rooms.mediaConfirm` requests instead of the
     /// message.
     confirm_fails: Mutex<VecDeque<Reply>>,
+    /// The same, but the message is posted.
+    confirm_lost: Mutex<VecDeque<Reply>>,
+    /// Every message the server made.
+    posted: Mutex<Vec<Value>>,
+    /// Gates and answers of the next looks ([`Up::looks`]).
+    look_holds: Mutex<VecDeque<Gate>>,
+    look_fails: Mutex<VecDeque<Reply>>,
     next: AtomicUsize,
 }
+
+const SYNC: &str = "/api/v1/chat.syncMessages";
 
 fn media_path(rid: &str) -> String {
     format!("/api/v1/rooms.media/{rid}")
 }
 
+/// Before the file's id.
 fn confirm_path(rid: &str) -> String {
-    format!("/api/v1/rooms.mediaConfirm/{rid}/f-{rid}")
+    format!("/api/v1/rooms.mediaConfirm/{rid}/")
+}
+
+/// The id of the `n`th file stored in `rid`.
+fn file_id(rid: &str, n: usize) -> String {
+    format!("f-{rid}-{n}")
 }
 
 impl Up {
@@ -60,32 +76,64 @@ impl Up {
         let up = Arc::new(Self::default());
         for rid in rids {
             let (u, r) = (up.clone(), (*rid).to_owned());
+            let files = AtomicUsize::new(0);
             mock.route_fn("POST", &media_path(rid), move |_| {
-                let reply = u.media_fails.lock().unwrap().pop_front().unwrap_or_else(|| {
-                    Reply::json(
-                        200,
-                        json!({"file": {"_id": format!("f-{r}"), "url": format!("/file-upload/f-{r}/x")},
+                let id = file_id(&r, files.fetch_add(1, Ordering::SeqCst));
+                let reply = u
+                    .media_fails
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| {
+                        Reply::json(
+                            200,
+                            json!({"file": {"_id": id, "url": format!("/file-upload/{id}/x")},
                                "success": true}),
-                    )
-                });
+                        )
+                    });
                 match u.media_holds.lock().unwrap().pop_front() {
                     Some(g) => reply.held(&g),
                     None => reply,
                 }
             });
             let (u, r) = (up.clone(), (*rid).to_owned());
-            mock.route_fn("POST", &confirm_path(rid), move |req| {
+            mock.route_prefix("POST", &confirm_path(rid), move |req| {
                 if let Some(fail) = u.confirm_fails.lock().unwrap().pop_front() {
                     return fail;
                 }
                 let n = u.next.fetch_add(1, Ordering::SeqCst);
-                Reply::json(
-                    200,
-                    json!({"message": uploaded(&r, n, req), "success": true}),
-                )
+                let m = uploaded(&r, n, req);
+                u.posted.lock().unwrap().push(m.clone());
+                if let Some(lost) = u.confirm_lost.lock().unwrap().pop_front() {
+                    return lost;
+                }
+                Reply::json(200, json!({"message": m, "success": true}))
             });
         }
         up
+    }
+
+    /// `chat.syncMessages` answers what was posted since the time asked for.
+    fn looks(self: &Arc<Self>, mock: &MockRc) {
+        let u = self.clone();
+        mock.route_fn("GET", SYNC, move |r| {
+            let rid = r.query_param("roomId").unwrap();
+            let mut posted = u.posted.lock().unwrap().clone();
+            let since = RcDate::parse_iso(&r.query_param("lastUpdate").unwrap());
+            let at = |m: &Value| RcDate::parse_iso(m["_updatedAt"].as_str().unwrap());
+            posted.retain(|m| m["rid"] == rid && at(m) > since);
+            let fail = u.look_fails.lock().unwrap().pop_front();
+            let reply = fail.unwrap_or_else(|| {
+                Reply::json(
+                    200,
+                    json!({"result": {"updated": posted, "deleted": []}, "success": true}),
+                )
+            });
+            match u.look_holds.lock().unwrap().pop_front() {
+                Some(g) => reply.held(&g),
+                None => reply,
+            }
+        });
     }
 
     fn hold(&self) -> Gate {
@@ -98,14 +146,15 @@ impl Up {
 /// The message the server makes of a confirmed file (REST dates).
 fn uploaded(rid: &str, n: usize, req: &Request) -> Value {
     let body = req.json();
+    let file = req.path.rsplit('/').next().unwrap();
     let now = RcDate::now().timestamp_millis();
     let mut m = json!({
         "_id": format!("m-up-{rid}-{n}"), "rid": rid,
         "msg": body["msg"].as_str().unwrap_or_default(),
         "ts": iso(now), "_updatedAt": iso(now),
         "u": {"_id": UID, "username": "alice", "name": "Alice"},
-        "file": {"_id": format!("f-{rid}"), "name": "x", "type": "text/plain"},
-        "attachments": [{"title": "x", "type": "file", "title_link": format!("/file-upload/f-{rid}/x"),
+        "file": {"_id": file, "name": "x", "type": "text/plain"},
+        "attachments": [{"title": "x", "type": "file", "title_link": format!("/file-upload/{file}/x"),
                           "description": body["description"]}],
     });
     if let Some(t) = body["tmid"].as_str() {
@@ -183,7 +232,9 @@ fn medias(s: &Setup, rid: &str) -> usize {
 }
 
 fn confirms(s: &Setup, rid: &str) -> Vec<Request> {
-    s.mock.requests_to("POST", &confirm_path(rid))
+    let mut all = s.mock.requests();
+    all.retain(|r| r.method == "POST" && r.path.starts_with(&confirm_path(rid)));
+    all
 }
 
 fn open_main(s: &Setup) -> (Arc<Room>, Arc<RoomRec>) {
@@ -1854,4 +1905,330 @@ fn the_summary_names_nothing() {
     assert!(!format!("{u:?}").contains("hedgewick"), "{u:?}");
     gate.open();
     wait_active(&s, 0);
+}
+
+// --- a confirm without an answer -------------------------------------------
+
+fn bad_gateway() -> Reply {
+    Reply::raw(502, "text/html", "<html></html>")
+}
+
+fn looks(s: &Setup) -> usize {
+    s.mock.requests_to("GET", SYNC).len()
+}
+
+/// An account whose upload routes also answer looks, with [`MAIN`] open.
+fn look_setup(name: &str) -> (Setup, Arc<Up>, Arc<Room>, Arc<RoomRec>) {
+    let s = setup(name);
+    let up = Up::install(&s.mock, &[MAIN]);
+    up.looks(&s.mock);
+    let (room, obs) = open_main(&s);
+    obs.wait_timeline("the first page", first_page);
+    (s, up, room, obs)
+}
+
+/// A file whose confirm fails; whether its row says that it may be there.
+fn unconfirmed(room: &Arc<Room>, obs: &Arc<RoomRec>, name: &str) -> (String, bool) {
+    let id = plain(room, &host_file(name, 5)).unwrap();
+    let rows = obs.wait_uploads("failed", |u| failed_kind(u, &id).is_some());
+    let maybe = rows.iter().find(|r| r.id == id).unwrap().maybe_sent;
+    (id, maybe)
+}
+
+/// A confirm whose answer was lost: the row says that the file may be there,
+/// and a retry looks for its message by the server's time. There, the upload
+/// ends without a second one, else it goes out again: one message in all,
+/// also with one of somebody else's that names the same file. Seen red without
+/// the look (two uploads of a posted file), without the author's check, and
+/// with the device's clock.
+#[test]
+fn a_retry_looks_for_a_file_that_may_be_there() {
+    for (case, there) in [("cut", true), ("gateway", true), ("cut", false)] {
+        let (s, up, room, obs) = look_setup(&format!("up-look-{case}-{there}"));
+        let lost = match case {
+            "cut" => Reply::cut(),
+            _ => bad_gateway(),
+        };
+        if there {
+            up.confirm_lost.lock().unwrap().push_back(lost);
+        } else {
+            up.confirm_fails.lock().unwrap().push_back(lost);
+        }
+        let (id, maybe) = unconfirmed(&room, &obs, "a.txt");
+        assert!(maybe, "{case} {there}");
+        if !there {
+            let mut other = uploaded(MAIN, 77, &confirms(&s, MAIN)[0]);
+            other["u"] = json!({"_id": BOB, "username": "bob"});
+            up.posted.lock().unwrap().push(other);
+        }
+        retry_up(&room, &id).unwrap();
+        obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+        assert_eq!(medias(&s, MAIN), if there { 1 } else { 2 }, "{case}");
+        let t = obs.wait_timeline("the message", |t| is_sent(t, &format!("m-up-{MAIN}-0")));
+        let own = t.rows.iter().filter(|r| r.id.starts_with("m-up-")).count();
+        assert_eq!(own, 1);
+        let look = &s.mock.requests_to("GET", SYNC)[0];
+        let since = look.query_param("lastUpdate").unwrap();
+        assert_eq!(since, iso(T0 - 1_000_000 - 30_000));
+        // The second attempt looks again before its confirm.
+        assert_eq!(looks(&s), if there { 1 } else { 2 });
+    }
+}
+
+/// A room whose last message is ahead of the server's clock (it came from
+/// another server): the look asks by the server's own time and finds the file.
+/// Seen red with that message's time taken.
+#[test]
+fn a_look_goes_by_the_servers_clock() {
+    let (s, up, room, obs) = look_setup("up-look-clock");
+    let lm = RcDate::now().timestamp_millis() + 300_000;
+    s.mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/rooms-changed"),
+        json!([
+            "updated",
+            room_event(MAIN, json!({"lm": {"$date": lm}, "topic": "ahead"}))
+        ]),
+    );
+    obs.wait_timeline("the room's change", |t| {
+        t.header.topic.as_deref() == Some("ahead")
+    });
+    up.confirm_lost.lock().unwrap().push_back(Reply::cut());
+    let (id, maybe) = unconfirmed(&room, &obs, "a.txt");
+    assert!(maybe);
+    retry_up(&room, &id).unwrap();
+    obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+    assert_eq!((looks(&s), medias(&s, MAIN)), (1, 1));
+}
+
+/// The message of the first attempt turns up while the file goes out again,
+/// after a look that found nothing: by the stream it ends the upload, else a
+/// second look before the new confirm finds it. One confirm and one message in
+/// all. Seen red with the first attempt forgotten, and each half without its
+/// own part.
+#[test]
+fn a_file_that_arrives_during_its_retry_is_not_posted_twice() {
+    for told in [true, false] {
+        let (s, up, room, obs) = look_setup(&format!("up-look-late-{told}"));
+        up.confirm_fails.lock().unwrap().push_back(Reply::cut());
+        let (id, _) = unconfirmed(&room, &obs, "a.txt");
+        let gate = up.hold();
+        retry_up(&room, &id).unwrap();
+        wait_until("sent again", || medias(&s, MAIN) == 2);
+        let m = uploaded(MAIN, 0, &confirms(&s, MAIN)[0]);
+        up.posted.lock().unwrap().push(m.clone());
+        if told {
+            push_message(&s.mock, live(&m));
+            obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+        }
+        gate.open();
+        obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+        obs.wait_timeline("the message", |t| is_sent(t, &format!("m-up-{MAIN}-0")));
+        if told {
+            std::thread::sleep(WINDOW);
+        }
+        assert_eq!(confirms(&s, MAIN).len(), 1, "{told}");
+        assert_eq!(looks(&s), if told { 1 } else { 2 });
+    }
+}
+
+/// Of two attempts the second one's answer is lost as well: its own file is
+/// looked for. Two uploads, one message. A second look that fails posts
+/// nothing. Seen red with a failed second look passed over.
+#[test]
+fn a_retry_looks_for_the_file_of_every_attempt() {
+    let (s, up, room, obs) = look_setup("up-look-second");
+    up.confirm_fails.lock().unwrap().push_back(Reply::cut());
+    let (id, _) = unconfirmed(&room, &obs, "a.txt");
+    let again = |medias_so_far: usize, confirmed: usize| {
+        let lists = obs.seen.lock().unwrap().uploads.len();
+        retry_up(&room, &id).unwrap();
+        wait_until("the attempt's end", || {
+            obs.seen.lock().unwrap().uploads[lists..]
+                .iter()
+                .any(|u| failed_kind(u, &id).is_some())
+        });
+        assert!(room.uploads()[0].maybe_sent);
+        assert_eq!(medias(&s, MAIN), medias_so_far);
+        assert_eq!(confirms(&s, MAIN).len(), confirmed);
+    };
+    let nothing = json!({"result": {"updated": [], "deleted": []}, "success": true});
+    let fails = [Reply::json(200, nothing), bad_gateway()];
+    up.look_fails.lock().unwrap().extend(fails);
+    again(2, 1);
+    up.confirm_lost.lock().unwrap().push_back(Reply::cut());
+    again(3, 2);
+    retry_up(&room, &id).unwrap();
+    obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+    assert_eq!((medias(&s, MAIN), confirms(&s, MAIN).len()), (3, 2));
+    assert_eq!(up.posted.lock().unwrap().len(), 1);
+}
+
+/// The same for a thread's file: its message is a reply.
+#[test]
+fn a_retry_looks_for_a_threads_file() {
+    let (s, _t) = thread_setup("up-look-thread");
+    let mut p = message(THREADS, "p1", T0 + 200_000, (BOB, "bob"), "parent");
+    p["tcount"] = json!(1);
+    p["tlm"] = json!(iso(T0 + 201_000));
+    let mut history = s.rooms.history.lock().unwrap();
+    history
+        .entry(THREADS.to_owned())
+        .or_default()
+        .push((T0 + 200_000, p));
+    drop(history);
+    let up = Up::install(&s.mock, &[THREADS]);
+    up.looks(&s.mock);
+    let room_obs = RoomRec::new();
+    let _room = open(&s.account, THREADS, &room_obs).unwrap();
+    room_obs.wait_timeline("the room's first page", |t| row(t, "p1").is_some());
+    let obs = RoomRec::new();
+    let th = open_thread(&s.account, THREADS, "p1", &obs).unwrap();
+    up.confirm_lost.lock().unwrap().push_back(Reply::cut());
+    let (id, maybe) = unconfirmed(&th, &obs, "t.txt");
+    assert!(maybe);
+    retry_up(&th, &id).unwrap();
+    obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+    assert_eq!(medias(&s, THREADS), 1);
+    obs.wait_timeline("the reply", |t| is_sent(t, &format!("m-up-{THREADS}-0")));
+}
+
+/// A look that fails sends nothing and leaves the question open. A failure of
+/// the first step and a clear refusal of the second open none: nothing is
+/// looked for. Seen red with a failed look taken for "not there".
+#[test]
+fn a_look_that_fails_sends_nothing() {
+    let (s, up, room, obs) = look_setup("up-look-fails");
+    up.confirm_lost.lock().unwrap().push_back(bad_gateway());
+    let (id, maybe) = unconfirmed(&room, &obs, "a.txt");
+    assert!(maybe);
+    let refused = Reply::json(400, json!({"success": false, "error": "no"}));
+    for (n, fail) in [Reply::cut(), refused.clone()].into_iter().enumerate() {
+        up.look_fails.lock().unwrap().push_back(fail);
+        let lists = obs.seen.lock().unwrap().uploads.len();
+        retry_up(&room, &id).unwrap();
+        wait_until("the look's end", || {
+            obs.seen.lock().unwrap().uploads[lists..]
+                .iter()
+                .any(|u| failed_kind(u, &id).is_some())
+        });
+        assert!(room.uploads()[0].maybe_sent, "{n}");
+        assert_eq!((looks(&s), medias(&s, MAIN)), (n + 1, 1));
+    }
+    retry_up(&room, &id).unwrap();
+    obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+    assert_eq!(medias(&s, MAIN), 1);
+
+    let looked = looks(&s);
+    for (fails, fail) in [
+        (&up.media_fails, bad_gateway()),
+        (&up.confirm_fails, refused),
+    ] {
+        fails.lock().unwrap().push_back(fail);
+        let (id, maybe) = unconfirmed(&room, &obs, "b.txt");
+        assert!(!maybe);
+        retry_up(&room, &id).unwrap();
+        obs.wait_uploads("the row gone", |u| state_of(u, &id).is_none());
+    }
+    assert_eq!(looks(&s), looked);
+}
+
+/// The message comes by the stream while the row stands failed: the row goes,
+/// nothing is asked. Somebody else's with the file's id leaves it. Seen red
+/// without `uploads::arrived`.
+#[test]
+fn a_file_that_arrives_by_itself_takes_its_row_along() {
+    let (s, up, room, obs) = look_setup("up-arrives");
+    up.confirm_lost.lock().unwrap().push_back(Reply::cut());
+    let (id, _) = unconfirmed(&room, &obs, "a.txt");
+    let m = up.posted.lock().unwrap()[0].clone();
+    let mut other = m.clone();
+    other["_id"] = json!("others");
+    other["u"] = json!({"_id": BOB, "username": "bob"});
+    push_message(&s.mock, live(&other));
+    obs.wait_timeline("the other's", |t| row(t, "others").is_some());
+    assert!(state_of(&room.uploads(), &id).is_some());
+    push_message(&s.mock, live(&m));
+    obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+    assert_eq!((looks(&s), medias(&s, MAIN)), (0, 1));
+}
+
+/// A look runs as an upload does: two at once, a third file waits; a cancel
+/// ends it, and it goes on through a suspension. Seen red with looks that do
+/// not count.
+#[test]
+fn a_look_counts_as_running() {
+    let (s, up, room, obs) = look_setup("up-look-runs");
+    let mut ids = Vec::new();
+    for name in ["a.txt", "b.txt"] {
+        up.confirm_fails.lock().unwrap().push_back(Reply::cut());
+        ids.push(unconfirmed(&room, &obs, name).0);
+    }
+    let gates = [Gate::new(), Gate::new()];
+    up.look_holds.lock().unwrap().extend(gates.clone());
+    for id in &ids {
+        retry_up(&room, id).unwrap();
+    }
+    let rows = room.uploads();
+    assert!(
+        rows.iter()
+            .all(|r| r.state == UploadState::Uploading && !r.maybe_sent)
+    );
+    wait_until("both looks", || looks(&s) == 2);
+    let third = plain(&room, &host_file("c.txt", 5)).unwrap();
+    assert_eq!(
+        state_of(&room.uploads(), &third),
+        Some(UploadState::Waiting)
+    );
+    // The first is cancelled: the third takes its place.
+    up.media_fails.lock().unwrap().push_back(bad_gateway());
+    cancel(&room, &ids[0]).unwrap();
+    obs.wait_uploads("the third failed", |u| failed_kind(u, &third).is_some());
+    assert!(state_of(&room.uploads(), &ids[0]).is_none());
+    assert_eq!(medias(&s, MAIN), 3);
+    suspend(&s);
+    for g in &gates {
+        g.open();
+    }
+    // Nothing is there: the second goes out, suspended or not.
+    wait_until("the second sent", || {
+        state_of(&room.uploads(), &ids[1]).is_none()
+    });
+    assert_eq!(medias(&s, MAIN), 4);
+}
+
+/// The look comes before the questions of the room: one that takes nothing any
+/// more still ends an upload whose message is there, and refuses the file
+/// itself only once it is not. Seen red with the room asked first.
+#[test]
+fn a_look_does_not_ask_the_room() {
+    for there in [true, false] {
+        let (s, up, room, obs) = look_setup(&format!("up-look-ro-{there}"));
+        let which = if there {
+            &up.confirm_lost
+        } else {
+            &up.confirm_fails
+        };
+        which.lock().unwrap().push_back(Reply::cut());
+        let (id, _) = unconfirmed(&room, &obs, "a.txt");
+        s.mock.stream(
+            "stream-notify-user",
+            &format!("{UID}/rooms-changed"),
+            json!(["updated", room_event(MAIN, json!({"ro": true}))]),
+        );
+        obs.wait_timeline("read-only", |t| {
+            t.header.upload == UploadAvailability::Blocked
+        });
+        retry_up(&room, &id).unwrap();
+        if there {
+            obs.wait_uploads("the row gone", <[UploadRow]>::is_empty);
+        } else {
+            let refusal = Refusal::RoomNotWritable;
+            let rows = obs.wait_uploads("refused", |u| {
+                failed_kind(u, &id) == Some(ErrorKind::Refused { refusal })
+            });
+            assert!(!rows[0].maybe_sent);
+        }
+        assert_eq!(medias(&s, MAIN), 1);
+    }
 }

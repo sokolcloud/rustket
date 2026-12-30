@@ -38,7 +38,11 @@ const CARRIES_TEXT: &[(&str, &[(&str, usize)])] = &[
     // `upload_mode` at the dialog's button (`Readable` only by the warning's),
     // and `plain_next` before the file leaves and once it is at the
     // server; `upload_file` does not ask again.
-    ("upload_file_asking", &[("rustket/src/room/upload.rs", 1)]),
+    ("send_plain_file", &[("rustket/src/room/upload.rs", 1)]),
+    (
+        "upload_file_asking",
+        &[("rustket-core/src/posted_file.rs", 1)],
+    ),
     ("upload_file", &[]),
     // The core's own of this name takes ciphertext only.
     ("upload_media", &[("rustket-core/src/e2e/files.rs", 1)]),

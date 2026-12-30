@@ -985,6 +985,7 @@
     "room_composer.send": "Send",
     "room_composer.upload.disabled": "File uploads are disabled here.",
     "room_composer.upload.empty": "The file is empty.",
+    "room_composer.upload.maybe_there": "It may have been sent all the same. A retry looks first and does not send it twice.",
     "room_composer.upload.message_hint": "Optional message with the file",
     "room_composer.upload.send_readable": "Send unencrypted",
     "room_composer.upload.too_large": "The file is too large (at most %{max}).",

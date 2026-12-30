@@ -985,6 +985,7 @@
     "room_composer.send": "Отправить",
     "room_composer.upload.disabled": "Загрузка файлов здесь отключена.",
     "room_composer.upload.empty": "Файл пустой.",
+    "room_composer.upload.maybe_there": "Возможно, он всё же отправлен. При повторе программа сначала проверит это и не отправит его дважды.",
     "room_composer.upload.message_hint": "Необязательное сообщение к файлу",
     "room_composer.upload.send_readable": "Отправить без шифрования",
     "room_composer.upload.too_large": "Файл слишком большой (не более %{max}).",

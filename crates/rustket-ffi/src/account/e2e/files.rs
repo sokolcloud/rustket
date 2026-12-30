@@ -34,6 +34,7 @@ use rustket_core::e2e::files::{
     self as core_files, Decryptor, FileEncryptor, FileOwner, UploadError,
 };
 use rustket_core::e2e::{E2eManagerError, UploadSealer};
+use rustket_core::posted_file::Confirming;
 use tokio::sync::Semaphore;
 
 use super::super::AccountShared;
@@ -150,6 +151,9 @@ pub(in crate::account) struct EncryptedUpload {
     /// Asked once the file is at the server, with that key: the key of the
     /// confirm (`rooms::uploads`).
     pub confirm_key: ConfirmKey,
+    /// Looks for an earlier attempt's message once the file is at the server,
+    /// and is told when the confirm leaves.
+    pub confirming: Confirming,
     pub rest: RestClient,
     pub rid: String,
     pub tmid: Option<String>,
@@ -276,6 +280,7 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
     let EncryptedUpload {
         sealer,
         confirm_key,
+        confirming,
         rest,
         rid,
         tmid,
@@ -322,6 +327,10 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
         let uploaded = core_files::upload_media(&rest, &rid, &prepared, source, Some(progress))
             .await
             .map_err(upload_error)?;
+        let earlier = confirming.look_again(&rest).await;
+        if let Some(m) = earlier.map_err(EncryptFail::Rc)? {
+            return Ok(m);
+        }
         let sealer = confirm_key(sealer).await.map_err(EncryptFail::Error)?;
         core_files::confirm_upload_with(
             &sealer,
@@ -332,6 +341,7 @@ pub(in crate::account) async fn upload(job: EncryptedUpload) -> Result<Message, 
             &uploaded,
             &caption,
             sides,
+            &confirming,
         )
         .await
         .map_err(upload_error)

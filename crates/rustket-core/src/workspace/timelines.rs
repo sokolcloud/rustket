@@ -222,6 +222,14 @@ impl Workspace {
         applied
     }
 
+    /// When the server last changed room `rid` or the user's subscription to it,
+    /// by its own clock.
+    pub(crate) fn room_updated(&self, rid: &str) -> Option<RcDate> {
+        let e = self.rooms.get(rid)?;
+        let room = e.room.as_ref().and_then(|r| r.updated_at);
+        room.max(e.sub.as_ref().and_then(|s| s.updated_at))
+    }
+
     /// A server time not later than now that bounds the room's history, used as
     /// the sync watermark of a timeline without messages.
     fn room_watermark(&self, rid: &str) -> Option<RcDate> {

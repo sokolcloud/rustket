@@ -84,6 +84,13 @@ pub struct UploadRow {
     /// a file accepted encrypted: it never goes out readable.
     #[uniffi(default = false)]
     pub asks: bool,
+    /// Beside `Failed` only: the file may be in the room all the same, the
+    /// answer to its last step was lost. `Room.retry_upload` looks for its
+    /// message first and does not send it twice; when the message comes by
+    /// itself the row leaves the list. `false`: as far as is known it was not
+    /// posted.
+    #[uniffi(default = false)]
+    pub maybe_sent: bool,
 }
 
 impl std::fmt::Debug for UploadRow {
@@ -103,7 +110,8 @@ impl std::fmt::Debug for UploadRow {
 pub enum UploadState {
     /// Waiting for its turn: two uploads of an account run at once.
     Waiting,
-    /// Being sent (the file, then the message).
+    /// Being sent (the file, then the message), or looked for first
+    /// (`UploadRow.maybe_sent`).
     Uploading,
     /// It failed and stays until `retry_upload` or `discard_upload`.
     /// `error` as a failed message carries one: the server's refusals as
@@ -182,6 +190,7 @@ mod tests {
             sent: 5,
             state: UploadState::Uploading,
             asks: false,
+            maybe_sent: false,
         };
         let shown = format!("{row:?}");
         assert!(

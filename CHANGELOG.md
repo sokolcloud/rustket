@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   camera or share to Rustket, and a new profile picture, no longer carry the place where
   they were taken. Until now the newer versions of Android took it out only of what you
   chose. A file chosen with "Files" goes out as it is.
+- Desktop and Android apps: a file whose sending ended without an answer from the server
+  is no longer sent twice. "Retry" looks first whether it is in the room, and a file that
+  turns up there by itself no longer stands as failed. The Android app now also says that
+  such a file may have been sent all the same.
 
 ## [0.7.0] - 2026-12-30
 

@@ -1703,6 +1703,12 @@ struct Chat {
     edits: std::collections::VecDeque<Answer>,
     commands: std::collections::VecDeque<Answer>,
     files: std::collections::VecDeque<Answer>,
+    /// The same of `rooms.mediaConfirm`; what it posted, which
+    /// `chat.syncMessages` gives.
+    confirms: std::collections::VecDeque<Answer>,
+    posted: Vec<serde_json::Value>,
+    /// The next answers of `chat.syncMessages` are held back.
+    late_syncs: usize,
     /// `rooms.history` has one message, `bobs`.
     news: bool,
     /// So many requests to mark a room unread are too many.
@@ -1830,9 +1836,19 @@ impl Chat {
                 .split_once('/')
                 .unwrap();
             let m = serde_json::json!({"_id": format!("m-{file}"), "rid": rid, "msg": "",
-                "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID}});
+                "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID},
+                "file": {"_id": file, "name": "n"}});
             let ok = serde_json::json!({"success": true, "message": m});
-            return Some((200, ok.to_string(), false));
+            let plan = self.confirms.pop_front();
+            let lost = matches!(plan, Some(Answer::StoreAndReset));
+            return match self.planned(plan) {
+                Planned::Broken => None,
+                Planned::Error(status, e) => error(status, e),
+                Planned::Done => {
+                    self.posted.push(m);
+                    (!lost).then(|| (200, ok.to_string(), false))
+                }
+            };
         }
         if path.contains("rooms.media/") {
             self.calls.push(format!("file {body}"));
@@ -1871,8 +1887,11 @@ impl Chat {
             if self.no_sync {
                 return error(400, "refused");
             }
-            let ok = r#"{"success":true,"result":{"updated":[],"deleted":[]}}"#;
-            return Some((200, ok.into(), false));
+            self.hang = self.late_syncs > 0;
+            self.late_syncs = self.late_syncs.saturating_sub(1);
+            let ok = serde_json::json!({"success": true,
+                "result": {"updated": self.posted, "deleted": []}});
+            return Some((200, ok.to_string(), false));
         }
         if path.contains("chat.react") {
             let v: serde_json::Value = serde_json::from_str(body).unwrap();

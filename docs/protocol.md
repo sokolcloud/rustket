@@ -292,6 +292,12 @@ Verified against the dev server (Rocket.Chat 8.9.1) with curl and the live tests
   - other files get `type: "file"`, `format` and `descriptionMd`;
   - `title_link_download: true`.
 
+  Step 2 has no id of the client's, and a second one for the same file posts a second message. When
+  its answer is lost, the message is found by the file's id among the room's changes
+  (`GET chat.syncMessages?roomId=&lastUpdate=`, replies of threads included): `file._id` and
+  `files[]._id`, on a message of `t: "e2e"` too, outside its encrypted `content`. There is no
+  request that asks for a message by its file. (`rustket_core::posted_file`)
+
   A file without step 2 is never posted: the server keeps it with `expiresAt` 24 h ahead and a
   job deletes it after that. So the client asks before step 1 and again before step 2 of a file
   sent as it is whether the room still takes it so, by `GET rooms.info?roomId=`

@@ -175,19 +175,23 @@ impl RestClient {
     /// (multipart field `file`) then `POST rooms.mediaConfirm/{rid}/{fileId}`.
     /// Returns the created message.
     pub async fn upload_file(&self, rid: &str, req: UploadRequest) -> Result<Message> {
-        self.upload_file_asking(rid, req, std::future::ready(Ok(())))
+        self.upload_file_asking(rid, req, |_| std::future::ready(Ok(())))
             .await
     }
 
-    /// [`Self::upload_file`] that waits for `may_confirm` once the file is at
-    /// the server: with an error nothing is posted, neither the file nor its
-    /// texts. The server deletes a file that is never confirmed after 24 h.
-    pub async fn upload_file_asking<E: From<Error>>(
+    /// [`Self::upload_file`] that waits for `may_confirm`, given the file's id,
+    /// once the file is at the server: with an error nothing is posted, neither
+    /// the file nor its texts. The server deletes a file that is never confirmed
+    /// after 24 h.
+    pub async fn upload_file_asking<E: From<Error>, F>(
         &self,
         rid: &str,
         req: UploadRequest,
-        may_confirm: impl Future<Output = std::result::Result<(), E>>,
-    ) -> std::result::Result<Message, E> {
+        may_confirm: impl FnOnce(String) -> F,
+    ) -> std::result::Result<Message, E>
+    where
+        F: Future<Output = std::result::Result<(), E>>,
+    {
         let uploaded = self
             .upload_media(
                 rid,
@@ -197,7 +201,7 @@ impl RestClient {
                 req.progress,
             )
             .await?;
-        may_confirm.await?;
+        may_confirm(uploaded.id.clone()).await?;
         let sent = self
             .confirm_media(
                 rid,

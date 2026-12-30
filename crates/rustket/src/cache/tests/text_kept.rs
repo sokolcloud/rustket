@@ -126,12 +126,17 @@ impl Live {
         }
     }
 
-    /// Waits a while in which `call` must not reach the server.
-    async fn no_call(&mut self, call: &str) {
-        let end = tokio::time::Instant::now() + Duration::from_millis(400);
+    /// Runs the app for `ms`.
+    async fn settle(&mut self, ms: u64) {
+        let end = tokio::time::Instant::now() + Duration::from_millis(ms);
         while let Ok(Some(m)) = tokio::time::timeout_at(end, self.rx.recv()).await {
             self.update(m);
         }
+    }
+
+    /// Waits a while in which `call` must not reach the server.
+    async fn no_call(&mut self, call: &str) {
+        self.settle(400).await;
         assert_eq!(self.count(call), 0, "{call}");
     }
 }
@@ -1975,5 +1980,263 @@ async fn a_notice_with_a_text_waits_for_the_window() {
         assert_eq!(ids(&l)[0], id);
         l.update(Message::CloseToast(id));
         assert_eq!(ids(&l), [id + 3, id + 4]);
+    }
+}
+
+impl Live {
+    /// A file goes out in room `a` and its confirm ends as `answer` says: its
+    /// line.
+    async fn unconfirmed(&mut self, answer: Answer) -> upload::FailedLine {
+        self.chat.lock().unwrap().confirms.push_back(answer);
+        self.add_pasted("typed with it");
+        self.until("failed", |l| l.count("confirm") == 1 && l.files_at_rest())
+            .await;
+        self.failed_file()
+    }
+
+    /// The files of room `a`, at the server and in its timeline.
+    fn posted(&self) -> (usize, usize) {
+        let t = self.e.s().workspace.timeline("a").unwrap();
+        let shown = t.messages().filter(|m| m.file.is_some()).count();
+        (self.chat.lock().unwrap().posted.len(), shown)
+    }
+
+    fn no_line(&self) -> bool {
+        upload::failed(self.e.sid.as_str(), "a", None).is_empty() && self.files_at_rest()
+    }
+}
+
+/// A file whose confirm got no answer is looked for before it is sent again,
+/// whatever the room says of files by then: there, nothing is uploaded, else it
+/// goes out again. One message in all. Seen red without the look (two uploads
+/// of a posted file).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_looks_for_a_file_that_may_be_there() {
+    let maybe = || t!("room_composer.upload.maybe_there").into_owned();
+    let answers = [
+        (Answer::StoreAndReset, 1),
+        (Answer::Reset, 2),
+        (Answer::BadGateway, 2),
+    ];
+    for ((answer, files), encrypts) in answers.into_iter().flat_map(|a| [(a, false), (a, true)]) {
+        let mut l = Live::new(&[]).await;
+        let line = l.unconfirmed(answer).await;
+        assert!(line.reason.contains(&maybe()), "{}", line.reason);
+        let _mgr = if encrypts {
+            let mgr = start_encrypting(&mut l, false).await;
+            l.setting("E2E_Enable_Encrypt_Files", true);
+            Some(mgr)
+        } else {
+            None
+        };
+        l.upload(upload::Message::Retry(line.id));
+        l.until("sent", |l| l.no_line() && l.posted().1 > 0).await;
+        assert_eq!(l.posted(), (1, 1), "{files} {encrypts}");
+        assert_eq!((l.count("file"), l.count("confirm")), (files, files));
+        if encrypts && files == 2 {
+            let calls = l.chat.lock().unwrap().calls.clone();
+            let last = calls.iter().rfind(|c| c.starts_with("confirm")).unwrap();
+            assert!(last.contains("e2e") && !last.contains("typed with it"));
+        }
+    }
+}
+
+/// An encrypted file is found by the same look. Seen red without the look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_looks_for_an_encrypted_file() {
+    let mut l = Live::new(&[]).await;
+    let _mgr = start_encrypting(&mut l, true).await;
+    l.setting("E2E_Enable_Encrypt_Files", true);
+    let line = l.unconfirmed(Answer::StoreAndReset).await;
+    l.upload(upload::Message::Retry(line.id));
+    l.until("found", |l| l.no_line() && l.posted().1 > 0).await;
+    assert_eq!((l.count("file"), l.posted()), (1, (1, 1)));
+}
+
+/// A look that fails sends nothing and leaves the question open; a clear
+/// refusal of the confirm opens none, so nothing is looked for. Seen red with
+/// a failed look taken for "not there".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_fails_sends_nothing() {
+    let maybe = t!("room_composer.upload.maybe_there").into_owned();
+    let mut l = Live::new(&[]).await;
+    let mut line = l.unconfirmed(Answer::StoreAndReset).await;
+    l.chat.lock().unwrap().no_sync = true;
+    for _ in 0..2 {
+        let looks = l.count("sync");
+        l.upload(upload::Message::Retry(line.id));
+        l.until("looked", |l| l.count("sync") > looks && l.files_at_rest())
+            .await;
+        line = l.failed_file();
+        assert!(line.reason.contains(&maybe), "{}", line.reason);
+    }
+    assert_eq!(l.count("file"), 1);
+
+    let mut l = Live::new(&[]).await;
+    let line = l.unconfirmed(Answer::Refuse).await;
+    assert!(!line.reason.contains(&maybe));
+    let looks = l.count("sync");
+    l.upload(upload::Message::Retry(line.id));
+    l.until("sent", Live::no_line).await;
+    assert_eq!((l.count("file"), l.count("sync")), (2, looks));
+}
+
+/// The message comes by itself while the line stands: the line goes. Someone
+/// else's message with the file's id does not count. Seen red without
+/// `upload::arrived`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_arrives_by_itself_takes_its_line_along() {
+    let mut l = Live::new(&[]).await;
+    l.unconfirmed(Answer::StoreAndReset).await;
+    l.until("the failure told", |l| l.toasts().contains("notes.txt"))
+        .await;
+    let mut m = l.chat.lock().unwrap().posted[0].clone();
+    let mut other = m.clone();
+    other["_id"] = "other".into();
+    other["u"]["_id"] = "bob".into();
+    for (m, stays) in [(other, true), (m.take(), false)] {
+        let m = serde_json::from_value(m).unwrap();
+        l.e.ws().apply_stream_message(m);
+        l.update(Message::Noop);
+        assert_eq!(l.no_line(), !stays);
+    }
+}
+
+/// The message of the first attempt turns up while the file goes out again,
+/// after a look that found nothing: told by the stream the upload ends, else a
+/// second look before the new confirm finds it. One confirm and one message in
+/// all, also of an encrypted file and of one the person sends readable from the
+/// dialog. Seen red with the first attempt forgotten.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_arrives_during_its_retry_is_not_posted_twice() {
+    for (told, room) in [true, false]
+        .into_iter()
+        .flat_map(|t| ["plain", "encrypted", "asks"].map(|r| (t, r)))
+    {
+        let mut l = Live::new(&[]).await;
+        let _mgr = match room {
+            "encrypted" => {
+                let mgr = start_encrypting(&mut l, true).await;
+                l.setting("E2E_Enable_Encrypt_Files", true);
+                Some(mgr)
+            }
+            _ => None,
+        };
+        let line = l.unconfirmed(Answer::Reset).await;
+        let mut _asks = None;
+        if room == "asks" {
+            _asks = Some(start_encrypting(&mut l, false).await);
+            l.setting("E2E_Enable_Encrypt_Files", false);
+            l.setting("E2E_Allow_Unencrypted_Messages", true);
+            let maybe = t!("room_composer.upload.maybe_there");
+            assert!(line.reason.contains(&*maybe));
+            l.upload(upload::Message::Retry(line.id));
+            l.until("looked", |l| l.count("sync") > 0 && l.files_at_rest())
+                .await;
+            assert!(!l.failed_file().reason.contains(&*maybe));
+        }
+        l.chat.lock().unwrap().files.push_back(Answer::Late);
+        if room == "asks" {
+            let id = l.failed_file().id;
+            l.upload(upload::Message::Retry(id));
+            l.upload(upload::Message::SendReadable);
+        } else {
+            l.upload(upload::Message::Retry(line.id));
+        }
+        l.until("sent again", |l| l.count("file") == 2).await;
+        assert!(!l.files_at_rest());
+        let m = serde_json::json!({"_id": "m-f1", "rid": "a", "msg": "",
+            "ts": RcDate::now().to_iso(), "u": {"_id": UID, "username": UID},
+            "file": {"_id": "f1", "name": "n"}});
+        l.chat.lock().unwrap().posted.push(m.clone());
+        if told {
+            l.e.ws()
+                .apply_stream_message(serde_json::from_value(m).unwrap());
+            l.update(Message::Noop);
+            assert!(l.no_line(), "{room}");
+        }
+        l.release();
+        l.until("over", |l| l.no_line() && l.posted().1 > 0).await;
+        l.settle(200).await;
+        assert_eq!((l.posted(), l.count("confirm")), ((1, 1), 1), "{room}");
+    }
+}
+
+/// The second attempt's answer is lost as well: its own file is looked for.
+/// Seen red with the first attempt's file alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_looks_for_the_file_of_every_attempt() {
+    let mut l = Live::new(&[]).await;
+    let mut line = l.unconfirmed(Answer::Reset).await;
+    l.chat
+        .lock()
+        .unwrap()
+        .confirms
+        .push_back(Answer::StoreAndReset);
+    l.upload(upload::Message::Retry(line.id));
+    l.until("failed", |l| l.count("confirm") == 2 && l.files_at_rest())
+        .await;
+    line = l.failed_file();
+    l.upload(upload::Message::Retry(line.id));
+    l.until("found", |l| l.no_line() && l.posted().1 > 0).await;
+    assert_eq!((l.count("file"), l.posted()), (2, (1, 1)));
+}
+
+/// A pasted picture that is not kept any more is still looked for while it may
+/// be there; only once it is not does the line ask to add it again. Nothing is
+/// uploaded. Seen red without the retry of such a line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_picture_is_still_looked_for() {
+    for (answer, there) in [(Answer::StoreAndReset, true), (Answer::Reset, false)] {
+        let dropped = t!("room_composer.upload.picture_dropped").into_owned();
+        let maybe = t!("room_composer.upload.maybe_there").into_owned();
+        let mut l = Live::new(&[]).await;
+        let id = l.unconfirmed(answer).await.id;
+        upload::drop_picture(id);
+        let line = l.failed_file();
+        assert!(line.can_retry && line.reason.contains(&maybe));
+        assert!(!line.reason.contains(&dropped));
+        l.upload(upload::Message::Retry(id));
+        l.until("looked", |l| l.count("sync") > 0 && l.files_at_rest())
+            .await;
+        if there {
+            l.until("found", |l| l.no_line() && l.posted().1 > 0).await;
+        } else {
+            let line = l.failed_file();
+            assert_eq!((line.reason, line.can_retry), (dropped, false));
+            l.upload(upload::Message::Retry(line.id));
+            l.settle(200).await;
+        }
+        assert_eq!(l.count("file"), 1);
+    }
+}
+
+/// Cancelled during the look, nothing goes out; with the room closed meanwhile
+/// the file still does. Seen red without the look.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_ends_with_a_cancel_and_outlives_its_room() {
+    for cancels in [true, false] {
+        let mut l = Live::new(&[]).await;
+        let line = l.unconfirmed(Answer::Reset).await;
+        l.chat.lock().unwrap().late_syncs = 1;
+        let looks = l.count("sync");
+        l.upload(upload::Message::Retry(line.id));
+        wait_until("the look", || l.count("sync") > looks).await;
+        let running = upload::transfers(l.e.sid.as_str(), "a", None);
+        assert_eq!(running.len(), 1);
+        if cancels {
+            l.upload(upload::Message::Cancel(running[0].id));
+        } else {
+            l.open("b");
+        }
+        l.gate.add_permits(1);
+        if cancels {
+            l.settle(400).await;
+            assert_eq!(l.count("file"), 1);
+        } else {
+            l.until("sent", |l| l.count("confirm") == 2 && l.no_line())
+                .await;
+        }
+        assert!(l.no_line());
     }
 }

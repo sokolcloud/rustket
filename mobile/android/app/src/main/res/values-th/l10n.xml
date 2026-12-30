@@ -1051,6 +1051,7 @@
     </plurals>
     <string name="room_composer_upload_disabled">การอัปโหลดไฟล์ถูกปิดใช้งานที่นี่</string>
     <string name="room_composer_upload_empty">ไฟล์ว่างเปล่า</string>
+    <string name="room_composer_upload_maybe_there">ไฟล์อาจถูกส่งไปแล้ว เมื่อลองอีกครั้ง ระบบจะตรวจสอบก่อนและจะไม่ส่งไฟล์ซ้ำ</string>
     <string name="room_composer_upload_message_hint">ข้อความพร้อมไฟล์ (ไม่บังคับ)</string>
     <string name="room_composer_upload_send_readable">ส่งแบบไม่เข้ารหัส</string>
     <string name="room_composer_upload_too_large">ไฟล์ใหญ่เกินไป (ไม่เกิน %1$s)</string>

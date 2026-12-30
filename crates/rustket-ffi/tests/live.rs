@@ -5242,11 +5242,22 @@ fn live_e2e_reads_an_encrypted_message() {
     rustket_core::e2e::files::finish_upload(&mgr, &rid, &mut prepared, None, "", None)
         .unwrap_or_else(|_| panic!("finish_upload failed"));
     let source = rocketchat::rest::UploadSource::Bytes(prepared.encrypted.clone());
+    let ws = rustket_core::Workspace::new();
+    let confirming = rustket_core::posted_file::Confirming::new(&ws, &rid, None, None);
     block_for(
         "send_upload",
         E2E_WAIT,
         rustket_core::e2e::files::send_upload(
-            &mgr, &sender, &rid, None, &prepared, source, "", None, None,
+            &mgr,
+            &sender,
+            &rid,
+            None,
+            &prepared,
+            source,
+            "",
+            None,
+            None,
+            &confirming,
         ),
     )
     .unwrap_or_else(|_| panic!("send_upload failed"));

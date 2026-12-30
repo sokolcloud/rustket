@@ -1223,3 +1223,59 @@ async fn inbox_feeds_follow_the_server() {
     })
     .await;
 }
+
+/// The message of a file that was confirmed is found by the look a retry
+/// makes, in a room and in a thread, by the server's time; one that was not
+/// confirmed is not found, nor is another user's.
+#[tokio::test]
+async fn live_a_look_finds_the_message_of_a_confirmed_file() {
+    use rocketchat::rest::UploadRequest;
+    use rustket_core::posted_file::Confirming;
+    with_fixture(|server, fx| async move {
+        let a = fx.user(&server, "core-look").await;
+        let b = fx.user(&server, "core-look-b").await;
+        let mut req = CreateRoom::new(unique("core-look"));
+        req.members = vec![b.username.clone()];
+        let room = a.rest.channels_create(&req).await.unwrap();
+        fx.room(&room.id);
+        let parent = a
+            .rest
+            .send_message(&OutgoingMessage::new(&room.id, "parent"))
+            .await
+            .unwrap();
+        for tmid in [None, Some(parent.id.clone())] {
+            for confirmed in [true, false] {
+                let mut ws = Workspace::new();
+                for r in a.rest.rooms_get(None).await.unwrap().update {
+                    ws.apply_room(rustket_core::Change::Inserted, r);
+                }
+                ws.edit_me(a.rest.me().await.unwrap());
+                let confirming = Confirming::new(&ws, &room.id, tmid.as_deref(), None);
+                let mut req = UploadRequest::new("a.txt", "text/plain", b"text".to_vec());
+                req.tmid = tmid.clone();
+                let sent = a
+                    .rest
+                    .upload_file_asking(&room.id, req, |file| {
+                        assert!(confirming.begins(&file));
+                        std::future::ready(if confirmed {
+                            Ok(())
+                        } else {
+                            Err(rocketchat::Error::Refused)
+                        })
+                    })
+                    .await;
+                let file = confirming.left_open(None).unwrap();
+                let found = file.look(&a.rest).await.unwrap();
+                assert_eq!(
+                    found.as_ref().map(|m| &m.id),
+                    sent.ok().as_ref().map(|m| &m.id)
+                );
+                assert_eq!(found.is_some(), confirmed);
+                if let Some(m) = found {
+                    assert_eq!(m.tmid, tmid);
+                }
+            }
+        }
+    })
+    .await;
+}

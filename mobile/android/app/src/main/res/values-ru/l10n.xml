@@ -1117,6 +1117,7 @@
     </plurals>
     <string name="room_composer_upload_disabled">Загрузка файлов здесь отключена.</string>
     <string name="room_composer_upload_empty">Файл пустой.</string>
+    <string name="room_composer_upload_maybe_there">Возможно, он всё же отправлен. При повторе программа сначала проверит это и не отправит его дважды.</string>
     <string name="room_composer_upload_message_hint">Необязательное сообщение к файлу</string>
     <string name="room_composer_upload_send_readable">Отправить без шифрования</string>
     <string name="room_composer_upload_too_large">Файл слишком большой (не более %1$s).</string>

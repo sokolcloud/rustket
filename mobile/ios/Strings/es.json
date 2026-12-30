@@ -985,6 +985,7 @@
     "room_composer.send": "Enviar",
     "room_composer.upload.disabled": "La subida de archivos está desactivada aquí.",
     "room_composer.upload.empty": "El archivo está vacío.",
+    "room_composer.upload.maybe_there": "Puede que se haya enviado de todos modos. Al reintentar, primero se comprueba y no se envía dos veces.",
     "room_composer.upload.message_hint": "Mensaje opcional con el archivo",
     "room_composer.upload.send_readable": "Enviar sin cifrar",
     "room_composer.upload.too_large": "El archivo es demasiado grande (máximo %{max}).",

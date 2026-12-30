@@ -985,6 +985,7 @@
     "room_composer.send": "ส่ง",
     "room_composer.upload.disabled": "การอัปโหลดไฟล์ถูกปิดใช้งานที่นี่",
     "room_composer.upload.empty": "ไฟล์ว่างเปล่า",
+    "room_composer.upload.maybe_there": "ไฟล์อาจถูกส่งไปแล้ว เมื่อลองอีกครั้ง ระบบจะตรวจสอบก่อนและจะไม่ส่งไฟล์ซ้ำ",
     "room_composer.upload.message_hint": "ข้อความพร้อมไฟล์ (ไม่บังคับ)",
     "room_composer.upload.send_readable": "ส่งแบบไม่เข้ารหัส",
     "room_composer.upload.too_large": "ไฟล์ใหญ่เกินไป (ไม่เกิน %{max})",

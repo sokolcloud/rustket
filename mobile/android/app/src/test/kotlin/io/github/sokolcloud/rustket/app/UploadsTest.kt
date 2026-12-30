@@ -319,6 +319,17 @@ class UploadsTest {
     }
 
     @Test
+    fun aFailedFileThatMayBeThereSaysSo() {
+        val lost = UploadState.Failed(ErrorInfo(ErrorKind.Timeout, null))
+        val rows = listOf(true, false).map { UploadRow("u", "a.pdf", 3u, 3u, lost, maybeSent = it) }
+        val lines = UploadStrip.lines(rows, SendAvailability.Allowed, 10L)
+        val maybe = text("room_composer.upload.maybe_there")
+        assertEquals(listOf(maybe, null), lines.map { it.maybe })
+        assertEquals(lines[1].failed, lines[0].failed)
+        assertResolvable(maybe)
+    }
+
+    @Test
     fun theAttachButtonShowsOnlyWhereFilesMayBeSentAndNotWhileEditing() {
         assertTrue(AttachRules.shown(UploadAvailability.ALLOWED, SendAvailability.Allowed, editing = false))
         assertFalse(AttachRules.shown(UploadAvailability.ALLOWED, SendAvailability.Allowed, editing = true))

@@ -9,7 +9,7 @@
 //! dispatcher.
 //!
 //! Most of it is synchronous, pure state. The exceptions do I/O: the async
-//! functions (in [`sync`], [`session::runner`], [`login`], [`e2e`],
+//! functions (in [`sync`], [`posted_file`], [`session::runner`], [`login`], [`e2e`],
 //! [`cache::CacheHandle`], [`flags`] and [`service_sync`]) and the calls
 //! documented as blocking, among them the secret store
 //! ([`secrets::open_default`], the [`secrets::SecretStore`] methods,
@@ -58,6 +58,7 @@ pub mod own_status;
 pub mod permissions;
 pub mod policy;
 pub mod poll;
+pub mod posted_file;
 pub mod presence;
 pub mod profile;
 pub mod quiet;
