@@ -78,4 +78,58 @@ final class StackOverTests: XCTestCase {
             }
         }
     }
+
+    /// Of whatever kind it is, UIKit of iOS 26 refuses other pages while it comes: the search field is of these two.
+    func testAPageGoesWhileSomethingElseComes() async throws {
+        for style in [UIModalPresentationStyle.currentContext, .overCurrentContext] {
+            let stage = try await StackStage([1])
+            let before = stage.pages.viewControllers
+            let over = UIViewController()
+            over.modalPresentationStyle = style
+            stage.window.rootViewController?.present(over, animated: true)
+            try await waitUntil("it comes") { stage.pages.transitionCoordinator != nil }
+            stage.way.path = []
+            var hasNew = false
+            try await waitUntil("the root") {
+                hasNew = hasNew || !stage.pages.viewControllers.allSatisfy(before.contains)
+                return stage.pages.viewControllers.count == 1 && stage.pages.transitionCoordinator == nil
+            }
+            XCTAssertFalse(hasNew, "a page that nobody asked for: \(style.rawValue)")
+            XCTAssertEqual(stage.way.path, [])
+            try await stage.close()
+        }
+    }
+
+    /// Not only by the repetition, which looks ten times before it begins.
+    func testAPageThatWaitedComesAsSoonAsTheQuestionStands() async throws {
+        for (from, to) in [([1], [1, 2]), ([1, 2], [1])] {
+            let stage = try await StackStage(from)
+            try await stage.ask()
+            stage.way.path = to
+            try await waitUntil("the question stands, or the pages have come") {
+                stage.pages.transitionCoordinator == nil || stage.pages.viewControllers.count == to.count + 1
+            }
+            var looks = 0
+            while stage.pages.viewControllers.count != to.count + 1, looks < 100 {
+                looks += 1
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            XCTAssertLessThan(looks, 8, "\(from) to \(to)")
+            try await stage.close()
+        }
+    }
+
+    func testAPageInThePlaceOfAnotherWaitsForNothing() async throws {
+        let stage = try await StackStage([1])
+        try await stage.ask()
+        stage.way.path = [2]
+        var hasWaited = false
+        try await waitUntil("the other page") {
+            let hasCome = stage.top == "page 2"
+            hasWaited = hasWaited || !hasCome && stage.pages.transitionCoordinator == nil
+            return hasCome
+        }
+        XCTAssertFalse(hasWaited, "it waits until the question stands")
+        try await stage.close()
+    }
 }

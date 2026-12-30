@@ -191,11 +191,14 @@ Rules:
 `HomeStack` is a `NavigationStack` over `AppModel.places`; the list, a room's page (`RoomScreen`) and
 "My account" (`AccountScreen`) are its screens. "My account" is behind one's own avatar in the bar and holds
 who is signed in, the connection, "Mark rooms as read", "Log out" and "Remove workspace". The stack is a
-`PageStack`: iOS 26 can refuse other pages while an alert comes or the search field opens ("the navigation stack will
-not be updated" in its log), and SwiftUI does not ask again. So the stack hears of them only when that is over, and the
-app looks whether they have come and asks once more. A test holds every stack with a path to it. A stack that begins
-with a page (a link into another workspace) draws its root only on the way back, with a finger before that way is told:
-so not only the root but each page, too, has a view that finds UIKit's stack.
+`PageStack`: other pages can be lost while something else moves, and SwiftUI does not ask again. iOS 26 refuses them while
+an alert comes or the search field opens ("the navigation stack will not be updated" in its log); under a finger that has
+the page half-way back both systems lose them (a link answers just then); iOS 27 does so in other movements too. So the
+stack hears of them only when that is over, and the app looks whether they have come and asks once more. A way that a person
+goes is never held, nor is a room that is tapped while the list still slides in. A test holds every stack with a path to
+it. A stack that begins with a page (a link into another workspace) draws its root only on the way back, with a finger
+before that way is told: so not only the root but each page, too, has a view that finds UIKit's stack. It knows for which
+place it is drawn: the number of pages can be right with another room on the last one.
 
 - **The list is a `UICollectionView`, not a `List`** (`Screens/RoomCollection.swift`). A `List` jumps when
   its rows change without an animation, and keeps its place with one only under conditions that Apple does not
