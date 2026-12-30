@@ -170,6 +170,26 @@ final class ChatTextsTests: XCTestCase {
         XCTAssertFalse(store.losesMessage("r1", hasEnded: true))
     }
 
+    /// Its first message is asked for while something waits there. Once it is known to be gone what is left names the
+    /// thread only until the core has answered.
+    func testAThreadThatIsGoneIsNotLookedForAgain() async throws {
+        let store = TextStore(asksCore: true, clock: clock.model, log: { _ in })
+        store.signedIn("alice")
+        store.coreHas([], of: [])
+        store.typed(room, "Walnuts")
+        XCTAssertEqual(store.threadsWithTexts("r1"), [])
+        let number = try XCTUnwrap(store.took(thread, "Pecans", rest: ""))
+        store.noted(number, "own", isWatched: true)
+        XCTAssertEqual(store.threadsWithTexts("r1"), [], "it is on its way")
+        store.noted(number, "own", isWatched: false)
+        store.edited(next, [edit("m", "b")])
+        XCTAssertEqual(store.threadsWithTexts("r1"), ["t", "u"])
+        XCTAssertEqual(store.threadsWithTexts("r2"), [])
+        store.threadIsGone(thread, back: [], .none)
+        XCTAssertTrue(store.chats.contains(thread))
+        XCTAssertEqual(store.threadsWithTexts("r1"), ["u"])
+    }
+
     // The composers
 
     func testEachHasAComposerAndALineOfItsOwn() async {

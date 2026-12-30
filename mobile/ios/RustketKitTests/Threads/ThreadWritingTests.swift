@@ -373,6 +373,78 @@ final class ThreadWritingTests: ThreadTestCase {
         app.scene(.active)
     }
 
+    /// "own" failed and is tried again on the room's page; the core has taken it.
+    private func triedInTheRoom(_ room: Page, _ row: MessageRow) async throws {
+        try await publish([parent, second, row], in: room)
+        room.model.writing.retry("own")
+        try await waitUntil("on its way") { room.room.snapshot().onItsWay == ["own"] }
+        // As a rule the call has returned by then; it is told once in either order.
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [])
+    }
+
+    private func toAnotherRoom() async throws {
+        app.navigator.path = HomePath(server: "a", places: app.places + [.room(rid: "random")])
+        try await waitUntil("open") { app.room("random")?.phase == .open }
+    }
+
+    private func fails(once pages: Page..., line: UInt = #line) async throws {
+        for page in pages { try fails(page) }
+        try await waitUntil("told, line \(line)") { app.messages.current != nil }
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [L10n.mobile_room_left_not_sent(room: Self.named)], line: line)
+    }
+
+    /// The thread has no page and no handle that would tell of it.
+    func testAReplyThatIsTriedAgainInTheRoomIsToldOfByTheRoom() async throws {
+        let room = try await enterRoom()
+        try await triedInTheRoom(room, own(Self.failure))
+        leave()
+        XCTAssertEqual(room.detached, 0)
+        try await fails(once: room)
+        XCTAssertEqual(room.detached, 1)
+        let next = try await enterRoom()
+        try await triedInTheRoom(next, own(Self.failure))
+        try await toAnotherRoom()
+        try await fails(once: next)
+    }
+
+    /// One of the room itself is the room's in any case.
+    func testAMessageThatIsTriedAgainInTheRoomIsToldOfByTheRoom() async throws {
+        let room = try await enterRoom()
+        try await triedInTheRoom(room, Records.message("own", at: 50, mine: true, delivery: Self.failure))
+        leave()
+        try await fails(once: room)
+    }
+
+    /// The thread was opened since: over the room its page shows the row, and under another one the room alone tells.
+    func testAReplyThatIsTriedAgainInTheRoomIsToldOnceBesideItsThread() async throws {
+        let room = try await enterRoom()
+        try await triedInTheRoom(room, own(Self.failure))
+        let thread = try await enterThread(from: room, "p", [first, own(.sending)])
+        try await toAnotherRoom()
+        try await fails(once: room, thread)
+        leave()
+        let next = try await enterRoom()
+        try await triedInTheRoom(next, own(Self.failure))
+        let above = try await enterThread(from: next, "p", [first, own(.sending)])
+        try fails(next)
+        try fails(above)
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [])
+        // Tried again there it is the thread's once more.
+        above.model.writing.retry("own")
+        try await waitUntil("on its way") { above.room.snapshot().onItsWay == ["own"] }
+        try await publish([parent, second, own(.sending, 3)], in: next)
+        back()
+        leave()
+        try await fails(once: above)
+        try fails(next)
+        try await quietWindow(0.05)
+        XCTAssertEqual(messages(), [])
+        XCTAssertEqual([next.detached, above.detached], [1, 1])
+    }
+
     /// A text that came back to one thread is told of, whatever becomes of another thread of the room.
     func testAThreadThatEndsDoesNotSilenceAnother() async throws {
         let room = try await enterRoom()

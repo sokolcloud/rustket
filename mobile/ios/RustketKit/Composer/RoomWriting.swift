@@ -34,6 +34,7 @@ public final class RoomWriting {
         })
     @ObservationIgnored private let line: OutLine
     @ObservationIgnored private let texts: RoomTexts
+    @ObservationIgnored private let tellers: ReplyTellers
     @ObservationIgnored private let around: RoomSurroundings
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let log: @Sendable (String) -> Void
@@ -47,12 +48,15 @@ public final class RoomWriting {
     /// The rows are looked at also while nobody sees them; what is to be told of that then.
     @ObservationIgnored private var unseen = FailedSaid()
     @ObservationIgnored private var untold: LeftEnd?
+    /// Of the handles of this thread that were left, as it has ended.
+    @ObservationIgnored private var lost: LeftEnd?
 
     init(
         _ desk: Composers.Desk, around: RoomSurroundings, tracker: CallTracker,
         log: @escaping @Sendable (String) -> Void
     ) {
         (composer, edit, line, texts) = (desk.composer, desk.edit, desk.line, desk.texts)
+        tellers = desk.tellers
         self.around = around
         self.tracker = tracker
         self.log = log
@@ -135,7 +139,7 @@ public final class RoomWriting {
     // From the room's model
 
     func begin(_ calls: any RoomCalls, _ opened: RoomExit? = nil) {
-        let exit = opened ?? RoomExit(calls, line: line, tracker: tracker, log: log)
+        let exit = opened ?? RoomExit(calls, line: line, tellers: tellers, tracker: tracker, log: log)
         exit.page = RoomExit.Page(
             tell: around.tell,
             taken: { [weak self] in self?.taken() },
@@ -156,6 +160,7 @@ public final class RoomWriting {
         composer.open(exit)
         texts.open(
             calls, tracker: tracker, cameBack: { [weak self] in self?.cameBack($0) },
+            threadGone: { [weak self] in self?.saysThreadGone() },
             room: { [weak exit] in exit?.snapshot() })
     }
 
@@ -192,8 +197,19 @@ public final class RoomWriting {
     /// The thread is gone: what is to be said when something of the person's was not sent there, with the room's name.
     /// Before `ended`.
     func lostWithThread() -> LocalizedText? {
-        guard let exit, let end = exit.unsent() else { return nil }
+        guard let exit, let end = [exit.unsent(), around.lostByLeft(), lost].compactMap(\.self).max() else {
+            return nil
+        }
         return end.text(around.named(exit.snapshot().header.name))
+    }
+
+    /// A handle of this thread that was left has heard first that it is gone: the page tells of both.
+    func losesWithThread(_ end: LeftEnd) { lost = LeftEnd.worse(lost, end) }
+
+    /// Of a thread that has no page, whose texts stand in this room's field now.
+    private func saysThreadGone() {
+        guard let newest else { return }
+        around.tell(L10n.mobile_thread_closed_gone, of: newest.header.name)
     }
 
     /// The core has ended the room. A message that has arrived by its last timeline does not go with it.
@@ -239,7 +255,9 @@ public final class RoomWriting {
     /// The list says it of those that go out by themselves.
     private func lookForMissed() {
         guard let newest else { return }
-        for row in unseen.next(newest) where row.isFailed && !isSeen && newest.owns(row) {
+        for row in unseen.next(newest) where row.isFailed && !isSeen && tellers.tells(row, in: newest) {
+            // The thread's page has the row as well.
+            if newest.thread == nil, let thread = row.tmid, around.isThreadOnTop(thread) { continue }
             misses(row.maybeSent ? .maybeSent : .notSent)
         }
     }

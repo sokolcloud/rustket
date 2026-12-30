@@ -137,4 +137,42 @@ final class StackStartTests: XCTestCase {
         XCTAssertEqual(pages.viewControllers.count, 1, "the page has come again")
         try await stage.close()
     }
+    /// A room and its own thread one after the other, another thread in the place of that, and one that is deleted.
+    func testAThreadIsAPageOverItsRoom() async throws {
+        let stage = try await RoomStage()
+        try await waitUntil("the rooms") { self.stack(in: stage.window.rootViewController) != nil }
+        let pages = try XCTUnwrap(stack(in: stage.window.rootViewController))
+        try await stage.open(
+            Records.timeline(["p", "q"].map { Records.message($0, thread: Records.summary(1)) }, version: 3))
+        let near = Chat(rid: RoomStage.rid)
+        func stands(_ chats: Chat...) async throws {
+            try await waitUntil("\(chats.count) pages", timeout: 5) {
+                pages.viewControllers.count == chats.count + 1 && pages.transitionCoordinator == nil
+            }
+            XCTAssertTrue(stage.app.places == chats.map(HomePlace.chat))
+        }
+        let room = try XCTUnwrap(stage.model)
+        try await stands(near)
+        stage.app.openThread(of: "p", in: room)
+        try await stands(near, Chat(rid: near.rid, thread: "p"))
+        try await waitUntil("open") { stage.model?.phase == .open }
+        let next = Chat(rid: near.rid, thread: "q")
+        let found = FoundElsewhere(message: "q", atMs: 0, thread: "q")
+        stage.app.goes(to: found, from: Chat(rid: near.rid, thread: "p"), of: "a")
+        try await stands(near, next)
+        try await waitUntil("open") { stage.model?.phase == .open }
+        // A finger's way back leaves the room.
+        pages.popViewController(animated: true)
+        try await waitUntil("back") { stage.app.places.count == 1 }
+        try await stands(near)
+        XCTAssertTrue(stage.model === room)
+        stage.app.openThread(of: "q", in: room)
+        try await stands(near, next)
+        try await waitUntil("open") { stage.model?.phase == .open }
+        try XCTUnwrap(stage.account.opened.last { $0.chat == next }).end(.threadGone)
+        try await waitUntil("closed") { stage.app.places.count == 1 }
+        try await stands(near)
+        XCTAssertTrue(stage.model === room)
+        try await stage.close()
+    }
 }

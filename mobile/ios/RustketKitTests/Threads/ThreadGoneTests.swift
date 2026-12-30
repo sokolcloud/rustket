@@ -358,4 +358,170 @@ final class ThreadGoneTests: ThreadTestCase {
         _ = messages()
         _ = log.taken()
     }
+
+    /// Nor while it takes its time: if the process ends now, the file has the text on no page.
+    func testTheCoreKeepsItsCopyWhileTheDiskIsSlow() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let id = try await fails("Almonds", in: thread)
+        try await written()
+        let gate = disk.hold(.write)
+        try await isGone(thread)
+        try await waitUntil("a write") { disk.calls.last == .write }
+        clock.advance(by: TextStore.patience)
+        try await quietWindow(0.05)
+        XCTAssertFalse(room.room.calls.contains("discard \(id)"))
+        XCTAssertTrue(try XCTUnwrap(file()).drafts[Self.general] == nil)
+        // Nobody else waits for it for longer than ever.
+        tap("Pecans", room.composer)
+        try await waitUntil("asks the disk") { clock.waits.contains(TextStore.patience) }
+        clock.advance(by: TextStore.patience)
+        try await waitUntil("sent") { room.room.count("send") == 1 }
+        gate.open()
+        try await waitUntil("forgotten") { room.room.calls.contains("discard \(id)") }
+        _ = messages()
+    }
+
+    /// Its text never goes to the disk, whether that works or not.
+    func testTheCoreForgetsWhatAnEncryptedRoomHasWhileTheDiskRefuses() async throws {
+        try encrypted(10)
+        disk.refuseWrites(CocoaError(.fileWriteOutOfSpace))
+        app.open(.room(rid: "random"))
+        let other = try XCTUnwrap(app.room("random")).writing.composer
+        type("Zucchini", other)
+        try await pause()
+        XCTAssertTrue(other.isRefusedByDisk)
+        leave()
+        let room = try await enterRoom()
+        try await waitUntil("known") { room.composer.isInMemoryOnly }
+        let thread = try await enterThread(from: room)
+        let id = try await fails("Almonds", in: thread)
+        try await isGone(thread)
+        XCTAssertTrue(room.composer.text == "Almonds")
+        try await waitUntil("forgotten") { room.room.calls.contains("discard \(id)") }
+        _ = messages()
+        _ = log.taken()
+    }
+
+    /// The core has a reply that was tried again in the room: a copy in the field would go out besides. `isTold`: the
+    /// timeline that says so has come.
+    private func triedAgainAsTheThreadGoes(isTold: Bool) async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let id = try await fails("Almonds", in: thread)
+        let failed = try XCTUnwrap(thread.room.snapshot().row(id))
+        try await publish([parent, second, failed], in: room)
+        back()
+        if isTold {
+            room.model.writing.retry(id)
+            try await waitUntil("tried") { room.room.snapshot().onItsWay == [id] }
+            try await waitUntil("drawn") { room.model.newest?.onItsWay == [id] }
+        } else {
+            let now = room.room.snapshot()
+            let row = Records.message(
+                id, at: 60, revision: 9, body: RowRecords.plain("words"), mine: true, delivery: .sending, tmid: "p")
+            room.room.set(Records.changed(now, rows: now.rows.map { $0.id == id ? row : $0 }))
+        }
+        XCTAssertEqual(room.room.snapshot().onItsWay, [id])
+        a.onOpenChat { chat in if chat.thread != nil { throw FfiError.Refused(refusal: .messageGone) } }
+        app.openThread(of: "p", in: room.model)
+        try await waitUntil("closed") { app.places.count == 1 }
+        a.onOpenChat(nil)
+        try await quietWindow(0.05)
+        XCTAssertTrue(room.composer.text.isEmpty)
+        XCTAssertFalse(room.room.calls.contains("discard \(id)"))
+        try room.room.settle(id)
+        leave()
+        _ = messages()
+        _ = log.taken()
+    }
+
+    func testAReplyThatIsTriedAgainInTheRoomStaysWithTheCore() async throws {
+        try await triedAgainAsTheThreadGoes(isTold: true)
+    }
+
+    func testAReplyThatIsAboutToBeShownOnItsWayStaysWithTheCore() async throws {
+        try await triedAgainAsTheThreadGoes(isTold: false)
+    }
+
+    /// The core does not have a message from before the start: the room asks for it as soon as the thread is gone.
+    func testAMessageFromBeforeTheStartIsAskedForInTheRoom() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let gate = hold(thread.room, .UnknownRoom)
+        tap("Pecans", thread.composer)
+        try await waitUntil("called") { thread.room.count("send") == 1 }
+        let id = try XCTUnwrap(thread.room.ids.last)
+        type("Walnuts", thread.composer)
+        try await written()
+        prepares = { $0.answerKept { [] } }
+        disk.die()
+        gate.open()
+        try await restart()
+        _ = log.taken()
+        try await waitUntil("known") { isMarked() }
+        let next = try await enterRoom()
+        next.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        try await quietWindow(0.05)
+        XCTAssertFalse(next.room.calls.contains("locate \(id)"))
+        try await publish([question], in: next)
+        try await waitUntil("back") { next.composer.text == "Pecans\nWalnuts" }
+        XCTAssertEqual(next.room.count("locate \(id)"), 1)
+        _ = messages()
+        _ = log.taken()
+    }
+
+    /// The list has the mark by the core's draft, too.
+    func testTheCoreHasTheTextAsTheRoomsDraft() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        type("Walnuts", thread.composer)
+        try await isGone(thread)
+        clock.advance(by: CoreDraft.pause)
+        try await waitUntil("its draft") { room.room.drafts.last == "Walnuts" }
+        _ = messages()
+    }
+
+    /// It opens after all, as one that is new: with no error, box or edit from before.
+    func testAThreadThatIsThereAfterAllBeginsAnew() async throws {
+        let third = Records.message("r3", at: 25, mine: true, tmid: "p")
+        let room = try await enterRoom()
+        let before = try await enterThread(from: room, "p", [first, third])
+        before.model.edit("r1")
+        try await waitUntil("the edit") { before.model.writing.edit.isOpen }
+        let old = before.model.writing.edit
+        old.typed("Hazelnuts", base: old.version, withWord: nil)
+        try await written()
+        try await end()
+        let gate = disk.hold(.read)
+        try await start()
+        let next = try await enterRoom()
+        let thread = try await enterThread(from: next, "p", [first, third])
+        thread.model.sendAlsoToRoom(true)
+        let edit = thread.model.writing.edit
+        thread.model.edit("r3")
+        try await waitUntil("the edit") { edit.isOpen }
+        edit.typed("Cashews", base: edit.version, withWord: nil)
+        gate.open()
+        try await waitUntil("both") { edit.kept.count == 2 }
+        thread.room.onSend { _ in throw FfiError.MessageTooLong(max: 3) }
+        tap("Walnuts", thread.composer)
+        try await waitUntil("refused") { thread.composer.error != nil }
+        XCTAssertTrue(thread.composer.isAlsoToRoom)
+        // No page of the thread is left that would do it once more.
+        back()
+        next.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        try await publish([question], in: next)
+        try await waitUntil("moved") { next.composer.text == "Walnuts" }
+        try await publish([parent], in: next)
+        let again = try await enterThread(from: next)
+        XCTAssertNil(again.composer.error)
+        XCTAssertFalse(again.composer.isAlsoToRoom)
+        XCTAssertFalse(edit.isOpen)
+        XCTAssertTrue(edit.kept.isEmpty)
+        try await written()
+        for text in ["Hazelnuts", "Cashews"] { has(text, false) }
+        _ = messages()
+        _ = log.taken()
+    }
 }

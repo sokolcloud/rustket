@@ -301,6 +301,8 @@ public final class AccountModel: Identifiable {
             named: named, unseen: onUnseen, tell: tell, goesOn: goesOn,
             deletes: { [weak composers] in composers?.deletes($0, in: chat) },
             saidLost: { [weak leftRooms] in leftRooms?.saidGone(chat) },
+            lostByLeft: { [weak leftRooms] in leftRooms?.end(ofGone: chat) },
+            isThreadOnTop: { [isOnTop] in isOnTop(Chat(rid: chat.rid, thread: $0)) },
             threadIsGone: { [weak composers] in composers?.threadIsGone(chat) }, elsewhere: elsewhere)
         let desk = composers.desk(chat)
         let model =

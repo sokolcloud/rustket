@@ -101,11 +101,16 @@ final class LeftRooms {
         tell(L10n.mobile_room_left_gone(room: named(name)))
     }
 
+    /// What was not sent by the handles of a thread that is gone, but for what its page has told.
+    func end(ofGone thread: Chat) -> LeftEnd? {
+        rooms.filter { $0.chat == thread && !$0.isSaidGone }.compactMap { $0.exit.endOfRoom().end }.max()
+    }
+
     /// Only the thread is: the room, its other threads and what is on its way there stay.
     private func threadGone(_ left: Left) {
         let all = rooms.filter { $0.chat == left.chat }
         let name = left.exit.endOfRoom().name
-        let end = all.filter { !$0.isSaidGone }.compactMap { $0.exit.endOfRoom().end }.max()
+        let end = end(ofGone: left.chat)
         rooms.removeAll { $0.chat == left.chat }
         for one in all {
             // The store hears which of its messages have failed.
@@ -114,7 +119,12 @@ final class LeftRooms {
             one.opened.close()
         }
         threadIsGone(left.chat)
-        if let end { announce(end, end, in: left.chat, named: name) }
+        guard let end else { return }
+        if let page = openPages(left.chat.rid).first(where: { $0.chat == left.chat }) {
+            page.writing.losesWithThread(end)
+        } else {
+            tell(end.text(named(name)))
+        }
     }
 
     private func look(_ left: Left, isOver: Bool = false) {

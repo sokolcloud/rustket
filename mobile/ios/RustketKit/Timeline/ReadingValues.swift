@@ -67,6 +67,10 @@ struct RoomSurroundings {
     var deletes: @MainActor (String) -> Void = { _ in }
     /// The page has said that its thread is gone, and something of the person's with it.
     var saidLost: @MainActor () -> Void = {}
+    /// The thread of this page is gone: what the handles of it that were left would tell of it.
+    var lostByLeft: @MainActor () -> LeftEnd? = { nil }
+    /// The page of this thread of the room lies over the room's, with nothing over it.
+    var isThreadOnTop: @MainActor (String) -> Bool = { _ in false }
     /// The thread is not there any more, and the page is closed: what was typed needs another place.
     var threadIsGone: @MainActor () -> Void = {}
     /// A message that was looked for on this page stands on another one of the same room.

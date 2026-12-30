@@ -9,12 +9,14 @@ final class Composers {
         let edit: MessageEdit
         let line: OutLine
         let texts: RoomTexts
+        let tellers: ReplyTellers
     }
 
     private var desks: [Chat: Desk] = [:]
     private var isInFront = true
     private var isOnline = false
     private let store: TextStore
+    private let tellers = ReplyTellers()
     private let clock: ModelClock
     private let time: (any SendingTime)?
     private let log: @Sendable (String) -> Void
@@ -84,18 +86,22 @@ final class Composers {
         let composer = ComposerModel(before: { [store] in await store.saved() }, log: log)
         let line = OutLine(clock: clock, time: time, isInFront: isInFront)
         let edit = MessageEdit()
-        let texts = RoomTexts(chat, store, composer, edit, clock: clock, isOnline: isOnline, log: log)
+        let texts = RoomTexts(
+            chat, store, composer, edit, clock: clock, isOnline: isOnline, isInFront: isInFront, log: log)
         composer.keeper = texts
         line.keeper = texts
         if chat.thread == nil {
             texts.opens = { [weak self] in self?.discardGiven(chat.rid) }
+            texts.threads = { [weak self] in self?.threadsWithoutPage(chat.rid) ?? [] }
+            texts.threadIsGone = { [weak self] in self?.threadIsGone(Chat(rid: chat.rid, thread: $0)) }
         } else {
             texts.goesOn = { [weak self] in
                 // While somebody tries to open it once more the text stays under the fingers.
                 if let self, !isOnTop(chat) { threadIsGone(chat) }
             }
+            texts.unheard = { [weak self] in self?.desks[chat.room]?.texts.looksForThreads() }
         }
-        let desk = Desk(composer: composer, edit: edit, line: line, texts: texts)
+        let desk = Desk(composer: composer, edit: edit, line: line, texts: texts, tellers: tellers)
         desks[chat] = desk
         return desk
     }
@@ -123,13 +129,14 @@ final class Composers {
     func threadIsGone(_ thread: Chat) {
         guard !isOpening else { return }
         let (from, to) = (desk(thread), desk(thread.room))
+        // One that is tried again in the room may be on its way by now.
+        to.texts.looksAgain()
         let failed = store.failed(thread)
         let texts = failed.map(\.text) + [from.composer.givesAll()]
         let text = texts.reversed().reduce("") { ComposerText.back($1, $0) }
         if !text.isEmpty { to.composer.restore(Written(text: text, quotes: [])) }
         from.edit.threadIsGone()
         store.threadIsGone(thread, back: failed.map(\.number), to.composer.whole)
-        to.texts.changed()
         let ids = failed.compactMap(\.id)
         guard !ids.isEmpty else { return }
         given[thread.rid, default: []].formUnion(ids)
@@ -139,11 +146,21 @@ final class Composers {
     /// The page of the thread is not there any more. It may have been a try to open one that is gone.
     func left(_ thread: Chat) { desks[thread]?.texts.movesOn() }
 
+    /// The threads of the room in which a text waits and that would not hear of their end: one that somebody has a handle
+    /// of does, and one that is on top is being opened.
+    private func threadsWithoutPage(_ rid: String) -> Set<String> {
+        store.threadsWithTexts(rid).filter {
+            let thread = Chat(rid: rid, thread: $0)
+            return !isOnTop(thread) && desks[thread]?.texts.isWatched != true
+        }
+    }
+
     /// Once the disk has their texts: the core's copy is the only other one.
     private func discardGiven(_ rid: String) {
         guard given[rid] != nil else { return }
         Task {
-            await store.saved()
+            // However long it takes: a disk that is slow has the old file still.
+            await store.save().value
             guard let ids = given[rid], !store.isRefused || store.secrecy(rid) == .secret else { return }
             if desks[Chat(rid: rid)]?.texts.discard(ids) == true { given[rid] = nil }
         }
@@ -223,7 +240,10 @@ final class Composers {
     func scene(inFront: Bool) {
         let isBack = inFront && !isInFront
         isInFront = inFront
-        for desk in desks.values { desk.line.scene(inFront: inFront) }
+        for desk in desks.values {
+            desk.line.scene(inFront: inFront)
+            desk.texts.isInFront = inFront
+        }
         // Whether a message is on the core's disk by now has no number, and the last answer may be an error.
         if isBack { outbox?.look() }
     }

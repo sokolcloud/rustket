@@ -208,18 +208,20 @@ final class TextStore {
 
     /// The rows of the page as they are now.
     func saw(_ chat: Chat, _ rows: [MessageRow]) {
-        var known: [String: Int] = [:]
-        for message in messages where message.chat == chat {
-            if let id = message.id { known[id] = message.number }
+        var known: [String: (number: Int, chat: Chat)] = [:]
+        for message in messages where message.chat.rid == chat.rid {
+            if let id = message.id { known[id] = (message.number, message.chat) }
         }
         guard !known.isEmpty else { return }
         var (isSent, isOther) = (false, false)
         for row in rows {
-            guard let number = known[row.id] else { continue }
+            guard let (number, owner) = known[row.id] else { continue }
+            // A reply that the room shows too can be tried again there.
+            if row.isFailed { failed.insert(number) } else { failed.remove(number) }
+            guard owner == chat else { continue }
             if row.delivery == .sent {
                 isSent = remove(number)
             } else {
-                if row.isFailed { failed.insert(number) } else { failed.remove(number) }
                 let state = row.isUnsent ? State.stays : .going
                 if states[number] != state { (states[number], isOther) = (state, true) }
             }
@@ -231,6 +233,13 @@ final class TextStore {
     /// Of a thread that is gone: what the core will not send, in the order of the taps.
     func failed(_ thread: Chat) -> [Message] {
         messages.filter { $0.chat == thread && failed.contains($0.number) }
+    }
+
+    /// The threads of the room, but for those that are known to be gone, in which something of the person's waits: what
+    /// `chats` has, and the replies that failed, whoever hears of them.
+    func threadsWithTexts(_ rid: String) -> Set<String> {
+        let replies = messages.lazy.filter { self.failed.contains($0.number) }.map(\.chat)
+        return Set(chats.union(replies).subtracting(goneThreads).filter { $0.rid == rid }.compactMap(\.thread))
     }
 
     /// The thread is gone. Its draft and these messages stand in the composer of its room now, which has `written`; what
@@ -901,6 +910,8 @@ final class TextStore {
                 states[numbers] = .left
             }
             messages = before + messages
+            // They are older than the core's answer, which has named all that it had.
+            if coreWord == .known { _ = covers(Set(before.map(\.number))) }
             let read = KeptTexts(user: texts.user, drafts: texts.drafts, messages: before, edits: texts.edits)
             onDisk = read
             stays.hold(read)

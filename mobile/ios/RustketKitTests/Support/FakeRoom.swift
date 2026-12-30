@@ -165,7 +165,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private static func row(_ row: MessageRow, _ delivery: Delivery, maybeSent: Bool = false) -> MessageRow {
         Records.message(
             row.id, at: row.tsMs, revision: row.revision + 1, body: row.body, mine: row.author.isMe,
-            delivery: delivery, maybeSent: maybeSent)
+            delivery: delivery, maybeSent: maybeSent, tmid: row.tmid)
     }
 
     func rid() -> String { id }

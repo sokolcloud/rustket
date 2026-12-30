@@ -484,6 +484,30 @@ final class ThreadPagesTests: ThreadTestCase {
         _ = log.taken()
     }
 
+    /// The handle that was left has the message, the page has none: one sentence, whichever hears of the end first.
+    func testAMessageAtItsCallOnALeftHandleIsToldWithTheThread() async throws {
+        for isPageFirst in [true, false] {
+            let room = try await enterRoom()
+            let left = try await enterThread(from: room)
+            let gate = hold(left.room, .Refused(refusal: .messageGone))
+            tap("Walnuts", left.composer)
+            try await waitUntil("called") { left.room.count("send") == 1 }
+            back()
+            let page = try await enterThread(from: room)
+            for handle in isPageFirst ? [page, left] : [left, page] { try handle.room.end(.threadGone) }
+            try await waitUntil("closed") { app.places.count == 1 && left.detached == 1 && page.detached == 1 }
+            try await quietWindow(0.05)
+            XCTAssertEqual(messages(), [L10n.mobile_room_left_maybe_sent(room: Self.named)], "\(isPageFirst)")
+            gate.open()
+            try await waitUntil("in the room") { room.composer.text == "Walnuts" }
+            try await quietWindow(0.05)
+            XCTAssertEqual(messages(), [], "it was told")
+            type("", room.composer)
+            leave()
+        }
+        _ = log.taken()
+    }
+
     /// A notification of a thread whose opening is given up in the background asks for the thread again.
     func testAThreadFromANotificationIsAskedForAnewAfterTheBackground() async throws {
         let gate = Gate()

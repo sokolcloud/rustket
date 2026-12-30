@@ -398,6 +398,78 @@ final class ThreadSceneFlowTests: WritingFlowTestCase {
         try await waitUntil("nothing left", timeout: 30) { account.lostTexts().isEmpty }
     }
 
+    /// A failed reply and a draft wait in the thread that is about to be deleted, and its page was left.
+    private func leavesTexts() async throws -> Page {
+        try await enterScene()
+        let room = try await enterRoom()
+        open("alone", in: room)
+        let thread = try await page(Self.thread("alone"))
+        try await mock.answer(.send, .refused)
+        send("Never told", in: thread)
+        try await waitUntil("failed", timeout: 30) { thread.model.newest?.rows.contains(where: \.isFailed) == true }
+        try await waitUntil("the button", timeout: 30) { thread.model.writing.composer.state == .ready }
+        try await mock.answer(.send, .ok)
+        thread.model.writing.composer.typed("And the rest", base: thread.model.writing.composer.version)
+        app.setPath([.chat(Self.near)], for: account.id)
+        XCTAssertNil(app.messages.current)
+        return room
+    }
+
+    private func hasTheTexts(_ room: Page) async throws {
+        try await said(L10n.mobile_thread_closed_gone)
+        XCTAssertTrue(room.model.writing.composer.text == "Never told\nAnd the rest")
+        try await waitUntil("the core has forgotten it", timeout: 30) { account.lostTexts() == [.drafts] }
+        try await waitUntil("no mark of it", timeout: 30) { account.rooms.shown.row(Self.rid)?.unsent == nil }
+        try await quietWindow(0.3)
+        XCTAssertNil(app.messages.current)
+        XCTAssertTrue(isAt(Self.near))
+        room.model.writing.composer.typed("", base: room.model.writing.composer.version)
+        try await waitUntil("nothing left", timeout: 30) { account.lostTexts().isEmpty }
+    }
+
+    /// Nobody has a handle of the thread as it goes: the room finds it out.
+    func testAThreadThatIsDeletedWhileOnlyItsRoomIsOpen() async throws {
+        let room = try await leavesTexts()
+        try await mock.delete("demo-threads-alone", in: Self.rid)
+        try await hasTheTexts(room)
+    }
+
+    func testAThreadThatIsDeletedWhileItsRoomIsNotOpen() async throws {
+        _ = try await leavesTexts()
+        app.setPath([], for: account.id)
+        try await mock.delete("demo-threads-alone", in: Self.rid)
+        app.open(.chat(Self.near))
+        try await hasTheTexts(try await page(Self.near))
+    }
+
+    /// The room has the row too, and the thread neither a page nor a handle.
+    func testAReplyToTheRoomTooThatIsTriedAgainThereIsToldOfByTheRoom() async throws {
+        try await enterScene()
+        let room = try await enterRoom()
+        open("one", in: room)
+        try await failsForBoth(in: try await page(Self.thread("one")))
+        try await waitUntil("in the room", timeout: 30) { room.model.newest?.rows.contains(where: \.isFailed) == true }
+        app.setPath([.chat(Self.near)], for: account.id)
+        let failed = try XCTUnwrap(room.model.newest?.rows.first(where: \.isUnsent))
+        // Whether it has arrived is asked, and the answer waits.
+        let before = try await mock.count("GET", "/api/v1/chat.getMessage")
+        try await mock.answer(.message, .hold)
+        try await mock.answer(.send, .cut)
+        room.model.writing.retry(failed.id)
+        try await mock.heard(before + 1, "GET", "/api/v1/chat.getMessage")
+        try await waitUntil("on its way", timeout: 30) {
+            room.model.newest?.row(failed.id)?.delivery == .sending && !room.model.writing.isRetrying(failed.id)
+        }
+        XCTAssertNil(app.messages.current)
+        app.setPath([], for: account.id)
+        try await mock.answer(.send, .refused)
+        try await mock.answer(.message, .ok)
+        try await said(L10n.mobile_room_left_not_sent(room: "roadmap"))
+        try await quietWindow(0.3)
+        XCTAssertNil(app.messages.current)
+        try await mock.answer(.send, .ok)
+    }
+
     func testAThreadThatIsDeleted() async throws {
         try await enterScene()
         let room = try await enterRoom()

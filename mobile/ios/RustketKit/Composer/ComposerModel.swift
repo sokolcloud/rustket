@@ -456,7 +456,6 @@ public final class ComposerModel {
     /// The thread is gone: its text belongs to the room, and nothing else stays here. A message at its call may still
     /// come back.
     func givesAll() -> String {
-        stopLoading()
         let text = content.whole
         forgetError()
         content.clear()

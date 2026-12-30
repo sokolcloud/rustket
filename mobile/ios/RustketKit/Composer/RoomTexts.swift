@@ -29,6 +29,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     private let coreDraft: CoreDraft
     /// While a page has the room open.
     private var unsent: Unsent?
+    /// Of a room, for as long.
+    private var missing: MissingThreads?
     /// Of that page: a message from before stands in the field again.
     private var cameBack: @MainActor (LeftEnd) -> Void = { _ in }
     /// A page has the room, or whoever waits for a message there after it was left.
@@ -37,22 +39,36 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     private var calls: (any RoomCalls)?
     /// A page has the room.
     var opens: @MainActor () -> Void = {}
+    /// Of a room: its threads whose first message is asked for once the room does not show it, and what is done with the
+    /// texts of one that is gone.
+    var threads: @MainActor () -> Set<String> = { [] }
+    var threadIsGone: @MainActor (String) -> Void = { _ in }
+    /// The last handle of the page is gone.
+    var unheard: @MainActor () -> Void = {}
     /// Something is here again of a thread that is gone.
     var goesOn: @MainActor () -> Void = {}
     /// Whoever typed here is not signed in any more.
     private var isDropped = false
     /// The account is online.
-    var isOnline: Bool { didSet { if isOnline != oldValue { unsent?.online(isOnline) } } }
+    var isOnline: Bool {
+        didSet {
+            guard isOnline != oldValue else { return }
+            unsent?.online(isOnline)
+            looksForThreads()
+        }
+    }
+    /// The app is not in the background.
+    var isInFront: Bool { didSet { looksForThreads() } }
 
     init(
         _ chat: Chat, _ store: TextStore, _ composer: ComposerModel, _ edit: MessageEdit, clock: ModelClock,
-        isOnline: Bool, log: @escaping @Sendable (String) -> Void
+        isOnline: Bool, isInFront: Bool, log: @escaping @Sendable (String) -> Void
     ) {
         self.chat = chat
         self.store = store
         (self.composer, self.edit) = (composer, edit)
         self.clock = clock
-        self.isOnline = isOnline
+        (self.isOnline, self.isInFront) = (isOnline, isInFront)
         self.log = log
         coreDraft = CoreDraft(clock: clock)
         composer.isInMemoryOnly = store.secrecy(chat.rid) == .secret
@@ -143,7 +159,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     func watched(_ on: Bool) {
         isWatched = on
-        if !on { store.unwatched(chat) }
+        guard !on else { return }
+        store.unwatched(chat)
+        unheard()
     }
 
     /// What is known of the room's encryption, or whether the disk takes anything, may have changed.
@@ -156,10 +174,17 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         if composer.isOnDisk != isOnDisk { composer.isOnDisk = isOnDisk }
         editFollows()
         followed()
+        looksForThreads()
     }
 
     /// It may be known now what the core has, or something was left behind here.
     func asksForLeft() { unsent?.go() }
+
+    /// Whether the first message of a thread is asked for may have changed.
+    func looksForThreads() { missing?.go() }
+
+    /// The store hears of the room's rows as the core has them now.
+    func looksAgain() { _ = unsent?.now }
 
     /// Throws the messages of a thread away that is gone; their texts are in the room's composer. False: nobody has the
     /// room open.
@@ -173,7 +198,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     func open(
         _ calls: any RoomCalls, tracker: CallTracker, cameBack: @escaping @MainActor (LeftEnd) -> Void = { _ in },
-        room: @escaping @MainActor () -> TimelineSnapshot?
+        threadGone: @escaping @MainActor () -> Void = {}, room: @escaping @MainActor () -> TimelineSnapshot?
     ) {
         guard !isDropped else { return }
         self.cameBack = cameBack
@@ -183,16 +208,30 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         coreDraft.open(calls)
         unsent = Unsent(self, calls, tracker: tracker, clock: clock, isOnline: isOnline, room: room, log: log)
         unsent?.go()
+        if chat.thread == nil {
+            missing = MissingThreads(
+                calls, tracker: tracker, threads: { [weak self] in self?.askable ?? [] },
+                isGone: { [weak self] in
+                    self?.threadIsGone($0)
+                    threadGone()
+                }, log: log)
+        }
         opens()
     }
 
-    func look(_ room: TimelineSnapshot) { unsent?.look(room) }
+    private var askable: Set<String> { isOnline && isInFront ? threads() : [] }
+
+    func look(_ room: TimelineSnapshot) {
+        unsent?.look(room)
+        missing?.look(room)
+    }
 
     /// The room is about to be left.
     func close() {
         coreDraft.close()
         unsent?.end()
-        (unsent, calls, cameBack) = (nil, nil, { _ in })
+        missing?.end()
+        (unsent, missing, calls, cameBack) = (nil, nil, nil, { _ in })
         if composer.isUnconfirmed { composer.isUnconfirmed = false }
     }
 

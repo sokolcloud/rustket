@@ -5,6 +5,7 @@ import RustketCore
 @MainActor
 final class RoomExit: RoomOut {
     private let line: OutLine
+    private let tellers: ReplyTellers
     private let tracker: CallTracker
     private let log: @Sendable (String) -> Void
     /// Nil once closed.
@@ -50,9 +51,13 @@ final class RoomExit: RoomOut {
     }
     private var left: Left?
 
-    init(_ calls: any RoomCalls, line: OutLine, tracker: CallTracker, log: @escaping @Sendable (String) -> Void) {
+    init(
+        _ calls: any RoomCalls, line: OutLine, tellers: ReplyTellers = ReplyTellers(), tracker: CallTracker,
+        log: @escaping @Sendable (String) -> Void
+    ) {
         self.calls = calls
         self.line = line
+        self.tellers = tellers
         self.tracker = tracker
         self.log = log
         last = calls.snapshot()
@@ -114,6 +119,7 @@ final class RoomExit: RoomOut {
         guard calls != nil, !line.isRetrying(id), now.unsent(id) != nil, ComposerLine.of(now.header) == .field else {
             return
         }
+        tellers.tried(id, in: now)
         let place = line.takePlace(self, retry: id)
         Task {
             await retry(id, at: place)
@@ -223,7 +229,7 @@ final class RoomExit: RoomOut {
     /// `changed` runs after each change; with true when it was waited for long enough.
     func leaveRoom(_ changed: @escaping @MainActor (Bool) -> Void) {
         page = nil
-        let others = last.rows.lazy.filter { !self.last.owns($0) }.map(\.id)
+        let others = last.rows.lazy.filter { !self.tellers.tells($0, in: self.last) }.map(\.id)
         left = Left(
             rows: line.onItsWay.union(last.waiting).subtracting(others), waiting: last.waiting, cameBack: untold,
             changed: changed)

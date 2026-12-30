@@ -1018,16 +1018,25 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   background breaks off takes its page with it; one from outside the app is asked for anew at the return.
 - **How it ends.** `threadGone` closes the thread alone; the room, its other threads and what is on its way there stay.
   The end of the room closes both, and the room says it, once. If something in the thread was not known to be sent, the
-  sentence about a left room says so with the room's name, once, whatever handles the thread had.
+  sentence about a left room says so with the room's name, once, whatever handles the thread had: the page tells for
+  those that were left, whichever hears of the end first (`RoomSurroundings.lostByLeft`, `RoomWriting.losesWithThread`).
 - **What was typed in a thread that is gone goes to its room** (`Composers.threadIsGone`): once the core says
-  `threadGone`, and when an opening by the thread's own first message is refused since that is gone. The messages that
-  failed and the draft stand, in their order, before what the room's composer has, as a message that comes back does: on
-  a line of their own, never in an open edit, and in one step on the disk as well. The quotes, the box and the edits of
-  the thread go. The core forgets its copies of the messages once the disk has their texts and the room is open, now or
-  later. A message at its call is told of as perhaps sent, and its text follows if it comes back; the file has it with
-  the room from the start. One that the core has taken is the core's and is not copied: when the core does not know it
-  after all, the room asks the server for it (`Unsent`). In a room that is encrypted all of this is in memory only. Text
-  that is typed while such a thread is tried once more stays on its page and follows when the page goes.
+  `threadGone`, when an opening by the thread's own first message is refused since that is gone, and when the room has
+  found it out (below). The messages that failed and the draft stand, in their order, before what the room's composer
+  has, as a message that comes back does: on a line of their own, never in an open edit, and in one step on the disk as
+  well. The quotes, the box and the edits of the thread go. The core forgets its copies of the messages once the disk
+  has their texts, however long it takes, and the room is open, now or later. A reply that was tried again in the room
+  is the core's again and stays there. A message at its call is told of as perhaps sent, and its text follows if it
+  comes back; the file has it with the room from the start. One that the core has taken is the core's and is not copied:
+  when the core does not know it after all, the room asks the server for it (`Unsent`). In a room that is encrypted all
+  of this is in memory only. Text that is typed while such a thread is tried once more stays on its page and follows
+  when the page goes.
+- **A thread that goes while nobody has a handle of it** is found out by its room (`MissingThreads`), as long as the
+  room is open, the app not in the background and the account online. When the first message of a thread in which a
+  draft, an edit or a failed reply waits is not among the room's rows, `locate` asks for it: once for each opening of
+  the room and once more each time that it leaves the rows, for they may only have moved on. "Message gone" alone
+  counts; the page of the room then says that the thread is deleted. After any other answer the next opening of the room
+  asks again.
 - **The parent** stands first and is no reply. While it is not there `RoomModel.parent` says so, loading or failed, in
   its place; `loadOlder` asks for it again.
 - **Reading.** Each page reports the rows that are before the eyes, and only the page on top does. The app never calls
@@ -1041,9 +1050,9 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   reply's thread is opened anew.
 - **Writing.** The composer is the thread's, with the box "Also send to channel" (`RoomModel.alsoToRoom`,
   `AlsoSendBox`): it follows the server's word until the person chooses. A message that comes back brings its box back.
-  The box is not on the disk. A reply that the room shows too is told of by its thread, not by the room as well, and by
-  neither when it fails in a page that the person has before their eyes (`TimelineSnapshot.owns`,
-  `RoomWriting.showsFailure`). `RoomWriting.wantsField` says that one came to write, until the field has the focus
+  The box is not on the disk. A reply that the room shows too is told of by its thread, or by the room once it was tried
+  again there, never by both (`ReplyTellers`), and by neither when it fails in a page that the person has before their
+  eyes (`RoomWriting.showsFailure`). `RoomWriting.wantsField` says that one came to write, until the field has the focus
   (`fieldHasFocus`).
 - **The bell** (`RoomModel.bell`, `ring`) and "Follow" and "Unfollow" of the menu are changes of a message as above, one
   at a time for a thread.
@@ -1053,10 +1062,12 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   yet.
 - An edit ends, and a deletion counts, on every page of the room: the same message can be shown in the room and its
   thread.
-- Known: a thread that is deleted while nobody has a handle of it keeps what was typed there, and its room the mark,
-  until somebody asks for the thread by its first message. A reply that the core has taken and cannot send once the
-  thread is gone stays with the core, which marks the room, and no page shows it; so does its copy of a text that was
-  moved when the process ends before the room was open.
+- Known: a reply that the core still has when its thread goes, and that then fails, stays with the core, which marks the
+  room, and no page shows it or can throw it away. So does one that had failed before the app was started: then only the
+  thread's draft moves. `KeptMessage` does not say that a message has failed, and only a row does. The core's copy of a
+  text that was moved stays the same way when the process ends before the room was open: the words are in the field and
+  in the core. A first message that the room has not shown since it was opened and has asked for already can be deleted
+  without the room noticing before it is opened again.
 
 ### An edit
 
