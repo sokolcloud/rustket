@@ -105,7 +105,7 @@ pub fn start() -> MockRc {
             "on must be options, login, code, mail, me, rooms, avatars, history, read, sync, \
              info, message, thread, threads, send, change, react, edit, delete, pin, star, \
              unread, follow, people, roles, member, role, mute, remove, ignore, block, \
-             create, hide or report",
+             create, hide, report, file, media or confirm",
         )?;
         let how = How::named(&param("how")).ok_or(
             "how must be ok, hold, cut, not-found, error or limit, for a write, people and roles \
@@ -140,9 +140,28 @@ pub fn start() -> MockRc {
             | "Message_AllowPinning"
             | "Message_AllowStarring"
             | "Message_ShowDeletedStatus"
-            | "Threads_enabled" => {
+            | "Threads_enabled"
+            | "FileUpload_Enabled"
+            | "FileUpload_Enabled_Direct" => {
                 let on = value.parse::<bool>();
                 json!(on.map_err(|_| "value must be true or false")?)
+            }
+            "FileUpload_MaxFileSize" => {
+                let number = value.parse::<i64>().ok().filter(|n| *n >= -1);
+                json!(number.ok_or("value must be a whole number from -1")?)
+            }
+            "FileUpload_MediaTypeWhiteList" | "FileUpload_MediaTypeBlackList" => json!(value),
+            "FileUpload_Storage_Type" => {
+                let grid = match value.as_str() {
+                    "FileSystem" => false,
+                    "GridFS" => true,
+                    _ => return Err("value must be FileSystem or GridFS"),
+                };
+                let world = s.world.as_ref();
+                let world = world.ok_or("this scene has no rows of its own")?;
+                world.set_storage(grid);
+                // No public setting: the app hears nothing.
+                return Ok(json!({}));
             }
             _ => return Err("key must be a setting that --help names"),
         };
@@ -158,12 +177,14 @@ pub fn start() -> MockRc {
     on_server(&control, &servers, "POST", "pushServer", |s, r| {
         s.push.set_server(r)
     });
-    let lists: [(&str, List); 5] = [
+    let lists: [(&str, List); 7] = [
         ("reads", World::reads),
         ("sent", World::sent),
         ("changes", World::changes),
         ("members", World::members),
         ("reports", World::reports),
+        ("uploads", World::uploads),
+        ("downloads", World::downloads),
     ];
     for (name, list) in lists {
         on_server(&control, &servers, "GET", name, move |s, _| {

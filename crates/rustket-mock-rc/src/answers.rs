@@ -1,6 +1,6 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
 //! of the room list, of an open room, of threads, of a send, of the changes of
-//! a message, of people, of reports and of the pictures from now on.
+//! a message, of people, of reports, of the pictures and of files from now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -65,6 +65,12 @@ pub enum On {
     Hide,
     /// Of a message or of a person.
     Report,
+    /// The bytes of an uploaded file or of its thumbnail.
+    File,
+    /// `rooms.media`.
+    Media,
+    /// `rooms.mediaConfirm`.
+    Confirm,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -98,7 +104,8 @@ struct Kind {
 pub struct Answers(Arc<Mutex<HashMap<On, Kind>>>);
 
 impl Answers {
-    /// `world` lists every send, change, act on a person and report, also one that its route never sees.
+    /// `world` lists every send, change, act on a person, report and request for
+    /// or of a file, also one that its route never sees.
     pub fn install(mock: &MockRc, world: Option<World>) -> Self {
         let answers = Self::default();
         let all = answers.clone();
@@ -111,6 +118,9 @@ impl Answers {
                 Some(world) if on.is_change() => world.change_came(r),
                 Some(world) if on.is_act() => world.member_came(r),
                 Some(world) if on == On::Report => world.report_came(r),
+                Some(world) if on == On::File => world.file_came(r),
+                Some(world) if on == On::Media => world.media_came(r),
+                Some(world) if on == On::Confirm => world.confirm_came(r),
                 _ => {}
             }
             all.take(on)
@@ -121,11 +131,13 @@ impl Answers {
     /// Without `not-found` for a page, a send and a change: the client takes a
     /// 404 that is not the API's for a server without the endpoint and asks an
     /// older method for the page instead; no server that the app knows is
-    /// without the others.
+    /// without the others. For the two steps of an upload the client has no
+    /// other way, so a 404 is a failure like another.
     pub fn set(&self, on: On, how: How) -> Result<(), &'static str> {
-        let writes = matches!(on, On::Send | On::Report) || on.is_change() || on.is_act();
+        let step = matches!(on, On::Media | On::Confirm);
+        let writes = step || matches!(on, On::Send | On::Report) || on.is_change() || on.is_act();
         let of_people = matches!(on, On::People | On::Roles);
-        if (writes || on == On::History) && how == How::NotFound {
+        if ((writes && !step) || on == On::History) && how == How::NotFound {
             return Err("how must not be not-found for history or a write");
         }
         if !writes && !of_people && matches!(how, How::Lost | How::Refused) {
@@ -138,6 +150,8 @@ impl Answers {
             How::Ok => std::mem::take(&mut kind.gate).open(),
             // What is held was done already: its answer breaks off.
             How::Cut | How::Lost if writes => std::mem::take(&mut kind.gate).cut(),
+            // The first half of the bytes is there.
+            How::Cut if on == On::File => std::mem::take(&mut kind.gate).cut(),
             _ => {}
         }
         Ok(())
@@ -154,6 +168,7 @@ impl Answers {
         };
         Take::Instead(match kind.how {
             How::Ok => return Take::Route,
+            How::Hold if on == On::File => return Take::HoldRest(kind.gate.clone()),
             How::Hold => return Take::Hold(kind.gate.clone()),
             How::Lost => return Take::Lose,
             How::Cut => Reply::cut(),
@@ -240,6 +255,9 @@ impl On {
             "create" => Self::Create,
             "hide" => Self::Hide,
             "report" => Self::Report,
+            "file" => Self::File,
+            "media" => Self::Media,
+            "confirm" => Self::Confirm,
             _ => return None,
         })
     }
@@ -273,6 +291,9 @@ impl On {
             ("POST", "/api/v1/subscriptions.unread") => Self::Unread,
             ("POST", "/api/v1/chat.followMessage" | "/api/v1/chat.unfollowMessage") => Self::Follow,
             ("GET", path) if path.starts_with("/avatar/") => Self::Avatars,
+            ("GET", path) if path.starts_with("/file-upload/") => Self::File,
+            ("POST", path) if path.starts_with("/api/v1/rooms.media/") => Self::Media,
+            ("POST", path) if path.starts_with("/api/v1/rooms.mediaConfirm/") => Self::Confirm,
             (method, path) => return Self::of_people(method, path.strip_prefix("/api/v1/")?),
         })
     }

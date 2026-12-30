@@ -6,9 +6,10 @@
 //! `messaging/unread/unreadMessages.ts`, `lib/rooms`). The requests and controls of single messages: `messages`;
 //! what the user sends: `sending`; what the user changes: `changes`; people,
 //! what is done to them and reports: `people`; threads:
-//! `threads`; what a phone is told of: `pushing`.
+//! `threads`; files: `files`; what a phone is told of: `pushing`.
 
 mod changes;
+mod files;
 mod messages;
 mod people;
 mod pushing;
@@ -27,6 +28,7 @@ pub use self::changes::OWN_EMOJI;
 use self::sending::Echo;
 use self::threads::Said;
 use crate::avatars::{self, Look};
+use crate::files::File;
 use crate::mock_rc::{MockRc, Reply, Request, fixture};
 use crate::rows::{Mention, Row, TOMAS, User, What, iso, mention, merge, message, paragraphs};
 
@@ -104,6 +106,16 @@ struct State {
     members: Vec<(Instant, Value)>,
     /// The answer of [`World::reports`], the same.
     reports: Vec<(Instant, Value)>,
+    /// The files that have an address.
+    files: Vec<File>,
+    /// The answer of [`World::uploads`], each with its `rooms.media`'s arrival.
+    uploads: Vec<(Instant, Value)>,
+    /// What the sent files may hold together ([`files::KEPT`]).
+    most_sent: usize,
+    /// How often each file was asked for, by its id.
+    downloads: Vec<(String, u32)>,
+    /// Files come without their length ([`World::set_storage`]).
+    grid: bool,
     /// Those of `permissions.listAll`.
     permissions: Vec<Value>,
     echo: Echo,
@@ -164,6 +176,11 @@ impl World {
             changes: vec![],
             members: vec![],
             reports: vec![],
+            files: vec![],
+            uploads: vec![],
+            most_sent: files::KEPT,
+            downloads: vec![],
+            grid: false,
             permissions: permissions["update"]
                 .as_array()
                 .cloned()
@@ -203,6 +220,7 @@ impl World {
         mock.route_fn("POST", "/api/v1/chat.sendMessage", move |r| sender.send(r));
         world.route_changes(mock);
         world.route_people(mock);
+        world.route_files(mock);
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world

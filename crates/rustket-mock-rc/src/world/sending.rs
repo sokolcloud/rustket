@@ -102,7 +102,7 @@ impl World {
 
     pub(super) fn send(&self, r: &Request) -> Reply {
         let mut state = self.lock();
-        let m = match state.take(r) {
+        let m = match state.take(&r.json()["message"]) {
             Ok(m) => m,
             Err(reply) => return *reply,
         };
@@ -116,16 +116,19 @@ impl World {
 }
 
 impl State {
-    /// Keeps the message of `r`, or says why not.
-    fn take(&mut self, r: &Request) -> Result<Value, Box<Reply>> {
-        let sent = r.json()["message"].clone();
-        if let Some(refusal) = self.no_thread(&sent) {
+    /// `Message_MaxAllowedSize`.
+    pub(super) fn most(&self) -> u64 {
+        let most = self.mock.setting("Message_MaxAllowedSize");
+        most.and_then(|v| v.as_u64()).unwrap_or(MOST)
+    }
+
+    /// Keeps the message `sent`, or says why not.
+    pub(super) fn take(&mut self, sent: &Value) -> Result<Value, Box<Reply>> {
+        if let Some(refusal) = self.no_thread(sent) {
             return Err(refusal);
         }
         let text = sent["msg"].as_str().unwrap_or_default();
-        let most = self.mock.setting("Message_MaxAllowedSize");
-        let most = most.and_then(|v| v.as_u64()).unwrap_or(MOST);
-        if text.encode_utf16().count() as u64 > most {
+        if text.encode_utf16().count() as u64 > self.most() {
             let code = "error-message-size-exceeded";
             let error = format!("Message size exceeds Message_MaxAllowedSize [{code}]");
             return Err(coded(&error, code).into());
@@ -171,7 +174,7 @@ impl State {
         self.kept += 1;
         let made = format!("{rid}-m{}", self.next());
         let mut m = message(&made, &rid, &me, &ts, &What::Text(text));
-        merge(&mut m, &sent);
+        merge(&mut m, sent);
         merge(
             &mut m,
             &json!({"rid": rid, "ts": ts, "_updatedAt": iso(now)}),
@@ -301,7 +304,7 @@ impl State {
     }
 
     /// Tells of a sent message with the records as they are now.
-    fn tell_sent(&self, m: &Value) {
+    pub(super) fn tell_sent(&self, m: &Value) {
         let row = self.rows.iter().position(|row| m["rid"] == row.rid());
         let Some(row) = row.filter(|row| readable(&self.rows[*row])) else {
             return;

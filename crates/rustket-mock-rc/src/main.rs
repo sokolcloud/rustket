@@ -11,6 +11,7 @@ mod avatars;
 mod changeable;
 mod control;
 mod crew;
+mod files;
 mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
 mod mock_rc;
@@ -95,18 +96,26 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              hide       rooms.hide: the app hides the empty direct message that it made for
                         a block, once the person is blocked; not in member
              report     chat.reportMessage and moderation.reportUser
+             file       the bytes of an uploaded file or its thumbnail (/file-upload/…)
+             media      rooms.media, the first step of an upload: the bytes
+             confirm    rooms.mediaConfirm, the second: the message
         how  ok         as the scene does; also lets go what is held. For the writes (send,
-                        the changes, member and its five, create, hide and report), cut and
-                        lost end what is held under the same name too: its connection
-                        breaks off, and what it did stays
+                        the changes, member and its five, create, hide, report, media and
+                        confirm), cut and lost end what is held under the same name
+                        too: its connection breaks off, and what it did stays
              hold       the answer waits for ok (the request is listed at once, and has
                         its effect at once: a held read marks the room and tells the
                         sockets, a held send is in the room, a held change is done, and
                         echo says when the sockets hear); the app gives up after 60
-                        seconds, so let it go before
+                        seconds, so let it go before. A file: its length and the first
+                        half of its bytes come, the last 10 KiB of a half over 64 KiB
+                        in small pieces for as long as it is held, so that the app
+                        counts nearly half; the rest waits for ok, and cut breaks it
+                        off there
              cut        the connection breaks off without an answer
-             not-found  a 404 that is not the API's; refused for the writes and history,
-                        where the client then asks an older method
+             not-found  a 404 that is not the API's; refused for history, where the
+                        client then asks an older method, and for the writes but media
+                        and confirm
              error      a 500
              limit      the next request only: a 429 that asks for 2 seconds (by the
                         machine's clock); then ok
@@ -161,6 +170,24 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        characters of its words, which are not kept (Unicode
                                        code points, as the app counts them). done: the server
                                        took it
+    GET  /__mock/uploads?id=1          every rooms.media that came in whole with a file, in
+                                       order, and what its confirm said: {\"uploads\":[{
+                                       \"rid\",\"file\",\"size\",\"sha256\",
+                                       \"sentMime\",\"mime\",\"nameLength\",
+                                       \"tmid\",\"textLength\",\"captionLength\",
+                                       \"confirms\",\"confirmed\",\"atMs\"}]}. file: the id it got, null for one cut,
+                                       failed, limited or refused; sha256: of the file's
+                                       bytes, in hex; sentMime: the type the app said;
+                                       mime: the one the server keeps, by the name's
+                                       extension where the app said
+                                       application/octet-stream; the lengths in
+                                       Unicode code points, never a name or a text;
+                                       tmid: as the confirm said it;
+                                       confirms: how many came for this file; confirmed:
+                                       whether one of them made the message
+    GET  /__mock/downloads?id=1        how often each file was asked for, by its id:
+                                       {\"downloads\":[{\"file\",\"count\"}]}, those cut,
+                                       held, failed and unknown too
     POST /__mock/echo?id=1&how=<how>   when the sockets hear of what the user sent or changed, also
                                        of what is done to a person:
         how  after      once its answer is written, let go or lost, as from the start
@@ -181,6 +208,18 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
               Message_AllowEditing_BlockEditInMinutes,
               Message_AllowDeleting_BlockDeleteInMinutes   how old a message may be; 0: any
                                                            age
+              FileUpload_Enabled, FileUpload_Enabled_Direct  true or false: files at all,
+                                                           files in direct messages
+              FileUpload_MaxFileSize                       the largest file in bytes; -1:
+                                                           any size, 0: none is taken
+              FileUpload_MediaTypeWhiteList,
+              FileUpload_MediaTypeBlackList                types with commas between them
+                                                           (video/*); empty: no list
+              FileUpload_Storage_Type                      FileSystem, as from the start, or
+                                                           GridFS, the real server's
+                                                           default: files come without their
+                                                           length, since it compresses them.
+                                                           The app hears nothing of it
     GET  /__mock/pushTokens?id=1       the devices' push tokens the server holds, the oldest
                                        registration first: {\"tokens\":[{\"user\",\"app\",
                                        \"kind\",\"token\"}]}. kind: apn or gcm; token: its first
@@ -199,8 +238,8 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                    Registered or OfficialGateway stays so in a new session.
 
 The next controls, rooms to version, change what the server holds and tell the live
-sockets. They, reads, sent, changes, members, reports and echo work in the scenes with
-rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode the values.
+sockets. They, reads, sent, changes, members, reports, uploads, downloads and echo work
+in the scenes with rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
                                        a message, the room's last one from now on:
@@ -213,8 +252,8 @@ rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode t
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
                                        (refused in \"reading\", \"changes\", \"threads\",
-                                       \"people\" and \"many-messages\", which have a clock of
-                                       their own)
+                                       \"people\", \"files\" and \"many-messages\", which have
+                                       a clock of their own)
     POST /__mock/rooms?id=1&do=reply&rid=<rid>&tmid=<message id>&from=<username>&text=<text>
                                        a reply in the thread of this message, or of the one
                                        it is a reply to: {\"id\":\"<message id>\"}. &mention=
@@ -296,7 +335,8 @@ to sign in on: the web app at /home?loginClient=desktop and a page for each serv
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
-messages of \"reading\", \"changes\", \"threads\" and \"people\" (example.com and example.org).
+messages of \"reading\", \"changes\", \"threads\", \"people\" and \"files\" (example.com and
+example.org).
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

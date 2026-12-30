@@ -7149,7 +7149,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
   of theirs. The same goes for the messages of `demo-blocks` in `reading`,
-  `changes`, `threads` and `people` (`example.com`, `example.org`).
+  `changes`, `threads`, `people` and `files` (`example.com`, `example.org`).
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7158,8 +7158,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   read-only and an encrypted one, and two the user is not in: a channel to
   preview and a private room that refuses. `many-messages` has a room of 3,000
   messages, `changes` is `reading` with six rooms more, `threads` is
-  `changes` with another room of threads and `people` is `threads` with four
-  rooms more (all below). The five have a clock that shows 21 December 2026 12:00 UTC when the
+  `changes` with another room of threads, `people` is `threads` with four
+  rooms more and `files` is `people` with four more (all below). The six have a
+  clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
   `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
@@ -7197,7 +7198,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report`
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm`
   with `&how=ok|hold|cut|not-found|error|limit` (for the writes, `people` and
   `roles` also `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
@@ -7212,12 +7213,29 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   `chat.getThreadMessages`, `threads` `chat.getThreadsList` and `send`
   `chat.sendMessage`. `limit` refuses the
   next request only, for 2 seconds; `not-found` is refused for `history`, since
-  the client then asks an older method, and for the writes. A held `read` marks
+  the client then asks an older method, and for the writes but `media` and
+  `confirm`. A held `read` marks
   the room at once, only its answer waits.
   `reads` lists the `subscriptions.read` and `chat.readThread` that reached the
   server, with the newest message of the room then and the machine's time; the
   reading of a thread has its `tmid` too and its newest reply. What is held is
   answered as it was when it was asked for.
+- **Files against the mock** (`files.rs`, `world/files.rs`; the scene `files`,
+  its table at the head of `scenes.rs`). `demo-pictures` has a picture of every
+  shape and kind and the ones that go wrong (broken, an SVG that says PNG, over
+  8 MiB, missing), `demo-files` the documents, a sound and a film,
+  `demo-inbox` is for sending into and `demo-no-uploads` is a direct message
+  that takes no file (`FileUpload_Enabled_Direct` is off: the server has no
+  such setting for one room). In every scene with rows `rooms.media` keeps up
+  to 64 MiB of files in memory and refuses in the server's order and words, and
+  `rooms.mediaConfirm` makes the message; a second confirm of a file makes a
+  second message, as on the server. `answer` has `file`, `media` and `confirm`;
+  a held `file` sends the first half of its bytes. The real server's default
+  storage compresses files and so says no length: `setting` with
+  `FileUpload_Storage_Type=GridFS` does the same, and a progress then has no
+  total. `uploads` lists the files that came with their SHA-256 and the lengths
+  of their names and texts, never these themselves; `downloads` counts the
+  requests for each file.
 - **Sending against the mock** (`world/sending.rs`). In every scene with rows
   `chat.sendMessage` keeps the message under the client's id, reads the room for
   the user and refuses in the order and words of the server's `canSendMessage`,

@@ -13,7 +13,8 @@
 //! | `reading` | `sign-in` with rooms that have a history, below |
 //! | `changes` | `reading` with six rooms more, below, the permissions of the server's roles over messages, a time limit for editing and deleting, and the emoji `:tea_time:` |
 //! | `threads` | `changes` with another `demo-threads`, below: `changes` has the permissions, settings and rooms in which a message of a thread is edited and deleted, `reading` alone has not |
-//! | `people` | `threads` with four rooms more, below, the permissions of the server's roles over members and direct messages, and Nils, who is in no other scene |
+//! | `people` | `threads` with four rooms more, below, the permissions of the server's roles over members and direct messages, and Nils |
+//! | `files` | `people` with pictures and files to look at, open and send in four rooms more, below, and the server's settings for uploads |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
 //! | `two-factor-app` | then a code of the app: `123456` or the backup code `ABCD-1234` |
 //! | `two-factor-mail` | then a mailed code; the first login mails it |
@@ -67,7 +68,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes`, `threads`, `people` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads`, `people`, `files` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -182,6 +183,54 @@
 //! id `demo-dm-<username>`. Nobody is blocked; Tomás is ignored in
 //! `demo-blocks`, as in `reading`.
 //!
+//! The rooms of `files` that `people` does not have (`files.rs`), all read.
+//! The messages are of the 21st from 08:00, four minutes apart, in the order in
+//! which they stand here, `<rid>-<word>`. The id of a message's file is
+//! `<rid>-<word>-file`, that of its thumbnail `<rid>-<word>-file-thumb`. The
+//! server makes a thumbnail within 480 × 360 of a picture that is not smaller
+//! than that on both sides; the message then says the thumbnail's sides.
+//!
+//! | Word in `demo-pictures`, "pictures" | The picture |
+//! |---|---|
+//! | `landscape`, `tall`, `wide` | JPEG of 1600 × 1000, 420 × 1680 and 2000 × 320, each with a thumbnail |
+//! | `tiny` | PNG of 8 × 8 |
+//! | `no-sides` | JPEG of 400 × 300; the message does not say so |
+//! | `wrong-sides` | JPEG of 400 × 200; the message says 300 × 300 |
+//! | `two` | "Which one is yours?" with two JPEG, the files `two-file` and `two-file2`; the server itself makes one of each upload |
+//! | `caption` | Maya's, with "The blue one stood by the sink.", which the server keeps as `image_alt` |
+//! | `quote` | Maya's "The window is new." under a quote of `landscape` |
+//! | `gif`, `webp` | a clock that moves: 4 pictures of 320 × 240, 5 of 240 × 180 |
+//! | `broken` | `door.jpg`: the head of a JPEG, then rubbish |
+//! | `svg` | `table.png`, by name and type a PNG, is an SVG |
+//! | `large` | JPEG of 8 MiB and a byte, with a thumbnail |
+//! | `missing` | its address answers 404 |
+//!
+//! | Word in `demo-files`, "files" | The file |
+//! |---|---|
+//! | `pdf` | `plan.pdf`, two pages, with the caption "The plan, two pages" |
+//! | `text`, `csv`, `html`, `zip` | `friday.txt`, `boxes.csv`, `invitation.html`, `papers.zip` (Maya's) |
+//! | `audio` | `bell.mp3`, 2.6 seconds, two tones in turn |
+//! | `video` | `ball.mp4`, 3 seconds of 320 × 240, H.264 with a tone |
+//! | `unknown` | `lathe.bin`, 4 KiB of `application/octet-stream` |
+//! | `long-name` | a PDF whose name has 300 characters, a `/` and a U+202E among them |
+//! | `slow` | `model.bin`, 3 MiB |
+//! | `empty` | `empty.txt` without a byte |
+//! | `missing` | `receipt.pdf`; its address answers 404 |
+//! | `thread` | Sam's "Who has the list of the tools?" with the reply `thread-r1`, `tools.csv` by Inês, which the room does not show |
+//!
+//! | Id, name | What it is |
+//! |---|---|
+//! | `demo-inbox`, "inbox" | a channel to send into: `leo`, and `thread` (Priya's) with the reply `thread-r1` by Inês |
+//! | `demo-no-uploads`, "Sam Okafor" | a direct message, `sam` and `own`: Maya reads and writes, and files are refused. The server has no such setting for one room: `FileUpload_Enabled_Direct` is off, so that Priya's and Leo's direct messages take none either. It is Maya's direct message with Sam: writing to him or blocking him here uses it and makes no `demo-dm-sam` |
+//!
+//! The settings: files of at most 5 MiB (`FileUpload_MaxFileSize` 5242880);
+//! refused are `image/svg+xml`, as by default, `application/x-msdownload` and
+//! `application/x-msdos-program` (`FileUpload_MediaTypeBlackList`). The last
+//! two are both an `.exe`. The app refuses by the same settings before it
+//! sends, and so one that it is told to be `x-msdownload`. When nobody tells it
+//! the type, it says `application/octet-stream`, the server makes
+//! `x-msdos-program` of that and the name, and it is the server that refuses.
+//!
 //! What the people say of themselves, in every scene with rows of its own:
 //!
 //! | Who | Status text | Bio | Time zone |
@@ -191,7 +240,7 @@
 //! | Tomás | none | "Keeps the store room." | 1 hour ahead |
 //! | Inês | "On the train" | none | UTC |
 //! | Sam, `person-01` … | none | none | not said |
-//! | Nils (`demo-nils`, `nils`), only in `people` | none | none | not said; he has no name but the user name |
+//! | Nils (`demo-nils`, `nils`), only in `people` and `files` | none | none | not said; he has no name but the user name |
 //!
 //! What a server with rows of its own answers, that is every scene but
 //! `fixtures` and `wrong-password` (`world.rs`). `/__mock/rooms`,
@@ -227,7 +276,10 @@
 //! | `users.info` (`userId`, `username`; either finds by both) | the person with status, status text, bio and time zone, `canViewAllInfo` false: no mail address, no server roles. Of Maya herself both. 400 "User not found." |
 //! | `channels.roles`, `groups.roles` | who has a role in the room, by user name. 400 for an unknown, an archived or the other kind of room |
 //! | `rooms.membersOrderedByRole`, `im.members` | the members, by role, status and name, and by user name; `filter`, `status[]`, `offset`, `count` |
-//! | `channels.addOwner` … `groups.removeLeader`, `rooms.muteUser`, `rooms.unmuteUser`, `channels.kick`, `groups.kick`, `teams.removeMember`, `chat.ignoreUser`, `im.create`, `im.blockUser` and the methods `blockUser` and `unblockUser`, `rooms.hide`, `rooms.open` | by the server's rules (`world/people.rs`), with its lines in the room, and refused in its order and words. Who may comes from `permissions.listAll`: outside `people` nobody may but ignore, block and hide. Told to the sockets as `/__mock/echo` says; listed by `/__mock/members`, but for `rooms.open` |
+//! | `channels.addOwner` … `groups.removeLeader`, `rooms.muteUser`, `rooms.unmuteUser`, `channels.kick`, `groups.kick`, `teams.removeMember`, `chat.ignoreUser`, `im.create`, `im.blockUser` and the methods `blockUser` and `unblockUser`, `rooms.hide`, `rooms.open` | by the server's rules (`world/people.rs`), with its lines in the room, and refused in its order and words. Who may comes from `permissions.listAll`: outside `people` and `files` nobody may but ignore, block and hide. Told to the sockets as `/__mock/echo` says; listed by `/__mock/members`, but for `rooms.open` |
+//! | `/file-upload/<id>/<name>` | the file with its type, its length and `attachment` with its name. 404 for an unknown id; then 403 without the user's credentials (`rc_uid` and `rc_token` in the query or as cookies, or the headers) and for a file of a room Maya is not in. A deleted message takes its files along, unless it has replies. The files of the scenes other than `files` are not there. No ranges |
+//! | `rooms.media/<rid>` | keeps the file in memory, all of them up to 64 MiB, then the oldest go. Refused in this order: 403 for an unknown room and a private one Maya is not in; no file; `error-file-too-large`; `error-file-upload-disabled`; `error-direct-message-file-upload-not-allowed`; `error-invalid-file-type`; an empty one (`file-too-small`); a JPEG, PNG, GIF or WebP by its type whose bytes are none, and any BMP. (The server also takes an SVG that is called one of these, as in `svg`; the mock does not.) Whether Maya may write there is asked by the confirm |
+//! | `rooms.mediaConfirm/<rid>/<file id>` | the file's message, with `msg` as its text and `description` as its caption, in the thread of `tmid`; it does and is told what one of `chat.sendMessage` is, and refused like it. 403 as above, `invalid-file` for an unknown id. A second confirm makes a second message and answers with the first, as the server does. A thumbnail here is the picture itself under an id of its own with the sides of a thumbnail; `image_preview` is left out; the turn in a JPEG's EXIF data is not looked at |
 //! | `chat.reportMessage`, `moderation.reportUser` | taken, and nothing changes; listed by `/__mock/reports`. 400 for blank words (of a person only for none), an unknown message or person, a message in a private room Maya is not in |
 //!
 //! What every server answers about push notifications (`push.rs`,
@@ -302,6 +354,7 @@ use serde_json::{Value, json};
 use crate::avatars::{self, Look};
 use crate::changeable;
 use crate::crew;
+use crate::files;
 use crate::login::{self, Factor, OldMail};
 use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
@@ -313,7 +366,7 @@ use crate::world::{OWN_EMOJI, Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 21] = [
+const SCENES: [(&str, Setup); 22] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -352,21 +405,23 @@ const SCENES: [(&str, Setup); 21] = [
         Some(world)
     }),
     ("threads", |m| Some(threads(m, vec![], vec![]))),
-    ("people", |m| {
-        let world = threads(m, crew::rooms(), vec![NILS]);
-        // The defaults of 8.9.1, as in `may_change`.
-        let moderators: &[&str] = &["admin", "owner", "moderator"];
-        let owners: &[&str] = &["admin", "owner"];
-        world.allow(&[
-            ("set-owner", owners),
-            ("set-moderator", owners),
-            ("set-leader", owners),
-            ("mute-user", moderators),
-            ("remove-user", moderators),
-            ("edit-team-member", moderators),
-            ("create-d", &["admin", "user", "bot", "app"]),
-            ("view-d-room", &["admin", "user", "bot", "app", "guest"]),
-        ]);
+    ("people", |m| Some(people(m, vec![]))),
+    ("files", |m| {
+        let (rooms, held) = files::rooms(&m.url());
+        let world = people(m, rooms);
+        world.hold(held);
+        for (id, value) in [
+            ("FileUpload_Enabled", json!(true)),
+            ("FileUpload_Enabled_Direct", json!(false)),
+            ("FileUpload_MaxFileSize", json!(5 << 20)),
+            ("FileUpload_MediaTypeWhiteList", json!("")),
+            (
+                "FileUpload_MediaTypeBlackList",
+                json!("image/svg+xml,application/x-msdownload,application/x-msdos-program"),
+            ),
+        ] {
+            m.set_setting(id, value);
+        }
         Some(world)
     }),
     ("many-messages", |m| {
@@ -550,6 +605,28 @@ fn threads(mock: &MockRc, rooms: Vec<Row>, people: Vec<User>) -> World {
     let world = with_history(mock, rows, people);
     may_change(mock, &world);
     mock.set_setting("Threads_enabled", json!(true));
+    world
+}
+
+/// `threads` with the rooms of `crew.rs` and `rooms` more, the permissions of
+/// the server's roles over people, and Nils.
+fn people(mock: &MockRc, rooms: Vec<Row>) -> World {
+    let mut rows = crew::rooms();
+    rows.extend(rooms);
+    let world = threads(mock, rows, vec![NILS]);
+    // The defaults of 8.9.1, as in `may_change`.
+    let moderators: &[&str] = &["admin", "owner", "moderator"];
+    let owners: &[&str] = &["admin", "owner"];
+    world.allow(&[
+        ("set-owner", owners),
+        ("set-moderator", owners),
+        ("set-leader", owners),
+        ("mute-user", moderators),
+        ("remove-user", moderators),
+        ("edit-team-member", moderators),
+        ("create-d", &["admin", "user", "bot", "app"]),
+        ("view-d-room", &["admin", "user", "bot", "app", "guest"]),
+    ]);
     world
 }
 

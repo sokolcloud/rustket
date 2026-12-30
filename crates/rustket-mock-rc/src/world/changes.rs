@@ -778,10 +778,17 @@ impl State {
     }
 
     /// The message goes, or stays as "message removed" by `by` (`shown`). The
-    /// room has one less either way.
+    /// room has one less either way. Its files go too, but for those of a
+    /// message with replies.
     pub(super) fn take_out(&mut self, (row, i): Place, shown: bool, by: &Value) -> Vec<News> {
         let now = self.now();
         let by = json!({"_id": by["_id"], "username": by["username"]});
+        let m = self.at((row, i));
+        if m["tcount"].as_u64().is_none_or(|n| n == 0) {
+            let files = m["files"].as_array().into_iter().flatten();
+            let files: Vec<_> = files.map(|f| f["_id"].clone()).collect();
+            self.drop_files(&files);
+        }
         let r = &mut self.rows[row];
         let id = r.messages[i]["_id"].clone();
         let mut news = vec![News::Room];

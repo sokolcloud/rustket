@@ -61,7 +61,8 @@
 //!   its route and may answer in its place, or hold or lose the route's answer.
 //! - **After an answer**: [`Reply::then`] runs once the answer is written or
 //!   broken off.
-//! - **Log**: every REST request ([`MockRc::requests`]) and every client DDP
+//! - **Log**: every REST request ([`MockRc::requests`]; a body over 1 MiB is
+//!   left out) and every client DDP
 //!   frame ([`MockRc::ddp_frames`]), with bounded waits that fail the test
 //!   instead of hanging.
 
@@ -89,6 +90,17 @@ pub const TOKEN: &str = "C5uOer_1-xJf6DBAgdPSOWfFWJPFL76k7wC_qx64k42";
 pub const WAIT: Duration = Duration::from_secs(10);
 /// The most unread bytes [`MockRc::unread_ddp_bytes`] counts.
 pub const UNREAD_PEEK: usize = 64 << 10;
+/// The longest body that the log of requests keeps.
+const MOST_LOGGED: usize = 1 << 20;
+/// The longest body that is read: a file of the server's default limit of
+/// 100 MiB and what a form puts around it. A longer one drops the connection.
+const MOST_READ: usize = 101 << 20;
+/// A part of a held body ([`Reply::body_held`]) longer than this comes with
+/// its last [`SLOW_END`] bytes in pieces of [`SLOW_PIECE`], 150 ms apart,
+/// until the gate opens: for 77 seconds, longer than a test waits.
+const SLOW_FROM: usize = 64 << 10;
+const SLOW_END: usize = 10 << 10;
+const SLOW_PIECE: usize = 20;
 
 /// A fixture of `crates/rocketchat/tests/fixtures/`.
 pub fn fixture(name: &str) -> String {
@@ -239,7 +251,9 @@ impl Reply {
     }
 
     /// The same reply with only its head and the first `sent` bytes of its
-    /// body sent at once, the rest once `gate` opens.
+    /// body sent, the rest once `gate` opens. Of more than 64 KiB the last
+    /// 10 KiB trickle until then: a client that counts only now and then what
+    /// it has always gets another piece to count by, whatever held it up.
     pub fn body_held(mut self, sent: usize, gate: &Gate) -> Self {
         self.body_gate = Some((sent, gate.clone()));
         self
@@ -396,6 +410,10 @@ pub enum Take {
     Instead(Reply),
     /// Its route answers, and the answer is sent once the gate opens.
     Hold(Gate),
+    /// Its route answers; the head and the first half of the body are sent,
+    /// the end of a long half slowly ([`Reply::body_held`]), and the rest once
+    /// the gate opens.
+    HoldRest(Gate),
     /// Its route does its work, and the connection breaks off where the
     /// answer would be sent.
     Lose,
@@ -1231,12 +1249,21 @@ async fn serve_http<S: AsyncRead + AsyncWrite + Unpin>(server: &Arc<Shared>, mut
         Take::Route => route(),
         Take::Instead(reply) => reply,
         Take::Hold(gate) => route().held(&gate),
+        Take::HoldRest(gate) => {
+            let reply = route();
+            let len = reply.bytes.as_ref().map_or(reply.body.len(), Vec::len);
+            reply.body_held(len / 2, &gate)
+        }
         Take::Lose => Reply {
             cut: true,
             ..route()
         },
     };
     {
+        let mut req = req;
+        if req.raw.len() > MOST_LOGGED {
+            (req.raw, req.body) = (Vec::new(), String::new());
+        }
         let mut st = server.lock();
         st.requests.push(req);
     }
@@ -1285,13 +1312,32 @@ async fn answer<S: AsyncRead + AsyncWrite + Unpin>(server: &Shared, mut s: S, re
     let rest = match &reply.body_gate {
         Some((sent, gate)) => {
             let sent = (*sent).min(body.len());
-            out.extend_from_slice(&body[..sent]);
+            let mut at = sent - if sent > SLOW_FROM { SLOW_END } else { 0 };
+            out.extend_from_slice(&body[..at]);
             if s.write_all(&out).await.is_err() || s.flush().await.is_err() {
                 return;
             }
             out.clear();
-            gate.wait().await;
-            &body[sent..]
+            let mut open = std::pin::pin!(gate.wait());
+            let open = loop {
+                if at == sent {
+                    break open.await;
+                }
+                tokio::select! {
+                    biased;
+                    open = &mut open => break open,
+                    () = tokio::time::sleep(Duration::from_millis(150)) => {}
+                }
+                let end = sent.min(at + SLOW_PIECE);
+                if s.write_all(&body[at..end]).await.is_err() || s.flush().await.is_err() {
+                    return;
+                }
+                at = end;
+            };
+            if !open {
+                return;
+            }
+            &body[at..]
         }
         None => body,
     };
@@ -1359,6 +1405,9 @@ async fn read_request<S: AsyncRead + Unpin>(s: &mut S) -> Option<Request> {
                         .flatten()
                 })
                 .unwrap_or(0);
+            if len > MOST_READ {
+                return None;
+            }
             break (end, len);
         }
     };

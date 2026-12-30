@@ -5388,6 +5388,7 @@ dependencies = [
  "rcgen",
  "rustket-ffi",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",

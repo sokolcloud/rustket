@@ -12,6 +12,7 @@ use rustket_ffi::{
 use super::*;
 
 mod changes;
+mod files;
 mod people;
 mod reading;
 mod sending;
