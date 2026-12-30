@@ -149,10 +149,7 @@ final class RoomOverTests: RoomReadingTestCase {
 
     /// The room is left while it is still on its way: it would lie over the rooms.
     func testNoneComesAfterItsRoomWasLeft() async throws {
-        var count = 3
-        // Before, the system drops the way back while an alert is on its way: the page stays until the next way.
-        if #available(iOS 27, *) { count = 4 }
-        for index in 0..<count {
+        for index in 0..<4 {
             try await openRoom()
             let (what, show, _) = kinds[index]
             show()

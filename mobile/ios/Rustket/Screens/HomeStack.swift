@@ -18,15 +18,14 @@ struct HomeStack: View {
         PageStack(path: path) {
             RoomListScreen(app: app, account: account, onTitle: $onTitle)
                 .wayLine(app, of: account)
-                .navigationDestination(for: HomePlace.self) { place in
-                    Group {
-                        switch place {
-                        case .room(let rid): RoomScreen(app: app, account: account, rid: rid).id(rid)
-                        case .account: AccountScreen(title: title, app: app, account: account)
-                        }
-                    }
-                    .wayLine(app, of: account, at: place)
+        } page: { place in
+            Group {
+                switch place {
+                case .room(let rid): RoomScreen(app: app, account: account, rid: rid).id(rid)
+                case .account: AccountScreen(title: title, app: app, account: account)
                 }
+            }
+            .wayLine(app, of: account, at: place)
         }
         .background { WayVoice(app: app, account: account) }
         // On screen it is seen where it was done, by ear nowhere: also when the room has gone meanwhile.

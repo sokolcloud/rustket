@@ -22,7 +22,8 @@ final class StackStartTests: XCTestCase {
             PageStack(path: $way.path) {
                 Text(verbatim: "Root")
                     .navigationTitle(Text(verbatim: "Root"))
-                    .navigationDestination(for: Int.self) { Text(verbatim: "Page \($0)") }
+            } page: {
+                Text(verbatim: "Page \($0)")
             }
         }
     }
@@ -67,6 +68,51 @@ final class StackStartTests: XCTestCase {
             try await Task.sleep(for: .seconds(1))
             XCTAssertEqual(pages.viewControllers.count, 1, "the page has come again")
             XCTAssertEqual(way.path, [])
+        }
+    }
+
+    /// The stack was asked for its size, so it began empty; then its page came before its root was drawn.
+    func testBackFromAPageThatCameBeforeTheRoot() async throws {
+        let way = Way([])
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = UIWindow(windowScene: try XCTUnwrap(scene))
+        defer { window.leave() }
+        let screen = UIHostingController(rootView: Screen(way: way))
+        _ = screen.sizeThatFits(in: window.bounds.size)
+        way.path = [1]
+        window.rootViewController = screen
+        window.makeKeyAndVisible()
+        try await waitUntil("the page") { self.stack(in: screen)?.viewControllers.count == 2 }
+        let pages = try XCTUnwrap(stack(in: screen))
+        // As soon as a finger can.
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(pages.viewControllers.first?.children.count, 0, "the root is drawn")
+        try await drawRoot(pages)
+        pages.popViewController(animated: true)
+        try await waitUntil("the way back", timeout: 5) { way.path.isEmpty && pages.transitionCoordinator == nil }
+        XCTAssertEqual(pages.viewControllers.count, 1, "the page has come again")
+    }
+
+    /// What iOS 26 does while an alert comes, on every system. Nothing in the root can tell of it: it was never drawn.
+    func testPagesThatUIKitRefusesOverAnUndrawnRootAreAskedForAgain() async throws {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        for (path, name) in [([1, 2], "another page"), ([], "back")] {
+            let way = Way([1])
+            let window = UIWindow(windowScene: try XCTUnwrap(scene))
+            defer { window.leave() }
+            window.rootViewController = UIHostingController(rootView: Screen(way: way))
+            window.makeKeyAndVisible()
+            try await waitUntil("the page") { self.stack(in: window.rootViewController)?.viewControllers.count == 2 }
+            let pages = try XCTUnwrap(stack(in: window.rootViewController))
+            try await waitUntil("the page at rest") { pages.transitionCoordinator == nil }
+            XCTAssertEqual(pages.viewControllers.first?.children.count, 0, "the root is drawn")
+            let refusal = try Refusal(pages)
+            defer { refusal.end() }
+            refusal.left = 1
+            way.path = path
+            try await waitUntil(name) { pages.viewControllers.count == path.count + 1 }
+            XCTAssertEqual(refusal.left, 0, "nothing was refused: \(name)")
+            XCTAssertEqual(way.path, path, "the app's own path is another one: \(name)")
         }
     }
 

@@ -43,12 +43,11 @@
             case .swiftui:
                 PageStack(path: $path) {
                     Color(.systemGroupedBackground)
-                        .navigationDestination(for: Int.self) { _ in
-                            Page().ignoresSafeArea()
-                                .navigationTitle(Text(verbatim: TrialWords.room))
-                                .navigationBarTitleDisplayMode(.inline)
-                                .toolbar { ToolbarItemGroup { tools } }
-                        }
+                } page: { _ in
+                    Page().ignoresSafeArea()
+                        .navigationTitle(Text(verbatim: TrialWords.room))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItemGroup { tools } }
                 }
             }
         }

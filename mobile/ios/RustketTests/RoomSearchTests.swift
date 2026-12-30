@@ -31,7 +31,8 @@ final class RoomSearchTests: XCTestCase {
                 .navigationTitle(Text(verbatim: "Rooms"))
                 .navigationBarTitleDisplayMode(.inline)
                 .modifier(RoomSearch(rooms: rooms, isCovered: { !cover.isInFront || !cover.path.isEmpty }))
-                .navigationDestination(for: Int.self) { _ in Text(verbatim: "Page") }
+            } page: { _ in
+                Text(verbatim: "Page")
             }
             .environment(\.texts, texts)
             .environment(\.scenePhase, .active)
@@ -351,7 +352,7 @@ final class RoomSearchTests: XCTestCase {
 
 /// Makes a stack refuse changes of its pages.
 @MainActor
-private final class Refusal {
+final class Refusal {
     /// So many more.
     var left = 0
     private let method: Method
