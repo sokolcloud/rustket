@@ -30,6 +30,7 @@ extension ComposerValue {
         case .unknown?:
             hasField = false
             keepsPlace = true
+            keepsAttachPlace = !model.writing.edit.isOpen
         case .field?:
             line = note.map { Line($0, failures: failures, in: texts) }
             chosen = composer.chosen

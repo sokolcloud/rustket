@@ -45,13 +45,16 @@ final class KeptTextTests: XCTestCase {
 
     /// The app starts over a file with these; an id of nil is a call that the end of the process has cut.
     private func start(
-        draft: String? = nil, messages: [String?] = [], size: UIContentSizeCategory = .large,
+        draft: String? = nil, messages: [String?] = [], edit: String? = nil, size: UIContentSizeCategory = .large,
         clock: ModelClock = .system
     ) async throws {
         let texts = KeptTexts(
             user: "maya", drafts: draft.map { [Chat(rid: RoomStage.rid): .init(text: $0, quotes: [], at: 1)] } ?? [:],
-            messages: messages.map { .init(chat: Chat(rid: RoomStage.rid), id: $0, text: Self.text, quotes: [], at: 1) }
-        )
+            messages: messages.map {
+                .init(chat: Chat(rid: RoomStage.rid), id: $0, text: Self.text, quotes: [], at: 1)
+            },
+            edits: edit.map { [Chat(rid: RoomStage.rid): [.init(message: $0, base: nil, text: Self.text, at: 1)]] }
+                ?? [:])
         try texts.encoded()?.write(to: files.file("a.json"))
         stage = try await RoomStage(size: size, clock: clock, texts: files)
     }
@@ -185,6 +188,33 @@ final class KeptTextTests: XCTestCase {
             try await waitUntil("the list") { self.stage.controller.map { !$0.view.isHidden } ?? false }
             try await settle()
             try check("\(size.rawValue)")
+            try await end()
+        }
+    }
+
+    /// Nothing can be attached to an edit: no place is kept for that. The bar over the field comes with the room.
+    func testTheTextOfAnEditKeepsItsPlaceFromTheFirstFrame() async throws {
+        for size in Self.sizes {
+            try await start(edit: "29", size: size)
+            let gate = Gate()
+            stage.account.onOpen { _ in await gate.pass() }
+            stage.account.opens(with: Records.timeline(rows()))
+            watchFromHere()
+            stage.app.open(.room(rid: RoomStage.rid))
+            try await waitUntil("the first frames") { (self.watch?.looks.count ?? 0) > 10 }
+            XCTAssertEqual(watch?.looks.first?.length, Self.text.utf16.count, "the first frame is without the text")
+            gate.open()
+            try await waitUntil("the list") { self.stage.controller.map { !$0.view.isHidden } ?? false }
+            try await settle()
+            XCTAssertTrue(try XCTUnwrap(stage.model).writing.edit.isOpen)
+            let fields = try XCTUnwrap(watch?.looks).map(\.field)
+            let last = try XCTUnwrap(fields.last)
+            XCTAssertGreaterThan(last.height, 60, "three lines")
+            for (number, field) in fields.enumerated()
+            where abs(field.width - last.width) >= 0.5 || abs(field.height - last.height) >= 0.5 {
+                XCTFail("\(size.rawValue): frame \(number): the field \(field) for \(last)")
+                break
+            }
             try await end()
         }
     }

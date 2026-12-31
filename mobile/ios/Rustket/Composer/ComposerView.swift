@@ -419,7 +419,7 @@ final class ComposerView: UIView {
 
     /// What the buttons before the field take of its width. Under it they take none.
     private func before(_ isStacked: Bool) -> CGFloat {
-        isField && !isStacked ? (value.attach == nil ? 1 : 2) * (Self.button + Self.gap) : 0
+        isField && !isStacked ? (value.attach == nil && !value.keepsAttachPlace ? 1 : 2) * (Self.button + Self.gap) : 0
     }
 
     /// Of the row, beside the field itself.

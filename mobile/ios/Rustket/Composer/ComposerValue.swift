@@ -125,6 +125,8 @@ struct ComposerValue: Equatable, Unprinted {
     var also: Also?
     /// Beside the field; nil: nothing can be sent with a message here.
     var attach: Attach?
+    /// Nobody knows yet whether files may be sent: the field is as wide as it will be if they may, as in most rooms.
+    var keepsAttachPlace = false
     /// Over all else, with a field or without.
     var uploads: [Upload] = []
     /// The person has come to write: the field gets the keyboard.
