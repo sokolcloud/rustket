@@ -110,7 +110,8 @@ final class FileRulesTests: XCTestCase {
     func testOneFileIsOpenedAndSharedWithoutItsName() {
         let one = face(RowRecords.file(name: "plan.pdf"))
         XCTAssertEqual(
-            names(one), ["Open file", "Quote", "Copy text", "Select text…", "Share file", "More"])
+            names(one),
+            ["Open file", "Quote", "Copy text", "Select text…", "Share file", "More", "Bob: User info"])
         XCTAssertEqual(names(face(RowRecords.file(media: .audio))).first, "Play")
         XCTAssertEqual(names(face(RowRecords.image())).prefix(1), ["Open picture"])
         XCTAssertTrue(names(face(RowRecords.image())).contains("Share file"))

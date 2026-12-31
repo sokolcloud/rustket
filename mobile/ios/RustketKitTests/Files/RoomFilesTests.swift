@@ -195,6 +195,21 @@ final class RoomFilesTests: WritingAppTestCase {
         XCTAssertEqual(room.count("detach"), 0)
     }
 
+    func testNothingOpensUnderTheCardOfAPersonNorAfterIt() async throws {
+        gives("application/pdf", held: true)
+        let (model, _) = try await enter(file())
+        model.files.tap(place)
+        app.openCard(ofAuthor: "u-bob", in: model)
+        XCTAssertNotNil(app.people?.over)
+        gate.open()
+        try await waitLoaded(model)
+        try await quietWindow(0.1)
+        XCTAssertNil(model.files.handed)
+        app.people?.closeOver()
+        try await quietWindow(0.05)
+        XCTAssertNil(model.files.handed, "nor later")
+    }
+
     func testNothingOpensOverAnotherPage() async throws {
         gives("application/pdf", held: true)
         let (model, _) = try await enter(file())

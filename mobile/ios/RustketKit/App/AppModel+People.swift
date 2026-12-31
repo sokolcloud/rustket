@@ -63,6 +63,8 @@ extension AppModel {
         endWays()
         room.laid = nil
         room.closeViewer()
+        // Nor does one come that is still loading.
+        room.files.goesOn()
         room.files.close()
     }
 
