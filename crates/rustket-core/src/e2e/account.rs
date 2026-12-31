@@ -197,13 +197,17 @@ impl<A: E2eApi> E2eManager<A> {
             blocking(move || encrypt_v2(&jwk, &pw, &uid)).await??
         };
         self.check(t)?;
-        // A secret store failure is not fatal: the key and the passphrase stay in
-        // memory for this session (the user is asked again next start).
+        // Nobody has seen the passphrase yet, and a manager lives only until the
+        // app closes (on a phone: goes to the background). Keys whose passphrase
+        // is kept nowhere are not uploaded: the server would ask for it for ever.
+        let kept = self.inner.secrets.set_pending_passphrase(&passphrase).await;
+        self.check_after_secret_write(t).await?;
+        kept.inspect_err(
+            |e| tracing::warn!(error = %e, "cannot store the generated E2E passphrase"),
+        )?;
+        // The key itself may be missing: the passphrase opens the backup again.
         if let Err(e) = self.inner.secrets.set_private_key(&private_jwk).await {
             tracing::warn!(error = %e, "cannot cache the E2E key");
-        }
-        if let Err(e) = self.inner.secrets.set_pending_passphrase(&passphrase).await {
-            tracing::warn!(error = %e, "cannot store the generated E2E passphrase");
         }
         self.check_after_secret_write(t).await?;
         match self

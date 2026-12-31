@@ -86,6 +86,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at once.
 - Android app: the button to the newest reply counts new replies also in a thread that
   had none when you opened it.
+- Desktop and Android apps: the first sign-in with end-to-end encryption no longer makes
+  keys whose password it cannot keep. When the device's secret store refused the new
+  password, the keys went to the server all the same, and after a restart the app asked for
+  a password that you may never have seen. Now it says that the secret store could not be
+  used, and "Retry" makes the keys.
 
 ## [0.7.0] - 2026-12-30
 

@@ -706,6 +706,10 @@ Rustket mapping:
   connections before the `force_logout` stream message goes out (`MeteorService` closes
   synchronously, the streamer awaits `isEmitAllowed` first) [live], so in practice these arrive as
   a failed resume.
+  New keys are uploaded only once the passphrase generated for them is stored: nobody has seen it
+  yet, and lost it would leave a backup that nobody can open. When the store refuses it the start
+  fails as for a read error below; a store that refuses only the private key stops nothing, since
+  the stored passphrase opens the backup at the next start.
   A secret store read error is never treated as "no cached key" (nothing is deleted; the start
   fails; it is retried only by the user's Retry, since each attempt may show the system unlock
   prompt, while a failed `e2e.fetchMyKeys` is retried with backoff and on resync). The public key

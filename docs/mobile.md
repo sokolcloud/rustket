@@ -4821,7 +4821,11 @@ session runs; `Refused { EncryptionNotWaiting }` when the snapshot's
 
 Secrets: the private key (`rustket-e2e:<server>:<user>:private_key`) and a
 generated passphrase not saved yet (`…:pending_passphrase`) live in the
-host's secret store, never in a file. A sign-out the person chooses and the
+host's secret store, never in a file. New keys are uploaded only once the
+passphrase made for them is stored: the manager that made it is gone with the
+next suspension, and nobody could open the backup afterwards. A store that
+refuses it leaves the account `Failed { Storage }`, the server without keys,
+until `encryption_retry`. A sign-out the person chooses and the
 removal of the server delete both, with the token (the same pending
 deletion and retry as the token's); a sign-out the server ended deletes the
 key and keeps the passphrase, the only copy, for the next sign-in, and so
@@ -4994,9 +4998,11 @@ read when the call is made:
   between). A text whose envelope would be larger than a client keeps is
   refused `Refused { EncryptedTooLarge }` with nothing shown. A message
   whose encryption fails after the call (the keys went meanwhile: a
-  suspension, a sign-out) is not sent: its row is `Failed` with
-  `EncryptionRequired`; `retry_send` encrypts it again with the key of that
-  moment once the header allows sending. A message accepted for
+  suspension, a new session) is not sent: its row waits and is tried again
+  by itself, with growing pauses, and is encrypted with the key of that
+  moment; after the last try, and at once when its envelope would be too
+  large, it is `Failed` with `EncryptionRequired`, and `retry_send` tries
+  again once the header allows sending. A message accepted for
   encryption is only ever sent encrypted: its retry is refused
   `EncryptionRequired` while the room's key is not usable, also where the
   server allows unencrypted messages (a message accepted as plain text may

@@ -1450,17 +1450,39 @@ async fn logout_during_start_leaves_no_secrets() {
     assert!(api.st().uploaded.is_empty());
 }
 
-struct ReadOnlyStore(MemoryStore);
+/// A store that refuses to write the keys that end in one of `refused`.
+struct RefusingStore {
+    mem: MemoryStore,
+    refused: Mutex<&'static [&'static str]>,
+}
 
-impl SecretStore for ReadOnlyStore {
-    fn get(&self, key: &str) -> crate::secrets::Result<Option<String>> {
-        self.0.get(key)
+impl RefusingStore {
+    fn new(refused: &'static [&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            mem: MemoryStore::new(),
+            refused: Mutex::new(refused),
+        })
     }
-    fn set(&self, _key: &str, _value: &str) -> crate::secrets::Result<()> {
-        Err(SecretError::Timeout)
+}
+
+impl SecretStore for RefusingStore {
+    fn get(&self, key: &str) -> crate::secrets::Result<Option<String>> {
+        self.mem.get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> crate::secrets::Result<()> {
+        if self
+            .refused
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| key.ends_with(r))
+        {
+            return Err(SecretError::Timeout);
+        }
+        self.mem.set(key, value)
     }
     fn delete(&self, key: &str) -> crate::secrets::Result<()> {
-        self.0.delete(key)
+        self.mem.delete(key)
     }
 }
 
@@ -1472,10 +1494,9 @@ async fn secret_store_failures_do_not_block_unlock() {
         public_key: Some(k.my_public.clone()),
         private_key: Some(k.my_envelope.clone()),
     };
-    let store: Arc<dyn SecretStore> = Arc::new(ReadOnlyStore(MemoryStore::new()));
     let m = E2eManager::new(
         api.clone(),
-        store,
+        RefusingStore::new(&["private_key", "pending_passphrase"]),
         &ServerId("srv".into()),
         ME,
         enabled(),
@@ -1484,22 +1505,49 @@ async fn secret_store_failures_do_not_block_unlock() {
     m.start().await.unwrap();
     m.submit_password(&k.my_passphrase).await.unwrap();
     assert_eq!(m.account_state(), AccountE2eState::Ready);
+}
 
-    // First-time creation with a broken store still uploads and keeps the
-    // passphrase in memory.
+/// The generated passphrase is all that opens new keys elsewhere, and nobody has
+/// seen it yet: without a place for it they are not uploaded.
+#[tokio::test]
+async fn new_keys_wait_until_their_passphrase_is_stored() {
     let api = MockApi::default();
-    let store: Arc<dyn SecretStore> = Arc::new(ReadOnlyStore(MemoryStore::new()));
-    let m = E2eManager::new(
-        api.clone(),
-        store,
-        &ServerId("srv".into()),
-        ME,
-        enabled(),
-        config(),
-    );
+    let store = RefusingStore::new(&["pending_passphrase"]);
+    let manager = || {
+        E2eManager::new(
+            api.clone(),
+            store.clone(),
+            &ServerId("srv".into()),
+            ME,
+            enabled(),
+            config(),
+        )
+    };
+    let m = manager();
+    let e = m.start().await.unwrap_err();
+    assert!(matches!(e, E2eManagerError::Secret(_)), "{e:?}");
+    assert!(matches!(m.account_state(), AccountE2eState::Error(_)));
+    assert!(api.st().uploaded.is_empty());
+    assert!(m.pending_passphrase().is_none());
+
+    // The user's retry, once the store takes it. The key alone may be refused:
+    // the next manager opens the backup with the stored passphrase.
+    *store.refused.lock().unwrap() = &["private_key"];
     m.start().await.unwrap();
     assert_eq!(m.account_state(), AccountE2eState::SavePassword);
-    assert!(m.pending_passphrase().is_some());
+    let shown = m.pending_passphrase().unwrap();
+    {
+        let mut st = api.st();
+        let (public, envelope, _) = st.uploaded.last().cloned().unwrap();
+        st.my_keys = MyKeys {
+            public_key: Some(public),
+            private_key: Some(envelope),
+        };
+    }
+    let next = manager();
+    next.start().await.unwrap();
+    assert_eq!(next.account_state(), AccountE2eState::SavePassword);
+    assert_eq!(next.pending_passphrase(), Some(shown));
 }
 
 #[tokio::test]
