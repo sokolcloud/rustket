@@ -2,9 +2,10 @@
 //! `focus_message`): `Account.link_target` says whether an `https` link is
 //! a permalink of the account's server and what it opens, and
 //! `Room.locate` where a message of the room is shown (its thread, its
-//! time), for `Room.reveal`.
+//! time), for `Room.reveal`. `Room.thread_is_gone` asks for a thread's first
+//! message as `locate` does, by another rule.
 //!
-//! Both are reads: they change no state. `link_target` asks nothing (the
+//! All are reads: they change no state. `link_target` asks nothing (the
 //! core's permalink rule against the workspace) and never decides a sign-in
 //! link (`handle_url`, the core's `deeplink::decide`). `locate` asks the
 //! server for the message (`chat.getMessage`, what the desktop fetches for a
@@ -158,6 +159,63 @@ pub(crate) fn located(
     })
 }
 
+/// `Room.thread_is_gone(tmid)` on handle `handle`: the refusals of `locate`,
+/// then `None` when the account holds the thread's first message ([`holds`]),
+/// else the room and the client to ask with.
+pub(super) fn thread_gone_step(
+    actor: &Actor,
+    handle: u64,
+    tmid: &str,
+) -> Result<Option<(String, RestClient)>, FfiError> {
+    if !actor.is_signed_in() {
+        return Err(FfiError::NotSignedIn);
+    }
+    let (rid, _) = handle_of(actor, handle)?;
+    if holds(actor, &rid, tmid) {
+        return Ok(None);
+    }
+    actor.check_cleartext()?;
+    let rest = actor.rest.clone().ok_or(FfiError::NotConnected)?;
+    Ok(Some((rid, rest)))
+}
+
+/// Whether the timeline of room `rid` or an open thread of it holds message
+/// `id` as the server's, removed (`rm`) or not. Saved rows do not count: the
+/// message may have been deleted since.
+fn holds(actor: &Actor, rid: &str, id: &str) -> bool {
+    let threads = actor.rooms.rooms.get(rid).map(|r| &r.threads);
+    let threads = threads.into_iter().flat_map(BTreeMap::keys);
+    threads
+        .filter_map(|t| actor.ws.thread(t))
+        .chain(actor.ws.timeline(rid))
+        .filter(|t| t.rid() == rid && !t.has_seeded())
+        .any(|t| {
+            t.parent().is_some_and(|p| p.id == id)
+                || t.get(id)
+                    .is_some_and(|i| matches!(i.state, DeliveryState::Sent))
+        })
+}
+
+/// The answer of `Room.thread_is_gone` in room `rid` from the server's
+/// answer, by the rule of `Account.open_thread` ([`is_message_gone`]): gone
+/// only when there is no such message or it stands in another room. A removed
+/// one (`rm`) keeps its replies and takes new ones. An answer about another
+/// message, or of no room, says nothing.
+pub(crate) fn thread_gone(
+    rid: &str,
+    tmid: &str,
+    found: Result<Message, rocketchat::Error>,
+) -> Result<bool, FfiError> {
+    match found {
+        Err(e) if is_message_gone(&e) => Ok(true),
+        Err(e) => Err(FfiError::of_action(&e)),
+        Ok(m) if m.id != tmid || m.rid.is_empty() => Err(FfiError::Server {
+            reason: "the server answered about another message".into(),
+        }),
+        Ok(m) => Ok(m.rid != rid),
+    }
+}
+
 /// The error of a `chat.getMessage` request. Rocket.Chat 8.9.1 answers a
 /// missing message with its bare failure (400, no code) and a room the user
 /// may not read with `error-not-allowed`: both are `MessageGone`, never
@@ -282,5 +340,39 @@ mod tests {
         let mut long = message("r1", serde_json::json!({}));
         long.tmid = Some("p".repeat(MAX_ID_LEN + 1));
         assert!(gone(long));
+    }
+
+    /// Catches: a removed first message, a refused access or an answer that
+    /// names no room taken for a thread that is gone.
+    #[test]
+    fn a_thread_is_gone_only_by_the_servers_word() {
+        let none = serde_json::json!({});
+        assert_eq!(thread_gone("r1", "m1", Err(api(400, None))), Ok(true));
+        assert_eq!(
+            thread_gone("r1", "m1", Ok(message("r2", none.clone()))),
+            Ok(true)
+        );
+        assert_eq!(
+            thread_gone("r1", "m1", Ok(message("r1", none.clone()))),
+            Ok(false)
+        );
+        let removed = message("r1", serde_json::json!({"t": "rm"}));
+        assert_eq!(thread_gone("r1", "m1", Ok(removed)), Ok(false));
+        let says_nothing = [
+            Err(api(400, Some("error-not-allowed"))),
+            Err(api(403, None)),
+            Err(api(403, Some("x"))),
+            Err(api(500, None)),
+            Ok(message("r1", serde_json::json!({"_id": "m2"}))),
+            Ok(message("r2", serde_json::json!({"_id": "m2"}))),
+            Ok(message("", none)),
+        ];
+        for (n, found) in says_nothing.into_iter().enumerate() {
+            let r = thread_gone("r1", "m1", found);
+            let gone = Err(FfiError::Refused {
+                refusal: Refusal::MessageGone,
+            });
+            assert!(r.is_err() && r != gone, "{n}: {r:?}");
+        }
     }
 }

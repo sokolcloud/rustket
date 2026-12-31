@@ -1,5 +1,5 @@
-//! Links to messages (`Account.link_target`, `Room.locate`) against the
-//! mock server of `support/mock_rc.rs`, with the rooms of
+//! Links to messages (`Account.link_target`, `Room.locate`) and
+//! `Room.thread_is_gone`, which asks as `locate` does, against the mock server of `support/mock_rc.rs`, with the rooms of
 //! `support/rooms.rs` and the `chat.getMessage` route of its
 //! `ThreadRoutes`.
 
@@ -32,6 +32,11 @@ fn link_target(account: &Arc<Account>, url: &str) -> Option<LinkTarget> {
 fn locate(room: &Arc<Room>, id: &str) -> Result<MessagePlace, FfiError> {
     let (r, id) = (room.clone(), id.to_owned());
     call("locate", async move { r.locate(id).await })
+}
+
+fn thread_is_gone(room: &Arc<Room>, id: &str) -> Result<bool, FfiError> {
+    let (r, id) = (room.clone(), id.to_owned());
+    call("thread_is_gone", async move { r.thread_is_gone(id).await })
 }
 
 fn room_of(target: Option<LinkTarget>) -> Option<(String, String)> {
@@ -330,6 +335,138 @@ fn locate_checks_first() {
     call("logout", async move { a.logout(false).await }).unwrap();
     assert!(matches!(
         locate(&main, &mid(MAIN, 0)),
+        Err(FfiError::NotSignedIn | FfiError::UnknownRoom)
+    ));
+    assert!(s.mock.requests_to("GET", GET_MESSAGE).is_empty());
+}
+
+/// `true` only for a first message the server does not have or has in another
+/// room. Catches: a removed one, a refused access, a proxy's page or a server's
+/// failure taken for a thread that is gone.
+#[test]
+fn a_thread_is_gone_only_without_its_first_message() {
+    let logs = logs();
+    let s = setup("thread-gone");
+    let threads = ThreadRoutes::install(&s.mock, &s.rooms);
+    let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+    assert_eq!(thread_is_gone(&main, "secretgone7"), Ok(true));
+    assert_eq!(thread_is_gone(&main, &mid(QUIET, 0)), Ok(true));
+    assert_eq!(thread_is_gone(&main, &mid(MAIN, 5)), Ok(false));
+    let mut removed = message(MAIN, "rm-1", T0, (BOB, "bob"), "");
+    removed["t"] = json!("rm");
+    removed["tcount"] = json!(1);
+    let answer = |id: &str, reply: Reply| {
+        threads
+            .message_reply
+            .lock()
+            .unwrap()
+            .insert(id.into(), reply);
+    };
+    answer(
+        "rm-1",
+        Reply::json(200, json!({"message": removed, "success": true})),
+    );
+    assert_eq!(thread_is_gone(&main, "rm-1"), Ok(false));
+    let not_allowed = json!({"success": false, "error": "Not allowed secret-7 [error-not-allowed]",
+                             "errorType": "error-not-allowed"});
+    let other = message(MAIN, "not-the-asked-one", T0, (BOB, "bob"), "x");
+    let other = Reply::json(200, json!({"message": other, "success": true}));
+    let refused = |refusal| FfiError::Refused { refusal };
+    type Is = fn(&FfiError) -> bool;
+    let server: Is = |e| matches!(e, FfiError::Server { .. });
+    let replies: [(Reply, Is); 7] = [
+        (Reply::json(400, not_allowed), |e| {
+            *e == FfiError::Refused {
+                refusal: Refusal::NotAllowed,
+            }
+        }),
+        (Reply::json(403, json!({"success": false})), |e| {
+            matches!(e, FfiError::Refused { .. })
+        }),
+        (Reply::raw(403, "text/html", "<p>secret</p>"), |e| {
+            matches!(e, FfiError::Refused { .. })
+        }),
+        (Reply::raw(404, "text/html", "<p>secret</p>"), |e| {
+            matches!(e, FfiError::Refused { .. })
+        }),
+        (Reply::json(500, json!({"success": false})), server),
+        (other, server),
+        (Reply::rate_limited(30_000), |e| {
+            matches!(e, FfiError::RateLimited { .. })
+        }),
+    ];
+    for (n, (reply, is)) in replies.into_iter().enumerate() {
+        answer("secretid7", reply);
+        let e = thread_is_gone(&main, "secretid7").unwrap_err();
+        assert!(is(&e), "{n}: {e:?}");
+        assert_ne!(e, refused(Refusal::MessageGone), "{n}");
+        assert!(!format!("{e:?} {e}").contains("secret"), "{n}");
+    }
+    let lines = logs.flushed_since_start();
+    let leaked: Vec<&String> = lines.iter().filter(|l| l.contains("secret")).collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+}
+
+/// What the account holds is not asked for. Catches: a row of the room or an
+/// open thread's first message asked for all the same; one that was deleted
+/// still counted as held.
+#[test]
+fn a_thread_whose_first_message_is_held_is_not_asked_for() {
+    let s = setup("thread-held");
+    let threads = ThreadRoutes::install(&s.mock, &s.rooms);
+    let obs = RoomRec::new();
+    let main = open(&s.account, MAIN, &obs).unwrap();
+    obs.wait_timeline("the room's first page", first_page);
+    let held = mid(MAIN, 119);
+    assert_eq!(thread_is_gone(&main, &held), Ok(false));
+    assert!(s.mock.requests_to("GET", GET_MESSAGE).is_empty());
+    threads
+        .message_reply
+        .lock()
+        .unwrap()
+        .insert(held.clone(), Reply::json(400, json!({"success": false})));
+    s.mock.stream(
+        "stream-notify-room",
+        &format!("{MAIN}/deleteMessage"),
+        json!([{"_id": held}]),
+    );
+    obs.wait_timeline("the row gone", |t| t.rows.iter().all(|r| r.id != held));
+    assert_eq!(thread_is_gone(&main, &held), Ok(true));
+    assert_eq!(s.mock.requests_to("GET", GET_MESSAGE).len(), 1);
+
+    // Above the room's first page, held by its thread alone.
+    let parent = mid(MAIN, 5);
+    let th_obs = RoomRec::new();
+    let th = open_thread(&s.account, MAIN, &parent, &th_obs).unwrap();
+    th_obs.wait_timeline("the first message", |t| {
+        t.thread.as_ref().is_some_and(|i| i.parent.is_some())
+    });
+    let asked = s.mock.requests_to("GET", GET_MESSAGE).len();
+    assert_eq!(thread_is_gone(&main, &parent), Ok(false));
+    assert_eq!(thread_is_gone(&th, &parent), Ok(false));
+    assert_eq!(s.mock.requests_to("GET", GET_MESSAGE).len(), asked);
+}
+
+/// Ids are checked before anything is sent; a detached handle is
+/// `UnknownRoom`; a signed-out account `NotSignedIn`.
+#[test]
+fn thread_is_gone_checks_first() {
+    let s = setup("thread-ids");
+    let _threads = ThreadRoutes::install(&s.mock, &s.rooms);
+    let main = open(&s.account, MAIN, &RoomRec::new()).unwrap();
+    for id in [String::new(), "a".repeat(256)] {
+        assert!(matches!(
+            thread_is_gone(&main, &id),
+            Err(FfiError::InvalidArgument { reason }) if !reason.contains("aaa")
+        ));
+    }
+    let other = open(&s.account, QUIET, &RoomRec::new()).unwrap();
+    other.detach();
+    assert_eq!(thread_is_gone(&other, "x"), Err(FfiError::UnknownRoom));
+    let a = s.account.clone();
+    call("logout", async move { a.logout(false).await }).unwrap();
+    assert!(matches!(
+        thread_is_gone(&main, "x"),
         Err(FfiError::NotSignedIn | FfiError::UnknownRoom)
     ));
     assert!(s.mock.requests_to("GET", GET_MESSAGE).is_empty());

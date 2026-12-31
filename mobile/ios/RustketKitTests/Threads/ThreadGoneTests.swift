@@ -235,7 +235,7 @@ final class ThreadGoneTests: ThreadTestCase {
 
     private func isTakenAsTheThreadGoes(_ core: [CoreMessage]?) async throws -> (room: Page, id: String) {
         let room = try await enterRoom()
-        room.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        room.room.lacksAll()
         let thread = try await enterThread(from: room)
         let gate = Gate()
         thread.room.onSent { await gate.pass() }
@@ -391,7 +391,7 @@ final class ThreadGoneTests: ThreadTestCase {
     /// In a new process, whose server has neither the thread nor the replies.
     private func comesBack(_ prepare: @escaping @Sendable (FakeRoom) -> Void = { _ in }) async throws -> Page {
         a.onOpened {
-            $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+            $0.lacksAll()
             prepare($0)
         }
         app.open(.chat(Self.general))
@@ -481,7 +481,7 @@ final class ThreadGoneTests: ThreadTestCase {
         _ = log.taken()
         try await waitUntil("known") { isMarked() }
         let next = try await enterRoom()
-        next.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        next.room.lacksAll()
         try await quietWindow(0.05)
         XCTAssertFalse(next.room.calls.contains("locate \(id)"))
         try await publish([question], in: next)
@@ -530,7 +530,7 @@ final class ThreadGoneTests: ThreadTestCase {
         XCTAssertTrue(thread.composer.isAlsoToRoom)
         // No page of the thread is left that would do it once more.
         back()
-        next.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        next.room.lacksAll()
         try await publish([question], in: next)
         try await waitUntil("moved") { next.composer.text == "Walnuts" }
         try await publish([parent], in: next)
@@ -728,7 +728,7 @@ final class ThreadGoneTests: ThreadTestCase {
         gate.open()
         _ = messages()
         try await signIn(60)
-        a.onOpened { $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
+        a.onOpened { $0.lacksAll() }
         let next = try await enterRoom()
         a.onOpened(nil)
         try await waitUntil("moved") { next.composer.text.count == "Almonds\nWalnuts\nZucchini".count }
@@ -896,7 +896,7 @@ final class ThreadGoneTests: ThreadTestCase {
         try await written()
         for text in ["Almonds", "Walnuts"] { has(text) }
         leave()
-        a.onOpened { $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
+        a.onOpened { $0.lacksAll() }
         let next = try await enterRoom()
         a.onOpened(nil)
         try await waitUntil("moved") {
@@ -923,7 +923,7 @@ final class ThreadGoneTests: ThreadTestCase {
         leave()
         opening.open()
         a.onOpenChat(nil)
-        a.onOpened { $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
+        a.onOpened { $0.lacksAll() }
         let next = try await enterRoom()
         a.onOpened(nil)
         try await waitUntil("moved") { next.composer.text != "Zucchini" }
@@ -971,7 +971,7 @@ final class ThreadGoneTests: ThreadTestCase {
     func testAReplyThatTheCoreHadNotNamedComesOnce() async throws {
         let late = Gate()
         let room = try await enterRoom()
-        room.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        room.room.lacksAll()
         let thread = try await enterThread(from: room)
         a.answerKept { [outbox = a.outbox] in
             await late.pass()

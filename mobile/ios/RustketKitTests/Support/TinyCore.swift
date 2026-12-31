@@ -226,6 +226,7 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     }
     func markRead(includeThreads: Bool) async throws {}
     func locate(_ messageId: String) async throws -> MessagePlace { throw FfiError.UnknownRoom }
+    func threadIsGone(_ thread: String) async throws -> Bool { false }
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal { .gone }
     func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget? { nil }
     func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String {

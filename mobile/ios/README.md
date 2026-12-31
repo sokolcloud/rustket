@@ -1065,10 +1065,11 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
     it has is of before the start.
 - **A thread that goes while nobody has a handle of it** is found out by its room (`MissingThreads`), as long as the
   room is open, the app not in the background and the account online. When the first message of a thread in which a
-  draft, an edit or a failed reply waits is not among the room's rows, `locate` asks for it: once for each opening of
-  the room and once more each time that it leaves the rows, for they may only have moved on. "Message gone" alone
-  counts; the page of the room then says that the thread is deleted. After any other answer the next opening of the room
-  asks again.
+  draft, an edit or a failed reply waits is not among the room's rows, `Room.thread_is_gone` asks for it: once for each
+  opening of the room and once more each time that it leaves the rows, for they may only have moved on. Its "yes" alone
+  counts; the page of the room then says that the thread is deleted. `locate` would not do: it says "message gone" also
+  of a first message that was removed, whose thread lives on with its replies. After an error the next opening of the
+  room asks again.
 - **The parent** stands first and is no reply. While it is not there `RoomModel.parent` says so, loading or failed, in
   its place; `loadOlder` asks for it again.
 - **Reading.** Each page reports the rows that are before the eyes, and only the page on top does. The app never calls

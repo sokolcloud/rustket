@@ -195,6 +195,8 @@ final class FacadeRoom: RoomCalls {
 
     func locate(_ messageId: String) async throws -> MessagePlace { try await room.locate(messageId: messageId) }
 
+    func threadIsGone(_ thread: String) async throws -> Bool { try await room.threadIsGone(threadId: thread) }
+
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal {
         try await room.reveal(messageId: messageId, tsMs: atMs)
     }

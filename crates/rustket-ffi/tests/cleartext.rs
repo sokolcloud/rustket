@@ -620,7 +620,7 @@ fn a_return_renews_the_connections_to_the_storage() {
 }
 
 /// The switch turned off while a session elsewhere runs: `Room.search` and
-/// `Room.locate` (of a message that is not loaded) answer
+/// `Room.locate` and `Room.thread_is_gone` (of a message that is not loaded) answer
 /// `CleartextNotAllowed` and send nothing. Seen to catch: the check of
 /// `rooms::search` removed (the search went out; the reviewer's mutant S20)
 /// and the one of `links::locate_step` (the message was fetched; L11).
@@ -661,6 +661,12 @@ fn switch_turned_off_stops_search_and_locate() {
     assert!(
         matches!(l, Err(FfiError::CleartextNotAllowed { .. })),
         "{l:?}"
+    );
+    let (r, id) = (room.clone(), mid(MAIN, 3));
+    let g = call("thread_is_gone", async move { r.thread_is_gone(id).await });
+    assert!(
+        matches!(g, Err(FfiError::CleartextNotAllowed { .. })),
+        "{g:?}"
     );
     assert!(
         mock.requests_to("GET", "/api/v1/chat.getMessage")

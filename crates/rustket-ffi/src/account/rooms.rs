@@ -78,7 +78,7 @@ use crate::room::{Room, RoomObserver, RoomShared};
 use crate::thread_list::ListShared;
 use crate::{FfiError, runtime};
 pub(crate) use details::DetailsCmd;
-pub(crate) use links::{LocateStep, located};
+pub(crate) use links::{LocateStep, located, thread_gone};
 pub(crate) use people::Job as PeopleJob;
 pub(crate) use room_actions::Job as QueueJob;
 pub(crate) use targets::JoinCode;
@@ -270,6 +270,13 @@ pub(crate) enum RoomCmd {
         handle: u64,
         id: String,
         reply: Reply<links::LocateStep>,
+    },
+    /// `Room.thread_is_gone`: the room and the client to ask with, `None`
+    /// when the first message is held. No `Debug`: the id is the caller's.
+    ThreadIsGone {
+        handle: u64,
+        tmid: String,
+        reply: Reply<Option<(String, RestClient)>>,
     },
     /// The account's REST client, for `fetch_asset`.
     Rest {
@@ -1145,6 +1152,13 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
         }
         RoomCmd::Locate { handle, id, reply } => {
             let _ = reply.send(links::locate_step(actor, handle, &id));
+        }
+        RoomCmd::ThreadIsGone {
+            handle,
+            tmid,
+            reply,
+        } => {
+            let _ = reply.send(links::thread_gone_step(actor, handle, &tmid));
         }
         RoomCmd::Rest { reply } => {
             let r = asset_client(actor);

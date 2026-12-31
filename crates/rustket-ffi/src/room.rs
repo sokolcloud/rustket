@@ -763,7 +763,8 @@ impl Room {
     /// front of the room's draft, and returns the text it put there (`None`:
     /// there was none). For a thread that is gone: its handle ended with
     /// `on_closed(ThreadGone)`, or `open_thread` by the thread's own id was
-    /// `Refused { MessageGone }`. That is not checked here.
+    /// `Refused { MessageGone }`, or `thread_is_gone` answered `true`. That is
+    /// not checked here.
     ///
     /// The text: the thread's replies whose row says `Failed`, oldest first,
     /// without what they quote or forward, then `draft` (what the host's field
@@ -2059,6 +2060,52 @@ impl Room {
                 .await
             }
         }
+    }
+
+    /// Whether thread `thread_id` of this room no longer exists, for a host
+    /// that keeps something of the person's in it and has no handle of it: the
+    /// sign for `recover_thread` where nobody hears `on_closed(ThreadGone)`.
+    /// By the rule of `open_thread`: `true` only when the server says that
+    /// there is no such message, or that it stands in another room. `false`
+    /// for a first message that is there, also one kept as removed because it
+    /// has replies (its thread still takes replies; `locate` answers
+    /// `MessageGone` for it), and, without a request, for one that the room's
+    /// loaded timeline or an open thread of the room holds (rows from the
+    /// offline cache do not count). Otherwise one request (`chat.getMessage`,
+    /// the server allows about 10 a minute). A read: it changes nothing, and
+    /// cancelling the call (Kotlin) stops the request. The same answer on a
+    /// thread's handle as on its room's.
+    ///
+    /// Whatever else happens says nothing about the thread and is an error,
+    /// never `true` and never `Refused { MessageGone }`: `InvalidArgument` for
+    /// an empty id or one longer than 255 bytes (nothing sent); `UnknownRoom`
+    /// after `detach`; `NotSignedIn`; `NotConnected` without a client;
+    /// `CleartextNotAllowed`; `Refused { NotAllowed }` for a message the user
+    /// may not read; `Server` also for an answer about another message;
+    /// `RateLimited` with its wait; the others as for the other actions. The id
+    /// reaches no log line and no error text.
+    pub async fn thread_is_gone(&self, thread_id: String) -> Result<bool, FfiError> {
+        if thread_id.is_empty() || thread_id.len() > crate::dto::text::MAX_ID_LEN {
+            return Err(FfiError::invalid_argument(
+                "the thread's id is empty or longer than 255 bytes",
+            ));
+        }
+        let (handle, tmid) = (self.handle, thread_id.clone());
+        let step = self
+            .ask(|reply| RoomCmd::ThreadIsGone {
+                handle,
+                tmid,
+                reply,
+            })
+            .await?;
+        let Some((rid, rest)) = step else {
+            return Ok(false);
+        };
+        runtime::run(async move {
+            let found = rest.get_message(&thread_id).await;
+            crate::account::rooms::thread_gone(&rid, &thread_id, found)
+        })
+        .await
     }
 
     /// Ends this handle; idempotent. No callback starts afterwards, also

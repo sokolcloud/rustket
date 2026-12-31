@@ -91,6 +91,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var left: [TimelineSnapshot] = []
     private var readAnswer: (@Sendable () async throws -> Void)?
     private var locateAnswer: (@Sendable (_ message: String) async throws -> MessagePlace)?
+    private var goneAnswer: (@Sendable (_ thread: String) async throws -> Bool)?
     private var revealAnswer: (@Sendable (_ message: String) async throws -> Reveal)?
     private var sendAnswer: (@Sendable (_ text: String) async throws -> Void)?
     private var sentAnswer: (@Sendable () async -> Void)?
@@ -124,7 +125,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
             rid: rid, loading: true, loaded: false, thread: thread.map { Records.thread($0, waiting: true) })
     }
 
-    /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "reveal <id>",
+    /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "gone <thread>", "reveal <id>",
     /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "actions <id>", "who <id>", "link <id>",
     /// "react <key> <id>", "unreact <key> <id>", "pin <id>", "unpin <id>", "star <id>", "unstar <id>", "delete <id>",
     /// "unread <id>", "follow <id>", "unfollow <id>", "source <id>", "edit <id>", "recover <thread>", "detach", in order. What the core
@@ -165,6 +166,17 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     /// Without an answer every message is there, at the beginning of time.
     func onLocate(_ answer: @escaping @Sendable (_ message: String) async throws -> MessagePlace) {
         lock.withLock { locateAnswer = answer }
+    }
+
+    /// Without an answer every thread is there.
+    func onGone(_ answer: @escaping @Sendable (_ thread: String) async throws -> Bool) {
+        lock.withLock { goneAnswer = answer }
+    }
+
+    /// The server has none of the messages it is asked for.
+    func lacksAll() {
+        onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        onGone { _ in true }
     }
 
     /// Without an answer the message is shown.
@@ -305,6 +317,14 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
             return locateAnswer
         }
         return try await answer?(messageId) ?? MessagePlace(threadId: nil, tsMs: 0)
+    }
+
+    func threadIsGone(_ thread: String) async throws -> Bool {
+        let answer = lock.withLock {
+            made.append("gone \(thread)")
+            return goneAnswer
+        }
+        return try await answer?(thread) ?? false
     }
 
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal {

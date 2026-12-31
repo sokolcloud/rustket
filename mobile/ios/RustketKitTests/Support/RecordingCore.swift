@@ -21,7 +21,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     }
 
     /// "beginSuspended", "start", "suspend", "resume", and of the rooms "open", "older", "visible",
-    /// "hidden", "renewed", "shown <id>", "markRead", "locate", "reveal", "detach", in order.
+    /// "hidden", "renewed", "shown <id>", "markRead", "locate", "gone", "reveal", "detach", in order.
     var calls: [String] { lock.withLock { recorded } }
 
     func count(_ call: String) -> Int { calls.filter { $0 == call }.count }
@@ -225,6 +225,11 @@ private final class RecordingRoom: RoomCalls {
     func locate(_ messageId: String) async throws -> MessagePlace {
         record("locate")
         return try await real.locate(messageId)
+    }
+
+    func threadIsGone(_ thread: String) async throws -> Bool {
+        record("gone")
+        return try await real.threadIsGone(thread)
     }
 
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal {

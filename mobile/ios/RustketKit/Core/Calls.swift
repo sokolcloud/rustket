@@ -101,8 +101,12 @@ protocol RoomCalls: AnyObject, Sendable {
     func messageShown(_ messageId: String, viewing: UInt64)
     /// From then on the room waits for nothing, also when this throws.
     func markRead(includeThreads: Bool) async throws
-    /// Where a message of this room is shown.
+    /// Where a message of this room is shown. Also "message gone" for one that was removed and lives on as the first of
+    /// its thread, and for one that the person may not read.
     func locate(_ messageId: String) async throws -> MessagePlace
+    /// True only when the server says that the thread's first message is not there or stands in another room. False for
+    /// one that was removed and has replies. What says nothing about it throws, never as "message gone".
+    func threadIsGone(_ thread: String) async throws -> Bool
     /// Loads older pages until the message is a row of the timeline. A newer one ends it with `Cancelled`.
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal
     /// Of a quote in the message. Nil: what it quotes is in this room, if anywhere.

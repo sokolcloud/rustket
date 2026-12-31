@@ -7,7 +7,7 @@ import XCTest
 /// No failure prints a text.
 @MainActor
 final class MissingThreadsTests: ThreadTestCase {
-    private static let asks = "locate p"
+    private static let asks = "gone p"
 
     /// "Walnuts" waits in the thread, whose page was left.
     private func enterWithText() async throws -> Page {
@@ -20,11 +20,12 @@ final class MissingThreadsTests: ThreadTestCase {
         return room
     }
 
-    /// The server has none of the messages it is asked for, or answers with this error.
-    private func answers(_ room: Page, _ error: FfiError = .Refused(refusal: .messageGone), at gate: Gate? = nil) {
-        room.room.onLocate { _ in
+    /// The server has no thread that it is asked for, or answers with this error.
+    private func answers(_ room: Page, _ error: FfiError? = nil, at gate: Gate? = nil) {
+        room.room.onGone { _ in
             await gate?.pass()
-            throw error
+            if let error { throw error }
+            return true
         }
     }
 
@@ -90,7 +91,7 @@ final class MissingThreadsTests: ThreadTestCase {
                 try await restart()
                 try await waitUntil("read") { isMarked() }
             }
-            a.onOpened { $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
+            a.onOpened { $0.lacksAll() }
             app.open(.chat(Self.general))
             let model = try XCTUnwrap(app.room(Self.general))
             try await waitUntil("open") { model.phase == .open }
@@ -130,10 +131,51 @@ final class MissingThreadsTests: ThreadTestCase {
         try await nothingMoves(in: next, asked: 1)
     }
 
+    /// Its first message was removed and stands in no row, since it is older than the page or the room hides such: the
+    /// replies live on, and nothing of the person's is taken from there, at the next opening either.
+    func testAThreadWhoseFirstMessageWasRemovedKeepsEverything() async throws {
+        a.answerKept { [outbox = a.outbox] in outbox.kept }
+        var room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        thread.model.edit("r1")
+        let edit = thread.model.writing.edit
+        try await waitUntil("the edit") { edit.isOpen }
+        edit.typed("Hazelnuts", base: edit.version, withWord: nil)
+        back()
+        try await written()
+        let again = try await enterThread(from: room)
+        tap("Almonds", again.composer)
+        try await waitUntil("noted") { again.composer.state == .waiting }
+        let id = try XCTUnwrap(again.room.snapshot().onItsWay.first)
+        try again.room.settle(id, Self.failure)
+        try await waitUntil("failed") { again.composer.state == .ready }
+        type("Walnuts", again.composer)
+        back()
+        try await written()
+        for _ in 0..<2 {
+            // `locate` says of such a message that it is gone.
+            room.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+            try await publish([question], in: room)
+            try await nothingMoves(in: room, asked: 1)
+            XCTAssertEqual(a.outbox.recovered, [])
+            XCTAssertFalse(room.room.calls.contains { $0.hasPrefix("recover") })
+            try await written()
+            let kept = try KeptTexts(decoding: Data(contentsOf: disk.file("a.json")))
+            XCTAssertTrue(kept.drafts[Self.thread]?.text == "Walnuts" && kept.drafts.count == 1)
+            XCTAssertTrue(kept.edits[Self.thread]?.map(\.text) == ["Hazelnuts"])
+            leave()
+            room = try await enterRoom()
+        }
+        _ = log.taken()
+    }
+
     /// No word of the server, or another one: once more with the next opening.
     func testAnAnswerThatSaysNothingMovesNothing() async throws {
         var room = try await enterWithText()
-        for error in [FfiError.NotConnected, .Timeout, .Refused(refusal: .notAllowed), .Cancelled] {
+        let errors: [FfiError] = [
+            .NotConnected, .Timeout, .Refused(refusal: .notAllowed), .Refused(refusal: .messageGone), .Cancelled,
+        ]
+        for error in errors {
             answers(room, error)
             try await publish([question], in: room)
             try await nothingMoves(in: room, asked: 1)
@@ -151,7 +193,7 @@ final class MissingThreadsTests: ThreadTestCase {
         answers(room)
         try await publish([parent], in: room)
         try await quietWindow(0.05)
-        XCTAssertFalse(room.room.calls.contains { $0.hasPrefix("locate") })
+        XCTAssertFalse(room.room.calls.contains { $0.hasPrefix("gone") })
         leave()
         app.open(.room(rid: "random"))
         let other = try await page(Chat(rid: "random"), [question])
