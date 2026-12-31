@@ -201,6 +201,9 @@ extension Walk {
             } else if issue.type == .textClipped, language == "th", let part = issue.place, isWholeInThai(part) {
                 // Whole in the pictures. Likely the audit breaks Thai lines elsewhere than the system does.
                 try note(name, type, issue.words, "\(place) (Thai, whole in the picture)")
+            } else if issue.type == .dynamicType, let part = issue.place, isOfThreadsButton(part) {
+                // `ThreadListMarks` ends at a size: the bar does not grow. A long press shows the button large.
+                try note(name, type, issue.words, "\(place) (the number of the button to the threads)")
             } else if issue.type == .dynamicType, let part = issue.place, Self.keepsItsSize(part) {
                 try note(name, type, issue.words, "\(place) (the bar and the avatar do not grow)")
             } else if issue.type == .dynamicType, hasSheet, !pass.hasPrefix("10"), let part = issue.place,
@@ -359,6 +362,13 @@ extension Walk {
         return bar.insetBy(dx: 0, dy: -6).contains(part.frame)
             && title.frame.insetBy(dx: -4, dy: -6).contains(part.frame)
             && (part.label == title.label || (title.value as? String)?.contains(part.label) == true)
+    }
+
+    /// The number in the button to the list of threads, which has no identifier of its own.
+    private func isOfThreadsButton(_ part: Shown.Part) -> Bool {
+        let button = element("room.threads")
+        guard part.id.isEmpty, part.type == .staticText, button.exists else { return false }
+        return button.frame.insetBy(dx: -1, dy: -1).contains(part.frame)
     }
 
     /// The keyboard's bar of suggestions by its live element, as the audit gives its own.
