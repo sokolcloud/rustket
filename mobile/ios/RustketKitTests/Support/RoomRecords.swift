@@ -74,12 +74,13 @@ extension Records {
     /// Of a thread's page. Its first message is there unless `error` says why it is not, or it is still `waiting`.
     static func thread(
         _ id: String, parent: MessageRow? = nil, waiting: Bool = false, error: ErrorInfo? = nil,
-        title: String = "The plan", replies: UInt64 = 1, following: FollowState? = .notFollowing,
+        title: String? = "The plan", replies: UInt64 = 1, following: FollowState? = .notFollowing,
         also: Bool? = false
     ) -> ThreadInfo {
         ThreadInfo(
             tmid: id, parent: waiting || error != nil ? nil : parent ?? message(id), parentError: error,
-            title: L10n.mobile_text(text: title), replies: replies, following: following, alsoSendDefault: also)
+            title: title.map { L10n.mobile_text(text: $0) } ?? L10n.room_panel_thread, replies: replies,
+            following: following, alsoSendDefault: also)
     }
 
     static func numbered(

@@ -146,12 +146,43 @@ final class ThreadReadingTests: ThreadTestCase {
         XCTAssertEqual(thread.model.parent, .loading)
         try await waitUntil("asked") { thread.room.count("older") > 0 }
         XCTAssertEqual(thread.room.count("older"), 1)
+        // The core takes the error back while it asks.
+        let asked = Records.thread("p", waiting: true, title: nil, following: nil)
+        try thread.room.publish(Records.timeline([first, second], version: 6002, thread: asked))
+        try await waitUntil("taken") { thread.model.newest?.version == 6002 }
+        XCTAssertEqual(thread.model.parent, .loading)
+        XCTAssertEqual(lines(thread).first, TimelineLines.parent)
+        try thread.room.publish(Records.timeline([first, second], version: 6003, thread: failed.thread))
         gate.open()
         try await waitUntil("failed again") { thread.model.parent == .failed(sentence) }
         XCTAssertEqual(thread.model.failures, failures + 1)
         try await publish([first, second], in: thread)
         XCTAssertNil(thread.model.parent)
         XCTAssertEqual(lines(thread).first, messageLine("p"))
+    }
+
+    /// The core has it and shows none: nothing is waited for.
+    func testAParentThatTheRoomHides() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let quiet = Records.header(threads: false)
+        let removed = ThreadInfo(
+            tmid: "p", parent: nil, parentError: nil, title: L10n.sidebar_thread_removed, replies: 2, following: nil,
+            alsoSendDefault: false)
+        let unknown = Records.thread("p", waiting: true, title: nil, following: nil)
+        let table: [(ThreadInfo, RoomHeader?, ThreadParent?)] = [
+            (unknown, nil, .loading), (Records.thread("p", waiting: true, title: nil), nil, nil),
+            (unknown, nil, .loading), (removed, nil, nil), (unknown, nil, .loading), (unknown, quiet, nil),
+        ]
+        for (index, (info, header, parent)) in table.enumerated() {
+            let version = 7000 + UInt64(index) * 2
+            let plain = Records.timeline([first, second], version: version, thread: info)
+            let timeline = header.map { Records.changed(plain, header: $0) } ?? plain
+            try thread.room.publish(timeline)
+            try await waitUntil("taken") { thread.model.newest?.version == timeline.version }
+            XCTAssertEqual(thread.model.parent, parent, "\(index)")
+            XCTAssertEqual(lines(thread).first == TimelineLines.parent, parent != nil, "\(index)")
+        }
     }
 
     // The reply one came for
