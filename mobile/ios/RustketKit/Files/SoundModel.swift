@@ -22,7 +22,7 @@ public protocol SoundDriver: AnyObject {
     /// Reads a file in place of the last one. Its length in seconds, whatever it says; an error: it is no sound that the
     /// phone knows, or `close()` came meanwhile. `type`: the server's.
     func open(_ path: String, type: String?) async throws -> Double
-    /// False: it does not play.
+    /// False: it does not play now.
     func play() -> Bool
     func pause()
     func seek(to seconds: Double)
@@ -92,12 +92,22 @@ public final class SoundModel {
         Task { [weak self, driver] in
             let length = try? await driver?.open(file.path, type: file.type)
             guard let self, self.number == number else { return }
-            guard let length, driver?.play() == true else {
+            guard let length else {
                 breaks()
                 return failed()
             }
             self.length = length.isFinite && length > 0 && length <= Self.longest ? length : nil
+            plays()
+        }
+    }
+
+    /// One that was opened is no broken one: during a call the phone plays nothing. A tap tries again.
+    private func plays() {
+        if driver?.play() == true {
             phase = .playing
+        } else {
+            phase = .paused
+            driver?.rest()
         }
     }
 
@@ -109,7 +119,7 @@ public final class SoundModel {
         case .playing:
             driver?.pause()
             phase = .paused
-        case .paused: if driver?.play() == true { phase = .playing } else { breaks() }
+        case .paused: plays()
         case .failed: return false
         }
         return true

@@ -789,6 +789,7 @@ final class ViewerShare {
     let number: Int
     private let sheet: UIActivityViewController
     private weak var page: UIViewController?
+    private let come: () -> Void
     private let gone: () -> Void
     private var asked: ContinuousClock.Instant?
     private var hasCome = false
@@ -798,9 +799,9 @@ final class ViewerShare {
 
     init(
         _ number: Int, _ copy: URL, over page: UIViewController, isDark: Bool = true,
-        from place: @escaping @MainActor () -> CGRect, gone: @escaping () -> Void
+        from place: @escaping @MainActor () -> CGRect, come: @escaping () -> Void = {}, gone: @escaping () -> Void
     ) {
-        (self.number, self.page, self.gone) = (number, page, gone)
+        (self.number, self.page, self.come, self.gone) = (number, page, come, gone)
         sheet = UIActivityViewController(activityItems: [copy], applicationActivities: nil)
         // As dark as the page under it, through which it shines.
         if isDark { sheet.overrideUserInterfaceStyle = .dark }
@@ -821,7 +822,10 @@ final class ViewerShare {
         guard let page else { return false }
         // Of its own, or of an entry that was chosen in it.
         if page.presentedViewController != nil {
-            hasCome = hasCome || sheet.presentingViewController != nil
+            if !hasCome, sheet.presentingViewController != nil {
+                hasCome = true
+                come()
+            }
             missed = nil
             return true
         }
@@ -845,8 +849,7 @@ final class ViewerShare {
     /// Somebody else has taken the file away.
     func end() {
         watch?.cancel()
-        if sheet.presentingViewController != nil, !sheet.isBeingDismissed {
-            sheet.presentingViewController?.dismiss(animated: true)
-        }
+        // It may still be on its way.
+        if asked != nil { RoomOver.leave(sheet, keepsAsking: true) }
     }
 }

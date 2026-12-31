@@ -1,3 +1,4 @@
+import QuickLook
 import RustketCore
 import UIKit
 import XCTest
@@ -117,7 +118,7 @@ final class FileLineTests: FileTestCase {
         give("a.pdf", Self.pdf(), "application/pdf")
         try await tap("f")
         try await waitUntil("opened") { self.presented.count == 1 }
-        XCTAssertEqual(try value("f"), "")
+        try await waitUntil("its word is gone") { (try? self.value("f")) == "" }
         model.closeOver()
         try await waitNothing()
     }
@@ -168,6 +169,34 @@ final class FileLineTests: FileTestCase {
         XCTAssertEqual(said.last, L10n.mobile_error_cancelled)
     }
 
+    /// It is loaded, and the system still reads it.
+    func testWhatIsPreparedIsUnderWayUntilItsPageIsThere() async throws {
+        give("a.pdf", Self.pdf(), "application/pdf")
+        try await open(words(0..<3) + [file("f", "a.pdf")])
+        let late = LatePages(QLPreviewController.self, by: .milliseconds(1500))
+        defer { late.end() }
+        var said: [LocalizedText] = []
+        Say.said = { said.append($0) }
+        try await tap("f")
+        try await waitUntil("it is prepared") { (try? self.value("f")) == "Preparing…" }
+        try await waitUntil("its action") { (try? self.row("f"))?.actions.first?.name == "Stop loading" }
+        try await tap("f")
+        try await waitUntil("ended") { (try? self.value("f")) == "" }
+        XCTAssertNil(handed)
+        XCTAssertEqual(said, [L10n.mobile_error_cancelled])
+        try await waitUntil("it came") { !self.presented.isEmpty }
+        try await waitNothing()
+        try await tap("f")
+        try await waitUntil("it is prepared") { (try? self.value("f")) == "Preparing…" }
+        let list = try XCTUnwrap(stage.controller?.view)
+        try await waitUntil("its page") { self.presented.count == 1 }
+        try await waitUntil("under it the row stands still") {
+            Ear.elements(list).first { $0.id == "row.f" }?.object.accessibilityValue ?? "" == ""
+        }
+        model.closeOver()
+        try await waitNothing()
+    }
+
     // The menu
 
     func testTheMenuSharesEachFileByItsName() async throws {
@@ -186,6 +215,7 @@ final class FileLineTests: FileTestCase {
         entries[0].performWithSender(nil, target: nil)
         let sheet = try await page(UIActivityViewController.self)
         XCTAssertEqual(sheet.overrideUserInterfaceStyle, .unspecified, "as light as the room")
+        try await waitUntil("its row stands still") { !self.model.files.isPreparing(self.at("f")) }
         XCTAssertEqual(copies, 1)
         var heard: [UIView] = []
         Say.heard = { heard.append($0) }

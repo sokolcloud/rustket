@@ -4,6 +4,10 @@ import XCTest
 
 @testable import RustketKit
 
+#if canImport(AVFoundation)
+    import AVFoundation
+#endif
+
 @MainActor
 final class SharedCopiesTests: XCTestCase {
     private var dirs: TempDirs!
@@ -24,6 +28,16 @@ final class SharedCopiesTests: XCTestCase {
     }
 
     private var left: [String] { (try? FileManager.default.subpathsOfDirectory(atPath: folder.path)) ?? [] }
+
+    #if canImport(AVFoundation)
+        /// Of this Mac or of the network.
+        func testAFilmLoadsNothingThatItNamesElsewhere() async throws {
+            for type in [nil, "video/mp4"] {
+                let film = LocalFile(path: source.path, type: type, bytes: 5).film
+                XCTAssertEqual(film.referenceRestrictions, .forbidAll)
+            }
+        }
+    #endif
 
     func testEachCopyHasAFolderOfItsOwnAndGoesWithIt() async throws {
         let disk = SharedFolder(folder)

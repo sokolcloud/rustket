@@ -239,7 +239,8 @@ enum CopyName {
         .control, .format, .lineSeparator, .paragraphSeparator,
     ]
 
-    private static func clean(_ given: String) -> String {
+    /// What is left of a name that was sent; empty: nothing.
+    static func clean(_ given: String) -> String {
         let scalars = given.unicodeScalars
         let start = scalars.lastIndex { $0 == "/" || $0 == "\\" }.map(scalars.index(after:)) ?? scalars.startIndex
         var last = String.UnicodeScalarView()
@@ -313,8 +314,14 @@ public enum FileWords {
         return Double(done) / Double(total)
     }
 
+    /// It is there, and what shows it is still on its way.
+    public static let preparing = L10n.mobile_send_files_preparing
+
     /// What a tap on the line of a file does now, for the ear.
-    public static func tap(_ kind: FileSymbol, _ state: DownloadState, _ sound: SoundModel.Phase?) -> LocalizedText {
+    public static func tap(
+        _ kind: FileSymbol, _ state: DownloadState, _ sound: SoundModel.Phase?, isPreparing: Bool = false
+    ) -> LocalizedText {
+        if isPreparing { return L10n.mobile_audio_stop_loading }
         switch sound {
         case .loading?: return L10n.mobile_audio_stop_loading
         case .playing?: return L10n.mobile_audio_pause

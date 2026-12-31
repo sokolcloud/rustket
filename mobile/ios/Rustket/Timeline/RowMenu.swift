@@ -128,13 +128,19 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
     func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard let list, let line = list.line(at: location), let message = list.message(line),
+        guard let list, !isOnBar(location), let line = list.line(at: location), let message = list.message(line),
             message.face.choices.any, let core = list.drawing.acts.offers(message.row.id)
         else { return nil }
         let opening = Opening(line, message.row.id, message.row.atMs, core)
         return UIContextMenuConfiguration(identifier: opening, previewProvider: nil) { [weak self] _ in
             self?.made(opening)
         }
+    }
+
+    /// Of a sound that is open: the finger that rests there holds its place.
+    private func isOnBar(_ location: CGPoint) -> Bool {
+        sequence(first: list?.list.hitTest(location, with: nil)) { $0?.superview }
+            .contains { ($0 as? UISlider)?.isEnabled == true }
     }
 
     func contextMenuInteraction(

@@ -31,7 +31,8 @@ public struct FileChoice: Equatable, Sendable, Unprinted {
         var taken: Set<String> = []
         return looks.compactMap { look in
             guard let file = look.file else { return nil }
-            let title = look.title.count > longest ? look.title.prefix(longest) + RichRules.ellipsis : look.title
+            let whole = look.spokenTitle
+            let title = whole.count > longest ? whole.prefix(longest) + RichRules.ellipsis : whole
             var (name, number) = (title, 1)
             while !taken.insert(name).inserted {
                 number += 1

@@ -140,6 +140,48 @@ final class SoundTests: WritingAppTestCase {
         XCTAssertEqual(sound.take(), ["pause", "rest"])
     }
 
+    /// A call has the sound: a file that was opened well is not called broken.
+    func testWhatThePhoneDoesNotPlayNowStandsStillAndATapTriesAgain() async throws {
+        gives()
+        sound.plays = false
+        let (model, _) = try await enter(row(1))
+        var said: [FileSaid] = []
+        model.files.says = { said.append($0) }
+        model.files.tap(first)
+        try await waitUntil("it was opened") { model.files.sound(at: first) == .paused }
+        XCTAssertEqual(model.files.length(at: first), 80)
+        XCTAssertEqual(sound.calls.suffix(2), ["play", "rest"], "nor does it keep the phone's sound")
+        sound.plays = true
+        model.files.tap(first)
+        XCTAssertEqual(model.files.sound(at: first), .playing)
+        sound.position = 12
+        model.files.tap(first)
+        sound.plays = false
+        _ = sound.take()
+        model.files.tap(first)
+        XCTAssertEqual(model.files.sound(at: first), .paused)
+        XCTAssertEqual(model.files.position(at: first), 12)
+        XCTAssertEqual(sound.take(), ["play", "rest"], "and its file stays open")
+        sound.plays = true
+        model.files.tap(first)
+        XCTAssertEqual(model.files.sound(at: first), .playing)
+        XCTAssertEqual(said, [])
+    }
+
+    /// Another app can go on with its music.
+    func testOneThatStandsStillGivesTheSoundBackInTheBackground() async throws {
+        gives()
+        let (model, _) = try await enter(row(1))
+        try await plays(first, in: model)
+        model.files.tap(first)
+        _ = sound.take()
+        app.scene(.inactive)
+        app.scene(.background)
+        XCTAssertEqual(sound.take(), ["rest"])
+        XCTAssertEqual(model.files.sound(at: first), .paused)
+        app.scene(.active)
+    }
+
     func testInTheBackgroundNothingPlays() async throws {
         gives()
         let (model, _) = try await enter(row(1))

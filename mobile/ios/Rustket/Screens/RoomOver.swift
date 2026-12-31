@@ -21,6 +21,8 @@ enum PersonAsk: Unprinted {
 final class RoomOver {
     /// So long one is waited for that is on its way while the room goes.
     private static let mostWait = Duration.seconds(2)
+    /// Or one that the system prepares first: it reads a document before it shows its page.
+    private static let mostWay = Duration.seconds(6)
     private static let pause = Duration.milliseconds(100)
 
     private enum Kind { case over, viewer, file }
@@ -49,6 +51,8 @@ final class RoomOver {
     private var sharing: (sheet: ViewerShare, line: String, hadKeyboard: Bool)?
     /// What was chosen in a sheet, for when that has gone.
     private var chosen: (() -> Void)?
+    /// What was chosen in the menu of a row, until that has gone.
+    private var afterMenu: Task<Void, Never>?
     private var watch: Task<Void, Never>?
     private var question: QuestionAlert?
     /// Of the page. A question about an edit can come where there is no list.
@@ -69,6 +73,7 @@ final class RoomOver {
 
     /// Not while something is there: it would go under the person's eyes.
     private func open(_ lay: (RoomModel) -> Void) {
+        afterMenu?.cancel()
         guard let model, !model.isCovered else { return }
         lay(model)
         follow()
@@ -82,8 +87,29 @@ final class RoomOver {
     func who(_ id: String, _ atMs: Int64? = nil) { open { $0.showWho(id, atMs: atMs) } }
     func tap(_ chip: ReactionChip, _ id: String) { open { $0.tap(chip, of: id) } }
     func picture(_ place: FilePlace) { open { $0.openPicture(place) } }
-    func tap(_ place: FilePlace) { open { $0.files.tap(place) } }
-    func share(_ place: FilePlace) { open { $0.files.share(place) } }
+    func tap(_ place: FilePlace) {
+        guard let files = model?.files, files.isPreparing(place) else { return open { $0.files.tap(place) } }
+        // Its page may be on the way already.
+        files.tap(place)
+        follow()
+    }
+
+    /// Also chosen in the menu of a row, whose end the system tells up to a second later: before that the room counts
+    /// as covered, and nothing opens over it. However long that takes, the list's witness sees to the end.
+    func share(_ place: FilePlace) {
+        guard hasMenu else { return open { $0.files.share(place) } }
+        afterMenu?.cancel()
+        afterMenu = Task { [weak self] in
+            while self?.hasMenu == true {
+                do { try await Task.sleep(for: Self.pause) } catch { return }
+            }
+            // The person may be in a thread by now.
+            guard let self, !Task.isCancelled, model?.isUnderPage == false else { return }
+            open { $0.files.share(place) }
+        }
+    }
+
+    private var hasMenu: Bool { page?.timeline?.witness.hasMenu == true }
 
     func react(_ reaction: QuickReaction, _ id: String, _ atMs: Int64) {
         guard let model, !model.saysGone(id, atMs: atMs) else { return }
@@ -143,6 +169,7 @@ final class RoomOver {
             now.hasCome = now.hasCome || isThere
             if now.hasCome || page.isPresentedOver { now.isMissed = nil } else { now.isMissed = now.isMissed ?? .now }
             shown = now
+            if isThere, now.kind == .file { model?.files.hasCome(now.number) }
             let isWanted = wanted(now.kind) == now.number
             if isThere {
                 if !isWanted {
@@ -158,6 +185,8 @@ final class RoomOver {
                     present(now.page, over: page)
                     return
                 }
+                // It may come all the same.
+                Self.leave(now.page, keepsAsking: true)
             }
             hasGone(now, page)
         }
@@ -235,6 +264,8 @@ final class RoomOver {
             let sheet = ViewerShare(number, copy, over: page, isDark: false) { [weak page] in
                 guard let page, let cell = page.timeline?.cell(line) else { return .null }
                 return cell.convert(cell.bounds, to: page.view)
+            } come: { [weak files = model.files] in
+                files?.hasCome(number)
             } gone: { [weak self, weak files = model.files] in
                 files?.close(number)
                 self?.shareHasGone()
@@ -331,6 +362,7 @@ final class RoomOver {
     /// The room's page goes for good.
     func goes() {
         watch?.cancel()
+        afterMenu?.cancel()
         model?.closeOver()
         shown?.ends()
         if let shown { Self.leave(shown.page, keepsAsking: true) }
@@ -341,6 +373,7 @@ final class RoomOver {
         question = nil
     }
 
+    /// `keepsAsking`: also one that comes only later.
     static func leave(_ page: UIViewController, keepsAsking: Bool = false) {
         if let page = page as? SheetPage { return page.goes() }
         // On its way it takes no word to go.
@@ -348,7 +381,7 @@ final class RoomOver {
             if !page.isBeingDismissed { page.presentingViewController?.dismiss(animated: true) }
         } else if keepsAsking {
             Task {
-                let end = ContinuousClock.now + mostWait
+                let end = ContinuousClock.now + mostWay
                 while page.presentingViewController == nil || page.isBeingPresented, .now < end {
                     do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 }

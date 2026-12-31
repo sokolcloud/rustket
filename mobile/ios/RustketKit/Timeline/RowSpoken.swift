@@ -41,9 +41,12 @@ public struct RowAction: Equatable, Sendable, Unprinted {
     public let kind: Kind
 
     /// With the name that it has while its file stands so.
-    public func now(_ state: DownloadState, _ sound: SoundModel.Phase?, in texts: Texts) -> RowAction {
+    public func now(
+        _ state: DownloadState, _ sound: SoundModel.Phase?, isPreparing: Bool = false, in texts: Texts
+    ) -> RowAction {
         guard case .openFile(let choice) = kind else { return self }
-        return RowAction(name: choice.named(FileWords.tap(choice.file.kind, state, sound), in: texts), kind: kind)
+        let verb = FileWords.tap(choice.file.kind, state, sound, isPreparing: isPreparing)
+        return RowAction(name: choice.named(verb, in: texts), kind: kind)
     }
 }
 
@@ -247,9 +250,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         private mutating func add(_ node: AttachmentNode) {
             switch node.look {
             case .file(let file)?:
-                add([file.lock, file.kind, file.title, file.size])
+                add([file.lock, file.kind, file.spokenTitle, file.size])
                 if let picture = file.picture, picture.original != nil, !isInQuote, pictures.count < maxLinks {
-                    pictures.append((picture.number, file.title))
+                    pictures.append((picture.number, file.spokenTitle))
                 }
                 add(file.caption)
             case .quote(let quote)?:

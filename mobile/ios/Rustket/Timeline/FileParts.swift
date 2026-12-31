@@ -9,6 +9,9 @@ extension RowFiles {
     @MainActor
     func sound(_ number: Int) -> SoundModel.Phase? { acts.files?.sound(at: place(number)) }
 
+    @MainActor
+    func isPreparing(_ number: Int) -> Bool { acts.files?.isPreparing(place(number)) == true }
+
     /// What is said of a file that does not simply stand there.
     struct Words: Equatable, Unprinted {
         let text: LocalizedText
@@ -21,6 +24,7 @@ extension RowFiles {
 
     @MainActor
     func words(_ file: MessageFile) -> Words? {
+        if isPreparing(file.number) { return Words(text: FileWords.preparing) }
         switch state(of: file) {
         case .running:
             let state = state(of: file)
@@ -81,7 +85,7 @@ struct FileLine: View, Unprinted {
                 if live.file.kind == .audio, let model = live.files.acts.files {
                     SoundBar(files: model, place: live.place)
                         .anchorPreference(key: SoundPlaces.self, value: .bounds) {
-                            [SoundPlaces.Place(number: live.file.number, title: file.title, bounds: $0)]
+                            [SoundPlaces.Place(number: live.file.number, title: file.spokenTitle, bounds: $0)]
                         }
                         .padding(.horizontal, 12)
                         .padding(.bottom, 8)
@@ -169,7 +173,7 @@ private struct FileSign: View, Unprinted {
             ForEach([symbol.symbol, "play.fill", "pause.fill"], id: \.self) { Image(systemName: $0).hidden() }
             if case .running? = state {
                 LoadingRing(share: state.flatMap(FileWords.share)).comesAtOnce()
-            } else if sound == .loading {
+            } else if sound == .loading || live.map({ $0.files.isPreparing($0.file.number) }) == true {
                 LoadingRing(share: nil).comesAtOnce()
             } else {
                 Image(systemName: name(sound))

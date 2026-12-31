@@ -128,6 +128,27 @@ final class FileRulesTests: XCTestCase {
         XCTAssertEqual(names, ["Open picture", "Open file (a.pdf)", "Open file (a.pdf 2)"])
     }
 
+    /// As on the page that shows it.
+    func testNoNameMisleadsInAMenuOrTheEar() {
+        let name = "../../\u{202E}fdp\u{2028}.\n\u{2066}exe"
+        let row = face(
+            RowRecords.file(name: name), RowRecords.image(name: "a/\u{200F}"),
+            RowRecords.file(name: "x/..", media: .audio))
+        XCTAssertEqual(
+            row.choices.files.map { Texts.english.resolve($0.share) },
+            ["Share \(CopyName.of(name, type: nil))", "Share Image", "Share Audio"])
+        XCTAssertEqual(CopyName.of(name, type: nil), "fdp.exe")
+        XCTAssertTrue(names(row).contains("Open file (fdp.exe)"))
+        let two = face(RowRecords.image(name: name), RowRecords.image(name: "p.png"))
+        XCTAssertTrue(names(two).contains("Open picture (fdp.exe)"))
+        for face in [row, two] {
+            let all = names(face).joined() + face.spoken.label.replacingOccurrences(of: "\n", with: "")
+            for sign in ["\u{202E}", "\u{2028}", "\u{2066}", "\u{200F}", "/", "\n"] {
+                XCTAssertFalse(all.contains(sign), "\(sign.unicodeScalars.first!.value)")
+            }
+        }
+    }
+
     func testACoveredRowOffersNoFile() {
         XCTAssertEqual(face(RowRecords.file(), covered: true).choices.files, [])
     }
@@ -147,6 +168,8 @@ final class FileRulesTests: XCTestCase {
         XCTAssertEqual(now(1, .idle), "Open file (b.pdf)")
         XCTAssertEqual(now(1, runs), "Cancel download (b.pdf)")
         XCTAssertEqual(now(2, runs), "Quote")
+        XCTAssertEqual(
+            actions[1].now(.idle, nil, isPreparing: true, in: .english).name, "Stop loading (b.pdf)")
     }
 
     /// After what copies, before what changes the message.

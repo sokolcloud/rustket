@@ -82,11 +82,11 @@ final class FilePageTests: FileTestCase {
     }
 
     /// No page over the room, nor one that comes after all.
-    private func gone(_ what: String) async throws {
+    private func gone(_ what: String, for time: TimeInterval = 0.6) async throws {
         var since = Date()
         try await waitUntil("\(what): \(presented.map { "\(type(of: $0))" }) ") {
             if !self.presented.isEmpty { since = Date() }
-            return Date().timeIntervalSince(since) > 0.6
+            return Date().timeIntervalSince(since) > time
         }
     }
 
@@ -103,18 +103,22 @@ final class FilePageTests: FileTestCase {
                 }
             ),
             ("back", { $0.stage.app.setPath([], for: "a") }),
+            ("a thread", { $0.stage.app.openThread(of: "w0", in: $0.model) }),
         ]
         for (what, way) in ways {
             for waits in [true, false] {
-                for name in ["plan.pdf", "ball.mp4"] {
+                for name in ["plan.pdf", "ball.mp4", "page.html"] {
                     give("plan.pdf", Self.pdf(), "application/pdf")
+                    give("page.html", Data("<p>words</p>".utf8), "text/html")
                     try give(mock: "ball.mp4", "video/mp4")
-                    try await open([file("f", name, name == "ball.mp4" ? .video : .other)])
+                    try await open(words(0..<1) + [file("f", name, name == "ball.mp4" ? .video : .other)])
+                    let room = model
                     acts.tapFile(at("f"))
                     try await waitUntil("opened") { self.handed != nil }
                     if waits { try await waitUntil("on screen") { self.presented.first?.isBeingPresented == false } }
                     try await way(self)
                     try await gone("\(what), \(waits), \(name)")
+                    XCTAssertNil(room.files.handed, what)
                     XCTAssertEqual(copies, 0, what)
                     XCTAssertFalse(PhoneAudio.isTaken, "\(what): the film goes on")
                     try await stage.close()
@@ -122,6 +126,59 @@ final class FilePageTests: FileTestCase {
                 }
             }
         }
+    }
+
+    /// The system reads a document first, and shows it whatever has become of the room.
+    func testAPageThatComesLateGoesAgain() async throws {
+        let ways: [(String, (FilePageTests) throws -> Void)] = [
+            ("closeOver", { $0.model.closeOver() }),
+            ("a thread", { $0.stage.app.openThread(of: "w0", in: $0.model) }),
+            ("a second tap", { $0.acts.tapFile($0.at("f")) }),
+        ]
+        for (what, way) in ways {
+            try await openPlan()
+            let late = LatePages(QLPreviewController.self, by: .milliseconds(900))
+            defer { late.end() }
+            acts.tapFile(at("f"))
+            try await waitUntil("\(what): asked for") { late.count == 1 }
+            try way(self)
+            try await waitUntil("\(what): it comes") { !self.presented.isEmpty }
+            XCTAssertEqual(copies, 0)
+            try await gone(what, for: 1)
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// By the system's own time.
+    func testAPageOnItsWayGoesInEachMoment() async throws {
+        for wait in [0, 60, 180, 300, 420, 700] {
+            for isThread in [false, true] {
+                try await openPlan()
+                acts.tapFile(at("f"))
+                try await waitUntil("opened") { self.handed != nil }
+                try await Task.sleep(for: .milliseconds(wait))
+                if isThread { stage.app.openThread(of: "w0", in: model) } else { model.closeOver() }
+                try await gone("after \(wait) ms, thread \(isThread)", for: 1.5)
+                XCTAssertEqual(copies, 0)
+                try await stage.close()
+                stage = nil
+            }
+        }
+    }
+
+    func testTheKeyboardComesBackAfterTheSystemsSheet() async throws {
+        give("page.html", Data("<p>words</p>".utf8), "text/html")
+        try await open([file("f", "page.html")])
+        try await stage.openKeyboard()
+        let field = try XCTUnwrap(stage.page).field
+        acts.tapFile(at("f"))
+        let sheet = try await page(UIActivityViewController.self)
+        XCTAssertFalse(field.isFirstResponder)
+        sheet.completionWithItemsHandler?(nil, false, nil, nil)
+        sheet.dismiss(animated: true)
+        try await waitNothing()
+        try await waitUntil("the keyboard") { field.isFirstResponder }
     }
 
     func testAFileThatComesWhileThePersonIsElsewhereIsOnlyThere() async throws {

@@ -15,11 +15,19 @@ struct SoundBar: View, Unprinted {
     /// Under the finger.
     @State private var pulled: Double?
 
+    #if DEBUG
+        /// For a test: it was drawn.
+        static var heard: (() -> Void)?
+    #endif
+
     var body: some View {
         let phase = files.sound(at: place)
         let length = files.length(at: place)
         let isOpen = phase == .playing || phase == .paused
         TimelineView(.animation(minimumInterval: Self.pause, paused: phase != .playing)) { _ in
+            #if DEBUG
+                let _ = Self.heard?()
+            #endif
             let now = pulled ?? files.position(at: place)
             let layout =
                 textSize.isAccessibilitySize
@@ -121,7 +129,9 @@ struct SoundEar: View, Unprinted {
         }
     }
 
-    private func name(_ phase: SoundModel.Phase?) -> LocalizedText { FileWords.tap(.audio, .idle, phase) }
+    private func name(_ phase: SoundModel.Phase?) -> LocalizedText {
+        FileWords.tap(.audio, .idle, phase, isPreparing: files.isPreparing(place))
+    }
 
     private func value(_ phase: SoundModel.Phase?) -> String {
         guard let phase else { return "" }

@@ -21,6 +21,12 @@ public struct FileLook: Equatable, Sendable, Unprinted {
     public let file: MessageFile?
     /// What stands below the line; nil: nothing.
     public let picture: PictureLook?
+
+    /// The title for the ear and for a menu: without what could make it look like another one, as that of its page.
+    public var spokenTitle: String {
+        let clean = CopyName.clean(title)
+        return clean.allSatisfy { $0 == "." } ? kind ?? title : clean
+    }
 }
 
 /// A quoted message, behind a bar.

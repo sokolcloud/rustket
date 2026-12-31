@@ -498,19 +498,31 @@ there are and what stays in place, the views only draw.
   - The line of a file (`FileLine`) is a button over its whole card. What the download says is drawn alone
     (`FileDetails`): no row and no cell with it. Under the name one line is always kept, and while a file loads the room
     of its longest words, so that at usual sizes nothing moves. A reason, and larger words, make the row higher: then the
-    list holds its place as for any row that grows.
+    list holds its place as for any row that grows. A loaded file that is looked into or copied, or whose page is still
+    on its way, stands as under way too (`RoomFiles.isPreparing`), and a second tap ends that as it ends a download.
+  - A name in a menu and for VoiceOver is cleaned as that of the page is (`FileLook.spokenTitle`, `CopyName.clean`).
   - `RoomOver` shows `handed` by its number, as it does the viewer (`FilePages`): the system's page (`QLPreviewController`,
     full screen, changes nothing), its player for films, the share sheet of the viewer (`ViewerShare`), or a sheet with a
     sentence and "Share". A link in a document closes the page first and is then opened as one of a message. A film has
     no picture in picture, no other screen and no entry on the lock screen. One that breaks off, or cannot be played,
     gives way to the sentence.
+  - The system reads a document before it shows its page, and shows that page, or a sheet, up to a second later whatever
+    has become of the room: one that is not wanted any more is waited for and closed (`RoomOver.leave`, 6 s).
+  - "Share" in the menu of a message waits until the system has told the menu's end (`RoomOver.share`): until then the
+    room counts as covered, and nothing opens over it. Another file that is tapped meanwhile takes its place.
 - **A sound** (`SoundModel`, `PhoneSound`) plays in its row, one in the whole app. It stops when another one or a film
   begins, and with its page, its message and its session; not when its row scrolls away or a sheet lies over the room. A
   call, headphones that are pulled out and the background hold it: it keeps its place and goes on only by a tap. The
   app takes the phone's sound (`PhoneAudio`, `.playback`: also with the ring switch off) at the first tone and gives
   it back at the end. A length that no sound has is not shown, and its bar cannot be moved; one that cannot be read, or
-  breaks off, says so in its row. To VoiceOver the player is an element of its own after the row (`SoundEar`), whose
-  value is moved by swipes. A sound that its message does not call one has a sheet instead.
+  breaks off, says so in its row. One that was opened and does not play now, as during a call, stands still at its place,
+  and a tap tries again. A finger that rests on the bar opens no menu. To VoiceOver the player is an element of its own
+  after the row (`SoundEar`), whose value is moved by swipes. A sound that its message does not call one has a sheet
+  instead.
+  - A file can be made so that the system reads it for hours and cannot be stopped. An MP4 with more than 8192 `moof` at
+    its top is not given to it (`SoundBoxes`, which reads the headers alone: the time grows with the square of their
+    number). Each other one is read on a thread of its own and given up after 10 s. At most two are read at once, whether
+    or not somebody still waits; the next one waits for its turn within its own 10 s.
 - **The viewer** (`RustketKit/Viewer`, `Rustket/Viewer`). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
   `isCovered` says that something lies there. It goes through the pictures that the drawn rows show, oldest first;
   one in a quote is shown alone. The place is the message and the number of its attachment (`FilePlace`): the

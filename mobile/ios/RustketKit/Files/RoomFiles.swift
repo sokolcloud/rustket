@@ -72,6 +72,7 @@ public final class RoomFiles {
         didSet {
             if let copy = oldValue?.copy, copy != handed?.copy { account.copies.remove(copy) }
             if let oldValue, oldValue != handed, case .player = oldValue.how { sounds.stop(page: id) }
+            if handed == nil { isComing = false }
             if oldValue != handed { room?.coverChanged() }
         }
     }
@@ -89,8 +90,10 @@ public final class RoomFiles {
     private var waiting: Waiting? { didSet { if waiting == nil { slow?.cancel() } } }
     /// Until it is told that the file is still loading.
     @ObservationIgnored private var slow: Task<Void, Never>?
-    /// Is being copied for the sheet.
-    private var copying: FilePlace?
+    /// Is being looked into, or copied.
+    private var preparing: (place: FilePlace, wish: Wish)?
+    /// `handed` lies over the messages, and its page is not there yet: the system may read the file first.
+    private var isComing = false
     /// Grows with each thing that the person does: what was to be opened before that is not opened any more.
     @ObservationIgnored private var asks = 0
     @ObservationIgnored private var numbers = 0
@@ -113,7 +116,13 @@ public final class RoomFiles {
     @discardableResult
     public func tap(_ place: FilePlace) -> FileTap {
         guard let room, !room.saysGone(place), let file = room.file(at: place) else { return .none }
+        let wasPreparing = isPreparing(place)
         room.acts()
+        if wasPreparing {
+            close()
+            says(.sentence(L10n.mobile_error_cancelled))
+            return .cancel
+        }
         let downloads = account.downloads
         let state = downloads.state(of: file)
         let tap = FileTap.on(file.kind, hasAddress: file.hasAddress, state, isThere: downloads.isThere(file))
@@ -213,8 +222,17 @@ public final class RoomFiles {
 
     /// This one was asked for, and its sheet is still to come: the file is loaded or copied for it.
     public func isSharing(_ place: FilePlace) -> Bool {
-        copying == place || waiting.map { $0.wish == .share && $0.place == place } == true
+        preparing.map { $0.wish == .share && $0.place == place } == true
+            || waiting.map { $0.wish == .share && $0.place == place } == true
     }
+
+    /// The file is there and what shows it is not: a tap ends that as it ends a download.
+    public func isPreparing(_ place: FilePlace) -> Bool {
+        preparing?.place == place || isComing && handed?.place == place
+    }
+
+    /// The page or the sheet of this one is on screen.
+    public func hasCome(_ number: Int) { if handed?.number == number, isComing { isComing = false } }
 
     /// The page or the sheet of this one has gone. Nil: whichever is there.
     public func close(_ number: Int? = nil) {
@@ -232,7 +250,7 @@ public final class RoomFiles {
     /// The person does something else: a file that is loading is only loaded.
     func goesOn() {
         asks += 1
-        (waiting, copying) = (nil, nil)
+        (waiting, preparing) = (nil, nil)
     }
 
     func begin(_ room: RoomModel) {
@@ -300,9 +318,9 @@ public final class RoomFiles {
     private func hand(_ local: LocalFile, _ file: MessageFile, _ place: FilePlace, _ wish: Wish) {
         let title = CopyName.of(file.name, type: local.type)
         let viewer = room?.viewer?.number
-        if wish == .share { copying = place }
+        preparing = (place, wish)
         Task { [weak self, account, asks, log] in
-            defer { if self?.asks == asks { self?.copying = nil } }
+            defer { if self?.asks == asks { self?.preparing = nil } }
             do {
                 let opening = wish == .share ? .share : try await FileOpening.of(local, on: account.disk)
                 if opening == .player, file.kind == .audio {
@@ -329,6 +347,7 @@ public final class RoomFiles {
                     return
                 }
                 numbers = next.number
+                isComing = viewer == nil
                 if case .video = how { sounds.stop() }
                 handed = next
                 if case .player = how { playHanded() }

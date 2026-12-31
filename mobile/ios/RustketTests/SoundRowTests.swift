@@ -140,8 +140,75 @@ final class SoundRowTests: FileTestCase {
         acts.tapFile(at("s"))
         try await waitUntil("failed, now \(String(describing: phase))") { self.phase == .failed }
         XCTAssertEqual(said, [L10n.mobile_audio_unplayable])
-        XCTAssertEqual(try value("s"), "This file type can't be played here; save it instead")
+        XCTAssertEqual(try value("s"), "This audio file can't be played here; share it to open it in another app.")
         XCTAssertFalse(PhoneAudio.isTaken)
+    }
+
+    private func bar() throws -> UISlider {
+        func all(_ view: UIView) -> [UISlider] { (view as? UISlider).map { [$0] } ?? view.subviews.flatMap(all) }
+        return try XCTUnwrap(all(stage.window).first { $0.window != nil })
+    }
+
+    /// Where its thumb is on the window, at this share of the bar.
+    private func thumb(_ share: Double) throws -> CGPoint {
+        let bar = try bar()
+        let track = bar.convert(bar.trackRect(forBounds: bar.bounds), to: nil)
+        return CGPoint(x: track.minX + 14 + (track.width - 28) * share, y: track.midY)
+    }
+
+    func testAFingerMovesTheBarAndItGoesOnFromThere() async throws {
+        try await openSound()
+        try await play()
+        let place = model.files.position(at: at("s"))
+        let from = try thumb(place / 40)
+        try await TestFinger.drag((0...20).map { CGPoint(x: from.x + CGFloat($0) * 4, y: from.y) }, in: stage.window) {
+            XCTAssertLessThan(self.model.files.position(at: self.at("s")), place + 3, "not before it is let go")
+        }
+        // By playing alone it would come so far only later.
+        try await waitUntil("there", timeout: 3) { self.model.files.position(at: self.at("s")) > place + 10 }
+        XCTAssertEqual(phase, .playing)
+        // The system counts its bar from 0 to 1.
+        let bar = try bar()
+        let shown = Double(bar.value) * 40
+        XCTAssertGreaterThan(shown, place + 10)
+        try await waitUntil("the bar goes on") { Double(bar.value) * 40 > shown + 0.5 }
+        XCTAssertEqual(Double(bar.value) * 40, model.files.position(at: at("s")), accuracy: 1)
+    }
+
+    func testTheBarIsDrawnAgainOnlyWhileItPlays() async throws {
+        try await openSound()
+        var draws = 0
+        SoundBar.heard = { draws += 1 }
+        func rests(_ what: String) async throws {
+            try await Task.sleep(for: .milliseconds(300))
+            draws = 0
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertLessThanOrEqual(draws, 1, what)
+        }
+        try await rests("never played")
+        try await play()
+        draws = 0
+        try await waitUntil("it is drawn") { draws >= 4 }
+        acts.tapFile(at("s"))
+        XCTAssertEqual(phase, .paused)
+        try await rests("paused")
+    }
+
+    /// Its finger holds the place. Beside the bar the message has its menu.
+    func testAFingerThatRestsOnTheBarOpensNoMenu() async throws {
+        try await openSound()
+        try await play()
+        let list = try XCTUnwrap(stage.controller)
+        let beside = CGPoint(x: try line("s").midX, y: try bar().convert(try bar().bounds, to: nil).minY - 20)
+        for share in [model.files.position(at: at("s")) / 40, 0.7] {
+            try await rest(at: try thumb(share))
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertFalse(list.witness.hasMenu, "at \(share)")
+        }
+        try await rest(at: beside)
+        try await waitUntil("the menu") { list.witness.hasMenu && !self.labels("Share file").isEmpty }
+        list.menu?.close()
+        try await waitUntil("it is gone") { !list.witness.hasMenu }
     }
 
     /// The row is one element, and its player another one whose bar can be moved.

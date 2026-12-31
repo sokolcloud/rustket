@@ -15,7 +15,7 @@ class FileTestCase: ViewerTestCase {
     override var sound: (any SoundDriver)? { phone }
 
     override func tearDown() async throws {
-        (RowView.heard, FileLine.heard, FileDetails.heard) = (nil, nil, nil)
+        (RowView.heard, FileLine.heard, FileDetails.heard, SoundBar.heard) = (nil, nil, nil, nil)
         try await super.tearDown()
         XCTAssertFalse(PhoneAudio.isTaken, "the phone's sound is given back")
     }
@@ -115,6 +115,18 @@ class FileTestCase: ViewerTestCase {
 
     func value(_ id: String) throws -> String { try row(id).object.accessibilityValue ?? "" }
 
+    /// A finger that rests on the row of a message, long enough for its menu.
+    func rest(at place: CGPoint) async throws {
+        try await TestFinger.tap(place, in: stage.window) { try await Task.sleep(for: .milliseconds(1200)) }
+    }
+
+    /// Words on screen in any window, as those of the system's menu.
+    func labels(_ words: String) -> [UILabel] {
+        func all(_ view: UIView) -> [UILabel] { (view as? UILabel).map { [$0] } ?? view.subviews.flatMap(all) }
+        return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            .flatMap(all).filter { $0.text == words && $0.window != nil }
+    }
+
     /// Every line of the list stands where it did, in each frame until now.
     func stands(_ recorder: TimelineRecorder, _ before: TimelineRecorder.Frame, _ what: String = "") {
         recorder.stop()
@@ -124,4 +136,40 @@ class FileTestCase: ViewerTestCase {
             XCTAssertEqual(frame.offset, before.offset, what)
         }
     }
+}
+
+/// The system takes its time before it shows a page of this kind, as it does with a document that it reads first.
+@MainActor
+final class LatePages {
+    /// So many were asked for.
+    private(set) var count = 0
+    private let method: Method
+    private let old: IMP
+
+    init(_ kind: UIViewController.Type, by time: Duration) {
+        let selector = #selector(UIViewController.present(_:animated:completion:))
+        method = class_getInstanceMethod(UIViewController.self, selector)!
+        old = method_getImplementation(method)
+        typealias Present =
+            @convention(c) (UIViewController, Selector, UIViewController, Bool, (() -> Void)?) -> Void
+        let present = unsafeBitCast(old, to: Present.self)
+        var held: [UIViewController] = []
+        let late: @convention(block) (UIViewController, UIViewController, Bool, (() -> Void)?) -> Void = {
+            [weak self] page, next, animated, done in
+            MainActor.assumeIsolated {
+                guard next.isKind(of: kind) else { return present(page, selector, next, animated, done) }
+                // Asked once more, it is on its way already.
+                guard !held.contains(next) else { return }
+                held.append(next)
+                self?.count += 1
+                Task {
+                    try? await Task.sleep(for: time)
+                    present(page, selector, next, animated, done)
+                }
+            }
+        }
+        method_setImplementation(method, imp_implementationWithBlock(late))
+    }
+
+    func end() { method_setImplementation(method, old) }
 }

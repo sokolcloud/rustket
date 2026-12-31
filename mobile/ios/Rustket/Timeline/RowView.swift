@@ -377,6 +377,8 @@ private struct RowActions: ViewModifier {
 
     private func now(_ action: RowAction) -> RowAction {
         guard case .openFile(let choice) = action.kind else { return action }
-        return action.now(files.state(of: choice.file), files.sound(choice.number), in: texts)
+        return action.now(
+            files.state(of: choice.file), files.sound(choice.number), isPreparing: files.isPreparing(choice.number),
+            in: texts)
     }
 }

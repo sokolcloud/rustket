@@ -305,6 +305,59 @@ final class RoomFilesTests: WritingAppTestCase {
         try await waitUntil("it failed") { !model.files.isSharing(place) }
     }
 
+    /// From the tap until its page is on screen its row is under way, and a tap ends that.
+    func testWhatIsPreparedIsToldAndEndsByATap() async throws {
+        gives("application/pdf")
+        let (model, _) = try await enter(file())
+        var said: [FileSaid] = []
+        model.files.says = { said.append($0) }
+        let copies = loadedFiles.holdCopies()
+        for share in [false, true] {
+            if share { model.files.share(place) } else { model.files.tap(place) }
+            try await waitLoaded(model)
+            try await waitUntil("it is prepared") { model.files.isPreparing(place) }
+            XCTAssertFalse(model.files.isPreparing(FilePlace(message: "m1", number: 1)))
+            XCTAssertEqual(model.files.tap(place), .cancel)
+            XCTAssertFalse(model.files.isPreparing(place))
+            XCTAssertEqual(said, [.sentence(L10n.mobile_error_cancelled)])
+            said = []
+        }
+        copies.open()
+        try await waitUntil("both copies are gone") { loadedFiles.names.count == 2 && loadedFiles.copies.isEmpty }
+        XCTAssertNil(model.files.handed)
+
+        for comes in [false, true] {
+            model.files.tap(place)
+            try await waitUntil("handed") { model.files.handed != nil }
+            XCTAssertTrue(model.files.isPreparing(place), "its page is on its way")
+            let number = try XCTUnwrap(model.files.handed?.number)
+            model.files.hasCome(number + 1)
+            XCTAssertTrue(model.files.isPreparing(place), "another one's")
+            if comes {
+                model.files.hasCome(number)
+                XCTAssertFalse(model.files.isPreparing(place))
+                model.files.close(number)
+            } else {
+                XCTAssertEqual(model.files.tap(place), .cancel)
+            }
+            XCTAssertNil(model.files.handed)
+            XCTAssertFalse(model.files.isPreparing(place))
+        }
+        XCTAssertEqual(a.downloads.count, 1)
+    }
+
+    /// Nobody tells the row when the sheet over the viewer has come.
+    func testWhatTheViewerSharesIsNotOnItsWayInTheRow() async throws {
+        gives("image/png")
+        let (model, _) = try await enter(file("m1", "cat.png"))
+        model.files.tap(place)
+        try await waitUntil("the viewer") { model.viewer != nil }
+        model.files.share(place)
+        try await waitUntil("handed") { model.files.handed != nil }
+        XCTAssertFalse(model.files.isPreparing(place))
+        model.closeOver()
+    }
+
     func testTheEndOfTheSessionTakesAllOfIt() async throws {
         gives("application/pdf")
         let (model, _) = try await enter(file())
