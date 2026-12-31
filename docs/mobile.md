@@ -7708,10 +7708,11 @@ weekly and by hand; the same log and annotations):
   the passes 1 to 6 and 24 on one, the rooms with the passes 8 to 11, 17 and 23
   on the second, a room with 12 to 16 and 25 on the third, writing with 7 and 18
   to 22 on the fourth, what is done to a message with 26 to 30 and its pictures with
-  33 and 34 on the fifth, threads with 31 and 35 on the sixth. The step limits of the
-  first five come near the 360 minutes that GitHub gives a job, and may not go over
-  them. A new pass gets a step, its number in one of the six lists and room under that
-  part's limit, or a seventh part. The hosted tests of
+  33 and 34 on the fifth, threads with 31 and 35 and the picture viewer with 37
+  and 38 on the sixth. The step limits of the first five come near the 360
+  minutes that GitHub gives a job, and may not go over them. A new pass gets a
+  step, its number in one of the six lists and room under that part's limit, or
+  a seventh part. The hosted tests of
   writing are too long for the first and run on the fourth (`walks.sh tests
   writing`; the first runs `tests others`): a class that `walks.sh` does not
   list runs with the others.

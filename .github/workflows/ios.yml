@@ -186,8 +186,8 @@ jobs:
             passes: ' 26 27 28 29 30 33 34 '
             pictures: ios-pictures-5
             minutes: 360
-          - part: threads
-            passes: ' 31 35 '
+          - part: threads, viewer
+            passes: ' 31 35 37 38 '
             pictures: ios-pictures-6
             minutes: 360
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
@@ -629,6 +629,20 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 35
+      - name: Walk 37 (the picture viewer; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 37 ') }}
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 37
+      - name: Walk 38 (the picture viewer; dark, Russian, the largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 38 ') }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 38
       # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
       # here fails the job.
       - name: Facts about this Xcode
