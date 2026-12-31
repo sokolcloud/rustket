@@ -57,7 +57,7 @@ final class PictureWalk: WalkCase {
         XCTAssertEqual(walk.element("room.title").label, Walk.Place.pictures.name)
     }
 
-    /// What is no picture says so, and a tap asks for nothing.
+    /// What is no picture says so, and a tap opens it as a file: here the viewer, since both call themselves pictures.
     @MainActor
     private func noPictures(_ walk: Walk, _ server: Mock.Server) async throws {
         for word in ["svg", "broken"] {
@@ -65,7 +65,9 @@ final class PictureWalk: WalkCase {
             try await walk.needPicture(word, .never)
             let asked = try await walk.filesAsked(server)
             XCTAssertEqual(asked["\(word)-file"], 1)
-            try await walk.touch(walk.rowOfPicture(word), "the picture of \(word)")
+            try await walk.touchPicture(word)
+            try await walk.needSaid(Walk.Viewed.of(word), "mobile.viewer.not_a_picture")
+            try await walk.closeViewer()
             try await walk.expectAsked(server, asked, "after a tap on \(word)", for: 2)
             XCTAssertTrue(try walk.says(word, .never), "\(word) says something else after a tap")
         }

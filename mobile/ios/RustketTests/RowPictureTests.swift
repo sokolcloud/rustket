@@ -549,7 +549,13 @@ final class RowPictureTests: XCTestCase {
     @MainActor
     private final class Opened {
         var numbers: [Int] = []
-        init(_ stage: PictureStage) { stage.acts.openPicture = { [weak self] in self?.numbers.append($0.number) } }
+        /// Those that were opened as any other file.
+        var files: [Int] = []
+
+        init(_ stage: PictureStage) {
+            stage.acts.openPicture = { [weak self] in self?.numbers.append($0.number) }
+            stage.acts.tapFile = { [weak self] in self?.files.append($0.number) }
+        }
     }
 
     func testATapOnOneThatFailedAsksAgain() async throws {
@@ -589,14 +595,18 @@ final class RowPictureTests: XCTestCase {
         }
     }
 
-    func testATapOnWhatCanNeverBeShownDoesNothing() async throws {
+    func testATapOnWhatCanNeverBeShownOpensItAsAFile() async throws {
         stage = try PictureStage()
         let opened = Opened(stage)
         prepare(.never)
         try await stage.show([pictureRow("p")])
         try await ends()
         try await TestFinger.tap(try middle("p"), in: stage.window)
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitUntil("on its place") { opened.files == [0] }
+        // The line of its file, above the place.
+        let frame = try stage.frame("p")
+        try await TestFinger.tap(CGPoint(x: frame.minX + 60 + 40, y: frame.maxY - 2 - 210 - 16), in: stage.window)
+        try await waitUntil("on its line") { opened.files == [0, 0] }
         XCTAssertEqual(count(), 1)
         XCTAssertEqual(opened.numbers, [])
     }
@@ -707,7 +717,7 @@ final class RowPictureTests: XCTestCase {
         stage = try PictureStage()
         prepare(.fails)
         prepare(.never, "/n")
-        let row = R.row(R.plain("two"), attachments: [R.image(url: "/p"), R.image(url: "/n")]).named("p")
+        let row = R.row(R.plain("two"), attachments: [R.image(url: "/p"), R.image(name: "n.png", url: "/n")]).named("p")
         for address in ["/p", "/n"] { stage.server.hold(address) }
         try await stage.show([row])
         func element() throws -> Ear.Element { try XCTUnwrap(Ear.element("row.p", in: stage.list), "no row") }
@@ -717,6 +727,7 @@ final class RowPictureTests: XCTestCase {
         }
         let texts = stage.drawing.texts
         let failed = texts.resolve(L10n.mobile_room_image_failed)
+        let picture = texts.resolve(L10n.mobile_files_open_picture)
         XCTAssertFalse(try element().label.contains(failed))
         XCTAssertEqual(try own().count, 2, "each opens while it loads")
         XCTAssertEqual(Ear.elements(stage.list).count, 1, "the row is one element")
@@ -727,14 +738,18 @@ final class RowPictureTests: XCTestCase {
         XCTAssertTrue(try element().label.contains(texts.resolve(L10n.mobile_viewer_not_a_picture)))
         prepare(.comes)
         stage.server.fail("/p", nil)
-        XCTAssertEqual(try own().map(\.name), [texts.resolve(L10n.room_timeline_retry)])
-        try XCTUnwrap(try own().first).act()
+        let file = "\(texts.resolve(L10n.room_render_open_file)) (n.png)"
+        XCTAssertEqual(Set(try own().map(\.name)), [texts.resolve(L10n.room_timeline_retry), file])
+        let opened = Opened(stage)
+        try XCTUnwrap(try own().first { $0.name == file }).act()
+        XCTAssertEqual(opened.files, [1])
+        try XCTUnwrap(try own().first { $0.name != file }).act()
         try await ends()
         try await waitUntil("said no more") { (try? element().label.contains(failed)) == false }
         XCTAssertEqual([count(), count("/n")], [2, 1])
-        let opened = Opened(stage)
-        try await waitUntil("it can be opened") { (try? own().count) == 1 }
-        try XCTUnwrap(try own().first).act()
+        try await waitUntil("it can be opened") { (try? own().contains { $0.name.hasPrefix(picture) }) == true }
+        try XCTUnwrap(try own().first { $0.name.hasPrefix(picture) }).act()
         XCTAssertEqual(opened.numbers, [0])
+        XCTAssertEqual(opened.files, [1])
     }
 }

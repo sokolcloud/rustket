@@ -41,7 +41,7 @@ extension RowFiles {
 }
 
 /// The line of a file: its name, and what is known of it. That of a file which can be loaded is a button over its whole
-/// width; a sound has its player below. A picture is opened with what stands under the line.
+/// width; a sound has its player below. A picture takes the tap with what stands under its line.
 struct FileLine: View, Unprinted {
     let file: FileLook
 

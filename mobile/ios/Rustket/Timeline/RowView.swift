@@ -31,7 +31,8 @@ struct RowView: View, Unprinted {
         #endif
         let shown = pictures.shown(
             face.pictures, from: source?.loader, server: source?.server ?? "", scale: scale)
-        let spoken = face.spoken(isRetrying: isRetrying).with(shown, of: face.pictures, texts)
+        let spoken = face.spoken(isRetrying: isRetrying).with(
+            shown, of: face.pictures, files: face.choices.files, texts)
         let actions = spoken.actions
         drawn
             .onAppear { pictures.comesBack() }

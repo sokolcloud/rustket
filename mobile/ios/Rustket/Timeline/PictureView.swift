@@ -11,8 +11,7 @@ extension EnvironmentValues {
         set { self[MessagePicturesKey.self] = newValue }
     }
 
-    /// A tap on one that failed asks for it again, and on another one opens it. Else the tap belongs to what is around
-    /// it.
+    /// A tap on one does what `PictureTap` says. Else the tap belongs to what is around it.
     var triesPictures: Bool {
         get { self[TriesPicturesKey.self] }
         set { self[TriesPicturesKey.self] = newValue }
@@ -82,11 +81,17 @@ struct PictureParts: View, Unprinted {
         // With the line it is large enough for a finger, whatever the picture's place is.
         .contentShape(.rect)
         .gesture(
-            TapGesture().onEnded { if tap == .retry { pictures?.again(picture) } else { open() } },
-            including: tap == .retry || tap == .viewer ? .all : .subviews)
+            TapGesture().onEnded { act(tap) }, including: tap == .none ? .subviews : .all)
     }
 
-    private func open() { if let files { files.acts.openPicture(files.place(picture.number)) } }
+    private func act(_ tap: PictureTap) {
+        switch tap {
+        case .viewer: if let files { files.acts.openPicture(files.place(picture.number)) }
+        case .retry: pictures?.again(picture)
+        case .file: if let files { files.acts.tapFile(files.place(picture.number)) }
+        case .none: break
+        }
+    }
 }
 
 /// As large as the place, whatever stands in it, and smaller only where the row is.

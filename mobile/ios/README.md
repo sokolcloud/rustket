@@ -496,7 +496,7 @@ there are and what stays in place, the views only draw.
     does alone.
   - A tap on one that is there, or on its way, opens the viewer (`PictureTap`), on its line and its place, 44 points high
     at least. To VoiceOver each is an action of the row, "Open picture", with its name where there are several. What is
-    no picture is opened by the line of its file, below.
+    no picture, or none that this phone can draw, is opened there as any other file, below ("Open file").
   - Known: a moving picture stands still in its row, on its first frame. The same picture in a message and in a quote is fetched
     twice, since it has two sizes.
 - **The files** (`RustketKit/Files`). `Downloads` has the downloads of an account: one for each address, with one state for the row, the viewer and whoever else shows it. One goes on when its page has gone, and

@@ -81,7 +81,7 @@ final class RoomFilesTests: WritingAppTestCase {
         let (model, _) = try await enter(file())
         let cases: [(String?, String)] = [
             ("text/html", "share"), (nil, "share"), ("video/mp4", "video"), ("audio/mpeg", "player"),
-            ("image/png", "viewer"), ("image/svg+xml", "share"),
+            ("image/png", "viewer"), ("image/svg+xml", "share"), ("image/heic", "share"),
         ]
         for (type, wanted) in cases {
             app.accounts.first { $0.id == "a" }?.downloads.drop()
@@ -101,7 +101,7 @@ final class RoomFilesTests: WritingAppTestCase {
             model.closeOver()
             XCTAssertFalse(model.isCovered)
         }
-        XCTAssertEqual(loadedFiles.names, ["plan.html", "plan.html", "plan.html"])
+        XCTAssertEqual(loadedFiles.names, ["plan.html", "plan.html", "plan.html", "plan.html"])
     }
 
     /// What its first bytes do not bear out goes to the sheet, under its own name.

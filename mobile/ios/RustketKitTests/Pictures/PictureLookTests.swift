@@ -104,9 +104,14 @@ final class PictureLookTests: XCTestCase {
     private func opening(_ row: MessageRow, _ shown: [PictureShown]? = nil, showsSpoilers: Bool = false) -> [String] {
         let face = RowValue(row, in: R.context()).face(startsGroup: true, showsSpoilers: showsSpoilers)
         let pictures = face.pictures
-        let spoken = face.spoken.with(shown ?? pictures.map { _ in .bitmap }, of: pictures, .english)
+        let spoken = face.spoken.with(
+            shown ?? pictures.map { _ in .bitmap }, of: pictures, files: face.choices.files, .english)
         return spoken.actions.compactMap {
-            if case .openPicture(let number) = $0.kind { "\(number) \($0.name)" } else { nil }
+            switch $0.kind {
+            case .openPicture(let number): "\(number) \($0.name)"
+            case .openFile(let file): "\(file.number) \($0.name)"
+            default: nil
+            }
         }
     }
 
@@ -116,7 +121,8 @@ final class PictureLookTests: XCTestCase {
         let names = opening(three)
         XCTAssertEqual(names.prefix(2), ["0 Open picture (a.png)", "1 Open picture (b.png)"])
         XCTAssertEqual(Set(names).count, 3, "two of the same name")
-        XCTAssertEqual(opening(three, [.loading, .failed, .file]), ["0 Open picture (a.png)"])
+        XCTAssertEqual(
+            opening(three, [.loading, .failed, .file]), ["0 Open picture (a.png)", "2 Open file (a.png 2)"])
         // A tap in a quote goes to its message, and a covered row shows what it covers first.
         XCTAssertEqual(opening(R.row(attachments: [R.quote(), R.image(depth: 1)])), [])
         let covered = R.row(R.rich(R.block(.paragraph, R.span("secret", spoiler: true))), attachments: [R.image()])
@@ -124,6 +130,19 @@ final class PictureLookTests: XCTestCase {
         XCTAssertEqual(opening(covered, showsSpoilers: true), ["0 Open picture"])
         // Without the whole file there is nothing to open.
         XCTAssertEqual(opening(R.row(attachments: [R.image(fullUrl: "")])), [])
+    }
+
+    /// One that is no picture is opened as any other file, and no two actions of a row sound the same.
+    func testWhatIsNoPictureIsOpenedAsAFile() {
+        XCTAssertEqual(opening(R.row(attachments: [R.image()]), [.file]), ["0 Open file"])
+        // One that has no place of its own.
+        let svg = R.image(name: "v.svg", mime: "image/svg+xml")
+        XCTAssertEqual(opening(R.row(attachments: [svg])), ["0 Open file"])
+        let mixed = R.row(attachments: [R.file(name: "a.pdf"), R.image(name: "b.png"), svg])
+        XCTAssertEqual(opening(mixed), ["1 Open picture", "0 Open file", "2 Open file (v.svg)"])
+        XCTAssertEqual(opening(mixed, [.file]), ["1 Open file (b.png)", "0 Open file", "2 Open file (v.svg)"])
+        XCTAssertEqual(opening(R.row(attachments: [R.image(fullUrl: "")]), [.file]), [])
+        XCTAssertEqual(opening(R.row(attachments: [R.quote(), R.image(depth: 1)]), [.file]), [])
     }
 
     func testTheRowSaysWhatHasFailedAtItsEnd() {

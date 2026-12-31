@@ -48,6 +48,11 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         let verb = FileWords.tap(choice.file.kind, state, sound, isPreparing: isPreparing)
         return RowAction(name: choice.named(verb, in: texts), kind: kind)
     }
+
+    /// Before anything is known of the file.
+    fileprivate static func open(_ file: FileChoice, in texts: Texts) -> RowAction {
+        RowAction(name: file.named(FileWords.tap(file.file.kind, .idle, nil), in: texts), kind: .openFile(file))
+    }
 }
 
 /// What VoiceOver hears of a row, which is one element. Its label takes the links away as elements of their
@@ -100,12 +105,16 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
     }
 
     /// With what has become of the row's pictures, at its end. `looks`: these pictures; one that failed is not opened.
-    public func with(_ pictures: [PictureShown], of looks: [PictureLook] = [], _ texts: Texts) -> RowSpoken {
-        var (lines, actions) = (lines, actions)
-        let closed = zip(looks, pictures).filter { PictureTap.on($1, hasOriginal: $0.original != nil) != .viewer }
-        let numbers = Set(closed.map(\.0.number))
-        if !numbers.isEmpty {
-            actions.removeAll { if case .openPicture(let number) = $0.kind { numbers.contains(number) } else { false } }
+    /// `files`: those of the row; one that is no picture is opened as any other file.
+    public func with(
+        _ pictures: [PictureShown], of looks: [PictureLook] = [], files: [FileChoice] = [], _ texts: Texts
+    ) -> RowSpoken {
+        let taps = zip(looks, pictures).map { ($0.number, PictureTap.on($1, hasOriginal: $0.original != nil)) }
+        let closed = Dictionary(taps.filter { $0.1 != .viewer }, uniquingKeysWith: { first, _ in first })
+        var lines = lines
+        var actions = actions.compactMap { action -> RowAction? in
+            guard case .openPicture(let number) = action.kind, let tap = closed[number] else { return action }
+            return tap == .file ? files.first { $0.number == number }.map { .open($0, in: texts) } : nil
         }
         if pictures.contains(.file) { lines.append(texts.resolve(L10n.mobile_viewer_not_a_picture)) }
         if pictures.contains(.failed) {
@@ -186,9 +195,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         }
 
         private var files: [RowAction] {
-            choices.files.filter { $0.file.kind != .picture }.map { file in
-                RowAction(name: file.named(FileWords.tap(file.file.kind, .idle, nil), in: texts), kind: .openFile(file))
-            }
+            choices.files.filter { !$0.isDrawn }.map { .open($0, in: texts) }
         }
 
         private var chosen: [RowAction] {

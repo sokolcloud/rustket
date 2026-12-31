@@ -7,8 +7,10 @@ public struct FileChoice: Equatable, Sendable, Unprinted {
     public let file: MessageFile
     /// Tells it from the others; nil: it is the only one.
     let name: String?
-    /// The only one of its kind: a picture, or another file.
+    /// Its action needs no name: the only file of the message, or the only one that is no picture.
     let isAlone: Bool
+    /// The row has a place for its picture.
+    let isDrawn: Bool
 
     /// "Share file", "Share plan.pdf".
     public var share: LocalizedText {
@@ -38,10 +40,9 @@ public struct FileChoice: Equatable, Sendable, Unprinted {
                 number += 1
                 name = "\(title) \(number)"
             }
-            let isPicture = file.kind == .picture
+            let others = file.kind == .picture ? looks.count : looks.count { $0.file?.kind != .picture }
             return FileChoice(
-                file: file, name: looks.count == 1 ? nil : name,
-                isAlone: looks.count { ($0.file?.kind == .picture) == isPicture } == 1)
+                file: file, name: looks.count == 1 ? nil : name, isAlone: others == 1, isDrawn: look.picture != nil)
         }
     }
 
