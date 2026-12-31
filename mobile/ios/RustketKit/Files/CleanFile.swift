@@ -19,26 +19,32 @@ public enum PlaceError: Error, Equatable, CaseIterable {
     /// It can be read, but nobody could say that the place is gone.
     case unclean
     case noRoom
+    /// The folder is not there, or nothing can be written into it. The caller's fault, not the file's.
+    case noFolder
+    /// The system stopped the work on a film, as it does behind other apps. The same call can succeed later.
+    case interrupted
 
     /// What stopped the work on a file that had been read.
     init(_ error: any Error) {
-        self = Self.isNoRoom(error) ? .noRoom : (error as? PlaceError) ?? .unclean
+        self = (error as? PlaceError) ?? Self.told(by: error) ?? .unclean
     }
 
     /// The disk says it in several ways, often below another error.
-    private static func isNoRoom(_ error: any Error) -> Bool {
+    private static func told(by error: any Error) -> PlaceError? {
         var next: NSError? = error as NSError
         for _ in 0..<8 {
-            guard let error = next else { return false }
+            guard let error = next else { return nil }
             switch (error.domain, error.code) {
             case (NSPOSIXErrorDomain, Int(ENOSPC)), (NSPOSIXErrorDomain, Int(EDQUOT)),
                 (NSCocoaErrorDomain, CocoaError.Code.fileWriteOutOfSpace.rawValue),
                 // `AVError.diskFull`, and `dskFulErr` of the old file system.
                 ("AVFoundationErrorDomain", -11823), (NSOSStatusErrorDomain, -34):
-                return true
+                return .noRoom
+            // `AVError.operationInterrupted` and `.mediaServicesWereReset`.
+            case ("AVFoundationErrorDomain", -11847), ("AVFoundationErrorDomain", -11819): return .interrupted
             default: next = error.userInfo[NSUnderlyingErrorKey] as? NSError
             }
         }
-        return false
+        return nil
     }
 }

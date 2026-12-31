@@ -30,7 +30,7 @@ public enum Sentences {
     public static func whyNotSent(_ error: PlaceError) -> LocalizedText? {
         switch error {
         case .unreadable: return L10n.mobile_send_files_read_failed
-        case .unclean, .noRoom: return nil
+        case .unclean, .noRoom, .noFolder, .interrupted: return nil
         }
     }
 

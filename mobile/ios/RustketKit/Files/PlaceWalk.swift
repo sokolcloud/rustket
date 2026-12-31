@@ -14,7 +14,8 @@ struct PlaceWalk: Unprinted {
     }
 
     let kind: Kind
-    /// Whether anything is left out. An Exif as this walk writes it is nothing to leave out.
+    /// Whether anything is left out or the notes have to be written. An Exif as this walk writes it, with these notes
+    /// or with none asked for, is neither.
     let isChanged: Bool
     let pieces: [Piece]
     private let file: Data
@@ -23,14 +24,27 @@ struct PlaceWalk: Unprinted {
     static let mostSteps = 4_000_000
     /// More parts to leave out than any program writes cost their memory each.
     static let mostPieces = 10_000
+    /// Of a picture that moves: a quarter of an hour of a film. The system goes through all of a GIF whatever it is
+    /// asked: 0.04 s and 14 MB for these, 1.4 s and 360 MB for a million.
+    static let mostFrames = 30_000
 
     /// Nil: no file of the four, broken, of a rare kind, or made to cost too much.
     init?(_ file: Data, notes: PictureNotes = PictureNotes()) {
-        let walks: [(Kind, (Data, PictureNotes) -> Plan?)] = [
+        var hasTooManyFrames = false
+        self.init(file, notes: notes, &hasTooManyFrames)
+    }
+
+    /// The last says of a file that is none for its frames alone: the system must not see it either.
+    init?(_ file: Data, notes: PictureNotes = PictureNotes(), _ hasTooManyFrames: inout Bool) {
+        let walks: [(Kind, (Data, PictureNotes, inout Plan) -> Bool)] = [
             (.jpeg, Self.jpeg), (.png, Self.png), (.gif, Self.gif), (.webP, Self.webP),
         ]
         for (kind, walk) in walks {
-            guard let plan = walk(file, notes) else { continue }
+            var plan = Plan()
+            guard walk(file, notes, &plan) else {
+                if plan.frames > Self.mostFrames { hasTooManyFrames = true }
+                continue
+            }
             self.kind = kind
             self.file = file
             isChanged = plan.isChanged
@@ -72,12 +86,19 @@ struct PlaceWalk: Unprinted {
 struct Plan {
     private(set) var pieces: [PlaceWalk.Piece] = []
     private(set) var isChanged = false
+    private(set) var frames = 0
     private var steps = 0
 
     /// False: the file has more parts than are looked at.
     mutating func step() -> Bool {
         steps += 1
         return steps <= PlaceWalk.mostSteps && pieces.count <= PlaceWalk.mostPieces
+    }
+
+    /// False: the picture has more frames than are looked at.
+    mutating func frame() -> Bool {
+        frames += 1
+        return frames <= PlaceWalk.mostFrames
     }
 
     mutating func keep(_ range: Range<Int>) {
@@ -89,6 +110,11 @@ struct Plan {
     }
 
     mutating func leaveOut() { isChanged = true }
+
+    /// `told`: the notes that the file has already. None are asked for by who only reads it.
+    mutating func write(_ notes: Data, over told: Data?) {
+        if told != notes { leaveOut() }
+    }
 
     mutating func add(_ data: Data) { pieces.append(.made(data)) }
 
@@ -125,11 +151,18 @@ struct PictureNotes: Equatable, Unprinted {
         self.date = date.flatMap { Self.isDate($0) ? $0 : nil }
     }
 
-    private static func isDate(_ text: String) -> Bool {
-        let form = Array("0000:00:00 00:00:00".utf8)
+    /// Sides as they are shown, after the turn.
+    func shown(_ width: Int, _ height: Int) -> (width: Int, height: Int) {
+        turn > 4 ? (height, width) : (width, height)
+    }
+
+    private static func isDate(_ text: String) -> Bool { has(text.utf8, form: "0000:00:00 00:00:00") }
+
+    /// Whether these are the letters of `form`, with any digit where it has a zero.
+    static func has(_ text: some Collection<UInt8>, form: String) -> Bool {
         let digits = UInt8(ascii: "0")...UInt8(ascii: "9")
-        return text.utf8.count == form.count
-            && zip(text.utf8, form).allSatisfy { $1 == digits.lowerBound ? digits.contains($0) : $0 == $1 }
+        return text.count == form.utf8.count
+            && zip(text, form.utf8).allSatisfy { $1 == digits.lowerBound ? digits.contains($0) : $0 == $1 }
     }
 
     /// An Exif that says nothing else. Nil: there is nothing to say.

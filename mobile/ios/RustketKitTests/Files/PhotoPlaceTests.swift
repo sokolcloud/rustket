@@ -1,5 +1,6 @@
 #if canImport(ImageIO) && canImport(AVFoundation)
     import CoreGraphics
+    import CoreVideo
     import Foundation
     import ImageIO
     import XCTest
@@ -194,26 +195,29 @@
 
         func testAFinishedFileIsReadAgain() throws {
             let clean = try jpeg()
-            let old = try XCTUnwrap(SystemPicture(clean))
+            let sides = (width: 64, height: 40)
             let notes = PictureNotes()
-            XCTAssertTrue(PhotoPlace.passes(clean, as: .jpeg, like: old, notes: notes))
+            XCTAssertTrue(PhotoPlace.passes(clean, as: .jpeg, sides, notes: notes))
             // The system says nothing of this one.
             let comment = try jpeg(P.segment(0xFE, P.here))
             XCTAssertFalse(try XCTUnwrap(SystemPicture(comment)).namesPlace(isMoving: false))
             let other = try jpeg(image: image(40, 64))
             for file in [comment, other, clean.dropLast(2), Data()] {
-                XCTAssertFalse(PhotoPlace.passes(file, as: .jpeg, like: old, notes: notes))
+                XCTAssertFalse(PhotoPlace.passes(file, as: .jpeg, sides, notes: notes))
             }
-            XCTAssertFalse(PhotoPlace.passes(clean, as: .jpeg, like: old, notes: PictureNotes(turn: 3)))
-            XCTAssertFalse(PhotoPlace.passes(clean, as: .png, like: old, notes: notes))
-            XCTAssertFalse(PhotoPlace.passes(clean, as: nil, like: old, notes: notes))
+            XCTAssertFalse(PhotoPlace.passes(clean, as: .jpeg, sides, notes: PictureNotes(turn: 3)))
+            XCTAssertFalse(PhotoPlace.passes(clean, as: .png, sides, notes: notes))
+            XCTAssertFalse(PhotoPlace.passes(clean, as: nil, sides, notes: notes))
 
             let heic = try encoded(image(256, 160), "public.heic")
-            let still = try XCTUnwrap(SystemPicture(heic))
-            XCTAssertTrue(PhotoPlace.passes(heic, as: nil, like: still, notes: notes))
+            let still = (width: 256, height: 160)
+            XCTAssertTrue(PhotoPlace.passes(heic, as: nil, still, notes: notes))
+            let burst = try several("public.heic")
+            XCTAssertFalse(
+                PhotoPlace.passes(burst, as: nil, (64, 80), notes: PictureNotes(turn: 6)), "more than was seen")
             let words = P.join(heic, P.big(20, 4), Data("freeexif:GPS\0\0\0\0".utf8))
             XCTAssertNotNil(SystemPicture(words))
-            XCTAssertFalse(PhotoPlace.passes(words, as: nil, like: still, notes: notes))
+            XCTAssertFalse(PhotoPlace.passes(words, as: nil, still, notes: notes))
         }
 
         func testTheSystemIsAskedForAPlace() throws {
@@ -225,6 +229,7 @@
 
         func testWhatNoWalkKnowsIsMadeAnewUpright() async throws {
             let place = P.exif(P.placedExif(turn: 6))
+            let date = "2026:12:30 12:00:00"
             // A part that no walk knows, before the end: the system reads the picture.
             let odd = P.join(try jpeg(place).dropLast(2), Data([0xFF, 0xF0]), P.big(6, 2), P.here, P.end)
             XCTAssertNil(PlaceWalk(odd))
@@ -235,6 +240,7 @@
                     kCGImagePropertyGPSDictionary: [
                         kCGImagePropertyGPSLatitude: 38.72, kCGImagePropertyGPSLatitudeRef: "N",
                     ],
+                    kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: date],
                 ])
             for (what, file) in [("JPEG", odd), ("TIFF", tiff)] {
                 let (made, new) = try await clean(file, what)
@@ -245,7 +251,84 @@
                 XCTAssertTrue(picture.colorSpace?.name == CGColorSpace.displayP3, what)
                 XCTAssertNil(try properties(new)[kCGImagePropertyGPSDictionary], what)
                 XCTAssertEqual(PlaceWalk(new)?.isChanged, false, what)
+                let exif = try properties(new)[kCGImagePropertyExifDictionary] as? [CFString: Any]
+                let isDated = exif?[kCGImagePropertyExifDateTimeOriginal] as? String == date
+                XCTAssertEqual(isDated, what == "TIFF", "the date of a picture that is made anew")
             }
+        }
+
+        /// The system's JPEG of one has nothing to leave out, and has to get its date all the same.
+        func testAnAVIFKeepsItsDate() async throws {
+            let date = "2026:12:30 12:00:00"
+            let file = try encoded(
+                image(space: CGColorSpace(name: CGColorSpace.sRGB)), "public.avif",
+                [kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: date]])
+            let (made, new) = try await clean(file)
+            XCTAssertEqual(made.type, "image/jpeg")
+            let exif = try properties(new)[kCGImagePropertyExifDictionary] as? [CFString: Any]
+            XCTAssertEqual(exif?[kCGImagePropertyExifDateTimeOriginal] as? String, date)
+        }
+
+        private func several(_ type: String) throws -> Data {
+            let data = NSMutableData()
+            let to = try XCTUnwrap(CGImageDestinationCreateWithData(data, type as CFString, 3, nil))
+            let turned = [kCGImagePropertyOrientation: type == "public.heic" ? 6 : 1] as CFDictionary
+            for side in [80, 160, 96] { CGImageDestinationAddImage(to, try image(side, 64), turned) }
+            XCTAssertTrue(CGImageDestinationFinalize(to))
+            return data as Data
+        }
+
+        /// The person saw one of them.
+        func testOfSeveralPicturesOneGoes() async throws {
+            let pages = try await clean(several("public.tiff"), "pages").file
+            XCTAssertEqual([pages.width, pages.height], [80, 64], "the first page")
+            var heic = try several("public.heic")
+            let first = try await clean(heic, "the first").file
+            XCTAssertEqual(first.type, "image/jpeg")
+            XCTAssertEqual([first.width, first.height], [64, 80])
+            // The box that names the picture that is shown: four bytes of its own, then the number.
+            let primary = try XCTUnwrap(heic.range(of: Data("pitm".utf8))).upperBound + 4
+            // The number of a picture stands four bytes before its kind, in the list of all parts.
+            let kind = Data("hvc1".utf8)
+            let one = try XCTUnwrap(heic.range(of: kind))
+            let two = try XCTUnwrap(heic.range(of: kind, in: one.upperBound..<heic.endIndex)).lowerBound
+            heic.replaceSubrange(primary..<primary + 2, with: heic[two - 4..<two - 2])
+            let (second, new) = try await clean(heic, "the second")
+            XCTAssertEqual([second.width, second.height], [64, 160], "the one that is shown")
+            let picture = try decoded(new)
+            XCTAssertEqual([picture.width, picture.height], [160, 64], "with its turn beside it")
+            XCTAssertEqual(try properties(new)[kCGImagePropertyOrientation] as? Int, 6)
+        }
+
+        /// The system copies the map of light with all that is noted of it.
+        func testAPlaceBesideTheMapsOfAHEICGoes() async throws {
+            func file(_ names: [String]) throws -> Data {
+                let tags = CGImageMetadataCreateMutable()
+                for name in names {
+                    let space = "http://example.com/map/" as CFString
+                    CGImageMetadataRegisterNamespaceForPrefix(tags, space, "map" as CFString, nil)
+                    CGImageMetadataSetValueWithPath(tags, nil, name as CFString, "HERE" as CFString)
+                }
+                let form: [String: Any] = [
+                    "PixelFormat": kCVPixelFormatType_OneComponent8, "Width": 128, "Height": 80, "BytesPerRow": 128,
+                ]
+                let map: [CFString: Any] = [
+                    kCGImageAuxiliaryDataInfoData: Data(repeating: 90, count: 128 * 80),
+                    kCGImageAuxiliaryDataInfoDataDescription: form, kCGImageAuxiliaryDataInfoMetadata: tags,
+                ]
+                let data = NSMutableData()
+                let to = try XCTUnwrap(CGImageDestinationCreateWithData(data, "public.heic" as CFString, 1, nil))
+                CGImageDestinationAddImage(to, try image(256, 160), nil)
+                CGImageDestinationAddAuxiliaryDataInfo(to, kCGImageAuxiliaryDataTypeHDRGainMap, map as CFDictionary)
+                XCTAssertTrue(CGImageDestinationFinalize(to))
+                return data as Data
+            }
+            let placed = try file(["map:Where"])
+            XCTAssertNotEqual(P.left(in: placed), [], "the map has its notes")
+            let made = try await clean(placed).file
+            XCTAssertEqual(made.type, "image/jpeg")
+            let plain = try await clean(file([])).file
+            XCTAssertEqual(plain.type, "image/heic", "a map without words is copied")
         }
 
         func testWhatIsClearStaysClear() async throws {
@@ -272,20 +355,155 @@
             }
         }
 
-        func testAPictureThatIsTooLargeToMakeAnewIsNotSent() async throws {
-            // Without its end no walk takes it; the system knows its size all the same.
-            let cut = P.join(P.start, P.table, P.codes, P.frame(width: 8000, height: 6000), P.pixels)
-            let error = try await error(cut)
+        func testAPictureThatIsTooLargeToMakeAnewIsMadeSmaller() async throws {
+            let from = try write(encoded(image(1500, 1000), "public.tiff", [kCGImagePropertyOrientation: 6]))
+            let bytes = 1500 * 1000 * 12
+            for (most, sides) in [(bytes, [1000, 1500]), (bytes - 1, [341, 512]), (0, [341, 512])] {
+                let made = try await PhotoPlace.clean(from, into: out, mostMemory: most)
+                XCTAssertEqual([made.width, made.height], sides, "in \(most) bytes")
+                let picture = try decoded(Data(contentsOf: made.url))
+                XCTAssertEqual([picture.width, picture.height], sides, "in \(most) bytes")
+            }
+        }
+
+        func testHowLargeAPictureIsMadeAnew() {
+            let most = PhotoPlace.mostMemory
+            let sides: [(Int, Int, Bool, Int, Int)] = [
+                (7300, 5475, false, most, 7300), (8064, 6048, false, most, 4096), (6048, 8064, false, most, 4096),
+                (5376, 4032, true, most, 5376), (8064, 6048, true, most, 3072),
+                // As many dots as fit in, not as long a side.
+                (8000, 8000, false, most, 3072), (60_000, 60_000, true, most, 2048), (60_000, 600, true, most, 4096),
+                (8064, 6048, false, 60_000_000, 1024), (8064, 6048, true, 60_000_000, 512), (400, 300, true, 0, 400),
+            ]
+            for (width, height, isDeep, most, side) in sides {
+                XCTAssertEqual(
+                    SystemPicture.side(width, height, isDeep: isDeep, within: most), side, "\(width) × \(height)")
+            }
+        }
+
+        func testAFolderThatIsOfNoUseIsToldApart() async throws {
+            let locked = folder.appendingPathComponent("locked")
+            let mode = [FileAttributeKey.posixPermissions: 0o500]
+            try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true, attributes: mode)
+            for place in [folder.appendingPathComponent("none"), locked] {
+                for from in [try write(P.jpeg(P.exif(P.placedExif()))), try write(encoded(image(), "public.tiff"))] {
+                    do {
+                        _ = try await PhotoPlace.clean(from, into: place)
+                        XCTFail("nothing can be written there")
+                    } catch {
+                        XCTAssertEqual(error as? PlaceError, .noFolder)
+                    }
+                }
+            }
+        }
+
+        func testAPictureOfTooManyFramesIsNotAskedFor() async throws {
+            // Without its end the system would make it anew.
+            let frames = P.join(Array(repeating: P.gifFrame, count: PlaceWalk.mostFrames + 1))
+            let error = try await error(P.gif(frames))
             XCTAssertEqual(error, .unclean)
         }
 
-        func testAFolderThatIsNotThereIsNoFile() async throws {
-            let from = try write(P.jpeg(P.exif(P.placedExif())))
+        // One after the other
+
+        func testPicturesTakeTurns() async throws {
+            let (busy, overlaps) = (Counter(), Counter())
+            let work = { @Sendable (_: () throws -> Void) in
+                if busy.add(1) > 1 { overlaps.add(1) }
+                // Long enough for another to come in between, if it could.
+                Thread.sleep(forTimeInterval: 0.02)
+                busy.add(-1)
+            }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for _ in 0..<6 { group.addTask { try await PhotoPlace.inLine(work) } }
+                try await group.waitForAll()
+            }
+            XCTAssertEqual(overlaps.add(0), 0)
+        }
+
+        /// Ends the test all the same when a call waits that should not: the work it waits for ends then.
+        private static func signal(_ end: DispatchSemaphore) -> Task<Void, any Error> {
+            Task {
+                try await Task.sleep(for: .seconds(20))
+                end.signal()
+            }
+        }
+
+        func testWhoWaitsForItsTurnIsCancelledAtOnce() async throws {
+            let (begun, end) = (Answer<Void>(), DispatchSemaphore(value: 0))
+            let first = Task {
+                try await PhotoPlace.inLine { _ in
+                    begun.give(.success(()))
+                    end.wait()
+                    return 1
+                }
+            }
+            try await begun.value()
+            let calls = Counter()
+            let second = Task { try await PhotoPlace.inLine { _ in calls.add(1) } }
+            second.cancel()
+            let limit = Self.signal(end)
             do {
-                _ = try await PhotoPlace.clean(from, into: folder.appendingPathComponent("none"))
-                XCTFail("there is no folder")
+                _ = try await second.value
+                XCTFail("it is not its turn")
             } catch {
-                XCTAssertEqual(error as? PlaceError, .unclean)
+                XCTAssertTrue(error is CancellationError)
+            }
+            limit.cancel()
+            end.signal()
+            let one = try await first.value
+            let three = try await PhotoPlace.inLine { _ in 3 }
+            XCTAssertEqual([one, three], [1, 3], "the line goes on")
+            XCTAssertEqual(calls.add(0), 0, "what nobody waits for is not begun")
+        }
+
+        func testWhatIsMadeForNobodyIsGivenBack() async throws {
+            let (begun, end, late) = (Answer<Void>(), DispatchSemaphore(value: 0), Answer<Int>())
+            let work = { @Sendable (check: () throws -> Void) in
+                begun.give(.success(()))
+                end.wait()
+                XCTAssertThrowsError(try check())
+                return 7
+            }
+            let task = Task { try await PhotoPlace.inLine(work) { late.give(.success($0)) } }
+            try await begun.value()
+            task.cancel()
+            let limit = Self.signal(end)
+            do {
+                _ = try await task.value
+                XCTFail("it goes on")
+            } catch {
+                XCTAssertTrue(error is CancellationError)
+            }
+            limit.cancel()
+            end.signal()
+            let none = Task {
+                try await Task.sleep(for: .seconds(20))
+                late.give(.success(0))
+            }
+            let made = try await late.value()
+            none.cancel()
+            XCTAssertEqual(made, 7)
+        }
+
+        func testEveryStepLooksForACancellation() throws {
+            struct Stop: Error {}
+            let jpeg = try write(P.jpeg(P.exif(P.placedExif())))
+            let heic = try write(encoded(image(256, 160), "public.heic"))
+            let tiff = try write(encoded(image(), "public.tiff"))
+            // Before anything, and when the file is written; before it is made anew.
+            for (from, steps) in [(jpeg, 2), (heic, 2), (tiff, 3)] {
+                for step in 1...steps + 1 {
+                    var count = 0
+                    let made = try? PhotoPlace.picture(from, into: out) {
+                        count += 1
+                        if count == step { throw Stop() }
+                    }
+                    XCTAssertEqual(made != nil, step > steps, "step \(step) of \(steps)")
+                    XCTAssertEqual(count, min(step, steps))
+                    if let made { try FileManager.default.removeItem(at: made.url) }
+                    XCTAssertEqual(try self.made(), [])
+                }
             }
         }
 
@@ -303,6 +521,20 @@
                 XCTAssertTrue(error is CancellationError)
             }
             XCTAssertEqual(try made(), [])
+        }
+    }
+
+    /// Counted from several threads. Gives the new number.
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var number = 0
+
+        @discardableResult
+        func add(_ more: Int) -> Int {
+            lock.withLock {
+                number += more
+                return number
+            }
         }
     }
 #endif

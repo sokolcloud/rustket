@@ -10,39 +10,45 @@ extension PlaceWalk {
         "fdAT": 4...Int.max,
     ]
 
-    static func png(_ data: Data, _ notes: PictureNotes) -> Plan? {
+    static func png(_ data: Data, _ notes: PictureNotes, _ plan: inout Plan) -> Bool {
         var file = Cursor(data)
         let start = file.at
-        guard file.byte() == 0x89, file.has("PNG\r\n\u{1A}\n") else { return nil }
-        var plan = Plan()
+        guard file.byte() == 0x89, file.has("PNG\r\n\u{1A}\n") else { return false }
         plan.keep(start..<file.at)
         var exif: Int?
+        var told: Data?
         var hasPixels = false
         while plan.step() {
             let begin = file.at
             guard let length = file.big(4), let name = file.name(), let body = file.take(length), file.skip(4),
                 (exif == nil) == (name == "IHDR")
-            else { return nil }
+            else { return false }
             let isKept = keptChunks[name]?.contains(length) ?? false
             if isKept {
                 plan.keep(begin..<file.at)
-            } else if name != "eXIf" || !PictureNotes.isOwn(body) {
+            } else if name == "eXIf", told == nil, PictureNotes.isOwn(body) {
+                told = body
+            } else {
                 plan.leaveOut()
             }
             switch name {
             case "IHDR":
-                guard isKept else { return nil }
+                guard isKept else { return false }
                 exif = plan.gap()
             case "IDAT": hasPixels = true
+            case "fcTL": guard plan.frame() else { return false }
             case "IEND":
-                guard isKept, hasPixels else { return nil }
+                guard isKept, hasPixels else { return false }
                 plan.end(file)
-                if let exif, let made = notes.exif { plan.fill(exif, with: chunk("eXIf", made)) }
-                return plan
+                if let exif, let made = notes.exif {
+                    plan.write(made, over: told)
+                    plan.fill(exif, with: chunk("eXIf", made))
+                }
+                return true
             default: break
             }
         }
-        return nil
+        return false
     }
 
     private static func chunk(_ name: String, _ body: Data) -> Data {

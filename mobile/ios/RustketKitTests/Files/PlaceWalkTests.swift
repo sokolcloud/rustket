@@ -23,15 +23,49 @@ final class PlaceWalkTests: XCTestCase {
         }
     }
 
-    func testAnUnchangedFileStaysWhole() throws {
-        let files = [
-            P.png(P.chunk("IDAT", Data([1])), P.chunk("IEND")), P.gif(P.gifFrame, P.gifEnd),
-            P.webP(P.webPHead(0), P.part("VP8L", Data([1, 2, 3]))), P.jpeg(P.jfif),
+    /// One of each kind with this Exif where our own stands.
+    private func files(_ exif: Data?, twice: Bool = false) -> [Data] {
+        let pixels = P.part("VP8L", Data([1, 2, 3, 4]))
+        guard let exif else {
+            return [
+                P.jpeg(P.jfif), P.png(P.chunk("IDAT", Data([1])), P.chunk("IEND")), P.webP(P.webPHead(0), pixels),
+            ]
+        }
+        func all(_ part: Data) -> Data { twice ? part + part : part }
+        return [
+            P.jpeg(P.jfif, all(P.exif(exif))),
+            P.png(all(P.chunk("eXIf", exif)), P.chunk("IDAT", Data([1])), P.chunk("IEND")),
+            P.webP(P.webPHead(0x08), pixels, all(P.part("EXIF", exif))),
         ]
-        for file in files {
+    }
+
+    func testAFileWithExactlyOurNotesStaysWhole() throws {
+        let gif = P.gif(P.gifFrame, P.gifEnd)
+        for file in files(turned.exif) + [gif] {
             let walk = try XCTUnwrap(PlaceWalk(file, notes: turned))
             XCTAssertFalse(walk.isChanged)
             XCTAssertEqual(walk.made(), file)
+        }
+        for file in files(nil) + [gif] {
+            let walk = try XCTUnwrap(PlaceWalk(file, notes: upright))
+            XCTAssertFalse(walk.isChanged)
+            XCTAssertEqual(walk.made(), file)
+        }
+    }
+
+    func testNotesThatTheFileDoesNotHaveAreWritten() throws {
+        let other = PictureNotes(turn: 6, date: "2026:12:30 12:00:00")
+        for (old, new) in zip(files(nil) + files(other.exif), files(turned.exif) + files(turned.exif)) {
+            let walk = try XCTUnwrap(PlaceWalk(old, notes: turned))
+            XCTAssertTrue(walk.isChanged)
+            XCTAssertEqual(walk.made(), new)
+        }
+    }
+
+    func testOurExifStandsThereOnce() throws {
+        for (old, new) in zip(files(turned.exif, twice: true), files(turned.exif)) {
+            XCTAssertEqual(PlaceWalk(old)?.isChanged, true, "who only reads it")
+            XCTAssertEqual(try walked(old, turned), new)
         }
     }
 
@@ -168,7 +202,10 @@ final class PlaceWalkTests: XCTestCase {
         let file = P.webP(
             P.webPHead(0x3C), colours, alpha, pixels, P.part("EXIF", here), P.part("XMP ", here), P.part("what", here))
         XCTAssertEqual(try walked(file), clean)
-        XCTAssertEqual(try walked(file + here), clean)
+        XCTAssertEqual(PlaceWalk(clean + here)?.isChanged, true, "behind the end")
+        XCTAssertEqual(try walked(clean + here), clean)
+        let long = P.webP(P.webPHead(0x30), colours, alpha, pixels, P.part("ANIM", Data(count: 6) + here))
+        XCTAssertEqual(try walked(long), clean, "a part that is longer than it may be")
         XCTAssertEqual(try walked(P.webP(pixels, P.part("EXIF", here))), P.webP(pixels))
         for flags in [0x34, 0x38] as [UInt8] {
             XCTAssertEqual(try walked(P.webP(P.webPHead(flags), colours, alpha, pixels)), clean, "only the word of it")
@@ -183,6 +220,10 @@ final class PlaceWalkTests: XCTestCase {
             let file = P.webP(P.webPHead(0x0C), P.part("EXIF", here), pixels, P.part("XMP ", here))
             let exif = P.part("EXIF", try XCTUnwrap(notes.exif))
             XCTAssertEqual(try walked(file, notes), P.webP(P.webPHead(0x08), pixels, exif))
+            // The last part without the byte that fills it up.
+            let odd = P.join(P.webPHead(0), pixels.dropLast())
+            let bare = P.join(Data("RIFF".utf8), P.little(odd.count + 4, 4), Data("WEBP".utf8), odd)
+            XCTAssertEqual(try walked(bare, notes), P.webP(P.webPHead(0x08), pixels, exif))
         }
     }
 
@@ -207,6 +248,26 @@ final class PlaceWalkTests: XCTestCase {
         XCTAssertNil(PlaceWalk(P.join(blocks, Data([0]), P.gifEnd)), "a GIF of blocks of one byte")
         XCTAssertNil(PlaceWalk(P.png(P.big(Int(UInt32.max), 4) + Data("IDAT".utf8))))
         XCTAssertNil(PlaceWalk(P.join(Data("RIFF".utf8), P.little(Int(UInt32.max), 4), Data("WEBP".utf8))))
+    }
+
+    func testMoreFramesThanAFilmHasAreTold() {
+        let still = P.chunk("fcTL", Data(count: 26))
+        let pixels = P.part("ANMF", Data(count: 16) + P.part("VP8L", Data([1])))
+        for (what, frame, whole) in [
+            ("GIF", P.gifFrame, { P.gif($0, P.gifEnd) }),
+            ("PNG", still, { P.png(P.chunk("IDAT", Data([1])), $0, P.chunk("IEND")) }),
+            ("WebP", pixels, { P.webP(P.webPHead(2), $0) }),
+        ] as [(String, Data, (Data) -> Data)] {
+            let most = P.join(Array(repeating: frame, count: PlaceWalk.mostFrames))
+            var isTold = false
+            XCTAssertNotNil(PlaceWalk(whole(most), &isTold), what)
+            XCTAssertFalse(isTold, what)
+            XCTAssertNil(PlaceWalk(whole(most + frame), &isTold), what)
+            XCTAssertTrue(isTold, what)
+        }
+        var isTold = false
+        XCTAssertNil(PlaceWalk(here, &isTold))
+        XCTAssertFalse(isTold)
     }
 
     func testWritesInPiecesWhatItMakes() throws {

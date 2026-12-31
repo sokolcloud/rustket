@@ -2,22 +2,21 @@ import Foundation
 
 extension PlaceWalk {
     /// A GIF has no turn and no date.
-    static func gif(_ data: Data, _ notes: PictureNotes) -> Plan? {
+    static func gif(_ data: Data, _ notes: PictureNotes, _ plan: inout Plan) -> Bool {
         var file = Cursor(data)
         let start = file.at
         guard file.has("GIF87a") || file.has("GIF89a"), file.skip(4), let flags = file.byte(), file.skip(2),
             file.skip(paletteSize(flags))
-        else { return nil }
-        var plan = Plan()
+        else { return false }
         plan.keep(start..<file.at)
         var hasPixels = false
         while plan.step() {
             let begin = file.at
             switch file.byte() {
             case 0x21:
-                guard let label = file.byte() else { return nil }
+                guard let label = file.byte() else { return false }
                 let body = file.at
-                guard skipBlocks(&file, &plan) else { return nil }
+                guard skipBlocks(&file, &plan) else { return false }
                 switch label {
                 // How long a frame stands and what is clear in it.
                 case 0xF9 where file.at - body == 6 && data[body] == 4: plan.keep(begin..<file.at)
@@ -26,20 +25,20 @@ extension PlaceWalk {
                 default: plan.leaveOut()
                 }
             case 0x2C:
-                guard file.skip(8), let own = file.byte(), file.skip(paletteSize(own)), file.skip(1),
+                guard plan.frame(), file.skip(8), let own = file.byte(), file.skip(paletteSize(own)), file.skip(1),
                     skipBlocks(&file, &plan)
-                else { return nil }
+                else { return false }
                 hasPixels = true
                 plan.keep(begin..<file.at)
             case 0x3B:
-                guard hasPixels else { return nil }
+                guard hasPixels else { return false }
                 plan.keep(begin..<file.at)
                 plan.end(file)
-                return plan
-            default: return nil
+                return true
+            default: return false
             }
         }
-        return nil
+        return false
     }
 
     /// The part of a program: how often the picture runs, or its colours. Its name fills the first block.

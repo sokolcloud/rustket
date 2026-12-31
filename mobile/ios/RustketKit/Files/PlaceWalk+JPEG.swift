@@ -3,48 +3,52 @@ import Foundation
 extension PlaceWalk {
     /// Up to the end mark of the first picture. What follows it (the small pictures and the light of a phone's photo,
     /// a film) has notes of its own. A frame without a loss or with arithmetic codes is none that others show.
-    static func jpeg(_ data: Data, _ notes: PictureNotes) -> Plan? {
+    static func jpeg(_ data: Data, _ notes: PictureNotes, _ plan: inout Plan) -> Bool {
         var file = Cursor(data)
         let start = file.at
-        guard file.big(2) == 0xFFD8 else { return nil }
-        var plan = Plan()
+        guard file.big(2) == 0xFFD8 else { return false }
         plan.keep(start..<file.at)
         var exif = plan.gap()
         var hasJFIF = false
+        // Our own Exif, if the file has it already.
+        var told: Data?
         var height: Int?
         var scans = 0
         while plan.step() {
             let gap = file.at
             _ = file.skip(nextMark(data, gap) - gap)
-            guard file.skip(1), var mark = file.byte() else { return nil }
+            guard file.skip(1), var mark = file.byte() else { return false }
             while mark == 0xFF {
-                guard let next = file.byte() else { return nil }
+                guard let next = file.byte() else { return false }
                 mark = next
             }
             let begin = file.at - 2
             // Bytes that belong to nothing, or fill up.
             if begin > gap { plan.leaveOut() }
             if mark == 0xD9 {
-                guard scans > 0, height != 0 else { return nil }
+                guard scans > 0, height != 0 else { return false }
                 plan.keep(begin..<file.at)
                 plan.end(file)
-                if let made = notes.exif { plan.fill(exif, with: segment(0xE1, Data("Exif\0\0".utf8) + made)) }
-                return plan
+                if let made = notes.exif {
+                    plan.write(made, over: told)
+                    plan.fill(exif, with: segment(0xE1, Data("Exif\0\0".utf8) + made))
+                }
+                return true
             }
-            guard let length = file.big(2), let body = file.take(length - 2) else { return nil }
+            guard let length = file.big(2), let body = file.take(length - 2) else { return false }
             switch mark {
             case 0xC0...0xC2:
-                guard height == nil, let own = frameHeight(body) else { return nil }
+                guard height == nil, let own = frameHeight(body) else { return false }
                 height = own
-            case 0xC4: guard hasOnlyCodes(body) else { return nil }
-            case 0xDB: guard hasOnlyTables(body) else { return nil }
-            case 0xDD: guard body.count == 2 else { return nil }
+            case 0xC4: guard hasOnlyCodes(body) else { return false }
+            case 0xDB: guard hasOnlyTables(body) else { return false }
+            case 0xDD: guard body.count == 2 else { return false }
             case 0xDC:
                 // The height of a picture whose frame did not know it.
-                guard scans == 1, height == 0, let late = bigNumber(body, count: 2) else { return nil }
+                guard scans == 1, height == 0, let late = bigNumber(body, count: 2) else { return false }
                 height = late
             case 0xDA:
-                guard height != nil, isScan(body) else { return nil }
+                guard height != nil, isScan(body) else { return false }
                 scans += 1
                 skipPixels(data, &file)
             case 0xE0:
@@ -65,7 +69,11 @@ extension PlaceWalk {
                 continue
             case 0xE1:
                 let name = Data("Exif\0\0".utf8)
-                if !body.starts(with: name) || !PictureNotes.isOwn(body.dropFirst(name.count)) { plan.leaveOut() }
+                if told == nil, body.starts(with: name), PictureNotes.isOwn(body.dropFirst(name.count)) {
+                    told = body.dropFirst(name.count)
+                } else {
+                    plan.leaveOut()
+                }
                 continue
             case 0xE2 where body.starts(with: Data("ICC_PROFILE\0".utf8)): break
             case 0xEE where body.count >= 12 && body.starts(with: Data("Adobe".utf8)):
@@ -78,11 +86,11 @@ extension PlaceWalk {
             case 0xE2...0xEF, 0xFE:
                 plan.leaveOut()
                 continue
-            default: return nil
+            default: return false
             }
             plan.keep(begin..<file.at)
         }
-        return nil
+        return false
     }
 
     private static func segment(_ mark: UInt8, _ body: Data) -> Data {

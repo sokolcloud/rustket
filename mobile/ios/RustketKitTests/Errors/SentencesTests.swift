@@ -122,6 +122,6 @@ final class SentencesTests: XCTestCase {
 
     func testAPhotoThatIsNotSentSaysWhyWhereThereIsAText() {
         XCTAssertEqual(Sentences.whyNotSent(.unreadable)?.key, "mobile.send_files.read_failed")
-        for error in [PlaceError.unclean, .noRoom] { XCTAssertNil(Sentences.whyNotSent(error)) }
+        for error in PlaceError.allCases where error != .unreadable { XCTAssertNil(Sentences.whyNotSent(error)) }
     }
 }

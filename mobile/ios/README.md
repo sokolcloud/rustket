@@ -1394,7 +1394,8 @@ from the photos, took or pasted, and gives a `CleanFile`: a new file with a name
 sides as it is shown. The caller decides what goes through it: a file from "Files" does not. Nothing calls it yet.
 
 - The bytes say what a file is, never its name or a given type. The chosen file is not changed; the new one lies in the
-  folder whole or not at all, and is called `<id>.new.<ending>` until then.
+  folder whole or not at all, and is called `<id>.new.<ending>` until then. Who is cancelled hears of it at once; what is
+  still being written then is deleted when that ends, a moment later.
 - **JPEG, PNG, GIF, WebP**: `PlaceWalk` copies the parts it knows and drops every other, also what stands behind the end.
   No compression; the pixels, the turn, the colours and the movement stay.
 
@@ -1408,19 +1409,32 @@ sides as it is shown. The caller decides what goes through it: a file from "File
   The turn, and the date in `DateTimeOriginal`, are written back in a small Exif of our own (`PictureNotes`), not in a
   GIF. All words go: a title or a comment can name a place. So do the small pictures, the light (HDR) and depth maps and
   further pictures behind a JPEG's end.
-- **HEIC**: the system copies the pixels with the turn and the date alone (`SystemPicture.copied`).
-- **Every other picture**, and one of these that is broken or fails the check: made anew from its first picture, upright,
-  with its profile, as PNG if something in it is clear, else as JPEG. It moves no more. Up to 40 megapixels, which takes
-  about 500 MB for a moment; so all pictures go one after the other.
-- **Films** (MP4, MOV, M4V): the system's export without a compression and with its filter for sharing. If a track is
-  left that we do not know, once more with the pictures and the sound alone.
+  More than 30,000 frames are `unclean` before the system sees them: it goes through all of a GIF whatever it is asked.
+- **HEIC**: the system copies the pixels with the turn and the date alone (`SystemPicture.copied`), and with them the
+  maps of light and depth and what is noted of those. Names there that are not Apple's: made anew.
+- **Every other picture**, one of these that is broken or fails the check, and a HEIC with several pictures (a burst):
+  made anew from the one picture that is shown, with its profile, as PNG if something in it is clear, else as JPEG. It
+  moves no more and has no maps.
+- **Memory** of a picture that is made anew: about 12 bytes for each dot, 23 with more than eight bits for a colour. What
+  would take more than `mostMemory` (500 MB; an extension gives less) is made smaller, never refused: the longest side
+  is the largest of 4096, 3072, 2048, 1024 and 512 that fits in. Measured on a Mac with pictures of 28 to 100
+  megapixels: 41 whole megapixels 472 MB, a side of 4096 230 to 446 MB, 3072 with 16 bits 207 to 325 MB, 2048 with 16
+  bits 122 to 177 MB; with `mostMemory` at 60 MB 12 to 41 MB. A broken interlaced PNG is read whole by the system all the
+  same (100 megapixels with 16 bits: 883 MB). Pictures go one after the other.
+- **Films** (MP4, MOV, M4V): the system's export without a compression, with words of our own alone: the date in the time
+  of Greenwich, and in a QuickTime film the maker and the model. If a track is left that we do not know, or one with words
+  of its own, once more with the pictures and the sound alone. Subtitles do not go along: drones write their place there.
+  A film whose samples lie in another file is `unreadable` (the system would copy any file of the app into it), and so
+  is one with a time scale beyond 1 to 10,000,000 (its export never ends).
 - **The check** reads each finished file again: the walk of its kind finds nothing to leave out (for a HEIC `PlaceWords`
-  finds no word for a place and no Exif with one; for a film `FilmWalk` goes over the boxes, never over the pictures),
-  the system names no place, and sides, turn and date are the old ones. What does not pass is not sent.
-- `PlaceError`: `unreadable`, `unclean`, `noRoom`. `Sentences.whyNotSent` has a text for the first only. A cancelled task
-  throws `CancellationError`.
-- Known: bytes hidden within the compressed pixels, or a place that can be seen in the picture, are not looked for. A
-  film keeps the maker of its camera and its date.
+  finds no word for a place and no Exif with one; for a film `FilmWalk` goes over the boxes, never over the pictures, and
+  finds no word but ours), the system names no place, and sides, turn and date are those that were to be written. What
+  does not pass is not sent.
+- `PlaceError`: `unreadable`, `unclean`, `noRoom`, `noFolder` (the caller's folder is missing or locked), `interrupted`
+  (the system stopped the export of a film, as it does behind other apps: call once more). `Sentences.whyNotSent` has a
+  text for the first only. A cancelled task throws `CancellationError`.
+- Known: bytes hidden within the compressed pixels, or a place that can be seen in the picture, are not looked for, nor
+  the samples of a track that a phone writes under one of Apple's names.
 
 ### What was typed survives
 
