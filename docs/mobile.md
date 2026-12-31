@@ -7791,7 +7791,11 @@ of, as the desktop packages do (`THIRD-PARTY-NOTICES` from
 bundle `base/assets/THIRD-PARTY-NOTICES.txt`), shown by the account screen's
 "Third-party notices" button on a screen of its own (a lazy list of blocks
 cut at blank lines, read off the main thread; back returns to the account
-screen).
+screen). The iPhone's app has the file in its bundle when `build-rust.sh`
+made the device's library, and shows it from "My account"
+(`mobile/ios/README.md`; its titles are found by the lines of 78 "-" or "="
+that `packaging/notices.py` draws around them: a change of that form there
+changes `NoticeBlocks` in `RustketKit`).
 
 - What it covers, in this order: a section of bundled entries, each title
   saying where the material is: the Rust standard library (statically linked
@@ -9988,11 +9992,10 @@ again comes with another `viewing`, which asks for the rows on screen
   The bound is not configurable by
   a host.
 
-- Third-party notices: the iOS app carries the file (`packaging/notices.py --ios`,
-  a release build has it), and no page shows it yet. Nothing checks that
-  `packaging/licenses/rust-std.txt` matches the toolchain of a build, of the
-  Android app or of a desktop package (it says which rustc shipped the notice
-  it copies; CI installs the version in `.github/rust-version`). On Android:
+- Third-party notices: nothing checks that `packaging/licenses/rust-std.txt`
+  matches the toolchain of a build, of a mobile app or of a desktop package
+  (it says which rustc shipped the notice it copies; CI installs the version
+  in `.github/rust-version`). On Android:
   - JSpecify's holder: its POM names only a developer.
   - Which icons of `ui/Icons.kt` are Material's path data was judged by
     their shapes (no upstream file offline to compare with).
