@@ -2,7 +2,7 @@ import RustketCore
 
 /// What a search brought, to be said. The same words for another text are another outcome.
 public struct SearchOutcome: Equatable, Sendable {
-    let id: Int
+    public let id: Int
     public let text: LocalizedText
 }
 

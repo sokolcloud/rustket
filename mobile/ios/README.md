@@ -1118,8 +1118,9 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   the same one on its way.
 - **The page** is one list (`ThreadCollection`, a `PlacedListController` as the list of the rooms): the filters and the
   field are its first line and scroll with it, what `footer` says is its last. The filters wrap: a segmented control
-  cuts their names. The place is kept as in the list of the rooms. While the bell's change is on its way it
-  keeps the finger, or the row below it would open.
+  cuts their names. The place is kept as in the list of the rooms; a new list begins at its top, but the field in which
+  somebody types stays above the keyboard. While the bell's change is on its way it keeps the finger, or the row below
+  it would open.
 - `endReached` is told in the turn after `viewDidLayoutSubviews`, for a model must not change within SwiftUI's update;
   the finger is a gesture recognizer's (`TouchWatch`), the movement the delegate's of the scroll view.
 - `UnknownRoom`, `NotSignedIn` and the end of the list close the page without a word: the room says what there is to
@@ -1824,9 +1825,9 @@ the rules below that can be read there.
   would have no room beside them, and all five grow no further than fits a row. The bar does not grow: a long
   press shows its buttons large.
 - A thread in the list is one element, as a room is; what its bell offers are actions. How a list ended is said once,
-  each failure when it comes, or at the return to the page if it still stands there; that it loads only once for a list
-  that takes more than a second. Back from a thread VoiceOver goes to its row, or to the first one; back from the list
-  to the button in the room's bar.
+  each failure when it comes, or at the return to the page if it still stands there; that it loads once for a list that
+  has no answer after a second, and never for its next page. What came under a thread is not said later. Back from a
+  thread VoiceOver goes to its row, or to the first one; back from the list to the button in the room's bar.
 - One's own avatar stands in the bar without the glass of iOS 26, which lightens it: in the dark its letter had
   3.1:1 to 3.8:1.
 - Words have at least 4.5:1 on the ground they stand on, grey ones too (`SecondaryText`, not the

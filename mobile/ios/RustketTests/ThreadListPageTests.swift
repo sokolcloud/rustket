@@ -1,4 +1,5 @@
 import RustketCore
+import SwiftUI
 import UIKit
 import XCTest
 
@@ -24,6 +25,7 @@ final class ThreadListPageTests: RoomReadingTestCase {
 
     override func tearDown() async throws {
         for gate in gates { gate.open() }
+        RowClock.phone = nil
         (Say.told, Say.went) = (nil, nil)
         stage?.window.endEditing(true)
         try await super.tearDown()
@@ -122,6 +124,18 @@ final class ThreadListPageTests: RoomReadingTestCase {
         }
     }
 
+    /// A window in which something must not happen.
+    private func quiet(_ milliseconds: Int = 500) async throws {
+        try await Task.sleep(for: .milliseconds(milliseconds))
+    }
+
+    /// A thread's page lies over the list.
+    private func threadIsOver(line: UInt = #line) async throws {
+        try await waitUntil("the thread", line: line) {
+            self.pages.viewControllers.count == 4 && self.pages.transitionCoordinator == nil
+        }
+    }
+
     private func goBack(to count: Int) async throws {
         pages.popViewController(animated: true)
         try await waitUntil("back") {
@@ -194,7 +208,7 @@ final class ThreadListPageTests: RoomReadingTestCase {
         }
     }
 
-    // 2. and 10. The page
+    // 2. The page
 
     func testTheListOpensOverItsRoomAndGoesAsItWas() async throws {
         for (isRoom, reason) in [(false, RoomClosedReason.gone), (true, .gone), (true, .signedOut)] {
@@ -337,6 +351,51 @@ final class ThreadListPageTests: RoomReadingTestCase {
         let top = page.view.convert(keyboard, to: nil).minY
         XCTAssertLessThan(top, stage.window.bounds.height - 100)
         XCTAssertLessThanOrEqual(try frame("threads.row.t29").maxY, top + 1)
+    }
+
+    /// Under high filters, or under the strip, the top of a new list would have the field below the keyboard.
+    func testTheFieldStaysAboveTheKeyboardOnATurnedPhone() async throws {
+        for (size, hasStrip) in [
+            (UIContentSizeCategory.accessibilityExtraExtraExtraLarge, false), (.large, true),
+        ] {
+            let what = "\(size.rawValue), strip: \(hasStrip)"
+            try await openList(threads(0..<10), size: size)
+            if hasStrip {
+                try stage.connect(.offline)
+                try await waitUntil("the strip") { self.part("strip.0") != nil }
+            }
+            try await stage.turn(.landscapeRight)
+            try await settle()
+            // As somebody does who looks for the field.
+            let list = try XCTUnwrap(listView)
+            list.contentOffset.y += max(0, try frame("threads.search").maxY - stage.window.bounds.height + 25)
+            try await settle()
+            let field = try XCTUnwrap(field)
+            func top() -> CGFloat { page.view.convert(page.view.keyboardLayoutGuide.layoutFrame, to: nil).minY }
+            func free() -> CGFloat { top() - field.convert(field.bounds, to: nil).maxY }
+            // Where the prompt stands, a finger that a test makes opens no keyboard at the largest sizes.
+            let place = try frame("threads.search")
+            try await tap(CGPoint(x: place.maxX - 30, y: min(place.midY, stage.window.bounds.height - 30)))
+            try await waitUntil("the cursor") { field.isFirstResponder }
+            try await waitUntil("the keyboard") { top() < self.stage.window.bounds.height - 100 }
+            // UIKit brings it there, in its own time.
+            try await waitUntil("the field above it") { free() > -1 }
+            try await settle()
+            for (number, letter) in [(2, "p"), (3, "l")] {
+                field.insertText(letter)
+                try await waitUntil("the search") { self.lists.count == number }
+                try await settle()
+                XCTAssertGreaterThanOrEqual(free(), 7, "while it is searched for: \(what)")
+                try await give(threads(0..<10), to: number)
+                XCTAssertGreaterThanOrEqual(free(), 7, "under the keyboard: \(what)")
+                XCTAssertGreaterThanOrEqual(
+                    field.convert(field.bounds, to: nil).minY, list.adjustedContentInset.top - 1, "above: \(what)")
+            }
+            XCTAssertTrue(field.isFirstResponder)
+            stage.window.endEditing(true)
+            try await stage.close()
+            stage = nil
+        }
     }
 
     func testWhereNobodySearchesASentenceStandsInPlaceOfTheField() async throws {
@@ -482,6 +541,47 @@ final class ThreadListPageTests: RoomReadingTestCase {
         XCTAssertEqual(words.count, 2)
     }
 
+    /// Of a page that takes long the ring at the end tells enough.
+    func testOnlyAListWithoutAnAnswerIsSaidToLoad() async throws {
+        try await openRoom()
+        let gate = hold()
+        try await enter()
+        try await waitUntil("the list") { self.lists.count == 1 }
+        lists[0].onMore {
+            await gate.pass()
+            return true
+        }
+        try lists[0].publish(lists[0].next(threads(0..<3), more: true))
+        try await waitUntil("the next page") { self.lists[0].count("more") == 1 && self.model?.footer == .loading }
+        let found = L10n.mobile_find_found(count: 3)
+        try await waitUntil("the result") { self.said == [found] }
+        try await quiet(1500)
+        XCTAssertEqual(said, [found], "the page is said")
+        try await tapRow("t1")
+        try await threadIsOver()
+        try await goBack(to: 3)
+        try await quiet(1500)
+        XCTAssertEqual(model?.footer, .loading)
+        XCTAssertEqual(said, [found], "the page is said at the return")
+    }
+
+    func testNothingIsSaidOfAListInTheBackground() async throws {
+        try await openRoom()
+        try await enter()
+        stage.shown.phase = .background
+        try await waitUntil("the list") { self.lists.count == 1 }
+        try await quiet(1500)
+        XCTAssertEqual(model?.footer, .loading)
+        XCTAssertEqual(said, [])
+        stage.shown.phase = .active
+        try await waitUntil("at the return") { self.said == [L10n.room_timeline_loading] }
+        stage.shown.phase = .inactive
+        try await quiet()
+        stage.shown.phase = .active
+        try await quiet(1500)
+        XCTAssertEqual(said, [L10n.room_timeline_loading], "once for each list")
+    }
+
     private func tapRetry() async throws {
         let place = try frame("threads.retry")
         try await tap(CGPoint(x: place.midX, y: place.midY))
@@ -508,6 +608,22 @@ final class ThreadListPageTests: RoomReadingTestCase {
         try await goBack(to: 3)
         try await waitUntil("said") { self.words.count == 1 }
         XCTAssertEqual(lists[0].count("more"), 1, "it asks again by itself")
+
+        // The words are searched for once the typing pauses, and by then a thread lies over the list.
+        let model = try XCTUnwrap(model)
+        model.type("plan")
+        stage.app.openThread("t29", from: model)
+        try await threadIsOver()
+        try await waitUntil("the search") { self.lists.count == 2 }
+        try await quiet(1500)
+        XCTAssertEqual(said, [], "a list under a thread is said to load")
+        try lists[1].publish(lists[1].next(threads(0..<3)))
+        try await waitUntil("the outcome") { model.outcome?.id == model.listNumber }
+        try await quiet()
+        XCTAssertEqual(said, [], "said over the thread")
+        try await goBack(to: 3)
+        try await quiet()
+        XCTAssertEqual(said, [], "said late")
     }
 
     // 7. Paging and holding still
@@ -595,6 +711,20 @@ final class ThreadListPageTests: RoomReadingTestCase {
         try await waitUntil("it comes") { self.model?.rows.first?.id == "t12" }
     }
 
+    /// Its page is taken away while a finger moves it: the end of that never comes.
+    func testAListThatGoesHoldsNothing() async throws {
+        try await openList(threads(0..<30))
+        let composer = try await composer(of: "t9")
+        try await settle()
+        let (page, model) = (page, try XCTUnwrap(model))
+        page.scrollViewWillBeginDragging(page.list)
+        composer.typed("words", base: composer.version)
+        try await quiet(300)
+        XCTAssertEqual(model.rows.first?.id, "t0", "it came while the list moved")
+        stage.window.rootViewController = UIViewController()
+        try await waitUntil("the hold's end") { model.rows.first?.id == "t9" }
+    }
+
     /// The field of a thread, which has been open.
     private func composer(of thread: String) async throws -> ComposerModel {
         stage.app.openThread(thread, from: try XCTUnwrap(model))
@@ -648,7 +778,146 @@ final class ThreadListPageTests: RoomReadingTestCase {
         try await waitUntil("at the button") { self.went == ["room.threads"] }
     }
 
-    // 9. What lies over it
+    /// The row of the thread stands far away by then.
+    func testVoiceOverFindsItsRowWhereverItIs() async throws {
+        for isListenedTo in [true, false] {
+            try await openList(threads(0..<30))
+            try await tapRow("t2")
+            try await threadIsOver()
+            let last = [Records.threadRow("t2")]
+            try lists[0].publish(lists[0].next(threads(0..<2) + threads(3..<30) + last))
+            try await waitUntil("the last one") { self.model?.rows.last?.id == "t2" }
+            heard = []
+            let ear = Say.heard
+            if !isListenedTo { Say.heard = nil }
+            try await goBack(to: 3)
+            if isListenedTo {
+                try await waitUntil("the ear") { !self.heard.isEmpty }
+                XCTAssertTrue(heard.last === page.cell(ThreadCollectionLine.id("t2")), "not at the row")
+                try await waitUntil("it is drawn") { self.part("threads.row.t2") != nil }
+                let frame = try frame("threads.row.t2")
+                XCTAssertTrue(stage.window.bounds.contains(frame), "the row is not on screen")
+            } else {
+                try await settle()
+                let list = try XCTUnwrap(listView)
+                XCTAssertEqual(list.contentOffset.y, -list.adjustedContentInset.top, accuracy: 1, "the list has moved")
+            }
+            Say.heard = ear
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// Only a thread that was opened by a row is come back from to a row, and to that one.
+    func testARefusedTapIsNoWayToAThread() async throws {
+        try await openList(threads(0..<8))
+        // Before the page of the first one comes.
+        let (first, second) = (try XCTUnwrap(part("threads.row.t1")), try XCTUnwrap(part("threads.row.t2")))
+        first.activate()
+        second.activate()
+        try await threadIsOver()
+        XCTAssertEqual(stage.model?.chat.thread, "t1")
+        heard = []
+        try await goBack(to: 3)
+        try await waitUntil("the ear") { !self.heard.isEmpty }
+        XCTAssertTrue(heard.last === page.cell(ThreadCollectionLine.id("t1")), "not at the row that was opened")
+
+        // The model has another list already, and the page still draws the old one.
+        let (row, model) = (try XCTUnwrap(part("threads.row.t2")), try XCTUnwrap(model))
+        model.choose(.unread)
+        row.activate()
+        XCTAssertNil(stage.model, "a row of the old list opens")
+        try await give(threads(0..<8), to: 2)
+        stage.app.openThread("t5", from: model)
+        try await threadIsOver()
+        heard = []
+        try await goBack(to: 3)
+        try await quiet()
+        XCTAssertTrue(heard.isEmpty, "sent to a row that opened nothing")
+    }
+
+    func testOnlyWhoLeftByTheButtonComesBackToIt() async throws {
+        try await openRoom()
+        stage.app.openThread(of: "19", in: try XCTUnwrap(stage.model))
+        try await waitUntil("the thread") {
+            self.pages.viewControllers.count == 3 && self.pages.transitionCoordinator == nil
+        }
+        try await goBack(to: 2)
+        try await quiet()
+        XCTAssertEqual(went, [], "sent to the button")
+        try await enter()
+        try await goBack(to: 2)
+        try await waitUntil("at the button") { self.went == ["room.threads"] }
+    }
+
+    /// While the workspaces change places the old page is still drawn.
+    func testThePageNeverShowsTheThreadsOfAnotherWorkspace() async throws {
+        stage = try await RoomStage(hasOther: true)
+        let app = stage.app
+        room = try await stage.open(Records.timeline(rows(0..<5), version: 3))
+        let one = try XCTUnwrap(app.selectedAccount)
+        app.select("b")
+        try await waitUntil("the other workspace") { app.selectedAccount?.id == "b" }
+        app.open(.room(rid: RoomStage.rid))
+        try await waitUntil("its room") { self.stage.model?.phase == .open && self.stage.other.opened.count == 1 }
+        room = try XCTUnwrap(stage.other.opened.last)
+        try await stage.publish(Records.timeline(rows(5..<9), version: 3), in: room)
+        app.openThreads(of: try XCTUnwrap(stage.model))
+        try await give(threads(0..<3))
+
+        func host(_ account: AccountModel) {
+            stage.window.rootViewController = UIHostingController(
+                rootView: ThreadListScreen(app: app, account: account, rid: RoomStage.rid)
+                    .environment(\.texts, stage.shown.texts))
+        }
+        host(try XCTUnwrap(app.selectedAccount))
+        try await waitUntil("its own page has them") { self.part("threads.row.t0") != nil }
+        host(one)
+        try await quiet()
+        XCTAssertNil(listView, "the threads of another workspace")
+        XCTAssertNotNil(model, "nothing to mix it up with")
+    }
+
+    // 9. What the phone and the app tell
+
+    func testAnotherLanguageDrawsItAllAnew() async throws {
+        try await openList(threads(0..<4))
+        let ids = ThreadListRules.filters.map { "threads.filter.\($0)" }
+        let old = ids.map { part($0)?.label }
+        stage.shown.texts = Texts(directory: KitFiles.strings, language: .ru) { XCTFail($0) }
+        let names = ThreadListRules.filters.map { label(ThreadListRules.name($0)) }
+        XCTAssertNotEqual(old, names)
+        try await waitUntil("the filters") { ids.map { self.part($0)?.label } == names }
+        try await waitUntil("the field") {
+            self.part("threads.search")?.label == self.label(L10n.room_panel_search_threads)
+        }
+        try await waitUntil("the title") {
+            self.pages.topViewController?.navigationItem.title == self.label(L10n.room_header_threads)
+        }
+        let replies = label(L10n.room_panel_replies(count: "1"))
+        try await waitUntil("the rows") { self.part("threads.row.t0")?.label.contains(replies) == true }
+    }
+
+    /// Each of them alone draws the rows anew.
+    func testThePhoneTellsOfAnotherTime() async throws {
+        let noon = Date(timeIntervalSince1970: 1_797_595_200)
+        RowClock.phone = RowClock.Phone(now: noon)
+        try await openList([Records.threadRow("a", at: Int64(noon.timeIntervalSince1970 - 3600) * 1000)])
+        func row() -> String? { part("threads.row.a")?.label }
+        func expect(_ name: Notification.Name, line: UInt = #line) async throws {
+            let before = try XCTUnwrap(row(), line: line)
+            NotificationCenter.default.post(name: name, object: nil)
+            try await waitUntil("another time", line: line) { row().map { $0 != before } ?? false }
+        }
+        RowClock.phone?.zone = try XCTUnwrap(TimeZone(secondsFromGMT: 7200))
+        try await expect(.NSSystemTimeZoneDidChange)
+        RowClock.phone?.region = Locale(identifier: "en_US")
+        try await expect(NSLocale.currentLocaleDidChangeNotification)
+        RowClock.phone?.now = noon + 86_400
+        try await expect(UIApplication.significantTimeChangeNotification)
+    }
+
+    // 10. What lies over it
 
     func testTheStripAndAShortMessageCoverNoRow() async throws {
         for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {

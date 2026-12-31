@@ -113,6 +113,24 @@ final class PictureLookTests: XCTestCase {
         XCTAssertEqual(spoken.actions.prefix(3).map(\.name), ["Retry", "Discard", "Retry (Image)"])
     }
 
+    /// The line of the thread is kept by its place, also where only its mark has made it, and what failed comes after it.
+    func testThePicturesOfAMessageWithAThreadAreSaidAfterItsLine() {
+        for replies in [UInt64(3), nil] {
+            let row = R.row(thread: replies.map { Records.summary($0) }, attachments: [R.image(), R.image()])
+            let face = RowValue(row, in: R.context()).face(startsGroup: true, hasThreadText: true)
+            let spoken = face.spoken.with([.failed, .file], .english)
+            XCTAssertEqual(
+                spoken.label.split(separator: "\n").map(String.init),
+                [
+                    "Bob, 10:30", "hello", "Image, cat.png, 121 KB", "Image, cat.png, 121 KB",
+                    "\(replies ?? 0) replies, Draft", "This file cannot be shown here.",
+                    "The picture did not load. Tap to try again.",
+                ])
+            XCTAssertEqual(spoken.actions.count { $0.kind == .openThread }, 1)
+            XCTAssertEqual(spoken.actions.count { $0.kind == .loadPictures }, 1)
+        }
+    }
+
     func testNothingOfAPictureIsPrinted() throws {
         let look = try XCTUnwrap(face([R.image(name: "n-7Hq", url: "u-7Hq", fullUrl: "f-7Hq")]).attachments.first)
         let picture = try XCTUnwrap(look.file?.picture)

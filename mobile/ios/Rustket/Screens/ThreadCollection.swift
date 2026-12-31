@@ -88,6 +88,16 @@ final class ThreadCollectionController: PlacedListController<ThreadCollectionLin
         show(
             next.lines, covered: next.insets, redrawn: next.texts.language != before.texts.language,
             toTop: next.listNumber != before.listNumber)
+        if next.listNumber != before.listNumber { showField() }
+    }
+
+    /// The field in which somebody types: where the filters are high, the top of a new list has it under the keyboard.
+    private func showField() {
+        func find(_ view: UIView) -> UIView? {
+            view.isFirstResponder ? view : view.subviews.lazy.compactMap(find).first
+        }
+        guard let field = cell("head").flatMap(find) else { return }
+        list.scrollRectToVisible(field.convert(field.bounds, to: list).insetBy(dx: 0, dy: -8), animated: false)
     }
 
     override func letGo() {
@@ -141,7 +151,9 @@ final class ThreadCollectionController: PlacedListController<ThreadCollectionLin
         guard let row = shown.rows.first(where: { $0.id == id }) ?? shown.rows.first else { return }
         let line = ThreadCollectionLine.id(row.id)
         // A thread in which something was typed stands first now. For the eye the list stays where it was.
-        if cell(line) == nil, Say.isListenedTo { bring(line) }
+        // The list may still have the cell of a row that has gone far away.
+        let isOnScreen = cell(line).map(list.visibleCells.contains) ?? false
+        if !isOnScreen, Say.isListenedTo { bring(line) }
         if let cell = cell(line) { Say.changed(cell) }
     }
 

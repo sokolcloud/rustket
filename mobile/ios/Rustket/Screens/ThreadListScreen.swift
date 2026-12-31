@@ -42,6 +42,8 @@ private struct ThreadListPage: View, Unprinted {
     @State private var changes = 0
     @State private var stripHeight: CGFloat = 0
     @State private var toldFailures = 0
+    /// Of which list it was said that it loads.
+    @State private var toldLoading = 0
     /// Of the page, with the keyboard and without.
     @State private var height: (free: CGFloat, whole: CGFloat) = (0, 0)
 
@@ -59,6 +61,8 @@ private struct ThreadListPage: View, Unprinted {
             number: model.number, listNumber: model.listNumber, covered: hasStrip && !isLarge ? stripHeight : 0,
             coveredBelow: below, texts: texts, avatars: avatars, model: model
         ) {
+            // Else the thread that was opened just before would count as this one.
+            guard isOnTop else { return false }
             app.openThread($0, from: model)
             return !isOnTop
         } reconnect: {
@@ -88,16 +92,30 @@ private struct ThreadListPage: View, Unprinted {
             model.draw(in: look.setting(texts))
         }
         .onOtherDates { changes += 1 }
-        // What comes of a list while something covers it is not said later.
-        .onChange(of: model.outcome) { _, outcome in
-            if let outcome, isSeen { Say.sentence(outcome.text, in: texts) }
+        // What comes of a list while something covers it is not said later: a covered page hears of it at the return.
+        .onChange(of: Ending(outcome: model.outcome, isSeen: isSeen)) { old, new in
+            guard old.isSeen, new.isSeen, let outcome = new.outcome, outcome != old.outcome else { return }
+            Say.sentence(outcome.text, in: texts)
         }
         .onChange(of: Failures(count: model.failures, isSeen: isSeen), initial: true) { _, now in tell(now) }
-        // Of a short one nothing is said.
-        .task(id: model.listNumber) {
-            do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            if isSeen, model.footer == .loading { Say.sentence(L10n.room_timeline_loading, in: texts) }
+        // Of a short one nothing is said, nor of the next page of a list that is there.
+        .task(id: Awaited(list: model.listNumber, isSeen: isSeen)) {
+            guard isSeen, toldLoading != model.listNumber, (try? await Task.sleep(for: .seconds(1))) != nil,
+                model.footer == .loading, model.outcome?.id != model.listNumber
+            else { return }
+            toldLoading = model.listNumber
+            Say.sentence(L10n.room_timeline_loading, in: texts)
         }
+    }
+
+    private struct Ending: Equatable, Unprinted {
+        let outcome: SearchOutcome?
+        let isSeen: Bool
+    }
+
+    private struct Awaited: Equatable {
+        let list: Int
+        let isSeen: Bool
     }
 
     private struct Failures: Equatable {
