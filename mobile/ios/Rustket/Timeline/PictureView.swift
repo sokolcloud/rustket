@@ -92,7 +92,10 @@ private struct PlaceContent: View, Unprinted {
         case .failed where tries:
             Reason(symbol: "arrow.clockwise", words: texts.resolve(L10n.mobile_room_image_failed), side: side)
                 .comesAtOnce()
-        case .loading, .failed:
+        // A tap is not for it, so nothing asks for one.
+        case .failed:
+            PlaceSymbol(name: "exclamationmark.triangle", side: side).comesAtOnce()
+        case .loading:
             PlaceSymbol(name: FileSymbol.picture.symbol, side: side).comesAtOnce()
         case .never, .there(.letter):
             Reason(

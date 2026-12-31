@@ -462,8 +462,8 @@ there are and what stays in place, the views only draw.
   - A picture that comes draws its own part anew, not the words of its row. One that fails draws the row, whose name
     for VoiceOver then ends with the reason: loading and coming are not said.
   - A tap on one that failed takes the line of its file along, so that it is large enough for a finger. In a quote
-    that leads to its message and in a row with covered spoilers the tap is theirs: there it shows the symbol of a
-    picture and no words. A reason stands in a place only where it fits whole, without a broken word; else its symbol
+    that leads to its message and in a row with covered spoilers the tap is theirs: there it shows the sign of a
+    failure and no words. A reason stands in a place only where it fits whole, without a broken word; else its symbol
     does alone.
   - Nothing opens yet: a tap on a picture that is there does nothing. `PictureTap` has the rule for all states.
   - Known: a moving picture stands still, on its first frame. The same picture in a message and in a quote is fetched

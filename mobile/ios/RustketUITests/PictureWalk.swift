@@ -279,14 +279,14 @@ final class PictureWalk: WalkCase {
         try await walk.loseServer(server)
         try await walk.needCountdown(atLeast: 1)
         try await walk.bringPicture("caption")
-        try await walk.needPicture("caption", .failed, "without the server")
+        for word in ["caption", "quote"] { try await walk.needPicture(word, .failed, "without the server") }
         let asked = try await walk.filesAsked(server)
         XCTAssertNil(asked["caption-file"], "the server was there")
         try await walk.shoot("lost-01-failed", still: false)
         let fingers = walk.fingers.count
         try await walk.mock.refuse(server, false)
         try await walk.needLiveRoom()
-        try await walk.needPicture("caption", .there, "with the server")
+        for word in ["caption", "quote"] { try await walk.needPicture(word, .there, "with the server") }
         try await walk.expectPictures("with the server")
         XCTAssertEqual(walk.fingers.count, fingers)
         try await walk.shoot("lost-02-back", audited: true)

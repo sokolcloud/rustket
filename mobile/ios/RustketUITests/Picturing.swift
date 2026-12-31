@@ -82,7 +82,8 @@ struct SeenPicture: Equatable {
             let look: Look =
                 switch image.identifier {
                 case "photo": .waiting
-                case "arrow.clockwise": .failed
+                // The other one: a tap leads to the quoted message.
+                case "arrow.clockwise", "exclamationmark.triangle": .failed
                 case "doc": .never
                 default: .there
                 }
