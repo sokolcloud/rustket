@@ -2,6 +2,7 @@
 //! cache and a sign-out by the server.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use iced::widget::text_editor::{Action, Edit};
 
@@ -22,6 +23,25 @@ fn stored(e: &Env) -> Vec<(String, Option<String>, String)> {
         .collect();
     v.sort();
     v
+}
+
+/// The bytes of a file that the cache may be writing: on Windows a write locks
+/// a part of its file for its time, and a read then fails.
+fn read_unlocked(p: &Path) -> Vec<u8> {
+    const LOCK_VIOLATION: i32 = 33;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match std::fs::read(p) {
+            Err(e)
+                if cfg!(windows)
+                    && e.raw_os_error() == Some(LOCK_VIOLATION)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            read => return read.unwrap(),
+        }
+    }
 }
 
 fn draft(rid: &str, tmid: Option<&str>, text: &str) -> CachedDraft {
@@ -117,7 +137,7 @@ impl Env {
         files
             .map(|f| f.unwrap().path())
             .filter(|p| {
-                let bytes = std::fs::read(p).unwrap();
+                let bytes = read_unlocked(p);
                 bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
             })
             .collect()
