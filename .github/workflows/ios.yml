@@ -171,7 +171,7 @@ jobs:
         include:
           # The newest walks start first.
           - part: people
-            passes: ' 32 36 '
+            passes: ' 32 34 36 '
             pictures: ios-pictures-7
             minutes: 360
           - part: threads, viewer
@@ -195,7 +195,7 @@ jobs:
             pictures: ios-pictures-4
             minutes: 360
           - part: a message
-            passes: ' 26 27 28 29 30 33 34 '
+            passes: ' 26 27 28 29 30 33 '
             pictures: ios-pictures-5
             minutes: 360
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
@@ -365,7 +365,8 @@ jobs:
           dirname "$bin" >>"$GITHUB_PATH"
       - name: Build the app and its tests
         id: build
-        timeout-minutes: 10
+        # Most take 3 to 9 minutes; a slow Mac was cut off at 10.
+        timeout-minutes: 15
         shell: bash
         run: |
           set -o pipefail
@@ -375,7 +376,7 @@ jobs:
       # library: what breaks only there shows here, after the merge.
       - name: Build the app for the device
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-1' && github.ref == 'refs/heads/main' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: bash
         run: |
           set -o pipefail
@@ -385,13 +386,20 @@ jobs:
       # From here each step runs whatever became of the one before. walks.sh is the step's own
       # process, not one of a pipe: only that one hears of the step's time limit, and what goes on
       # after it would change the simulator's look under the next pass.
-      - name: Tests of the Kit and of the app
+      - name: Tests of the app
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-1' }}
-        timeout-minutes: 120
+        timeout-minutes: 110
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh tests others
+      - name: Tests of the Kit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-7' }}
+        timeout-minutes: 90
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh tests kit
       - name: Tests of writing
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-4' }}
         timeout-minutes: 30
