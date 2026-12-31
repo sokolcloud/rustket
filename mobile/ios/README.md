@@ -2,12 +2,33 @@
 
 SwiftUI app over the shared Rust core. The Rust facade (`crates/rustket-ffi`, UniFFI) is
 built as a static library, wrapped in an XCFramework and called through generated Swift
-bindings. So far the app has the terms of use, "Add a workspace", the sign-in with a password and a
-second factor or in the browser, several workspaces side by side, and the list of a workspace's rooms,
-live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
-messages can be written, quoted and edited. The menu of a message edits and quotes it, copies its text or its link, pins and
-stars it, marks it unread and deletes it, and one can react to it and see who did. The rest of what the facade offers for a
-message (`MessageAction`: forward, a discussion and others) is shown nowhere yet. A thread has a page of its own.
+bindings. The app has the terms of use, "Add a workspace", the sign-in with a password and a second
+factor or in the browser, several workspaces side by side, and the list of a workspace's rooms, live and
+saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
+messages are written, also offline, quoted and edited. The menu of a message copies its text or its link,
+pins and stars it, marks it unread, reports and deletes it, and one can react to it and see who did.
+Threads have pages and a list of their own. Pictures stand in their rows and open in a viewer; other files
+are loaded, opened, played and shared; photos, films and files are chosen, pasted and sent. A person has
+a card, and notifications come through the push gateway.
+
+## Begun here, not finished here
+
+What a person of this version meets and cannot bring to an end:
+
+- **Encrypted rooms.** They open, and their messages stay locked: there is no page for the password. Nobody can
+  write or send a file there while the room encrypts. Both are said in the room.
+- **The encryption password that this phone made.** Signed in with an account that has no keys yet, on a server
+  with encryption on, the core makes keys and a password, which is kept in the keychain and shown nowhere. A
+  sign-out and "Remove workspace" warn that it goes; deleting the app loses it without a word.
+- **A room that one is not in**, reached by a link: it can be read where the server allows it. There is no "Join".
+- **Calls.** The message of a call says that there is one; it can be neither joined nor started.
+- **Commands.** A text that begins as a command ("/word") is refused with a sentence and stays in the field.
+- **Pins and stars.** They can be set and taken away; there is no list of them, nor of a room's files.
+- **Mentions.** A name counts when it is typed whole; no names are offered.
+
+Not there at all, so nothing begins: the search for people and messages (the room list's own search looks only at
+one's rooms), new rooms and discussions, forwarding, a room's page with its members and settings, its star, hiding and
+leaving it, the status, the profile, recorded voice, sharing into the app from another one, an answer in a notification.
 
 ## Prerequisites
 
