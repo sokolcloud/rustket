@@ -26,13 +26,15 @@ final class PictureQueueTests: XCTestCase {
     func testTheViewersGoFirst() async {
         let (queue, log) = (PictureQueue(), Log())
         let held = DispatchSemaphore(value: 0)
-        let done = expectation(description: "all")
+        let (runs, done) = (expectation(description: "the first one runs"), expectation(description: "all"))
         done.expectedFulfillmentCount = 6
         queue.add(.row) {
+            runs.fulfill()
             held.wait()
             log.run("first")
             done.fulfill()
         }
+        await fulfillment(of: [runs], timeout: 10)
         for name in ["row 1", "row 2", "row 3"] {
             queue.add(.row) {
                 log.run(name)
