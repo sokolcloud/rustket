@@ -278,6 +278,13 @@ need moves from `crates/rustket` into `rustket-core` in separate desktop-first c
   public, so only the mock's workspace may show in them. `ios.yml` caches the Rust library
   under a key of the files that go into it: a new input outside the listed paths is added to
   the key.
+- iPhone releases (`docs/mobile.md`, Releasing for iOS): `ios-release.yml`, tags
+  `ios-v<version>-<build>`, into TestFlight; never a GitHub release. The signing job runs no
+  cargo, no build and none of the app's code. The entitlements stand in
+  `packaging/ios/ios_app.py` and in `Rustket.entitlements`; a new extension, framework or
+  required-reason API is added to `packaging/ios` and `PrivacyInfo.xcprivacy`, whose gates
+  refuse what they do not know. The keychain group `.shared` stays the first one in every
+  build: without it an update does not find the tokens and signs everybody out.
 - iOS views: every shown text through `Texts`, no fixed font size, no one-line limit, words in
   grey through `SecondaryText`, VoiceOver told only in `App/Say.swift` (`ViewSourcesTests`
   holds this). A person reads an error only through `Sentences`, a log line names it only

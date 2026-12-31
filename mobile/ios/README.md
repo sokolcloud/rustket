@@ -842,7 +842,7 @@ the room of its notification. In the background the system shows what comes with
   four.
 - `check-push.sh`, the app's last build step, compares the entitlement and that word in a build for a phone: both
   absent, or both the same. Otherwise the build fails, since the phone would only stay silent. It reads the entitlements'
-  file; what the signature holds in the end only a look at the signed app can tell, which belongs to the release.
+  file; what the signature holds in the end is read back by the release (`packaging/ios/sign.sh`).
 - The core takes the token from a server only in a session that is ready, also when the notifications are forbidden in
   the system's settings: that is seen at the return, before the session goes on. Without a session it keeps the token
   in memory and removes it in the next one, and never writes it down. Known: when the app ends before that, or the
@@ -1358,6 +1358,10 @@ optimizer of Swift 6.4 once crashed on a file that every Debug build took.
 - `RUSTKET_CARGO_FLAGS`: extra cargo flags, e.g. `--locked`.
 - `CARGO_TARGET_DIR`: honoured.
 
+With the device's slice it also writes `build/notices/THIRD-PARTY-NOTICES.txt` (`packaging/notices.py --ios`, needs
+`python3`), which `project.yml` puts at the top of the app. Without that slice the folder is removed, and an app without
+the file builds and runs: run `xcodegen generate` again after `build-rust.sh`, since the project names what was there.
+
 It keeps a hash of the sources beside the library (`core-sources.sh`). `walks.sh` does nothing when the sources have
 changed since, as after a merge: the app would be built and tested with the core of an earlier commit.
 
@@ -1372,7 +1376,8 @@ command line, e.g. `xcodebuild … MARKETING_VERSION=0.7.0 CURRENT_PROJECT_VERSI
 
 No signing team is set; simulator builds use Xcode's "Sign to Run Locally". For a phone the
 team is given on the command line (`DEVELOPMENT_TEAM=…`), and the profile has to allow Push
-Notifications, the one entitlement of the app's own. The App ID is the Mac app's too: a change
+Notifications. The app's other entitlement, two keychain groups, needs nothing in the portal.
+Builds for TestFlight are made by `ios-release.yml` (`docs/mobile.md`, Releasing for iOS). The App ID is the Mac app's too: a change
 of its capabilities makes the profile of the Mac App Store build invalid (`docs/app-store.md`).
 Without a keychain entitlement the keychain may be unavailable, in which case the core keeps
 secrets in memory only (`testAppleKeychain` prints what it got).
@@ -1927,6 +1932,7 @@ the rules below that can be read there.
 - `build/kit/`: what `dev/ios-kit.sh` makes: the host's library, the bindings, Swift's build
   folder, the mock server's log.
 - `build/derived`, `build/walks-*` and `build/shots`: the products, logs and pictures of `walks.sh`.
+- `build/notices/THIRD-PARTY-NOTICES.txt`, from `build-rust.sh` with the device's slice.
 - `Rustket.xcodeproj` and `Rustket/Info.plist`, from `xcodegen generate`.
 - `Strings/*.json`, `RustketKit/Strings/L10n.swift`, `RustketKitTests/Generated` and
   `Rustket/Localizable` are generated too but committed: `cargo run -p rustket-l10n` writes them (`docs/mobile.md`, Localisation).

@@ -306,12 +306,14 @@ jobs:
         run: |
           set -uo pipefail
           log="$RUNNER_TEMP/altool-validate.log"
+          # The runner starts bash with -e: a failure not caught here would end the step before the
+          # reason is shown.
+          code=0
           xcrun altool --validate-app "packaging/out/Rustket-$VERSION-mas.pkg" --platform macos \
             --apple-id "$MAS_APPLE_ID" --bundle-id io.github.sokolcloud.rustket \
             --bundle-version "$MAS_BUILD_NUMBER" --bundle-short-version-string "$VERSION" \
             --api-key "$APPLE_API_KEY_ID" --api-issuer "$APPLE_API_ISSUER_ID" \
-            --output-format json >"$log" 2>&1
-          code=$?
+            --output-format json >"$log" 2>&1 || code=$?
           cat "$log"
           python3 -I packaging/macos/altool_result.py "$log" "$code"
       - name: Upload to App Store Connect
@@ -325,8 +327,8 @@ jobs:
           log="$RUNNER_TEMP/altool-upload.log"
           # altool can hang on a dropped part; give each attempt 30 minutes
           # and retry once after a hang or a failed checksum retry. Not after
-          # exit 0: altool may have recovered, and a second upload of the
-          # same build number would be refused.
+          # exit 0 or a complete upload: altool may have recovered or crashed
+          # late, and a second upload of the same build number would be refused.
           for attempt in 1 2; do
             xcrun altool --upload-package "packaging/out/Rustket-$VERSION-mas.pkg" --platform macos \
               --apple-id "$MAS_APPLE_ID" --bundle-id io.github.sokolcloud.rustket \
@@ -336,18 +338,19 @@ jobs:
             pid=$!
             ( sleep 1800; kill "$pid" 2>/dev/null ) &
             watchdog=$!
-            wait "$pid"
-            code=$?
+            code=0
+            wait "$pid" || code=$?
             kill "$watchdog" 2>/dev/null || true
             cat "$log"
-            if [ "$attempt" = 1 ] && { [ "$code" -ge 128 ] || { [ "$code" -ne 0 ] &&
+            if [ "$attempt" = 1 ] && ! grep -q 'UPLOAD SUCCEEDED' "$log" &&
+                { [ "$code" -ge 128 ] || { [ "$code" -ne 0 ] &&
                 grep -q -e 'WILL RETRY PART' -e 'Checksums do not match' "$log"; }; }; then
               echo "::warning::altool hung or dropped a part (exit $code); retrying once"
               continue
             fi
             break
           done
-          python3 -I packaging/macos/altool_result.py "$log" "$code"
+          python3 -I packaging/macos/altool_result.py "$log" "$code" --upload
       - name: Summary
         if: steps.signing.outputs.sign == 'true'
         run: |

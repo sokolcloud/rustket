@@ -21,6 +21,7 @@ through one UniFFI facade crate. The desktop app's behaviour (`crates/rustket`,
 | `.github/workflows/ios.yml` | CI for the iOS app: `RustketKit` on Linux, the app in the simulator of a Mac |
 | `dev/ios-ci.sh`, `dev/ios_sheet.py` | Fetch the pictures of a CI run; contact sheets of them (Build and test) |
 | `.github/workflows/android-release.yml` | Signed Android releases for GitHub and Google Play (Releasing for Android) |
+| `.github/workflows/ios-release.yml` | The iPhone app for TestFlight (Releasing for iOS) |
 
 Bindings: Kotlin package `io.github.sokolcloud.rustket.ffi` (file
 `rustket_ffi.kt`), Swift module `RustketCore` (`RustketCore.swift`, plus the C
@@ -6750,7 +6751,16 @@ encrypted with a key that never leaves the device.
   a notification extension can read the token while the phone is locked, and
   items never migrate to another device. The policy applies when an item is
   created; changing it or the access group later needs a migration. The app
-  passes no access group yet.
+  passes no access group: a new item goes into the first group of the
+  entitlement `keychain-access-groups`, `<team>.io.github.sokolcloud.rustket.shared`,
+  which an extension can share, and a search looks into all groups. An app built
+  before that entitlement kept its items in the app's own group (Releasing for
+  iOS, The first signed build). An entry keeps the group it was made in, so the
+  shared group is in the first signed build, and it stays the first group in every
+  later one: a build without it would not find the entries, and everybody would be
+  signed out (this way back was not tried). Tried on a simulator (iOS 27.3): with the
+  group added over an installed app the account stays signed in, a new sign-in's entry
+  lies in the shared group, and the clean first start deletes the entries of both.
 - **Clean first start (iOS).** The keychain may keep the entries of a deleted
   app. `Rustket.clean_first_start()`, called before `start`, deletes them
   when `start` finds no config file; without the call nothing goes. It is not
@@ -8174,6 +8184,172 @@ release:
   releases after the newest desktop release would hide it from them (the
   check then finds no update). A guard in the updater (only tags `v` +
   digit, or a longer list) is a separate decision.
+
+## Releasing for iOS
+
+`.github/workflows/ios-release.yml` builds the iPhone app, signs it and puts it into
+App Store Connect, where TestFlight gives it to internal testers. It is made
+like the Mac's `app-store.yml` (docs/app-store.md) and shares its environment
+`app-store`, its certificate, its API key and the app's record in App Store
+Connect. No GitHub release is made: the desktop updater reads
+`releases/latest`. A submission for App Review or to external testers is made by
+hand in App Store Connect; nothing here does it.
+
+| Run | What happens |
+| --- | --- |
+| tag `ios-v<version>-<build>` | build, gates, sign, validate, upload |
+| push to `ios-release-dry-run` | the same without the upload; without the profile's secret the signing is rehearsed, with a warning. `CI` and `iOS` do not run for this branch |
+| manual run on `ios-release-dry-run`, `upload: true` | validates and uploads |
+| manual run on an `ios-v*` tag | the same as the tag's push |
+| manual run on another ref | only the build job (no signing environment) |
+
+### Versions, tags and build numbers
+
+- `<version>` is the `[workspace.package] version` of `Cargo.toml`, and
+  `MARKETING_VERSION` in `mobile/ios/project.yml` says the same (the build job compares
+  all three). `<build>` is a number from 1 to 99 without leading zeros. It only tells
+  the tags of one version apart.
+- The build number that App Store Connect sees (`CFBundleVersion`) is
+  `<run number + IOS_BUILD_OFFSET>.<attempt>`, for example `7.1`, as for the
+  Mac. It has to grow within a version. Raise the repository variable
+  `IOS_BUILD_OFFSET` (optional, default 0) above the last uploaded number if the workflow is ever
+  renamed: its runs then count from 1 again.
+- "Re-run failed jobs" after a failed signing job takes the app that is already
+  built, with the build number of the earlier attempt; the signing job accepts
+  that. When App Store Connect already has that number, use "Re-run all jobs":
+  it builds the app with a higher one.
+- Tag a commit of `main` whose runs of `CI` and `iOS` are green: a tag starts no tests.
+
+### The jobs
+
+- `ios-build` (macos-26, no environment, no secret, 90 minutes at most): the version;
+  the tests of the release scripts (`packaging/ios/test_ios_app.py`); the device's
+  library with the shipping cargo profile and `--locked`; the third-party notices;
+  `xcodebuild archive`, unsigned; the gates; a rehearsal of the signing. Artifacts:
+  `Rustket-ios-unsigned.tar` (7 days) and `Rustket-ios-dSYMs.tar.gz` (90 days), which
+  reads the crash reports of this build. The .ipa carries no symbols, so App Store
+  Connect shows its reports unsymbolicated.
+- `ios-upload` (macos-26, environment `app-store`, only the tags and the dry-run branch): runs no cargo,
+  no XcodeGen, no build and none of the app's code. It unpacks the archive (only files and folders below
+  `Rustket.app`; a link, a signature or a profile is refused), runs the gates
+  again, signs, validates and uploads with `altool`, whose output
+  `packaging/macos/altool_result.py` judges: an upload counts only with altool's words
+  `UPLOAD SUCCEEDED` and `Delivery UUID`, and after them it is never tried again. The .ipa is
+  kept 7 days. The keychain, the
+  key and the profile are always removed.
+- **The gates** (`packaging/ios/check-app.sh`, decisions in `ios_app.py`): arm64
+  alone, iOS 17.0 and the SDK of the pinned Xcode in all three binaries; the
+  version, build number and bundle id; `RustketPushEnvironment` is `production`;
+  `ITSAppUsesNonExemptEncryption` is false; the icon, the notices and the privacy manifest
+  are there; nothing of a build or a test lies in it; exactly the frameworks
+  `RustketCore` and `RustketKit`; no debug switch and no name of the mock server in a
+  binary (the names are read from `mobile/ios/Rustket/Debug`, the tests and the mock's
+  `Cargo.toml`); every required-reason API is in the privacy manifest.
+- **Signing** (`packaging/ios/sign.sh`): checks the profile, writes the
+  entitlements, signs the frameworks and then the app, reads the signature back and
+  packs the .ipa. The app claims exactly `application-identifier`, the team, `aps-environment`
+  production, `get-task-allow` false, `beta-reports-active` true and its two keychain
+  groups; what the profile allows beyond them is not taken over. A profile that does
+  not fit stops the job with a sentence that says what to do.
+- **The rehearsal** (`sign.sh --rehearse`) goes the same way with a profile it makes itself:
+  ad hoc in the build job, and in the signing job, as long as something is missing, with the
+  real certificate if that is there. Only Apple's own answer is then untried.
+
+### The owner's steps
+
+Apple's names of pages and buttons are those of its help on 2026-12-31. The certificate,
+the API key and the variables are there already (docs/app-store.md). Keep the order of steps 2
+and 3: step 3 opens the environment that holds them to refs which only step 2 protects.
+
+1. developer.apple.com → Certificates, Identifiers & Profiles → **Identifiers** →
+   `io.github.sokolcloud.rustket`: **Push Notifications** is ticked. Switching it on makes
+   the Mac's profile invalid (docs/app-store.md, step 3).
+2. GitHub → Settings → Rules → Rulesets: a tag ruleset for `ios-v*` and a branch ruleset
+   for `ios-release-dry-run`, with the same restrictions and bypass list as Android's
+   (Releasing for Android, GitHub settings) and for the same reason: whoever can push
+   them can change the workflow and use the certificate.
+3. GitHub → Settings → Environments → **app-store** → Deployment branches and tags: add
+   the tag rule `ios-v*` and the branch rule `ios-release-dry-run`. Without them the signing
+   job does not start.
+4. developer.apple.com, the same page as in step 1 → **Profiles** → + → under Distribution
+   **App Store Connect** (not "Mac App Store Connect")
+   → Continue → the App ID `io.github.sokolcloud.rustket` → Continue → the **Apple
+   Distribution** certificate that `MAS_CERTIFICATES_P12` holds (by its expiry date, when
+   there are several) → Continue → name "Rustket iOS" → Generate → Download.
+5. On the Mac, in the folder of the download:
+
+   ```sh
+   security cms -D -i Rustket_iOS.mobileprovision | grep -A1 -e aps-environment -e beta-reports-active
+   base64 -i Rustket_iOS.mobileprovision | gh secret set IOS_PROVISIONING_PROFILE -R sokolcloud/rustket --env app-store
+   ```
+
+   The first command shows `production` and `<true/>`.
+6. App Store Connect → Apps → Rustket → in the sidebar **Add Platform** → iOS → Add. The
+   Mac app's record gets a second platform with the same Apple ID (`MAS_APPLE_ID`). Its version 1.0 may stay: set
+   it to the real one before a submission. Do this before the first run that validates.
+   Once an iOS build was uploaded the platform cannot be taken away again.
+7. App Store Connect → Rustket → **TestFlight** → + next to **Internal Testing** → a name →
+   tick **Enable automatic distribution** → Create. In the group → **Invite Testers**: users of
+   App Store Connect with access to the app, 100 at most.
+8. On the iPhone (iOS 17 or later): install **TestFlight** from the App Store and sign in with
+   the invited Apple Account. After an upload Apple processes the build and writes an
+   e-mail; then TestFlight offers it for 90 days. An error of the processing (a code
+   `ITMS-…`) comes by the same way.
+
+Each year, or when a capability of the App ID or the certificate changes: steps 4 and 5
+again. The run warns when the profile has less than 30 days left.
+
+### The first signed build
+
+Look at it once by hand, on the .ipa artifact of the run:
+
+```sh
+unzip -q Rustket-*-ios.ipa -d ipa
+codesign -d --entitlements - --xml ipa/Payload/Rustket.app | plutil -p -
+```
+
+`aps-environment` is `production` and the first keychain group ends in `.shared`. `sign.sh`
+compares the same; this shows that it does. Then, on the phone:
+
+- **An iPhone that had a build from Xcode**: remove that app before installing from
+  TestFlight. Its keychain entries lie in the app's own group, new ones go into
+  `.shared`, and with both the app could read the older one. The first start after a new
+  installation deletes what is left in both (Clean first start, Secrets above).
+- Sign in, close the app, open it again: the account is still signed in.
+- **Notifications** need Apple's key at the server's push gateway, for the environment
+  production (docs/push-setup.md, step 5), and the server pointed at that gateway.
+  Without it the gateway answers such a push itself and nothing arrives; everything else can be tried.
+
+### The privacy manifest
+
+`mobile/ios/Rustket/PrivacyInfo.xcprivacy` lies in the app and in both frameworks, since
+Apple asks for one in every bundle whose binary uses a listed API.
+
+**No tracking, no collected data.** Apple counts data as collected when the developer or a
+partner can access it for longer than answering the request takes:
+
+- What a person writes, their account and their phone's push address go to the servers they
+  add. Their organisations run those, not the publisher of Rustket (the review server aside, as for the Mac).
+- A notification passes the server's push gateway and Apple. Only the publisher's gateways can
+  send to the iPhone app (docs/push-setup.md, step 5), so its text and the push address pass
+  through there. The gateway hands them on at once, stores and logs neither (docs/push-gateway.md), and
+  keeps only hashes of addresses that Apple does not know, in memory, for 6 hours.
+- There is no telemetry, no crash reporting of our own and no library that sends anything to its maker.
+
+If the publisher runs a workspace for its users, or a gateway keeps more, this and
+the App Privacy answers in App Store Connect change together.
+
+**The listed APIs:**
+
+| Category | Reason | Why |
+| --- | --- | --- |
+| File timestamp | C617.1, files in the app's container | SQLite's and Rust's `stat` family; the age of the offline cache and of downloads; `lstat` in `TextFolder.swift` |
+| System boot time | 35F9.1, time between events in the app | the clocks of Rust and Swift behind every timeout and animation. The imports show none of the two listed names, only `clock_gettime`, which Apple's list leaves out |
+| Disk space | E174.1, enough space to write | `statfs` and `fstatfs` from SQLite, which asks for the kind of the file system. None of Apple's reasons describes that; this is the nearest one |
+
+`UserDefaults` and the list of keyboards are not used. When a file that the person picked is
+looked at where it lies, outside the app's folders, the first category also needs 3B52.1. The gates compare what each
+binary imports with these categories, not with the reasons: those are for a person to judge.
 
 ## Push notifications
 
@@ -9805,7 +9981,8 @@ again comes with another `viewing`, which asks for the rows on screen
   The bound is not configurable by
   a host.
 
-- Third-party notices: the iOS app has none yet. Nothing checks that
+- Third-party notices: the iOS app carries the file (`packaging/notices.py --ios`,
+  a release build has it), and no page shows it yet. Nothing checks that
   `packaging/licenses/rust-std.txt` matches the toolchain of a build, of the
   Android app or of a desktop package (it says which rustc shipped the notice
   it copies; CI installs the version in `.github/rust-version`). On Android:

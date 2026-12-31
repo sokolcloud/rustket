@@ -1,0 +1,452 @@
+name: iOS release
+
+# The iPhone app for TestFlight (docs/mobile.md, Releasing for iOS).
+#
+# - Tag ios-v<version>-<build> (build 1 to 99, version = the Cargo.toml workspace version):
+#   build, sign, validate, upload to App Store Connect.
+# - Push to ios-release-dry-run: the same without the upload. While the environment has no
+#   profile for iOS the signing is rehearsed with a made one.
+# - Manual run on ios-release-dry-run with `upload: true`: uploads. On another branch: only
+#   the build job.
+#
+# No GitHub release is made: the desktop updater reads releases/latest.
+#
+# Trust boundary, as in app-store.yml: the build job runs cargo, build scripts and xcodebuild
+# without any secret. The signing job runs none of them and none of the app's code.
+on:
+  push:
+    tags: ['ios-v*']
+    branches: ['ios-release-dry-run']
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: 'Upload to App Store Connect (runs from ios-v* tags always upload)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Pinned release Xcode of the macos-26 image (docs/app-store.md: Xcode pin).
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  # The unsigned app, its gates and a rehearsal of the signing. No environment, no secrets and
+  # no caches: a release starts from nothing. The library with the shipping profile takes most
+  # of the time; the job ends after 90 minutes at the latest.
+  ios-build:
+    name: iPhone app (unsigned)
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      # The same XcodeGen as in ios.yml (a test compares).
+      XCODEGEN_VERSION: 2.49.0
+      XCODEGEN_URL: https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+      XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The build number is <run + offset>.<attempt>. The tag's <build> only tells the tags of a
+      # version apart.
+      - name: Version and build number
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+          IOS_BUILD_OFFSET: ${{ vars.IOS_BUILD_OFFSET }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error file=Cargo.toml::App Store Connect needs a numeric x.y.z version, not '$version'"
+            exit 1
+          fi
+          ios_version="$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' mobile/ios/project.yml)"
+          if [ "$version" != "$ios_version" ]; then
+            echo "::error file=mobile/ios/project.yml::MARKETING_VERSION ($ios_version) differs from the Cargo.toml version ($version)"
+            exit 1
+          fi
+          if [ "$REF_TYPE" = tag ]; then
+            if ! [[ "$TAG" =~ ^ios-v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]?)$ ]]; then
+              echo "::error::tag $TAG is not ios-v<version>-<build> with a build number from 1 to 99"
+              exit 1
+            fi
+            if [ "${BASH_REMATCH[1]}" != "$version" ]; then
+              echo "::error::tag $TAG does not match the Cargo.toml version $version"
+              exit 1
+            fi
+          fi
+          offset="${IOS_BUILD_OFFSET:-0}"
+          [[ "$offset" =~ ^[0-9]+$ ]] || { echo "::error::IOS_BUILD_OFFSET must be a number"; exit 1; }
+          echo "VERSION=$version" >>"$GITHUB_ENV"
+          echo "IOS_BUILD_RUN=$((GITHUB_RUN_NUMBER + 10#$offset))" >>"$GITHUB_ENV"
+      # The same check as app-store.yml.
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          version="$(xcodebuild -version)"
+          echo "$version"
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-build-version
+          if [[ "$DEVELOPER_DIR" == *[Bb]eta* ]] || grep -qi beta <<<"$version"; then
+            echo "::error::$DEVELOPER_DIR is a beta Xcode; pin a release Xcode in DEVELOPER_DIR"
+            exit 1
+          fi
+      - name: Test the release scripts
+        run: python3 -I -B -m unittest discover -b -s packaging/ios -p 'test_ios_app.py'
+      - name: Install Rust
+        run: |
+          rust="$(cat .github/rust-version)"
+          rustup toolchain install "$rust" --profile minimal --target aarch64-apple-ios
+          rustup default "$rust"
+      # The archive carries the executable under bin/ and its SettingPresets under
+      # share/xcodegen/; the binary finds them relative to itself, so the unpacked
+      # tree stays together and only its bin directory goes on PATH.
+      - name: Install XcodeGen
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/xcodegen.zip"
+          dest="$RUNNER_TEMP/xcodegen-$XCODEGEN_VERSION"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$zip" "$XCODEGEN_URL"
+          echo "$XCODEGEN_SHA256  $zip" | shasum -a 256 -c
+          if unzip -Z1 "$zip" | grep -E '^/|(^|/)\.\.(/|$)'; then
+            echo "::error::unexpected paths in $zip"
+            exit 1
+          fi
+          mkdir -p "$dest"
+          unzip -q "$zip" -d "$dest"
+          rm -f "$zip"
+          bin="$(find "$dest" -type f -path '*/bin/xcodegen' | head -1)"
+          [ -n "$bin" ] || { echo "::error::no bin/xcodegen in the XcodeGen archive"; exit 1; }
+          chmod +x "$bin"
+          "$bin" --version | grep -F "$XCODEGEN_VERSION"
+          dirname "$bin" >>"$GITHUB_PATH"
+      # With the default cargo profile, `mobile`, the one that ships. Writes the third-party
+      # notices, too, which the app takes from mobile/ios/build/notices.
+      - name: Build the Rust library, the Swift bindings and the notices
+        env:
+          RUSTKET_IOS_SLICES: device
+          RUSTKET_CARGO_FLAGS: --locked
+        run: mobile/ios/build-rust.sh
+      - name: Archive the app
+        run: |
+          set -euo pipefail
+          (cd mobile/ios && xcodegen generate)
+          xcodebuild -project mobile/ios/Rustket.xcodeproj -scheme Rustket -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" \
+            -archivePath "$RUNNER_TEMP/Rustket.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$IOS_BUILD_RUN.$GITHUB_RUN_ATTEMPT" archive
+          echo "APP=$RUNNER_TEMP/Rustket.xcarchive/Products/Applications/Rustket.app" >>"$GITHUB_ENV"
+      - name: Check the app
+        run: packaging/ios/check-app.sh "$APP"
+      - name: Rehearse the signing
+        run: packaging/ios/sign.sh --rehearse "$APP"
+      # A tar keeps the executable bit that a zipped artifact would lose. The names stay the same
+      # in a re-run of all jobs, which replaces the artifacts of the attempt before.
+      - name: Archive the unsigned app and the debug symbols
+        run: |
+          set -euo pipefail
+          mkdir dist
+          tar --no-mac-metadata -cf dist/Rustket-ios-unsigned.tar -C "$(dirname "$APP")" Rustket.app
+          tar --no-mac-metadata -czf dist/Rustket-ios-dSYMs.tar.gz -C "$RUNNER_TEMP/Rustket.xcarchive" dSYMs
+          tar -tzf dist/Rustket-ios-dSYMs.tar.gz | grep -F '/DWARF/'
+          ls -l dist
+          du -sh "$APP" "$APP"/Frameworks/*
+      # `name` only tells `overwrite` what to replace: an artifact that is no archive is named
+      # after its file.
+      - name: Upload the unsigned app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Rustket-ios-unsigned.tar
+          path: dist/Rustket-ios-unsigned.tar
+          archive: false
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+      # For the crash reports of this build. Everybody can download it, as the sources.
+      - name: Upload the debug symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Rustket-ios-dSYMs.tar.gz
+          path: dist/Rustket-ios-dSYMs.tar.gz
+          archive: false
+          overwrite: true
+          retention-days: 90
+          if-no-files-found: error
+
+  # Signs the app of the build job with the Apple Distribution identity and validates or uploads
+  # it with altool. Only the scripts of this checkout run here, and Apple's tools.
+  ios-upload:
+    name: iPhone app (sign, validate, upload)
+    needs: [ios-build]
+    if: startsWith(github.ref, 'refs/tags/ios-v') || github.ref == 'refs/heads/ios-release-dry-run'
+    runs-on: macos-26
+    # Room for the 30-minute upload attempt and its one retry.
+    timeout-minutes: 100
+    environment: app-store
+    env:
+      UPLOAD: ${{ startsWith(github.ref, 'refs/tags/ios-v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ios-release-dry-run' && inputs.upload) }}
+      APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      # The store's record is one for the Mac and the iPhone.
+      MAS_APPLE_ID: ${{ vars.MAS_APPLE_ID }}
+    steps:
+      # The runner context is not available in job-level env.
+      - name: Paths
+        run: |
+          {
+            echo "SIGNING_KEYCHAIN=$RUNNER_TEMP/rustket-ios.keychain-db"
+            echo "PROFILE_PATH=$RUNNER_TEMP/rustket-ios.mobileprovision"
+            echo "API_PRIVATE_KEYS_DIR=$RUNNER_TEMP/private_keys"
+            echo "APP=$RUNNER_TEMP/ios-app/Rustket.app"
+          } >>"$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `sign`: everything is there. `keychain`: at least the certificate is, and a dry run
+      # rehearses the signing with it.
+      - name: Signing policy
+        id: signing
+        env:
+          MAS_CERTIFICATES_P12: ${{ secrets.MAS_CERTIFICATES_P12 }}
+          MAS_CERTIFICATES_PASSWORD: ${{ secrets.MAS_CERTIFICATES_PASSWORD }}
+          IOS_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          keychain=true
+          for name in MAS_CERTIFICATES_P12 MAS_CERTIFICATES_PASSWORD APPLE_TEAM_ID; do
+            [ -n "${!name}" ] || keychain=false
+          done
+          echo "keychain=$keychain" >>"$GITHUB_OUTPUT"
+          missing=""
+          for name in MAS_CERTIFICATES_P12 MAS_CERTIFICATES_PASSWORD IOS_PROFILE_B64 APPLE_API_KEY_P8 \
+              APPLE_API_KEY_ID APPLE_API_ISSUER_ID APPLE_TEAM_ID MAS_APPLE_ID; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          # The profile secret is IOS_PROVISIONING_PROFILE (IOS_PROFILE_B64 here).
+          missing="${missing//IOS_PROFILE_B64/IOS_PROVISIONING_PROFILE}"
+          if [ -z "$missing" ]; then
+            echo "sign=true" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "sign=false" >>"$GITHUB_OUTPUT"
+          msg="signing for iOS is not configured (missing:$missing; see docs/mobile.md, Releasing for iOS)"
+          # UPLOAD is true on every tag.
+          if [ "$UPLOAD" = true ]; then
+            echo "::error::$msg. A build for App Store Connect must be signed; there is no unsigned upload."
+            exit 1
+          fi
+          echo "::warning::$msg: the app is only checked, and its signing rehearsed."
+      # What the app must be is computed here, not taken from the build job. The first part of the
+      # build number is this run's. The second is the attempt that built the app: a re-run of the
+      # failed jobs alone counts one attempt more and takes the app of an earlier one, so
+      # check-app.sh accepts 1 up to this attempt. altool gets the number that the app has. After
+      # an upload that went through only a re-run of all jobs can upload again: it builds the
+      # app anew with a higher number.
+      - name: Version and build number
+        env:
+          IOS_BUILD_OFFSET: ${{ vars.IOS_BUILD_OFFSET }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          offset="${IOS_BUILD_OFFSET:-0}"
+          [[ "$offset" =~ ^[0-9]+$ ]] || { echo "::error::IOS_BUILD_OFFSET must be a number"; exit 1; }
+          echo "VERSION=$version" >>"$GITHUB_ENV"
+          echo "IOS_BUILD_RUN=$((GITHUB_RUN_NUMBER + 10#$offset))" >>"$GITHUB_ENV"
+      - name: Download the unsigned app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: Rustket-ios-unsigned.tar
+          path: ${{ runner.temp }}/ios-artifact
+          merge-multiple: true
+          skip-decompress: true
+      # The archive holds files and folders below Rustket.app, no links, no signature and no
+      # profile; anything else is refused. The app is data here: lipo, vtool and nm look at it.
+      - name: Unpack the unsigned app
+        env:
+          ARTIFACT: ${{ runner.temp }}/ios-artifact
+        run: |
+          set -euo pipefail
+          files="$(find "$ARTIFACT" -mindepth 1 | wc -l | tr -d ' ')"
+          tar="$ARTIFACT/Rustket-ios-unsigned.tar"
+          if [ "$files" != 1 ] || [ ! -f "$tar" ] || [ -L "$tar" ]; then
+            echo "::error::expected Rustket-ios-unsigned.tar alone, found $files entries"
+            exit 1
+          fi
+          mkdir "$(dirname "$APP")"
+          python3 -I packaging/ios/ios_app.py unpack "$tar" "$(dirname "$APP")"
+          rm -rf "$ARTIFACT"
+      - name: Check the app
+        run: |
+          set -euo pipefail
+          packaging/ios/check-app.sh "$APP"
+          build="$(plutil -extract CFBundleVersion raw -o - "$APP/Info.plist")"
+          echo "IOS_BUILD_NUMBER=$build" >>"$GITHUB_ENV"
+          echo "IPA=packaging/out/Rustket-$VERSION-$build-ios.ipa" >>"$GITHUB_ENV"
+      - name: Signing keychain and identity
+        if: steps.signing.outputs.keychain == 'true'
+        env:
+          MAS_CERTIFICATES_P12: ${{ secrets.MAS_CERTIFICATES_P12 }}
+          MAS_CERTIFICATES_PASSWORD: ${{ secrets.MAS_CERTIFICATES_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          kc_pass="$(openssl rand -hex 32)"
+          echo "::add-mask::$kc_pass"
+          security create-keychain -p "$kc_pass" "$SIGNING_KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$SIGNING_KEYCHAIN"
+          security unlock-keychain -p "$kc_pass" "$SIGNING_KEYCHAIN"
+
+          p12="$RUNNER_TEMP/rustket-ios.p12"
+          printf '%s' "$MAS_CERTIFICATES_P12" | tr -d '[:space:]' | base64 --decode >"$p12"
+          if ! security import "$p12" -k "$SIGNING_KEYCHAIN" -f pkcs12 -P "$MAS_CERTIFICATES_PASSWORD" \
+              -T /usr/bin/codesign >/dev/null; then
+            rm -f "$p12"
+            echo "::error::cannot import MAS_CERTIFICATES_P12 (wrong MAS_CERTIFICATES_PASSWORD or not base64 of a .p12?)"
+            exit 1
+          fi
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" \
+            "$SIGNING_KEYCHAIN" >/dev/null
+          keychains=("$SIGNING_KEYCHAIN")
+          while IFS= read -r k; do
+            k="$(sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//' <<<"$k")"
+            [ -z "$k" ] || [ "$k" = "$SIGNING_KEYCHAIN" ] || keychains+=("$k")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "${keychains[@]}"
+
+          signing="$(security find-identity -v -p codesigning "$SIGNING_KEYCHAIN")"
+          match="$(grep -F "\"Apple Distribution: " <<<"$signing" | grep -F "($APPLE_TEAM_ID)\"" || true)"
+          if [ -z "$match" ]; then
+            echo "::error::MAS_CERTIFICATES_P12 has no valid \"Apple Distribution\" identity of team $APPLE_TEAM_ID"
+            exit 1
+          fi
+          echo "signing with: $(head -1 <<<"$match" | sed 's/^[^"]*//')"
+          identity="$(head -1 <<<"$match" | awk '{ print $2 }')"
+          echo "::add-mask::$identity"
+          echo "IOS_SIGN_IDENTITY=$identity" >>"$GITHUB_ENV"
+      # With the certificate when it is there, else ad hoc; the made profile is no secret.
+      - name: Rehearse the signing (signing not configured)
+        if: steps.signing.outputs.sign != 'true'
+        timeout-minutes: 20
+        run: packaging/ios/sign.sh --rehearse "$APP"
+      - name: Sign and pack
+        if: steps.signing.outputs.sign == 'true'
+        timeout-minutes: 20
+        env:
+          IOS_PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s' "$IOS_PROFILE_B64" | tr -d '[:space:]' | base64 --decode >"$PROFILE_PATH" ||
+            { echo "::error::IOS_PROVISIONING_PROFILE is not the base64 of the profile"; exit 1; }
+          IOS_PROVISIONING_PROFILE="$PROFILE_PATH" packaging/ios/sign.sh "$APP" "$IPA"
+      # Flag names changed in the Xcode 26 altool; keep its help in the log.
+      - name: Help of altool
+        run: xcrun altool --help 2>&1 | head -150 || true
+      - name: API key
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$API_PRIVATE_KEYS_DIR"
+          printf '%s' "$APPLE_API_KEY_P8" | tr -d '[:space:]' | base64 --decode \
+            >"$API_PRIVATE_KEYS_DIR/AuthKey_$APPLE_API_KEY_ID.p8"
+      - name: Validate with App Store Connect
+        if: steps.signing.outputs.sign == 'true'
+        timeout-minutes: 20
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/altool-validate.log"
+          # The runner starts bash with -e: a failure not caught here would end the step before the
+          # reason is shown.
+          code=0
+          xcrun altool --validate-app "$IPA" --platform ios \
+            --apple-id "$MAS_APPLE_ID" --bundle-id io.github.sokolcloud.rustket \
+            --bundle-version "$IOS_BUILD_NUMBER" --bundle-short-version-string "$VERSION" \
+            --api-key "$APPLE_API_KEY_ID" --api-issuer "$APPLE_API_ISSUER_ID" \
+            --output-format normal >"$log" 2>&1 || code=$?
+          cat "$log"
+          python3 -I packaging/macos/altool_result.py "$log" "$code"
+      - name: Upload to App Store Connect
+        if: steps.signing.outputs.sign == 'true' && env.UPLOAD == 'true'
+        timeout-minutes: 65
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/altool-upload.log"
+          # The attempts and the retry are those of app-store.yml. Not its JSON: the altool of
+          # Xcode 26 was seen to abort while it writes a result with a warning, after a complete
+          # upload (github.com/applena/ADultingHD/pull/159, github.com/frict-auth/frict-ios/pull/14).
+          # Nor its --wait, where those aborts were seen: what Apple's processing finds comes by
+          # e-mail.
+          for attempt in 1 2; do
+            xcrun altool --upload-package "$IPA" --platform ios \
+              --apple-id "$MAS_APPLE_ID" --bundle-id io.github.sokolcloud.rustket \
+              --bundle-version "$IOS_BUILD_NUMBER" --bundle-short-version-string "$VERSION" \
+              --api-key "$APPLE_API_KEY_ID" --api-issuer "$APPLE_API_ISSUER_ID" \
+              --output-format normal >"$log" 2>&1 &
+            pid=$!
+            ( sleep 1800; kill "$pid" 2>/dev/null ) &
+            watchdog=$!
+            code=0
+            wait "$pid" || code=$?
+            kill "$watchdog" 2>/dev/null || true
+            cat "$log"
+            if [ "$attempt" = 1 ] && ! grep -q 'UPLOAD SUCCEEDED' "$log" &&
+                { [ "$code" -ge 128 ] || { [ "$code" -ne 0 ] &&
+                grep -q -e 'WILL RETRY PART' -e 'Checksums do not match' "$log"; }; }; then
+              echo "::warning::altool hung or dropped a part (exit $code); retrying once"
+              continue
+            fi
+            break
+          done
+          python3 -I packaging/macos/altool_result.py "$log" "$code" --upload
+          echo "DELIVERY=$(sed -n 's/^Delivery UUID: //p' "$log" | head -1)" >>"$GITHUB_ENV"
+      - name: Summary
+        run: |
+          set -euo pipefail
+          {
+            echo "### iPhone app"
+            echo "- version: $VERSION, build: $IOS_BUILD_NUMBER"
+            echo "- signed for App Store Connect: ${{ steps.signing.outputs.sign }}"
+            echo "- uploaded: ${DELIVERY:-no}"
+            echo "- $(xcodebuild -version | tr '\n' ' ')"
+            echo "- iOS SDK $(xcrun --sdk iphoneos --show-sdk-version) ($(xcrun --sdk iphoneos --show-sdk-build-version))"
+          } >>"$GITHUB_STEP_SUMMARY"
+      # Installs nowhere by itself: App Store Connect signs it again for TestFlight.
+      - name: Upload the package
+        if: steps.signing.outputs.sign == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ env.IPA }}
+          archive: false
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove the keychain, key and profile
+        if: always()
+        run: |
+          if [ -f "$SIGNING_KEYCHAIN" ]; then
+            security delete-keychain "$SIGNING_KEYCHAIN" || true
+          fi
+          rm -rf "$API_PRIVATE_KEYS_DIR"
+          rm -f "$PROFILE_PATH" "$RUNNER_TEMP/rustket-ios.p12"

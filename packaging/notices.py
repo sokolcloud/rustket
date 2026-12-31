@@ -29,6 +29,13 @@ packaging/licenses only, never from the build machine; a license id without a
 text there ends the run, naming what needs it (a crate that ships no license
 file, a row or an entry).
 
+With --ios it describes the iPhone app (mobile/ios/build-rust.sh writes it, project.yml
+puts it into the app): the crates linked into the framework RustketCore for the given target
+triple and the entries of IOS_ASSETS, in the form of the Android app's and with its rules for
+license texts. The app has no libraries besides.
+
+    python3 -I packaging/notices.py --ios aarch64-apple-ios -o THIRD-PARTY-NOTICES.txt
+
 `-o` writes a temporary file beside the output and replaces the output only
 when everything was written: a failed run leaves neither.
 
@@ -88,12 +95,25 @@ ANDROID_ASSETS = [
         "mobile/android/notices/material-icons.txt", ["Apache-2.0"],
     ),
 ]
-# The entry whose notice gets the version of this package from the workspace's metadata.
-UNIFFI_ENTRY = "mobile/android/notices/uniffi-bindings.txt"
+IOS_ASSETS = [
+    (
+        "Rust standard library (statically linked into the framework RustketCore)",
+        RUST_STD, ["MIT", "Apache-2.0"],
+    ),
+    ("Emoji table (compiled into the framework RustketCore)", "packaging/licenses/emoji-data.txt", []),
+    ("BIP-39 word list (compiled into the framework RustketCore)", "packaging/licenses/bip39.txt", []),
+    ("List of top-level domains (compiled into the framework RustketCore)", "packaging/licenses/tlds.txt", []),
+    (
+        "UniFFI Swift bindings (generated into the framework RustketCore)",
+        "mobile/ios/notices/uniffi-bindings.txt", ["MPL-2.0"],
+    ),
+]
+# The entries whose notice gets the version of this package from the workspace's metadata.
+UNIFFI_ENTRIES = ("mobile/android/notices/uniffi-bindings.txt", "mobile/ios/notices/uniffi-bindings.txt")
 UNIFFI_BINDGEN = "uniffi_bindgen"
 ANDROID_TABLE = "mobile/android/notices/libraries.txt"
 ANDROID_NOTICES = "mobile/android/notices"
-# The license texts the Android notices may need, by SPDX id (MIT is the constant below).
+# The license texts the notices of the mobile apps may need, by SPDX id (MIT is the constant below).
 ANDROID_TEXTS = {
     "Apache-2.0": ("Apache License 2.0", APACHE),
     "MPL-2.0": ("Mozilla Public License 2.0", "packaging/licenses/MPL-2.0.txt"),
@@ -211,7 +231,7 @@ def need(needed, ids, needer):
 
 
 def write_android_libraries(w, rows, needed):
-    """The Android libraries section and the license texts of the whole file, each once."""
+    """The Android libraries section; the ids of its licenses go into `needed`."""
     w(f"{'=' * 78}\nAndroid library families ({len(rows)})\n{'=' * 78}\n\n")
     w("The Java and Kotlin libraries of the app (Maven modules of its release build),\n")
     w("by family: Maven group or group:artifact prefix | library | license |\n")
@@ -227,6 +247,10 @@ def write_android_libraries(w, rows, needed):
         for name in notices:
             text = read_notice(os.path.join(ANDROID_NOTICES, name), f"the row {pattern}")
             w(f"{'-' * 78}\n{library}: {name}\n{'-' * 78}\n\n{text}\n\n")
+
+
+def write_license_texts(w, needed):
+    """The license texts of the whole file, each once."""
     w(f"{'=' * 78}\nLicense texts\n{'=' * 78}\n\n")
     w("The texts of the licenses named above that are not printed with a crate or a\n")
     w("notice.\n")
@@ -270,17 +294,24 @@ def main():
         help="the Android app (librustket_ffi.so and its libraries) instead of the binary",
     )
     parser.add_argument(
+        "--ios", action="store_true",
+        help="the iPhone app (its framework RustketCore) instead of the binary",
+    )
+    parser.add_argument(
         "--gateway", action="store_true",
         help="the push gateway's binary (rustket-push-gateway) instead of rustket",
     )
     args = parser.parse_args()
     if args.android and not args.targets:
         parser.error("--android needs the Android target triples")
-    if args.android and args.gateway:
-        parser.error("--android and --gateway exclude each other")
+    if args.ios and not args.targets:
+        parser.error("--ios needs the iOS target triple")
+    if args.android + args.ios + args.gateway > 1:
+        parser.error("--android, --ios and --gateway exclude each other")
+    mobile = args.android or args.ios
     target = [a for t in args.targets for a in ("--target", t)]
     platform = [a for t in args.targets for a in ("--filter-platform", t)]
-    if args.android:
+    if mobile:
         # Crates reached only through procedural macros are not in the library.
         wanted = linked_crates(target, "rustket-ffi", "normal,no-proc-macro")
     elif args.gateway:
@@ -303,10 +334,10 @@ def main():
         label = f"{pkg['name']} {pkg['version']}"
         crates.append((label, pkg.get("license") or "see license file"))
         files = license_files(pkg["manifest_path"])
-        if args.android and not files and not pkg.get("license"):
+        if mobile and not files and not pkg.get("license"):
             sys.exit(f"notices.py: the crate {label} has no license file and no license expression")
         ids = spdx_ids(pkg.get("license") or "")
-        if args.android and any(i.upper().startswith("MPL-2.0") for i in ids):
+        if mobile and any(i.upper().startswith("MPL-2.0") for i in ids):
             if not pkg.get("repository"):
                 sys.exit(f"notices.py: the crate {label} is under MPL-2.0 and names no repository")
             mpl.append((label, pkg["repository"], f"https://crates.io/crates/{pkg['name']}/{pkg['version']}"))
@@ -325,7 +356,7 @@ def main():
     # The whole text is made first and written at once (write_output).
     parts = []
     w = parts.append
-    needed = {}  # SPDX id -> who needs its text first (Android)
+    needed = {}  # SPDX id -> who needs its text first (the mobile apps)
     if args.android:
         w("Third-party software in Rustket for Android\n")
         w("===========================================\n\n")
@@ -334,9 +365,16 @@ def main():
         w("and code that come with the app; each entry's title says where it is (in the\n")
         w("library, in the app's code). The app also contains the Android libraries\n")
         w("listed after the crates. Their copyright notices and license texts follow.\n\n")
-        for title, rel, ids in ANDROID_ASSETS:
+    elif args.ios:
+        w("Third-party software in Rustket for iPhone\n")
+        w("==========================================\n\n")
+        w("The app's framework RustketCore is built from the Rust crates listed below and\n")
+        w("from the Rust standard library. The next section lists data and code that come\n")
+        w("with it. Their copyright notices and license texts follow.\n\n")
+    if mobile:
+        for title, rel, ids in ANDROID_ASSETS if args.android else IOS_ASSETS:
             text = read_notice(rel, f"the entry {title}")
-            if rel == UNIFFI_ENTRY:
+            if rel in UNIFFI_ENTRIES:
                 text += f"\n\nThe app's bindings are generated by {UNIFFI_BINDGEN} {bindgen_version(meta)}."
             need(needed, ids, f"the entry {title}")
             w(f"{'-' * 78}\n{title}\n{'-' * 78}\n\n{text}\n\n")
@@ -377,7 +415,7 @@ def main():
         for owner in sorted(owners):
             w(f"{owner}\n")
         w(f"{'-' * 78}\n\n{text}\n\n")
-    if missing and args.android:
+    if missing and mobile:
         w(f"{'-' * 78}\n")
         w("Crates that ship no license file. License expression and authors are from\n")
         w("their Cargo.toml; the license texts are at the end of this file.\n\n")
@@ -385,7 +423,7 @@ def main():
             w(f"{label} | {lic} | {repo}\n    Copyright (c) {authors}\n")
             need(needed, spdx_ids(lic), f"the crate {label}")
         w("\n")
-    elif not args.android:
+    elif not mobile:
         if missing:
             w(f"{'-' * 78}\n")
             w("Crates that ship no license file. License expression and authors are from\n")
@@ -406,6 +444,8 @@ def main():
             w(f"\n{'-' * 78}\nCC0-1.0 (for the crates above that use it)\n{'-' * 78}\n\n{text}\n")
     if args.android:
         write_android_libraries(w, rows, needed)
+    if mobile:
+        write_license_texts(w, needed)
 
     text = "".join(parts)
     if args.output:

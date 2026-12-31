@@ -7,7 +7,9 @@ Sandbox, is signed with an **Apple Distribution** identity, carries an embedded
 `productbuild` .pkg signed with **Mac Installer Distribution** ("3rd Party Mac
 Developer Installer"). `.github/workflows/app-store.yml` uploads it with
 `xcrun altool`; it is tested through TestFlight and submitted for review by
-hand in App Store Connect. The Developer ID dmg (docs/release-signing.md) is
+hand in App Store Connect. The iPhone app shares the App ID, the record in App Store
+Connect and the environment `app-store`, and has a workflow of its own
+(docs/mobile.md, Releasing for iOS). The Developer ID dmg (docs/release-signing.md) is
 unchanged and independent.
 
 Both flavors use the bundle ID `io.github.sokolcloud.rustket` and the category
@@ -206,6 +208,7 @@ Later and recurring:
 | `APPLE_API_ISSUER_ID` | secret | issuer ID |
 | `APPLE_TEAM_ID` | variable | `D6JXBXV9Q5` |
 | `MAS_APPLE_ID` | variable | numeric app Apple ID from App Store Connect |
+| `IOS_PROVISIONING_PROFILE` | secret | the iPhone app's profile (docs/mobile.md, Releasing for iOS) |
 | `MAS_BUILD_OFFSET` | repository variable, optional | default 0 |
 | `MAS_SANDBOX_TEST` | repository variable, optional | `true` turns on the sandbox test build |
 
@@ -252,8 +255,9 @@ code):
   from the checkout (Info.plist with DT* values computed on this runner,
   entitlements, icons, `.lproj`), signs and packages it. `altool` output is
   checked by `packaging/macos/altool_result.py`, which fails on any error line
-  or JSON product error whatever the exit code; the upload gets 30 minutes per
-  attempt and one retry after a hang. The pkg is kept 7 days. The keychain,
+  or JSON product error whatever the exit code, and on an upload without `UPLOAD
+  SUCCEEDED` and a delivery UUID; the upload gets 30 minutes per attempt and one
+  retry after a hang, never after those words. The pkg is kept 7 days. The keychain,
   key and profile are always removed.
 - `mas-sandbox-test` (optional, `app-store-dry-run` with
   `MAS_SANDBOX_TEST=true`, environment `macos-signing`): the same bundle signed
@@ -284,8 +288,8 @@ needs a new number.
 
 ## Xcode pin
 
-`DEVELOPER_DIR` in `app-store.yml` (and the macOS jobs of `release.yml` and the
-`app` job of `ios.yml`) pins a
+`DEVELOPER_DIR` in `app-store.yml` (and `ios-release.yml`, the macOS jobs of `release.yml` and
+the `app` job of `ios.yml`) pins a
 **release** Xcode of the `macos-26` image, currently Xcode 26.6 (17F113, macOS
 SDK 26.5). App Store Connect rejects builds from beta Xcodes, and both the
 build job and `build.sh` fail when the Xcode path or `xcodebuild -version`
@@ -293,8 +297,8 @@ says beta (the build number cannot tell: releases such as 16C5032a end in a
 letter too). Moving on: when the image
 lists a newer release Xcode
 (https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md),
-change the path in all three workflows, push `app-store-dry-run`, and check the DT
-probe. Move to Xcode 27 once it is a release on a stable (non-preview) runner
+change the path in all four workflows, push `app-store-dry-run` and `ios-release-dry-run`, and
+check the DT probe. Move to Xcode 27 once it is a release on a stable (non-preview) runner
 image. Check the upcoming-requirements page yearly (step 23).
 
 ## Export compliance record

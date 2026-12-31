@@ -36,6 +36,9 @@ targets:
         optional: true
         type: file
         buildPhase: sources
+      # Every bundle with code of ours says which of Apple's listed APIs it uses: one file for the three.
+      - path: Rustket/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       # Static library: linked into this framework, never embedded.
       - framework: build/RustketCoreFFI.xcframework
@@ -63,6 +66,8 @@ targets:
       - path: Strings
         type: folder
         buildPhase: resources
+      - path: Rustket/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: RustketCore
         embed: false
@@ -80,6 +85,12 @@ targets:
     platform: iOS
     sources:
       - path: Rustket
+      # THIRD-PARTY-NOTICES.txt, which build-rust.sh writes with the device's library: at the top of the app. A
+      # group, since XcodeGen leaves only a missing group out; a missing file would break the build.
+      - path: build/notices
+        type: group
+        optional: true
+        buildPhase: resources
     dependencies:
       - target: RustketCore
       - target: RustketKit

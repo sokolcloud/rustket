@@ -4,5 +4,12 @@
 <dict>
 	<key>aps-environment</key>
 	<string>$(APS_ENVIRONMENT)</string>
+	<!-- The core names no group: a new item goes into the first one, where an extension can read it.
+	     It stays the first one: a build without it would not find the entries (docs/mobile.md, Secrets). -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)io.github.sokolcloud.rustket.shared</string>
+		<string>$(AppIdentifierPrefix)io.github.sokolcloud.rustket</string>
+	</array>
 </dict>
 </plist>

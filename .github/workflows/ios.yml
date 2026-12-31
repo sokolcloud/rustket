@@ -13,8 +13,9 @@ on:
     - cron: '23 2 * * 1'
   workflow_dispatch:
   push:
-    # A tag has no path filter: without this line every release would take a Mac.
-    branches: ['**']
+    # A tag has no path filter: without this line every release would take a Mac. Nor does the
+    # branch that tries a release of the iPhone app: ios-release.yml is all it is for.
+    branches: ['**', '!ios-release-dry-run']
     paths:
       - 'crates/meteor-ddp/**'
       - 'crates/rocketchat/**'
@@ -198,6 +199,8 @@ jobs:
       # The cargo profile of the library (above). Not named RUST*: rust-cache hashes those.
       LIBRARY_PROFILE: ${{ contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && 'mobile' || 'release' }}
       # What the cache holds; the same list for restoring and saving, or the entry is not found.
+      # Not build/notices, whose makings (packaging) are not in the key: an app built from the cache
+      # has no third-party notices, and no test asks for them. ios-release.yml has no cache.
       LIBRARY_PATHS: |
         mobile/ios/build/generated
         mobile/ios/build/headers

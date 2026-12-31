@@ -1048,6 +1048,7 @@ fn ci_pins_the_rust_version() {
             ".github/actions/android-toolchain/action.yml",
             ".github/workflows/app-store.yml",
             ".github/workflows/ci.yml",
+            ".github/workflows/ios-release.yml",
             ".github/workflows/ios.yml",
             ".github/workflows/push-gateway.yml",
             ".github/workflows/release.yml",
@@ -1952,6 +1953,523 @@ fn ios_app_icon() {
     assert!((845..=847).contains(right), "{right}");
 }
 
+/// The values of `key` in a workflow, one per line that has it.
+fn values<'a>(workflow: &'a str, key: &str) -> Vec<&'a str> {
+    workflow
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix(key)?.strip_prefix(": "))
+        .collect()
+}
+
+/// The iPhone app's way to TestFlight (docs/mobile.md, Releasing for iOS):
+/// the guarantees of app-store.yml for ios-release.yml.
+#[test]
+fn ios_release_workflow() {
+    let wf = read(".github/workflows/ios-release.yml");
+    let code = without_comments(&wf);
+    assert!(wf.contains("\npermissions:\n  contents: read\n\n"));
+    assert!(wf.contains("\n    tags: ['ios-v*']\n    branches: ['ios-release-dry-run']\n"));
+    assert!(wf.contains("\n  group: ios-release-${{ github.ref }}\n  cancel-in-progress: false\n"));
+    assert!(wf.contains("\n  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer\n"));
+    assert_eq!(wf.matches("GITHUB_RUN_NUMBER + 10#$offset").count(), 2);
+    // The desktop updater reads releases/latest.
+    for banned in [
+        "gh release",
+        "contents: write",
+        "pull_request",
+        "continue-on-error",
+    ] {
+        assert!(!code.contains(banned), "{banned}");
+    }
+
+    let build = job(&wf, "ios-build", Some("ios-upload"));
+    let upload = job(&wf, "ios-upload", None);
+    for (name, text) in [("ios-build", &build), ("ios-upload", &upload)] {
+        assert!(text.contains("\n    runs-on: macos-26\n"), "{name} runs-on");
+        assert!(text.contains("persist-credentials: false"), "{name}");
+        assert!(
+            text.contains("run: packaging/ios/check-app.sh \"$APP\"\n")
+                || text.contains("\n          packaging/ios/check-app.sh \"$APP\"\n"),
+            "{name} checks the app"
+        );
+    }
+
+    // The build job runs the code of others and gets no secrets.
+    for banned in ["secrets.", "environment:", "secrets:"] {
+        assert!(!build.contains(banned), "ios-build contains {banned}");
+    }
+    assert!(build.contains("RUSTKET_IOS_SLICES: device\n"));
+    assert!(build.contains("RUSTKET_CARGO_FLAGS: --locked\n"));
+    assert!(!build.contains("RUSTKET_MOBILE_PROFILE"), "what ships");
+    assert!(build.contains("CODE_SIGNING_ALLOWED=NO"));
+    assert!(build.contains("CURRENT_PROJECT_VERSION=\"$IOS_BUILD_RUN.$GITHUB_RUN_ATTEMPT\""));
+    assert!(build.contains("run: packaging/ios/sign.sh --rehearse \"$APP\"\n"));
+    assert!(build.contains("^ios-v([0-9]+\\.[0-9]+\\.[0-9]+)-([1-9][0-9]?)$"));
+
+    // The signing job runs none of the app's code and builds nothing.
+    for banned in [
+        "cargo",
+        "rustup",
+        "xcodegen",
+        "build-rust.sh",
+        "walks.sh",
+        "--deep",
+        "xcodebuild -project",
+        " archive\n",
+    ] {
+        assert!(!upload.contains(banned), "ios-upload contains {banned}");
+    }
+    assert_eq!(
+        upload.matches("xcodebuild").count(),
+        upload.matches("xcodebuild -version").count()
+    );
+    assert!(upload.contains("\n    environment: app-store\n"));
+    assert!(upload.contains("\n    needs: [ios-build]\n"));
+    let (head, _) = upload.split_once("\n    steps:\n").unwrap();
+    assert!(
+        !head.contains("secrets."),
+        "only the steps that need one get a secret"
+    );
+    assert!(upload.contains(
+        "\n    if: startsWith(github.ref, 'refs/tags/ios-v') || github.ref == 'refs/heads/ios-release-dry-run'\n"
+    ));
+    // The archive is looked through before anything reads the app, and that
+    // before the first secret that signs.
+    let unpack = index_of(&upload, "ios_app.py unpack \"$tar\"", "ios-upload");
+    let check = index_of(&upload, "packaging/ios/check-app.sh \"$APP\"", "ios-upload");
+    let keychain = index_of(&upload, "security create-keychain", "ios-upload");
+    let sign = index_of(
+        &upload,
+        "packaging/ios/sign.sh \"$APP\" \"$IPA\"",
+        "ios-upload",
+    );
+    assert!(unpack < check && check < keychain && keychain < sign);
+    let clean = &upload[upload.rfind("- name:").unwrap()..];
+    assert!(clean.contains("if: always()"));
+    for left in [
+        "delete-keychain \"$SIGNING_KEYCHAIN\"",
+        "rm -rf \"$API_PRIVATE_KEYS_DIR\"",
+        "\"$PROFILE_PATH\"",
+        "rustket-ios.p12",
+    ] {
+        assert!(clean.contains(left), "{left} is removed");
+    }
+
+    // Upload only from ios-v* tags, or on request from the dry-run branch.
+    assert!(upload.contains(
+        "      UPLOAD: ${{ startsWith(github.ref, 'refs/tags/ios-v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/ios-release-dry-run' && inputs.upload) }}\n"
+    ));
+    assert!(upload.contains(
+        "- name: Upload to App Store Connect\n        if: steps.signing.outputs.sign == 'true' && env.UPLOAD == 'true'\n"
+    ));
+    for step in [
+        "Sign and pack",
+        "API key",
+        "Validate with App Store Connect",
+    ] {
+        assert!(
+            upload.contains(&format!(
+                "- name: {step}\n        if: steps.signing.outputs.sign == 'true'\n"
+            )),
+            "{step}"
+        );
+    }
+    for (command, count) in [
+        ("xcrun altool --upload-package \"$IPA\" --platform ios ", 1),
+        ("--upload-package", 1),
+        ("xcrun altool --validate-app \"$IPA\" --platform ios ", 1),
+        ("--apple-id \"$MAS_APPLE_ID\"", 2),
+        ("--bundle-version \"$IOS_BUILD_NUMBER\"", 2),
+        (
+            "python3 -I packaging/macos/altool_result.py \"$log\" \"$code\"",
+            2,
+        ),
+        ("--output-format normal", 2),
+        ("--output-format", 2),
+        ("--upload-app", 0),
+        ("--auth-string", 0),
+    ] {
+        assert_eq!(code.matches(command).count(), count, "{command}");
+    }
+
+    // Actions are pinned as in the release workflow, XcodeGen as in ios.yml.
+    let release = read(".github/workflows/release.yml");
+    for line in wf.lines().filter(|l| l.contains("uses: ")) {
+        let action = line.split("uses:").nth(1).unwrap().trim();
+        let sha = action.split('@').nth(1).unwrap().split(' ').next().unwrap();
+        assert_eq!(sha.len(), 40, "{action} is pinned to a commit");
+        assert!(release.contains(action), "{action} as in release.yml");
+    }
+    let ios = read(".github/workflows/ios.yml");
+    for key in [
+        "XCODEGEN_VERSION",
+        "XCODEGEN_URL",
+        "XCODEGEN_SHA256",
+        "DEVELOPER_DIR",
+    ] {
+        assert_eq!(values(&wf, key), values(&ios, key), "{key}");
+        assert_eq!(values(&wf, key).len(), 1, "{key}");
+    }
+
+    // An ios-v* tag starts nothing else.
+    let mut files = Vec::new();
+    files_under(".github/workflows", &mut files);
+    for file in files {
+        let started = starts_for_tag(&without_comments(&read(&file)), "ios-v0.7.0-1");
+        assert_eq!(
+            started,
+            Ok(file.ends_with("/ios-release.yml")),
+            "{file}: a push needs a filter of the form `tags: ['…']` or `branches: ['…']`"
+        );
+    }
+    for (on, started) in [
+        ("  push:\n    branches: ['**']\n    paths:\n", Ok(false)),
+        ("  push:\n    tags: ['v*', 'ios-*']\n", Ok(true)),
+        ("  push:\n    tags: ['v*']\n", Ok(false)),
+        ("  workflow_dispatch:\n", Ok(false)),
+        ("  push:\n    paths:\n", Err(())),
+        ("  push:\n  workflow_dispatch:\n", Err(())),
+        ("  push:\n    tags:\n      - 'ios-v*'\n", Err(())),
+        ("  push:\n    tags-ignore: ['v*']\n", Err(())),
+        ("  push: {}\n", Err(())),
+    ] {
+        let text = format!("name: X\non:\n{on}\njobs:\n");
+        assert_eq!(starts_for_tag(&text, "ios-v0.7.0-1"), started, "{on}");
+    }
+    assert_eq!(starts_for_tag("on: [push]\njobs:\n", "x"), Err(()));
+}
+
+/// Whether a push of `tag` starts the workflow `code` (without comments).
+/// An error for a `push` with no filter, which starts for every tag, and for
+/// a filter in a form this does not read.
+fn starts_for_tag(code: &str, tag: &str) -> Result<bool, ()> {
+    let (_, on) = code.split_once("on:\n").ok_or(())?;
+    let on = on
+        .lines()
+        .take_while(|l| l.is_empty() || l.starts_with(' '));
+    let mut push = on.skip_while(|l| !l.starts_with("  push:"));
+    match push.next() {
+        None => return Ok(false),
+        Some("  push:") => {}
+        Some(_) => return Err(()),
+    }
+    let filters: Vec<(&str, &str)> = push
+        .take_while(|l| l.starts_with("    "))
+        .filter_map(|l| l.trim_end().strip_prefix("    ")?.split_once(':'))
+        .filter(|(key, _)| key.starts_with("tags") || key.starts_with("branches"))
+        .collect();
+    if filters.is_empty() {
+        return Err(());
+    }
+    let mut started = false;
+    for (key, value) in filters {
+        if !matches!(key, "tags" | "branches") || !value.starts_with(" ['") {
+            return Err(());
+        }
+        started |= key == "tags"
+            && value
+                .split('\'')
+                .skip(1)
+                .step_by(2)
+                .any(|p| tag.starts_with(p.split('*').next().unwrap()));
+    }
+    Ok(started)
+}
+
+/// The script of the step `name` in the text of a job.
+#[cfg(unix)]
+fn step_script(job: &str, name: &str) -> String {
+    let step = &job[index_of(job, &format!("- name: {name}\n"), name)..];
+    let step = &step[..step[1..].find("\n      - ").map_or(step.len(), |n| n + 2)];
+    let (_, script) = step.split_once("        run: |\n").expect(name);
+    script
+        .lines()
+        .map(|l| format!("{}\n", l.strip_prefix("          ").unwrap_or(l)))
+        .collect()
+}
+
+/// Runs a step's script as GitHub does where a step names no shell, with
+/// `bash -e`. Its output goes to a file, which a process left behind cannot
+/// keep open for the caller.
+#[cfg(unix)]
+fn run_step(script: &str, dir: &Path, env: &[(&str, &str)]) -> (bool, String) {
+    let file = dir.join("step.sh");
+    std::fs::write(&file, script).unwrap();
+    let said = std::fs::File::create(dir.join("said")).unwrap();
+    let status = std::process::Command::new("bash")
+        .arg("-e")
+        .arg(&file)
+        .current_dir(root())
+        .env("RUNNER_TEMP", dir)
+        .env("GITHUB_ENV", dir.join("env"))
+        .env("GITHUB_OUTPUT", dir.join("output"))
+        .envs(env.iter().copied())
+        .stdout(said.try_clone().unwrap())
+        .stderr(said)
+        .status()
+        .unwrap();
+    let said = std::fs::read_to_string(dir.join("said")).unwrap();
+    (status.success(), said)
+}
+
+/// The version and the signing policy of ios-release.yml, run.
+#[cfg(unix)]
+#[test]
+fn ios_release_refusals() {
+    let wf = read(".github/workflows/ios-release.yml");
+    let dir = tempfile::tempdir().unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let script = step_script(
+        &job(&wf, "ios-build", Some("ios-upload")),
+        "Version and build number",
+    );
+    for (tag, good) in [
+        (format!("ios-v{version}-1"), true),
+        (format!("ios-v{version}-99"), true),
+        (format!("ios-v{version}-0"), false),
+        (format!("ios-v{version}-01"), false),
+        (format!("ios-v{version}-100"), false),
+        (format!("ios-v{version}"), false),
+        (format!("ios-v1{version}-1"), false),
+    ] {
+        let env = [
+            ("REF_TYPE", "tag"),
+            ("TAG", tag.as_str()),
+            ("IOS_BUILD_OFFSET", ""),
+            ("GITHUB_RUN_NUMBER", "7"),
+        ];
+        let (ok, said) = run_step(&script, dir.path(), &env);
+        assert_eq!(ok, good, "{tag}: {said}");
+    }
+
+    let script = step_script(&job(&wf, "ios-upload", None), "Signing policy");
+    let names = [
+        "MAS_CERTIFICATES_P12",
+        "MAS_CERTIFICATES_PASSWORD",
+        "IOS_PROFILE_B64",
+        "APPLE_API_KEY_P8",
+        "APPLE_API_KEY_ID",
+        "APPLE_API_ISSUER_ID",
+        "APPLE_TEAM_ID",
+        "MAS_APPLE_ID",
+    ];
+    // `missing`: one that is empty, or none.
+    for missing in names.iter().map(Some).chain([None]) {
+        for upload in ["true", "false"] {
+            let mut env: Vec<(&str, &str)> = names
+                .iter()
+                .map(|n| (*n, if Some(n) == missing { "" } else { "x" }))
+                .collect();
+            env.push(("UPLOAD", upload));
+            let output = dir.path().join("output");
+            let _ = std::fs::remove_file(&output);
+            let (ok, said) = run_step(&script, dir.path(), &env);
+            assert_eq!(
+                ok,
+                missing.is_none() || upload == "false",
+                "{missing:?}, upload {upload}: {said}"
+            );
+            assert_eq!(
+                read_lines(&output).contains(&"sign=true".to_owned()),
+                missing.is_none(),
+                "{missing:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn read_lines(file: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(file).unwrap();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// The altool steps of both store workflows, run over a stand-in for xcrun:
+/// a refusal shows its reason, a hang is tried once more, and a complete
+/// upload never.
+#[cfg(unix)]
+#[test]
+fn altool_steps() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have("python3", "-V") {
+        eprintln!("python3 not found; skipped");
+        return;
+    }
+    let done = "UPLOAD SUCCEEDED with no errors, 1 warning\nDelivery UUID: 01234567-89ab-cdef-0123-456789abcdef\n";
+    let done = format!("printf '{}'\n", done.replace('\n', "\\n"));
+    let refused = "echo 'ERROR: [altool] Validation failed (409) Invalid Provisioning Profile.'\n";
+    // The stand-in for `sleep` waits for this file and lets the watchdog go off.
+    let hang = "touch \"$RUNNER_TEMP/hangs\"\nexec /bin/sleep 60\n";
+    let validate = "Validate with App Store Connect";
+    let upload = "Upload to App Store Connect";
+    // What altool does at each attempt, whether the step succeeds, and what it says.
+    let cases: Vec<(&str, Vec<String>, bool, &str)> = vec![
+        (
+            validate,
+            vec!["echo 'VERIFY SUCCEEDED'\n".into()],
+            true,
+            "VERIFY",
+        ),
+        (validate, vec![format!("{refused}exit 1\n")], false, "(409)"),
+        (upload, vec![done.clone()], true, "UPLOAD SUCCEEDED"),
+        (upload, vec![format!("{refused}exit 1\n")], false, "(409)"),
+        (upload, vec![refused.into()], false, "(409)"),
+        (
+            upload,
+            vec![hang.into(), done.clone()],
+            true,
+            "retrying once",
+        ),
+        (
+            upload,
+            vec![hang.into(), hang.into()],
+            false,
+            "altool exited with 143",
+        ),
+        (
+            upload,
+            vec!["echo 'WILL RETRY PART 1.'\nexit 1\n".into(), done.clone()],
+            true,
+            "retrying once",
+        ),
+        (
+            upload,
+            vec![format!("{done}kill -ABRT $$\n")],
+            true,
+            "::warning::altool crashed",
+        ),
+        (
+            upload,
+            vec![format!("{done}{hang}")],
+            true,
+            "::warning::altool crashed",
+        ),
+        (
+            upload,
+            vec![format!("{done}exit 1\n")],
+            false,
+            "altool exited with 1",
+        ),
+        (
+            upload,
+            vec!["echo 'Uploading.'\n".into()],
+            false,
+            "did not confirm",
+        ),
+    ];
+    let mac = read(".github/workflows/app-store.yml");
+    let phone = read(".github/workflows/ios-release.yml");
+    for (name, job) in [
+        (
+            "mas-upload",
+            job(&mac, "mas-upload", Some("mas-sandbox-test")),
+        ),
+        ("ios-upload", job(&phone, "ios-upload", None)),
+    ] {
+        for (step, attempts, good, says) in &cases {
+            let dir = tempfile::tempdir().unwrap();
+            let program = |name: &str, text: &str| {
+                let file = dir.path().join(name);
+                std::fs::write(&file, format!("#!/bin/bash\n{text}")).unwrap();
+                std::fs::set_permissions(&file, PermissionsExt::from_mode(0o755)).unwrap();
+            };
+            program(
+                "xcrun",
+                "echo run >>\"$RUNNER_TEMP/runs\"\nn=$(($(wc -l <\"$RUNNER_TEMP/runs\")))\n. \"$RUNNER_TEMP/attempt-$n\"\n",
+            );
+            // Ends with the folder when no attempt hangs.
+            program(
+                "sleep",
+                "until rm \"$RUNNER_TEMP/hangs\" 2>/dev/null; do\n  [ -d \"$RUNNER_TEMP\" ] || exit 1\n  /bin/sleep 0.05\ndone\n",
+            );
+            for (n, does) in attempts.iter().enumerate() {
+                std::fs::write(dir.path().join(format!("attempt-{}", n + 1)), does).unwrap();
+            }
+            let path = format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").unwrap()
+            );
+            let env = [
+                ("PATH", path.as_str()),
+                ("IPA", "Rustket.ipa"),
+                ("VERSION", "1.2.3"),
+                ("MAS_APPLE_ID", "1"),
+                ("MAS_BUILD_NUMBER", "7.1"),
+                ("IOS_BUILD_NUMBER", "7.1"),
+                ("APPLE_API_KEY_ID", "key"),
+                ("APPLE_API_ISSUER_ID", "issuer"),
+            ];
+            let (ok, said) = run_step(&step_script(&job, step), dir.path(), &env);
+            let case = format!("{name}, {step}, {attempts:?}:\n{said}");
+            assert_eq!(ok, *good, "{case}");
+            assert!(said.contains(says), "{case}");
+            assert_eq!(said.contains("::error::"), !good, "{case}");
+            assert_eq!(
+                read_lines(&dir.path().join("runs")).len(),
+                attempts.len(),
+                "{case}"
+            );
+            if name == "ios-upload" && step == &upload && *good {
+                assert_eq!(
+                    read_lines(&dir.path().join("env")),
+                    ["DELIVERY=01234567-89ab-cdef-0123-456789abcdef"],
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// What the release takes from the app's own files.
+#[test]
+fn ios_release_app_files() {
+    let project = read("mobile/ios/project.yml");
+    let target = |name: &str, next: &str| {
+        let start = index_of(&project, &format!("\n  {name}:\n"), name);
+        project[start..index_of(&project, &format!("\n  {next}:\n"), next)].to_owned()
+    };
+    let core = target("RustketCore", "RustketKit");
+    let kit = target("RustketKit", "Rustket");
+    let app = target("Rustket", "RustketKitTests");
+    // Every bundle with code has the one privacy manifest.
+    let manifest = "- path: Rustket/PrivacyInfo.xcprivacy\n        buildPhase: resources\n";
+    assert!(core.contains(manifest) && kit.contains(manifest));
+    assert!(app.contains("    sources:\n      - path: Rustket\n"));
+    assert!(app.contains(
+        "- path: build/notices\n        type: group\n        optional: true\n        buildPhase: resources\n"
+    ));
+    assert!(
+        read("mobile/ios/build-rust.sh").contains("-o \"$build/notices/THIRD-PARTY-NOTICES.txt\"")
+    );
+    let script = read("packaging/ios/ios_app.py");
+    let least = values(&project, "iOS")[0].trim_matches('"').to_owned();
+    assert!(script.contains(&format!("\nMIN_IOS = \"{least}\"\n")));
+    assert!(
+        read("mobile/ios/build-rust.sh").contains(&format!("IPHONEOS_DEPLOYMENT_TARGET={least}\n"))
+    );
+}
+
+/// The tests of packaging/ios (test_ios_app.py): the decisions about the
+/// profile, the entitlements and the app, and sign.sh over stand-ins.
+#[cfg(unix)]
+#[test]
+fn ios_release_scripts() {
+    if !have("python3", "-V") {
+        eprintln!("python3 not found; skipped");
+        return;
+    }
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-B", "-m", "unittest", "discover", "-b", "-s"])
+        .arg(root().join("packaging/ios"))
+        .args(["-p", "test_ios_app.py"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(!said.contains("Ran 0 tests"), "{said}");
+}
+
 /// packaging/macos/altool_result.py fails on errors whatever the exit code.
 #[cfg(unix)]
 #[test]
@@ -1965,7 +2483,7 @@ fn altool_result_script() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let run = |log: &str, code: i32| {
+    let judge = |log: &str, code: i32, flag: &[&str]| {
         let file = dir.path().join("log");
         std::fs::write(&file, log).unwrap();
         std::process::Command::new("python3")
@@ -1973,11 +2491,13 @@ fn altool_result_script() {
             .arg(root().join("packaging/macos/altool_result.py"))
             .arg(&file)
             .arg(code.to_string())
+            .args(flag)
             .output()
             .unwrap()
             .status
             .success()
     };
+    let run = |log: &str, code: i32| judge(log, code, &[]);
     let ok = r#"{"tool-version":"26.0","os-version":"26.1","success-message":"No errors validating archive"}"#;
     assert!(run(ok, 0));
     assert!(run("2026-11-25 No errors uploading. 0 errors.\n", 0));
@@ -2007,6 +2527,27 @@ fn altool_result_script() {
         0
     ));
     assert!(run(&format!("note {{not json}}\n{ok}\n"), 0));
+
+    // An upload needs altool's word that it is complete.
+    let upload = |log: &str, code: i32| judge(log, code, &["--upload"]);
+    let failed = "UPLOAD FAILED with 1 error\nFailed to upload package.\n";
+    assert!(!run(failed, 0));
+    assert!(!upload(failed, 0));
+    assert!(!upload(
+        r#"{"os-version":"Version 26.7.3 (Build 25G342)","tool-version":"26.40.1 (174001)"}"#,
+        0
+    ));
+    // As the Mac's uploads print it, with JSON and without.
+    let done = "2026-12-29 21:38:58.323  INFO: [ContentDelivery.Uploader.BAD051A00] \n==========================================\nUPLOAD SUCCEEDED with no errors\nDelivery UUID: 01234567-89ab-cdef-0123-456789abcdef\nTransferred 51017025 bytes in 1.311 seconds (38.9MB/s, 311.387Mbps)\n==========================================\n";
+    assert!(upload(done, 0));
+    assert!(!upload(&done.replace("SUCCEEDED", "STARTED"), 0));
+    assert!(!upload(&done.replace("01234567-89ab", ""), 0));
+    // A crash after it is no failure; an exit code of altool's own is, and an error line.
+    assert!(upload(done, 134));
+    assert!(!run(done, 134));
+    assert!(!upload(done, 1));
+    assert!(!upload(&format!("{done}ERROR: [altool] failed\n"), 134));
+    assert!(!judge(done, 0, &["--other"]));
 }
 
 #[test]

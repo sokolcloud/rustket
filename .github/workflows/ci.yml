@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    # Not for a tag: its commit was tested on main (README.md, releases).
-    branches: ['**']
+    # Not for a tag: its commit was tested on main (README.md, releases). Nor for the branch that
+    # tries a release of the iPhone app (ios-release.yml).
+    branches: ['**', '!ios-release-dry-run']
   pull_request:
   # A run by hand tests the newest commit of a branch or a tag. For an older commit whose run was
   # cancelled or is missing see README.md, releases.
@@ -44,6 +45,9 @@ jobs:
       - run: bash -n packaging/release-notes.sh
       - run: bash -n packaging/macos/build.sh
       - run: sh -n .github/scripts/run-package.sh
+      # ios-release.yml needs it; the runs of ios.yml on a branch do not make it.
+      - name: Third-party notices of the iPhone app
+        run: python3 -I packaging/notices.py --ios aarch64-apple-ios -o "$RUNNER_TEMP/ios-notices.txt"
       - run: python3 -I -B -m unittest discover -s .github/scripts -p 'test_test_annotations.py'
       # A root-owned policy file for the Linux policy reader's round trip
       # (rustket-core policy::dir, managed_dir_round_trip). It stays in /etc:

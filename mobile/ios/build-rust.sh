@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Builds the iOS static libraries of crates/rustket-ffi, generates the Swift
-# bindings and assembles build/RustketCoreFFI.xcframework for project.yml.
+# bindings and assembles build/RustketCoreFFI.xcframework for project.yml. With
+# the device's slice it writes the app's third-party notices, too
+# (build/notices/THIRD-PARTY-NOTICES.txt, packaging/notices.py --ios; needs
+# python3); without it there are none, and the app is built without them. They
+# are not in the library's cache of ios.yml.
 #
 # env: RUSTKET_IOS_SLICES (default "device sim"; "sim" builds only what the
 # simulator needs, "device" only what a phone needs), RUSTKET_MOBILE_PROFILE
@@ -23,6 +27,7 @@ root="$(cd "$here/../.." && pwd)"
 command -v xcodebuild >/dev/null 2>&1 || die "xcodebuild not found: install Xcode and run xcode-select"
 command -v cargo >/dev/null 2>&1 || die "cargo not found on PATH"
 command -v rustc >/dev/null 2>&1 || die "rustc not found on PATH"
+command -v python3 >/dev/null 2>&1 || die "python3 not found (it writes the third-party notices)"
 
 with_device=
 with_sim=
@@ -73,6 +78,8 @@ headers="$build/headers"
 bindgen_out="$build/uniffi-out"
 xcframework="$build/RustketCoreFFI.xcframework"
 mkdir -p "$build"
+# The notices are those of the library beside them, or none.
+rm -rf "$build/notices"
 
 # Asked for before the build: what changes while it runs may not be in the library.
 sources="$("$here/core-sources.sh")"
@@ -123,6 +130,13 @@ mv "$bindgen_out/RustketCoreFFI.h" "$headers/RustketCoreFFI.h"
 # A library XCFramework only exposes a module map named module.modulemap.
 mv "$bindgen_out/RustketCoreFFI.modulemap" "$headers/module.modulemap"
 rm -rf "$bindgen_out"
+
+if [ -n "$with_device" ]; then
+    echo "==> Third-party notices"
+    mkdir "$build/notices"
+    python3 -I "$root/packaging/notices.py" --ios "$device_triple" -o "$build/notices/THIRD-PARTY-NOTICES.txt" ||
+        die "packaging/notices.py failed"
+fi
 
 echo "==> XCFramework"
 rm -rf "$xcframework"
