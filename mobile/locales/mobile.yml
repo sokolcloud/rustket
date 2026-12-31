@@ -1475,6 +1475,13 @@ mobile.video.unplayable:
   es: "Este vídeo no se puede reproducir aquí; ábrelo con otra aplicación."
   th: "ไม่สามารถเล่นวิดีโอนี้ที่นี่ได้ ให้เปิดด้วยแอปอื่น"
   zh: "此处无法播放此视频，请用其他应用打开。"
+# iPhone: under a sound that it cannot play; the way out is "Share".
+mobile.audio.unplayable:
+  en: "This audio file can't be played here; share it to open it in another app."
+  ru: "Этот аудиофайл нельзя воспроизвести здесь; поделитесь им, чтобы открыть его в другом приложении."
+  es: "Este archivo de audio no se puede reproducir aquí; compártelo para abrirlo en otra aplicación."
+  th: "ไม่สามารถเล่นไฟล์เสียงนี้ที่นี่ได้ ให้แชร์เพื่อเปิดในแอปอื่น"
+  zh: "此处无法播放此音频文件，请分享到其他应用打开。"
 mobile.files.cancel_download:
   en: "Cancel download"
   ru: "Отменить загрузку"

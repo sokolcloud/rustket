@@ -388,6 +388,7 @@
     <string name="mobile_audio_position">播放位置</string>
     <string name="mobile_audio_stop_loading">停止加载</string>
     <string name="mobile_audio_time">%2$s / %1$s</string>
+    <string name="mobile_audio_unplayable">此处无法播放此音频文件，请分享到其他应用打开。</string>
     <string name="mobile_block_confirm">屏蔽 %1$s？你们将无法再互发私信。</string>
     <string name="mobile_block_confirm_here">屏蔽 %1$s？你们将无法再互发私信，对方在此聊天室中的消息将对你折叠显示。</string>
     <string name="mobile_block_done_here">已屏蔽 %1$s，对方在此聊天室中的消息已折叠。</string>

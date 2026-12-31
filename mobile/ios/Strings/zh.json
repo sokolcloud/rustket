@@ -388,6 +388,7 @@
     "mobile.audio.position": "播放位置",
     "mobile.audio.stop_loading": "停止加载",
     "mobile.audio.time": "%{position} / %{length}",
+    "mobile.audio.unplayable": "此处无法播放此音频文件，请分享到其他应用打开。",
     "mobile.block.confirm": "屏蔽 %{user}？你们将无法再互发私信。",
     "mobile.block.confirm_here": "屏蔽 %{user}？你们将无法再互发私信，对方在此聊天室中的消息将对你折叠显示。",
     "mobile.block.done_here": "已屏蔽 %{user}，对方在此聊天室中的消息已折叠。",

@@ -1236,6 +1236,9 @@ public enum L10n {
         LocalizedText(key: "mobile.audio.time", args: [TextArg(name: "length", value: length.textValue), TextArg(name: "position", value: position.textValue)])
     }
 
+    /// This audio file can't be played here; share it to open it in another app.
+    public static let mobile_audio_unplayable = LocalizedText(key: "mobile.audio.unplayable", args: [])
+
     /// Block %{user}? You will no longer be able to write to each other directly.
     public static func mobile_block_confirm(user: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.block.confirm", args: [TextArg(name: "user", value: user.textValue)])

@@ -388,6 +388,7 @@
     "mobile.audio.position": "Playback position",
     "mobile.audio.stop_loading": "Stop loading",
     "mobile.audio.time": "%{position} of %{length}",
+    "mobile.audio.unplayable": "This audio file can't be played here; share it to open it in another app.",
     "mobile.block.confirm": "Block %{user}? You will no longer be able to write to each other directly.",
     "mobile.block.confirm_here": "Block %{user}? They can no longer write to you directly, nor you to them, and their messages in this room are collapsed for you.",
     "mobile.block.done_here": "%{user} is blocked, and their messages in this room are collapsed.",

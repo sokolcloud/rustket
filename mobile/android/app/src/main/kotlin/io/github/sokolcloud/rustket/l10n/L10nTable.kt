@@ -395,6 +395,7 @@ object L10nTable {
         "mobile.audio.position" to L10nEntry(R.string.mobile_audio_position, false, listOf()),
         "mobile.audio.stop_loading" to L10nEntry(R.string.mobile_audio_stop_loading, false, listOf()),
         "mobile.audio.time" to L10nEntry(R.string.mobile_audio_time, false, listOf("length", "position")),
+        "mobile.audio.unplayable" to L10nEntry(R.string.mobile_audio_unplayable, false, listOf()),
         "mobile.block.confirm" to L10nEntry(R.string.mobile_block_confirm, false, listOf("user")),
         "mobile.block.confirm_here" to L10nEntry(R.string.mobile_block_confirm_here, false, listOf("user")),
         "mobile.block.done_here" to L10nEntry(R.string.mobile_block_done_here, false, listOf("user")),

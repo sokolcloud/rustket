@@ -388,6 +388,7 @@
     <string name="mobile_audio_position">Playback position</string>
     <string name="mobile_audio_stop_loading">Stop loading</string>
     <string name="mobile_audio_time">%2$s of %1$s</string>
+    <string name="mobile_audio_unplayable">This audio file can\'t be played here; share it to open it in another app.</string>
     <string name="mobile_block_confirm">Block %1$s? You will no longer be able to write to each other directly.</string>
     <string name="mobile_block_confirm_here">Block %1$s? They can no longer write to you directly, nor you to them, and their messages in this room are collapsed for you.</string>
     <string name="mobile_block_done_here">%1$s is blocked, and their messages in this room are collapsed.</string>

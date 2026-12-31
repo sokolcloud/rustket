@@ -388,6 +388,7 @@
     "mobile.audio.position": "Posición de reproducción",
     "mobile.audio.stop_loading": "Detener la carga",
     "mobile.audio.time": "%{position} de %{length}",
+    "mobile.audio.unplayable": "Este archivo de audio no se puede reproducir aquí; compártelo para abrirlo en otra aplicación.",
     "mobile.block.confirm": "¿Bloquear a %{user}? Ninguno de los dos podrá escribir al otro por mensaje directo.",
     "mobile.block.confirm_here": "¿Bloquear a %{user}? Ninguno de los dos podrá escribir al otro por mensaje directo, y sus mensajes en esta sala se te mostrarán contraídos.",
     "mobile.block.done_here": "Has bloqueado a %{user}, y sus mensajes en esta sala se muestran contraídos.",

@@ -388,6 +388,7 @@
     <string name="mobile_audio_position">ตำแหน่งการเล่น</string>
     <string name="mobile_audio_stop_loading">หยุดโหลด</string>
     <string name="mobile_audio_time">%2$s จาก %1$s</string>
+    <string name="mobile_audio_unplayable">ไม่สามารถเล่นไฟล์เสียงนี้ที่นี่ได้ ให้แชร์เพื่อเปิดในแอปอื่น</string>
     <string name="mobile_block_confirm">บล็อก %1$s ใช่ไหม คุณทั้งสองจะส่งข้อความส่วนตัวถึงกันไม่ได้อีก</string>
     <string name="mobile_block_confirm_here">บล็อก %1$s ใช่ไหม คุณทั้งสองจะส่งข้อความส่วนตัวถึงกันไม่ได้อีก และข้อความของผู้ใช้นี้ในห้องนี้จะถูกยุบไว้สำหรับคุณ</string>
     <string name="mobile_block_done_here">บล็อก %1$s แล้ว และข้อความของผู้ใช้นี้ในห้องนี้ถูกยุบไว้</string>

@@ -388,6 +388,7 @@
     <string name="mobile_audio_position">Posición de reproducción</string>
     <string name="mobile_audio_stop_loading">Detener la carga</string>
     <string name="mobile_audio_time">%2$s de %1$s</string>
+    <string name="mobile_audio_unplayable">Este archivo de audio no se puede reproducir aquí; compártelo para abrirlo en otra aplicación.</string>
     <string name="mobile_block_confirm">¿Bloquear a %1$s? Ninguno de los dos podrá escribir al otro por mensaje directo.</string>
     <string name="mobile_block_confirm_here">¿Bloquear a %1$s? Ninguno de los dos podrá escribir al otro por mensaje directo, y sus mensajes en esta sala se te mostrarán contraídos.</string>
     <string name="mobile_block_done_here">Has bloqueado a %1$s, y sus mensajes en esta sala se muestran contraídos.</string>

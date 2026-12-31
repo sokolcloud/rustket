@@ -388,6 +388,7 @@
     <string name="mobile_audio_position">Позиция воспроизведения</string>
     <string name="mobile_audio_stop_loading">Остановить загрузку</string>
     <string name="mobile_audio_time">%2$s из %1$s</string>
+    <string name="mobile_audio_unplayable">Этот аудиофайл нельзя воспроизвести здесь; поделитесь им, чтобы открыть его в другом приложении.</string>
     <string name="mobile_block_confirm">Заблокировать %1$s? Вы больше не сможете писать друг другу напрямую.</string>
     <string name="mobile_block_confirm_here">Заблокировать %1$s? Вы больше не сможете писать друг другу напрямую, а сообщения этого пользователя в этой комнате будут для вас свёрнуты.</string>
     <string name="mobile_block_done_here">Пользователь %1$s заблокирован, а его сообщения в этой комнате свёрнуты.</string>
