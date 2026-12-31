@@ -14,7 +14,7 @@ use rocketchat::models::RoomType;
 use rustket_core::Workspace;
 use rustket_core::cache::outbox::persistable;
 use rustket_core::e2e::outgoing::Blocked;
-use rustket_core::e2e::outgoing::{Mode, UploadMode, UploadRefusal, room_encrypted};
+use rustket_core::e2e::outgoing::{self, Mode, UploadMode, UploadRefusal, room_encrypted};
 use rustket_core::e2e::shown::{self, Shown};
 use rustket_core::emoji::ResolvedEmoji;
 use rustket_core::indicators::{self, IndicatorScheme, ThreadMarks};
@@ -259,13 +259,17 @@ pub enum UploadAvailability {
     /// The server takes no files in direct messages
     /// (`FileUpload_Enabled_Direct`), and this is one.
     OffInDirectMessages,
-    /// The room takes no messages from the user: `send` says why.
+    /// The room takes no messages from the user: `send` says why. While the
+    /// keys load (`EncryptionBlock::KeysLoading`) only a server that takes
+    /// files: `Off` and `OffInDirectMessages` go first then, and `Encrypted`
+    /// where the server keeps files unencrypted and allows nothing unencrypted.
     Blocked,
     /// An end-to-end encrypted room where files may not go unencrypted and
     /// this device cannot encrypt them now: the server keeps files
     /// unencrypted (`E2E_Enable_Encrypt_Files` off), or the room's key is
     /// not usable here while texts go out unencrypted. `send_file` answers
-    /// `Refused { FilesMustBeEncrypted }`. Where a file goes out encrypted,
+    /// `Refused { FilesMustBeEncrypted }` (`EncryptionRequired` while the keys
+    /// load). Where a file goes out encrypted,
     /// the room is `Allowed` and `RoomEncryption.files_encrypted` says so.
     /// Sentence: "Files cannot be sent unencrypted in an encrypted room"
     /// (`e2e.files_unencrypted_refused`).
@@ -736,6 +740,12 @@ pub struct SendOptions {
     /// message of somebody else or in another room.
     #[uniffi(default = None)]
     pub id: Option<String>,
+    /// The person saw this text go out encrypted (the closed lock stood by the
+    /// field as they tapped). When it would go out readable by the time the
+    /// account takes it, nothing is made: `Refused { EncryptionChanged }`,
+    /// also where the person agreed to readable text meanwhile.
+    #[uniffi(default = false)]
+    pub only_encrypted: bool,
 }
 
 /// A message to forward (`SendOptions.forwarding`).
@@ -1259,6 +1269,17 @@ fn thread_header(
     (threads, unread, listed)
 }
 
+/// Why the server takes no file in room `rid` from anybody.
+fn uploads_off(ws: &Workspace, rid: &str) -> Option<UploadAvailability> {
+    if !ws.settings().file_upload_enabled() {
+        Some(UploadAvailability::Off)
+    } else if rustket_core::files::direct_uploads_off(ws, rid) {
+        Some(UploadAvailability::OffInDirectMessages)
+    } else {
+        None
+    }
+}
+
 /// The header of room `rid`, named and drawn as its room-list row; on a
 /// thread handle too.
 pub(crate) fn header(
@@ -1287,19 +1308,29 @@ pub(crate) fn header(
     let encryption = encryption::room(ws, rid);
     let video_call = calls::offer(ws, rid);
     let (threads, threads_unread, unread_threads) = thread_header(ws, rid, scheme);
-    let upload = if send != SendAvailability::Allowed {
+    // While the keys load the host keeps its button, if there is one.
+    let keys_load = send
+        == SendAvailability::EncryptionRequired {
+            block: EncryptionBlock::KeysLoading,
+        };
+    // No key makes a file go there: the same answer before and after the load.
+    let files_refused = || {
+        let s = outgoing::settings(ws);
+        !s.encrypt_files && !s.allow_unencrypted
+    };
+    let upload = if send != SendAvailability::Allowed && !keys_load {
         UploadAvailability::Blocked
+    } else if keys_load && files_refused() {
+        UploadAvailability::Encrypted
+    } else if let Some(off) = uploads_off(ws, rid).filter(|_| keys_load) {
+        off
     } else if let UploadMode::Refused(r) = encryption::upload_mode(ws, rid) {
         match r {
             UploadRefusal::FilesMustBeEncrypted => UploadAvailability::Encrypted,
             UploadRefusal::Blocked(_) => UploadAvailability::Blocked,
         }
-    } else if !ws.settings().file_upload_enabled() {
-        UploadAvailability::Off
-    } else if rustket_core::files::direct_uploads_off(ws, rid) {
-        UploadAvailability::OffInDirectMessages
     } else {
-        UploadAvailability::Allowed
+        uploads_off(ws, rid).unwrap_or(UploadAvailability::Allowed)
     };
     let upload_max_bytes = ws.settings().file_upload_max_size();
     let join = (send == SendAvailability::NotJoined && permissions::can_join(ws, rid)).then(|| {
@@ -2930,13 +2961,16 @@ mod tests {
             }
         );
 
-        let with = |room: Value, sub: Option<Value>, settings: &[(&str, Value)]| {
+        let head = |room: Value, sub: Option<Value>, settings: &[(&str, Value)]| {
             let mut ws = workspace(Some(room), sub);
             for (id, v) in settings {
                 setting(&mut ws, id, v.clone());
             }
             ws.open_room("r");
-            snap(&ws).header.send
+            snap(&ws).header
+        };
+        let with = |room: Value, sub: Option<Value>, settings: &[(&str, Value)]| {
+            head(room, sub, settings).send
         };
         let patch = |base: Value, extra: Value| {
             let mut v = base;
@@ -2987,7 +3021,7 @@ mod tests {
         assert_eq!(
             with(room(json!({"encrypted": true})), sub(json!({})), &e2e_on),
             SendAvailability::EncryptionRequired {
-                block: EncryptionBlock::Unavailable
+                block: EncryptionBlock::KeysLoading
             }
         );
         // Where the server allows unencrypted messages, still not without
@@ -3002,9 +3036,29 @@ mod tests {
                 ]
             ),
             SendAvailability::EncryptionRequired {
-                block: EncryptionBlock::Unavailable
+                block: EncryptionBlock::KeysLoading
             }
         );
+        // While the keys load, a server that takes no files says so first, and
+        // one whose files could not go with the keys either says that.
+        for (files, encrypts_files, allows_plain, upload) in [
+            (true, true, false, UploadAvailability::Blocked),
+            (true, false, true, UploadAvailability::Blocked),
+            (true, false, false, UploadAvailability::Encrypted),
+            (false, true, false, UploadAvailability::Off),
+        ] {
+            let h = head(
+                room(json!({"encrypted": true})),
+                sub(json!({})),
+                &[
+                    ("E2E_Enable", json!(true)),
+                    ("FileUpload_Enabled", json!(files)),
+                    ("E2E_Enable_Encrypt_Files", json!(encrypts_files)),
+                    ("E2E_Allow_Unencrypted_Messages", json!(allows_plain)),
+                ],
+            );
+            assert_eq!(h.upload, upload);
+        }
         // E2E off on the server: the person is asked.
         assert_eq!(
             with(

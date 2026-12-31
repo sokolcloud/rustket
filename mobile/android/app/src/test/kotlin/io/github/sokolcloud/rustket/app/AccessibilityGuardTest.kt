@@ -271,7 +271,7 @@ class AccessibilityGuardTest {
         val failed = function(ui("MessageRow.kt"), "private fun Failed(")
         // "Send now" in Russian at a large font leaves no room for the second button in a line.
         assertTrue(failed.contains(Regex("""FlowRow \{\s+val again = RowTexts\.sendButton\(row\.delivery\)""")))
-        assertTrue(failed.contains("session.retrySend(row.id)\n                    say(sending)\n                    toRow()"))
+        assertTrue(failed.contains("session.retrySend(row.id, sealed)\n                    say(sending)\n                    toRow()"))
         assertTrue(failed.contains("val inField = toField()\n                    if (input.inputMode == InputMode.Keyboard && !inField) focus.moveFocus(FocusDirection.Next)\n                    session.discard(row.id)\n                    say(discarded)"))
         val line = function(ui("MessageRow.kt"), "fun MessageLine(")
         // "Show message": a screen reader goes on to the message that took the line's place; said only where it cannot.
@@ -595,7 +595,7 @@ class AccessibilityGuardTest {
         val order = listOf(".suggestKeys(suggestions, chosen, pick)", ".ctrlEnter { submit() }", ".tabLeaves()").map { composer.indexOf(it) }
         assertTrue("$order", order.first() >= 0 && order == order.sorted())
         // Every press goes one way, with what the button was drawn for ([ButtonRules]).
-        assertTrue(composer.contains("val drawn = state.button\n    val submit = { if (editing == null) session.send(composer, send, drawn) else session.actions.save(drawn) }"))
+        assertTrue(composer.contains("val drawn = state.button\n    val sealed = EncryptionRules.sealed(header)\n    val submit = {\n        when {\n            held -> false\n            editing == null -> session.send(composer, send, drawn, sealed)\n            else -> session.actions.save(drawn)\n        }\n    }"))
         assertEquals(2, Regex("""if \(submit\(\)\) pressed = true""").findAll(composer).count())
         assertEquals(1, Regex("""session\.send\(""").findAll(composer).count())
         assertEquals(1, Regex("""actions\.save\(""").findAll(composer).count())
@@ -607,7 +607,7 @@ class AccessibilityGuardTest {
         val goes = function(ui("Common.kt"), "fun Modifier.focusGoesOn(")
         assertTrue(goes.contains("val had = inside\n    LaunchedEffect(content) {\n        if (!had || input.inputMode != InputMode.Keyboard) return@LaunchedEffect\n        withFrameNanos {}\n        if (inside) return@LaunchedEffect\n        if (field == null || fieldKeys()) goOn()\n        field?.takeSettled()"))
         // What the button does takes it away: the focus goes to the field.
-        assertTrue(composer.contains(Regex("""LaunchedEffect\(editing == null, state\.canSend \|\| editing != null\) \{\s+if \(hadButton \|\| pressed\) composerFocus\.goOn\(\)\s+pressed = false""")))
+        assertTrue(composer.contains(Regex("""LaunchedEffect\(editing == null, !held && \(state\.canSend \|\| editing != null\)\) \{\s+if \(hadButton \|\| pressed\) composerFocus\.goOn\(\)\s+pressed = false""")))
         // A screen reader's too, from every button that goes: the field's own focus stays as it is (no keyboard comes up).
         assertTrue(composer.contains("onCancel = { session.actions.cancelEdit(); composerFocus.goOn() })"))
         assertTrue(composer.contains("QuoteBar(q) { composer.removeQuote(q.id); composerFocus.goOn() }"))
@@ -670,10 +670,12 @@ class AccessibilityGuardTest {
         // Only what answers the try at once: an upload that was seen to run and then fails leaves the reader where it is.
         assertTrue(line.contains("LaunchedEffect(tries) {") && line.contains("snapshotFlow { failure }.first { it == null }\n        }\n        answered = tries\n"))
         assertTrue(line.contains(Regex("""if \(under\) \{\s+FlowRow\([^\n]+\{ FailedUploadButtons\(""")))
-        assertTrue(line.contains("if (!under) FailedUploadButtons(line, busy, session, onPress)"))
+        assertTrue(line.contains("if (!under) FailedUploadButtons(line, busy, rests, session, onPress)"))
         val two = files.substring(files.indexOf("private fun FailedUploadButtons("))
         // While its call runs a button stays on; its row's change hands the focus on.
-        assertFalse((line + two).contains("enabled = "))
+        // "Retry" alone is off, while the room's keys load.
+        assertEquals(1, Regex("""enabled = """).findAll(line + two).count())
+        assertTrue(two.contains("}, enabled = !rests, modifier = said) {\n        Text(str(R.string.room_timeline_retry)"))
         assertTrue(line.contains("if (!busy) session.cancelUpload(line.id) }"))
         for (call in listOf("retryUpload", "discardUpload")) assertTrue(call, two.contains("if (!busy) {\n            onPress()\n            session.$call(line.id)\n        }"))
         assertTrue(function(files, "fun UploadsStrip(").contains("Box(Modifier.focusGoesOn(lines.map { it.id to (it.failed != null) }, lost = onLeft)) {\n        if (lines.isEmpty()) return@Box"))
@@ -1167,7 +1169,7 @@ class AccessibilityGuardTest {
         val row = ui("MessageRow.kt")
         assertEquals(4, Regex("""LinkedText\(""").findAll(function(row, "private fun BlockKindContent(")).count())
         // The field's list has no focus of its own: its choice is the only ring.
-        assertTrue(ui("Suggestions.kt").contains(Regex("""\.focusProperties \{ canFocus = false \}\s+\.clickable\(role = Role\.Button, onClick = onClick\)""")))
+        assertTrue(ui("Suggestions.kt").contains(Regex("""\.focusProperties \{ canFocus = false \}\s+\.clickable\(enabled = enabled, role = Role\.Button, onClick = onClick\)""")))
         for ((file, code) in sources) if (!file.endsWith("Common.kt")) assertFalse(file, code.contains("SelectionContainer"))
     }
 

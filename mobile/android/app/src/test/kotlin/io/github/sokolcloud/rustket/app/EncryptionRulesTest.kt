@@ -162,6 +162,7 @@ class EncryptionRulesTest {
             EncryptionBlock.LOCKED to "e2e.composer_locked",
             EncryptionBlock.WAITING_KEYS to "e2e.composer_waiting",
             EncryptionBlock.UNAVAILABLE to "e2e.composer_unavailable",
+            EncryptionBlock.KEYS_LOADING to "e2e.account_state_loading",
         )
         for (b in EncryptionBlock.entries) {
             assertEquals("$b", text(expected.getValue(b)), EncryptionRules.blockText(b))
@@ -169,6 +170,9 @@ class EncryptionRulesTest {
             assertResolvable(EncryptionRules.blockText(b))
             for (e in allStates) {
                 val line = EncryptionRules.composer(b, e)
+                // The field stays while the keys load.
+                assertEquals("$b in $e", b == EncryptionBlock.KEYS_LOADING, line == null)
+                if (line == null) continue
                 val unlocks = b == EncryptionBlock.LOCKED && e is Encryption.PassphraseNeeded
                 assertEquals("$b in $e", if (unlocks) EncryptionOpen.UNLOCK else null, line.opens)
                 assertEquals(if (unlocks) text("e2e.banner_enter_password_action") else null, line.action)

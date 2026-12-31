@@ -17,6 +17,7 @@ final class ComposerLineTests: XCTestCase {
         (.encryptionRequired(block: .locked), L10n.e2e_composer_locked),
         (.encryptionRequired(block: .waitingKeys), L10n.e2e_composer_waiting),
         (.encryptionRequired(block: .unavailable), L10n.e2e_composer_unavailable),
+        (.encryptionRequired(block: .keysLoading), L10n.e2e_account_state_loading),
     ]
     private static let questions: [(UnencryptedReason, LocalizedText)] = [
         (.roomOff, L10n.e2e_ask_room_off), (.serverOff, L10n.e2e_ask_server_off), (.noKey, L10n.e2e_ask_no_key),

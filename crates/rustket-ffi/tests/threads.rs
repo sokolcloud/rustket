@@ -1475,10 +1475,9 @@ fn reads_of(s: &Setup, tmid: &str) -> usize {
 /// after them and after the batch's read rule).
 fn barrier(th: &Arc<rustket_ffi::Room>) {
     let r = th.clone();
-    let b = call(
-        "retry_send",
-        async move { r.retry_send("none".into()).await },
-    );
+    let b = call("retry_send", async move {
+        r.retry_send("none".into(), false).await
+    });
     assert!(matches!(b, Err(FfiError::InvalidArgument { .. })));
 }
 

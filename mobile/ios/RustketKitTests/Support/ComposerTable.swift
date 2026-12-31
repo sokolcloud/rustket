@@ -140,7 +140,9 @@ struct FailureCase: Decodable {
         enum Required: String, CodingKey, CaseIterable { case encryptionRequired }
         enum Asked: String, CodingKey, CaseIterable { case askUnencrypted }
         enum Reason: String, Decodable { case roomOff, serverOff, noKey }
-        enum Block: String, Decodable { case settingsUnknown, roomUnknown, locked, waitingKeys, unavailable }
+        enum Block: String, Decodable {
+            case settingsUnknown, roomUnknown, locked, waitingKeys, unavailable, keysLoading
+        }
         switch try decoder.word(Word.self) {
         case .allowed?: return .allowed
         case .notJoined?: return .notJoined
@@ -163,6 +165,7 @@ struct FailureCase: Decodable {
             case .locked: return .encryptionRequired(block: .locked)
             case .waitingKeys: return .encryptionRequired(block: .waitingKeys)
             case .unavailable: return .encryptionRequired(block: .unavailable)
+            case .keysLoading: return .encryptionRequired(block: .keysLoading)
             }
         }
     }

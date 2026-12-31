@@ -3,6 +3,7 @@ package io.github.sokolcloud.rustket.app
 import io.github.sokolcloud.rustket.await
 import io.github.sokolcloud.rustket.cancelAndAwait
 import io.github.sokolcloud.rustket.ffi.CutUpload
+import io.github.sokolcloud.rustket.ffi.EncryptionBlock
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
@@ -44,6 +45,7 @@ class FilesTableTest {
         "archived" -> SendAvailability.Archived
         "muted" -> SendAvailability.Muted
         "readOnly" -> SendAvailability.ReadOnly
+        "keysLoading" -> SendAvailability.EncryptionRequired(EncryptionBlock.KEYS_LOADING)
         else -> RuleTable.unknown("send", word)
     }
 
@@ -100,7 +102,9 @@ class FilesTableTest {
 
     @Test
     fun whereAFileCanBeChosen() = table.run("button") { case ->
-        case.bool("shown") to AttachRules.shown(RuleTable.entry(case.text("upload")), send(case.text("send")), case.bool("editing"))
+        val (upload, send) = RuleTable.entry<UploadAvailability>(case.text("upload")) to send(case.text("send"))
+        (case.bool("shown") to case.bool("takesTap")) to
+            AttachRules.shown(upload, send, case.bool("editing")).let { it to (it && AttachRules.takesTap(upload, send)) }
     }
 
     private fun route(word: String): FileRoute = when (word) {

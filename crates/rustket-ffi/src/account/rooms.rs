@@ -162,11 +162,15 @@ pub(crate) enum RoomCmd {
         also_to_room: bool,
         /// `SendOptions.id`.
         id: Option<String>,
+        /// `SendOptions.only_encrypted`.
+        only_encrypted: bool,
         reply: Reply<String>,
     },
     Retry {
         handle: u64,
         id: String,
+        /// As `SendOptions.only_encrypted`.
+        only_encrypted: bool,
         reply: Reply<()>,
     },
     Discard {
@@ -985,8 +989,13 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
                 send_now(actor, cmd);
             }
         }
-        RoomCmd::Retry { handle, id, reply } => {
-            let r = retry(actor, handle, &id);
+        RoomCmd::Retry {
+            handle,
+            id,
+            only_encrypted,
+            reply,
+        } => {
+            let r = retry(actor, handle, &id, only_encrypted);
             answer_kept(actor, reply, r);
         }
         RoomCmd::WriteUnencrypted { handle, why, reply } => {
@@ -2368,6 +2377,7 @@ fn send_now(actor: &mut Actor, cmd: RoomCmd) {
         forwarding,
         also_to_room,
         id,
+        only_encrypted,
         reply,
     } = cmd
     {
@@ -2379,6 +2389,7 @@ fn send_now(actor: &mut Actor, cmd: RoomCmd) {
             &forwarding,
             also_to_room,
             id,
+            only_encrypted,
         );
         answer_kept(actor, reply, r);
     }
@@ -2417,7 +2428,9 @@ fn is_held(actor: &Actor, rid: &str, id: &str) -> Result<bool, FfiError> {
 /// message is a reply (`tmid`, and `tshow` with `also_to_room`). Forwarded
 /// messages go before the quoted ones and may go without a text
 /// (`super::actions::forwarded`). `id`: the host's own for the message; when
-/// it is held already, nothing is made ([`is_held`]).
+/// it is held already, nothing is made ([`is_held`]). `only_encrypted`: the
+/// person saw it go out encrypted ([`check_seen`]).
+#[allow(clippy::too_many_arguments)]
 fn send(
     actor: &mut Actor,
     handle: u64,
@@ -2426,6 +2439,7 @@ fn send(
     forwarding: &[dto::ForwardedMessage],
     also_to_room: bool,
     id: Option<String>,
+    only_encrypted: bool,
 ) -> Result<String, FfiError> {
     let (rid, kind) = handle_of(actor, handle)?;
     if !actor.is_signed_in() {
@@ -2449,6 +2463,7 @@ fn send(
         threads::accepts_reply(actor, &rid, tmid)?;
     }
     let how = send_how(actor, &rid)?;
+    check_seen(&how, only_encrypted)?;
     let mut links = super::actions::forwarded(actor, &rid, tmid, forwarding)?;
     links.extend(quote_links(actor, &rid, tmid, quoting)?);
     let max = actor.ws.settings().max_message_size();
@@ -2606,6 +2621,17 @@ pub(super) fn send_how(actor: &Actor, rid: &str) -> Result<SendHow, FfiError> {
         Mode::Encrypt(m) => Ok(SendHow::Encrypt(m)),
         Mode::Blocked => Err(FfiError::EncryptionRequired),
     }
+}
+
+/// A text the person saw go out encrypted (`only_encrypted`) never goes out
+/// readable, whatever was agreed to since they tapped.
+fn check_seen(how: &SendHow, only_encrypted: bool) -> Result<(), FfiError> {
+    if only_encrypted && matches!(how, SendHow::Plain) {
+        return Err(FfiError::Refused {
+            refusal: Refusal::EncryptionChanged,
+        });
+    }
+    Ok(())
 }
 
 /// `Room.write_unencrypted` on `handle`: the person agreed to write readable
@@ -3098,7 +3124,7 @@ fn sent(actor: &mut Actor, rid: &str, id: &str, result: Result<Message, SendErro
     }
 }
 
-fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
+fn retry(actor: &mut Actor, handle: u64, id: &str, only_encrypted: bool) -> Result<(), FfiError> {
     let (rid, _) = handle_of(actor, handle)?;
     if !actor.is_signed_in() {
         return Err(FfiError::NotSignedIn);
@@ -3140,6 +3166,7 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     if matches!(how, SendHow::Plain) && actor.ws.is_sealed(id) {
         return Err(FfiError::EncryptionRequired);
     }
+    check_seen(&how, only_encrypted)?;
     fits_encrypted(actor, &rid, &how, &p.message.msg)?;
     if actor.rest.is_none() {
         return Err(FfiError::NotConnected);
@@ -3147,6 +3174,10 @@ fn retry(actor: &mut Actor, handle: u64, id: &str) -> Result<(), FfiError> {
     // `sends::pass` sends it with this batch, or once the message of the room
     // that is on its way has its answer.
     let plain = matches!(how, SendHow::Plain);
+    if !plain {
+        // The room may be another by its turn.
+        actor.ws.seal_encrypted(id);
+    }
     // The person sees the room it goes into.
     actor.rooms.sends.looks.remove(id);
     actor.ws.note_send_now(id, plain);
@@ -4578,6 +4609,7 @@ mod tests {
                 forwarding: Vec::new(),
                 also_to_room: false,
                 id: None,
+                only_encrypted: false,
                 reply,
             },
         );
@@ -4825,7 +4857,7 @@ mod tests {
             );
             let r = room.clone();
             assert_eq!(
-                block_on(async move { r.retry_send("m".into()).await }),
+                block_on(async move { r.retry_send("m".into(), false).await }),
                 Err(FfiError::UnknownRoom)
             );
             room.set_visible(true);
@@ -4859,7 +4891,7 @@ mod tests {
             .ws
             .mark_pending_failed("r1", None, &id, "sending failed");
         assert_eq!(
-            retry(&mut actor, 7, &id),
+            retry(&mut actor, 7, &id, false),
             Err(FfiError::Refused {
                 refusal: Refusal::CommandNotSent
             })

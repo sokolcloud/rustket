@@ -71,10 +71,9 @@ fn reads_of(mock: &MockRc, rid: &str) -> usize {
 /// arrives within [`WINDOW`].
 fn no_more_reads(mock: &MockRc, room: &Arc<Room>, rid: &str, expected: usize) {
     let r = room.clone();
-    let barrier = call(
-        "retry_send",
-        async move { r.retry_send("none".into()).await },
-    );
+    let barrier = call("retry_send", async move {
+        r.retry_send("none".into(), false).await
+    });
     assert!(matches!(barrier, Err(FfiError::InvalidArgument { .. })));
     std::thread::sleep(WINDOW);
     assert_eq!(reads_of(mock, rid), expected, "an unexpected read mark");
@@ -4079,10 +4078,9 @@ fn periods(logs: &Logs, sid: &str) -> usize {
 fn advance(s: &Setup, room: &Arc<Room>, by: Duration) {
     s.account.advance_reading_clock_for_tests(by);
     let r = room.clone();
-    let barrier = call(
-        "retry_send",
-        async move { r.retry_send("none".into()).await },
-    );
+    let barrier = call("retry_send", async move {
+        r.retry_send("none".into(), false).await
+    });
     assert!(matches!(barrier, Err(FfiError::InvalidArgument { .. })));
 }
 

@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.sokolcloud.rustket.R
+import io.github.sokolcloud.rustket.app.EncryptionRules
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.Decoding
 import io.github.sokolcloud.rustket.app.EncryptionQuestion
@@ -258,8 +259,8 @@ private fun providerUri(context: Context, file: File): Uri? = try {
 
 /** The attach button of the composer (48 dp); it opens the sheet of [AttachSheet]. */
 @Composable
-fun AttachButton(onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
+fun AttachButton(enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled) {
         Icon(AppIcons.Attachment, contentDescription = str(R.string.mobile_attach_button))
     }
 }
@@ -596,7 +597,7 @@ fun UploadsStrip(session: RoomSession, header: RoomHeader?, maxHeightDp: Int, on
                 // By its upload: a row that goes takes its buttons with it. Without the key the next
                 // upload's Discard would stand in its place, with the keyboard's focus on it.
                 for (line in lines) key(line.id) {
-                    UploadLineView(line, busy = line.id in busy, tries = tries[line.id] ?: 0, session, onPress = { pressed = line.id }, onRefused = { pressed = null })
+                    UploadLineView(line, busy = line.id in busy, rests = EncryptionRules.held(header?.send), tries = tries[line.id] ?: 0, session, onPress = { pressed = line.id }, onRefused = { pressed = null })
                 }
             }
         }
@@ -604,7 +605,7 @@ fun UploadsStrip(session: RoomSession, header: RoomHeader?, maxHeightDp: Int, on
 }
 
 @Composable
-private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session: RoomSession, onPress: () -> Unit, onRefused: () -> Unit) {
+private fun UploadLineView(line: UploadLine, busy: Boolean, rests: Boolean, tries: Int, session: RoomSession, onPress: () -> Unit, onRefused: () -> Unit) {
     val working = str(R.string.mobile_details_busy)
     // The answered "Retry" whose refusal stands here. It can come at once with the same text; what the try
     // showed meanwhile, if anything, comes a moment after its answer. An upload that then runs is answered:
@@ -636,7 +637,7 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session:
                 // Refused again on "Retry": a screen reader goes to it. A later failure does not take it away.
                 ErrorLine(reason, spoken = spoken, live = !retried, modifier = if (retried) Modifier.readerAnswer(refused, spoken) else Modifier)
                 if (under) {
-                    FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) { FailedUploadButtons(line, busy, session, onPress) }
+                    FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) { FailedUploadButtons(line, busy, rests, session, onPress) }
                 }
             } else {
                 val progress = line.progress
@@ -650,7 +651,7 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session:
             }
         }
         if (line.failed != null) {
-            if (!under) FailedUploadButtons(line, busy, session, onPress)
+            if (!under) FailedUploadButtons(line, busy, rests, session, onPress)
         } else {
             IconButton(onClick = { if (!busy) session.cancelUpload(line.id) }, modifier = Modifier.semantics { if (busy) stateDescription = working }) {
                 Icon(AppIcons.Close, contentDescription = tr(text("mobile.uploads.cancel", "name" to line.name)))
@@ -662,9 +663,9 @@ private fun UploadLineView(line: UploadLine, busy: Boolean, tries: Int, session:
 /** How long after the answer to a "Retry" the upload may still show what it did before. */
 private const val REFUSED_MS = 150L
 
-/** "Retry" and "Discard" of a failed upload, read with the file's name. While its call runs they stay on (the keyboard's focus) and take no tap. */
+/** "Retry" and "Discard" of a failed upload, read with the file's name. While its call runs they stay on (the keyboard's focus) and take no tap. "Retry" [rests] while the room's keys load. */
 @Composable
-private fun FailedUploadButtons(line: UploadLine, busy: Boolean, session: RoomSession, onPress: () -> Unit) {
+private fun FailedUploadButtons(line: UploadLine, busy: Boolean, rests: Boolean, session: RoomSession, onPress: () -> Unit) {
     val retry = str(R.string.mobile_uploads_retry, line.name)
     val discard = str(R.string.mobile_uploads_discard, line.name)
     val working = str(R.string.mobile_details_busy)
@@ -674,7 +675,7 @@ private fun FailedUploadButtons(line: UploadLine, busy: Boolean, session: RoomSe
             onPress()
             session.retryUpload(line.id)
         }
-    }, modifier = said) {
+    }, enabled = !rests, modifier = said) {
         Text(str(R.string.room_timeline_retry), modifier = Modifier.semantics { contentDescription = retry })
     }
     TextButton(onClick = {

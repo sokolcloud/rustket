@@ -10,7 +10,7 @@
 //! account's.
 
 use rocketchat::ServerUrl;
-use rocketchat::models::{Message, MessageAttachment};
+use rocketchat::models::{Message, MessageAttachment, RoomType};
 use rustket_core::Workspace;
 use rustket_core::e2e::files::{self as e2e_files, FileRegistry};
 use rustket_core::e2e::memory::Why;
@@ -66,11 +66,21 @@ pub enum EncryptionBlock {
     RoomUnknown,
     /// The account's keys are locked: enter the passphrase.
     Locked,
-    /// The account is ready; the room's key has not arrived.
+    /// The account is ready and the room's handshake has ended without a key:
+    /// another member has to share it.
     WaitingKeys,
-    /// Encryption is not available for this room now (the keys are still
-    /// loading, or failed).
+    /// Encryption is not available for this room now (the account's keys
+    /// failed, or are disabled).
     Unavailable,
+    /// What is missing comes by itself: the account's keys are being loaded
+    /// (`Encryption::Loading`, after every return from the background), or
+    /// the room's own handshake has not ended (`RoomKeyState::Establishing`)
+    /// or not begun (encryption was just switched on in it). Not while keys
+    /// that failed are tried again: they stay `Unavailable`.
+    /// Nothing goes out. Keep the message field with what is typed in it and
+    /// its keyboard, its buttons off, and say `e2e.account_state_loading`
+    /// only when it lasts (`docs/mobile.md`, Writing in an encrypted room).
+    KeysLoading,
 }
 
 /// Why the person is asked before readable text goes into a room that was
@@ -270,7 +280,8 @@ pub enum EncryptedBody {
     /// (`Account.encryption_passphrase`). Not while the room's key is
     /// `WaitingKeys` or `Failed`: saving does not bring it.
     SavePassphrase,
-    /// The room's key has not arrived: another member has to share it. Also
+    /// The room's key has not arrived: another member has to share it. Never
+    /// while the room's handshake runs (`RoomKeyState::Establishing`). Also
     /// while a passphrase waits to be saved, and then for a `Failed` key too,
     /// as the composer's block says.
     WaitingKeys,
@@ -389,14 +400,63 @@ pub(crate) fn question(ws: &Workspace, rid: &str) -> Option<UnencryptedReason> {
 }
 
 /// The block of an encrypted room whose send mode is `Blocked` (the
-/// desktop's composer notice, `e2e::room::composer_block`).
+/// desktop's composer notice, `e2e::room::composer_block`, with a state of
+/// its own while the keys come by themselves).
 pub(crate) fn block(ws: &Workspace, rid: &str) -> EncryptionBlock {
-    match ws.e2e().map(|m| m.account_state()) {
-        _ if !outgoing::settings_loaded(ws) => EncryptionBlock::SettingsUnknown,
-        _ if !outgoing::room_known(ws, rid) => EncryptionBlock::RoomUnknown,
-        Some(AccountE2eState::EnterPassword { .. }) => EncryptionBlock::Locked,
-        Some(s) if s.is_ready() => EncryptionBlock::WaitingKeys,
-        _ => EncryptionBlock::Unavailable,
+    if !outgoing::settings_loaded(ws) {
+        return EncryptionBlock::SettingsUnknown;
+    }
+    if !outgoing::room_known(ws, rid) {
+        return EncryptionBlock::RoomUnknown;
+    }
+    let on = outgoing::settings(ws).enabled;
+    let Some(m) = ws.e2e() else {
+        return if on {
+            EncryptionBlock::KeysLoading
+        } else {
+            EncryptionBlock::Unavailable
+        };
+    };
+    match m.account_state() {
+        AccountE2eState::EnterPassword { .. } => EncryptionBlock::Locked,
+        // `Disabled` with encryption on: made, not started yet
+        // (`Encryption::Loading` too). Tried again after a failure they are
+        // failed until they are there.
+        AccountE2eState::Disabled | AccountE2eState::LoadingKeys if on && !m.keys_failed() => {
+            EncryptionBlock::KeysLoading
+        }
+        AccountE2eState::Ready | AccountE2eState::SavePassword => match m.room_state(rid) {
+            RoomE2eState::WaitingKeys | RoomE2eState::Error(_) => EncryptionBlock::WaitingKeys,
+            // The manager never makes a key for a room of another type.
+            RoomE2eState::Disabled if !takes_key(ws, rid) => EncryptionBlock::WaitingKeys,
+            // `Disabled`: the manager has not seen yet that the room is
+            // encrypted now.
+            _ => EncryptionBlock::KeysLoading,
+        },
+        AccountE2eState::Disabled
+        | AccountE2eState::LoadingKeys
+        | AccountE2eState::DisabledReadOnly
+        | AccountE2eState::Error(_) => EncryptionBlock::Unavailable,
+    }
+}
+
+/// Whether room `rid` is of a type that can be encrypted.
+fn takes_key(ws: &Workspace, rid: &str) -> bool {
+    ws.room(rid)
+        .is_some_and(|e| matches!(e.room_type(), RoomType::Private | RoomType::Direct))
+}
+
+/// The key of a room in `state`, the account's keys being loaded.
+fn key_state(state: &RoomE2eState) -> RoomKeyState {
+    match state {
+        RoomE2eState::NotStarted
+        | RoomE2eState::Establishing
+        | RoomE2eState::CreatingKeys
+        | RoomE2eState::KeysReceived => RoomKeyState::Establishing,
+        RoomE2eState::WaitingKeys => RoomKeyState::WaitingKeys,
+        RoomE2eState::Ready => RoomKeyState::Ready,
+        RoomE2eState::Disabled => RoomKeyState::Off,
+        RoomE2eState::Error(_) => RoomKeyState::Failed,
     }
 }
 
@@ -417,16 +477,7 @@ pub(crate) fn room(ws: &Workspace, rid: &str) -> RoomEncryption {
         };
     }
     let key = match ws.e2e() {
-        Some(m) if m.account_state().has_keys() => match m.room_state(rid) {
-            RoomE2eState::NotStarted
-            | RoomE2eState::Establishing
-            | RoomE2eState::CreatingKeys
-            | RoomE2eState::KeysReceived => RoomKeyState::Establishing,
-            RoomE2eState::WaitingKeys => RoomKeyState::WaitingKeys,
-            RoomE2eState::Ready => RoomKeyState::Ready,
-            RoomE2eState::Disabled => RoomKeyState::Off,
-            RoomE2eState::Error(_) => RoomKeyState::Failed,
-        },
+        Some(m) if m.account_state().has_keys() => key_state(&m.room_state(rid)),
         _ => RoomKeyState::Locked,
     };
     let sending = match send_mode(ws, rid) {

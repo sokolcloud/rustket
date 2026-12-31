@@ -855,7 +855,7 @@ impl Open {
 
     fn retry(&self, id: &str) {
         let (room, id) = (self.room.clone(), id.to_owned());
-        on_app(async move { room.retry_send(id).await }).unwrap();
+        on_app(async move { room.retry_send(id, false).await }).unwrap();
     }
 
     fn row(&self, id: &str) -> MessageRow {

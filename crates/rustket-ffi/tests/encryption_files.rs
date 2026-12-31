@@ -1389,8 +1389,10 @@ fn refused_uploads_send_nothing() {
     srv.set_setting("E2E_Enable_Encrypt_Files", json!(false));
     upload_routes(&srv, None);
     let r = reader(&srv, "e2e-files-refused", true);
+    // It says so also while the keys load.
     let t = r.obs.wait_timeline("files refused", |t| {
         t.header.upload == UploadAvailability::Encrypted
+            && t.header.send == rustket_ffi::SendAvailability::Allowed
     });
     assert!(!t.header.encryption.files_encrypted);
     let path = host_file("r.bin", b"hedgewick-refused");

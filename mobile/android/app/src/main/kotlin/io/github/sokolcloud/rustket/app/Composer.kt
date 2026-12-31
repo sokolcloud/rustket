@@ -93,8 +93,26 @@ object SendText {
         else -> text("room_timeline.not_sent")
     }
 
-    /** Why "Retry" of a message was refused: one accepted encrypted never goes out otherwise, also after a yes in the room ([header]). */
-    fun retryRefused(e: FfiException, header: RoomHeader?): LocalizedText {
+    /** A text tapped as encrypted ([sealed]) would now go out readable: it is not sent. */
+    fun lessSecret(e: FfiException, sealed: Boolean): LocalizedText? =
+        text("mobile.composer.less_secret").takeIf { sealed && e is FfiException.Refused && e.refusal == Refusal.ENCRYPTION_CHANGED }
+
+    /**
+     * Why a command typed under the closed lock is not run (commands go out readable, so they never run in an
+     * encrypted room): that, or that the room is not encrypted any more ([header]).
+     */
+    fun sealedCommand(header: RoomHeader?): LocalizedText = when {
+        EncryptionRules.sealed(header) || header == null -> text("mobile.e2e.slash_unavailable")
+        header.send is SendAvailability.EncryptionRequired || header.send is SendAvailability.AskUnencrypted -> encryptionRequired(header.send)
+        else -> text("mobile.composer.less_secret")
+    }
+
+    /**
+     * Why "Retry" of a message was refused: one accepted encrypted never goes out otherwise, also after a yes in the
+     * room ([header]). [sealed]: the closed lock was there at the tap.
+     */
+    fun retryRefused(e: FfiException, header: RoomHeader?, sealed: Boolean = false): LocalizedText {
+        lessSecret(e, sealed)?.let { return it }
         val encrypts = header?.encryption?.sending == SendEncryption.ENCRYPTED
         val only = e is FfiException.EncryptionRequired && header?.send == SendAvailability.Allowed && !encrypts
         return if (only) text("mobile.e2e.only_encrypted") else failure(e, header?.send)

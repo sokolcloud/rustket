@@ -86,10 +86,18 @@ interface RoomHandle {
      * Sends [text] quoting the messages [quoting] (ids of sent rows of this room); the new row's id.
      * [alsoToRoom]: a thread's reply is shown in the room too (ignored on a room). [forwarding]:
      * messages of other rooms, each chosen with [forwardMessage]; [text] may be empty with them.
+     * [onlyEncrypted]: refused (`EncryptionChanged`) when it would go out readable.
      */
-    suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean = false, forwarding: List<ForwardedMessage> = emptyList()): String
+    suspend fun send(
+        text: String,
+        quoting: List<String>,
+        alsoToRoom: Boolean = false,
+        forwarding: List<ForwardedMessage> = emptyList(),
+        onlyEncrypted: Boolean = false,
+    ): String
 
-    suspend fun retrySend(id: String)
+    /** [onlyEncrypted] as of [send]; refused so, the row stays as it is. */
+    suspend fun retrySend(id: String, onlyEncrypted: Boolean = false)
 
     /** The person's yes to the question [why] the header shows (`Room.write_unencrypted`); refused when it is not the open one. */
     suspend fun writeUnencrypted(why: UnencryptedReason)
@@ -277,10 +285,18 @@ class FfiRoomHandle(private val room: Room) : RoomHandle {
 
     override suspend fun loadOlder(): Boolean = room.loadOlder()
 
-    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean, forwarding: List<ForwardedMessage>): String =
-        room.send(text, SendOptions(quoting = quoting, alsoToRoom = alsoToRoom, forwarding = forwarding))
+    override suspend fun send(
+        text: String,
+        quoting: List<String>,
+        alsoToRoom: Boolean,
+        forwarding: List<ForwardedMessage>,
+        onlyEncrypted: Boolean,
+    ): String = room.send(
+        text,
+        SendOptions(quoting = quoting, alsoToRoom = alsoToRoom, forwarding = forwarding, onlyEncrypted = onlyEncrypted),
+    )
 
-    override suspend fun retrySend(id: String) = room.retrySend(id)
+    override suspend fun retrySend(id: String, onlyEncrypted: Boolean) = room.retrySend(id, onlyEncrypted)
 
     override suspend fun writeUnencrypted(why: UnencryptedReason) = room.writeUnencrypted(why)
 
@@ -1124,9 +1140,15 @@ class RoomSession(
      * Sends what [composer] holds (its text and quotes), if the room allows it ([send]). A quote
      * of a message above the loaded pages (kept across leaving the room or a restart) first
      * loads older pages until it is a row ([loadQuoted]): the facade quotes only those.
-     * [drawn]: what the pressed button was drawn for; false when nothing was begun.
+     * [drawn]: what the pressed button was drawn for; false when nothing was begun. [sealed]: the
+     * closed lock was there at the tap ([EncryptionRules.sealed]), so the text never goes out readable.
      */
-    fun send(composer: Composer, send: SendAvailability, drawn: ButtonDrawn = composer.state.value.button): Boolean {
+    fun send(
+        composer: Composer,
+        send: SendAvailability,
+        drawn: ButtonDrawn = composer.state.value.button,
+        sealed: Boolean = false,
+    ): Boolean {
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return false
         val out = composer.begin(send, drawn) ?: return false
         val alsoToRoom = thread != null && alsoSend.tap()
@@ -1139,7 +1161,7 @@ class RoomSession(
             if (!known && (command || out.quotes.isNotEmpty() || !draftCore.isNullOrEmpty())) flushDraft(out.text)
         }
         appScope.launch {
-            if (sendText(h, composer, out, alsoToRoom)) {
+            if (sendText(h, composer, out, alsoToRoom, sealed)) {
                 // No message ends its draft in the core. Now: once the room is left nobody could.
                 // A failure makes the text the core's draft again (`Room.run_command`).
                 synchronized(lock) { flushDraft(taken = true) }
@@ -1151,16 +1173,17 @@ class RoomSession(
 
     /**
      * The send of [out]; true when the facade answered that it is a command (`CommandNotSent`)
-     * and it quoted nothing: [runCommand] follows, the composer still sending.
+     * and it quoted nothing: [runCommand] follows, the composer still sending. One typed under
+     * the closed lock ([sealed]) is not run.
      */
-    private suspend fun sendText(h: RoomHandle, composer: Composer, out: Outgoing, alsoToRoom: Boolean): Boolean {
+    private suspend fun sendText(h: RoomHandle, composer: Composer, out: Outgoing, alsoToRoom: Boolean, sealed: Boolean): Boolean {
         try {
             try {
                 loadQuoted(h, out.quotes)
             } finally {
                 composer.lookingUp(false)
             }
-            h.send(out.text, out.quoting, alsoToRoom, out.forwarding)
+            h.send(out.text, out.quoting, alsoToRoom, out.forwarding, onlyEncrypted = sealed)
             composer.sent()
             if (thread != null) alsoSend.sent(flows.timeline.value?.thread?.alsoSendDefault)
             // The own message, also when the list was scrolled up (as the desktop).
@@ -1170,11 +1193,12 @@ class RoomSession(
             composer.refused(text("room_timeline.not_sent"))
             throw e
         } catch (e: FfiException) {
-            if (e is FfiException.Refused && e.refusal == Refusal.COMMAND_NOT_SENT && out.quotes.isEmpty()) return true
+            val command = e is FfiException.Refused && e.refusal == Refusal.COMMAND_NOT_SENT && out.quotes.isEmpty()
+            if (command && !sealed) return true
             log("send refused: ${e.javaClass.simpleName}")
             val now = published(h)
             composer.refused(
-                SendText.failure(
+                if (command) SendText.sealedCommand(now?.header) else SendText.lessSecret(e, sealed) ?: SendText.failure(
                     e,
                     now?.header?.send,
                     quoting = out.quotes.isNotEmpty(),
@@ -1261,8 +1285,12 @@ class RoomSession(
         }
     }
 
-    /** "Retry" of a failed message; one retry per message at a time. */
-    fun retrySend(id: String) {
+    /**
+     * "Retry" of a failed message, "Send now" of a waiting one; one per message at a time, none while the
+     * room's keys load ([EncryptionRules.held]). [sealed]: as of [send].
+     */
+    fun retrySend(id: String, sealed: Boolean = EncryptionRules.sealed(flows.timeline.value?.header)) {
+        if (EncryptionRules.held(flows.timeline.value?.header?.send)) return
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
         var taken = false
         retryingFlow.update { if (id in it) it else it + id.also { taken = true } }
@@ -1270,7 +1298,7 @@ class RoomSession(
         appScope.launch {
             try {
                 val before = published(h)
-                h.retrySend(id)
+                h.retrySend(id, onlyEncrypted = sealed)
                 // The facade published the retry before it answered.
                 val after = published(h)
                 if (before != null && after != null) failures.retried(id, before, after)
@@ -1279,7 +1307,9 @@ class RoomSession(
             } catch (e: FfiException) {
                 log("retry refused: ${e.javaClass.simpleName}")
                 // A row that went out meanwhile (no longer failed) has nothing to say.
-                if (RetryRules.stillFailed(flows.timeline.value, id)) post(SendText.retryRefused(e, flows.timeline.value?.header))
+                if (RetryRules.stillFailed(flows.timeline.value, id)) {
+                    post(SendText.retryRefused(e, flows.timeline.value?.header, sealed))
+                }
             } catch (e: Exception) {
                 log("retry failed: ${e.javaClass.simpleName}")
             } finally {

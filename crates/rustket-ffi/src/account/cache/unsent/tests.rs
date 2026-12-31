@@ -1163,6 +1163,7 @@ fn a_send_with_an_id_waits_for_the_saved_data() {
                 forwarding: Vec::new(),
                 also_to_room: false,
                 id,
+                only_encrypted: false,
                 reply: tx,
             },
         );

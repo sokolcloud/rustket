@@ -109,10 +109,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.RoomScreenRules
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.Encryption
+import io.github.sokolcloud.rustket.ffi.EncryptionBlock
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.AttachRules
@@ -125,6 +127,7 @@ import io.github.sokolcloud.rustket.app.ErrorText
 import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.app.FailedSaid
 import io.github.sokolcloud.rustket.app.FocusKeys
+import io.github.sokolcloud.rustket.app.HeldLine
 import io.github.sokolcloud.rustket.app.FollowRules
 import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.LaidOut
@@ -1157,11 +1160,14 @@ private fun ComposerArea(
     // Above the composer and its bars, in a bounded place; also where the user may not write now.
     val uploadsMax = QuoteBars.maxHeightDp(windowDp).coerceAtMost(UPLOADS_MAX_DP)
     // An encrypted room: the facade's block, with "Enter password" where the account asks for it.
-    if (send is SendAvailability.EncryptionRequired) {
+    val line = (send as? SendAvailability.EncryptionRequired)?.let { EncryptionRules.composer(it.block, encryption) }
+    if (line != null) {
         UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
-        EncryptionComposerLine(core, serverId, EncryptionRules.composer(send.block, encryption))
+        EncryptionComposerLine(core, serverId, line)
         return
     }
+    // Its keys load, as after each return: the field stays, and nothing goes out.
+    val held = EncryptionRules.held(send)
     val state by composer.state.collectAsStateWithLifecycle()
     // Before unencrypted text goes into a room that was encrypted: the question, over what is typed.
     val question = EncryptionRules.question(send)
@@ -1171,7 +1177,7 @@ private fun ComposerArea(
         return
     }
     val blocked = SendText.blocked(send)
-    if (blocked != null) {
+    if (blocked != null && !held) {
         UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
         Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
             Text(
@@ -1233,7 +1239,7 @@ private fun ComposerArea(
     // Back hides the list first (the keyboard, when up, takes the Back before it).
     BackHandler(enabled = suggestions != null) { suggester.dismiss() }
     val pick = { item: Suggestion ->
-        if (suggestions != null) {
+        if (suggestions != null && !held) {
             suggester.pick(item, suggestions)?.let { edit ->
                 val cursor = edit.cursor.toInt()
                 value = TextFieldValue(edit.text, TextRange(cursor))
@@ -1246,20 +1252,33 @@ private fun ComposerArea(
     val chosen = remember(suggestions?.items) { ChosenSuggestion() }
     // What the button would do, in the field and on it; the composer decides whether a press of the button drawn here counts.
     val drawn = state.button
-    val submit = { if (editing == null) session.send(composer, send, drawn) else session.actions.save(drawn) }
+    val sealed = EncryptionRules.sealed(header)
+    val submit = {
+        when {
+            held -> false
+            editing == null -> session.send(composer, send, drawn, sealed)
+            else -> session.actions.save(drawn)
+        }
+    }
     // The button takes its own focus away (nothing left to send, another button): on to the field.
     var onButton by remember { mutableStateOf(false) }
     val hadButton = onButton
     // A screen reader that pressed it too, or it would stand on a disabled button; and from the bars' own buttons.
     val saving = editing?.saving == true
     var pressed by remember(composer) { mutableStateOf(false) }
-    LaunchedEffect(editing == null, state.canSend || editing != null) {
+    LaunchedEffect(editing == null, !held && (state.canSend || editing != null)) {
         if (hadButton || pressed) composerFocus.goOn()
         pressed = false
     }
     // What happens to what is typed, as the facade says it.
-    val mark = EncryptionRules.sendingMark(header.encryption.sending, editing = editing != null)
+    val mark = EncryptionRules.sendingMark(header.encryption.sending, editing = editing != null, held = held)
     val hint = tr(EncryptionRules.fieldHint(header.encryption.sending, header.name, thread = session.thread != null))
+    val heldLine = remember(composer) { HeldLine() }
+    val keysLoad by heldLine.shown.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(heldLine, held, lifecycle) {
+        if (held) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { heldLine.watch() }
+    }
     // The field's row is served first (the only unweighted child): above it, what it leaves, the
     // uploads first (whole, as they always were), then the bars, which scroll in the rest. A tall
     // window shows them whole; a low one never squeezes the field below its line.
@@ -1267,10 +1286,11 @@ private fun ComposerArea(
         Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
             UploadsStrip(session, header, uploadsMax) { composerFocus.goOn() }
             // The suggestions' anchor (no height): under the uploads, over the bars, as before.
-            SuggestPopup(suggestions, session.key.serverId, clock, chosen, pick)
+            SuggestPopup(suggestions, session.key.serverId, clock, chosen, enabled = !held, pick)
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 if (alsoSend && !alsoInline) AlsoSendLine(session, alsoText)
                 state.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(tr(it)) } }
+                if (held && keysLoad) SendingLine(tr(EncryptionRules.blockText(EncryptionBlock.KEYS_LOADING)))
                 if (mark != null && !mark.encrypted) SendingLine(tr(mark.text))
                 if (state.lookingUp) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -1301,7 +1321,7 @@ private fun ComposerArea(
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(start = 8.dp, end = 4.dp, bottom = 4.dp)) {
             if (alsoInline) AlsoSendToggle(session, alsoText)
             if (AttachRules.shown(header.upload, send, editing = editing != null)) {
-                Box(Modifier.padding(bottom = 4.dp)) { AttachButton(onAttach) }
+                Box(Modifier.padding(bottom = 4.dp)) { AttachButton(enabled = AttachRules.takesTap(header.upload, send), onClick = onAttach) }
             }
             TextField(
                 value = value,
@@ -1337,11 +1357,11 @@ private fun ComposerArea(
             Spacer(Modifier.width(4.dp))
             Box(Modifier.onFocusChanged { onButton = it.hasFocus }) {
                 if (editing == null) {
-                    IconButton(onClick = { if (submit()) pressed = true }, enabled = state.canSend) {
+                    IconButton(onClick = { if (submit()) pressed = true }, enabled = state.canSend && !held) {
                         Icon(AppIcons.Send, contentDescription = str(R.string.room_composer_send))
                     }
                 } else {
-                    SaveButton(editing.saving, state.canSend, onSave = { if (submit()) pressed = true })
+                    SaveButton(editing.saving, state.canSend && !held, onSave = { if (submit()) pressed = true })
                 }
             }
         }
@@ -1366,7 +1386,7 @@ private fun SaveButton(saving: Boolean, enabled: Boolean, onSave: () -> Unit) {
     }
 }
 
-/** The line over the field where what is typed goes out unencrypted ([EncryptionRules.sendingMark]). */
+/** The line over the field: what is typed goes out unencrypted ([EncryptionRules.sendingMark]), or the room's keys load ([HeldLine]). */
 @Composable
 private fun SendingLine(said: String) {
     Text(

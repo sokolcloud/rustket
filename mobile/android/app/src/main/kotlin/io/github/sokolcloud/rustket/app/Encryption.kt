@@ -14,6 +14,7 @@ import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
+import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendEncryption
 import io.github.sokolcloud.rustket.ffi.UnencryptedReason
@@ -21,6 +22,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,6 +98,30 @@ data class EncryptedRoomBody(val title: LocalizedText, val text: LocalizedText, 
 
 /** The composer's line of an encrypted room: the sentence, and the action's label and what it opens. */
 data class EncryptionLine(val text: LocalizedText, val action: LocalizedText?, val opens: EncryptionOpen?)
+
+/**
+ * When the line over a held field stands ([EncryptionRules.held]): once the field was held and in sight for
+ * [AFTER_MS]; keys that are there sooner bring no line.
+ */
+class HeldLine(private val wait: suspend (Long) -> Unit = { delay(it) }) {
+    private val flow = MutableStateFlow(false)
+    val shown: StateFlow<Boolean> = flow.asStateFlow()
+
+    /** Runs while the field is held and in sight; the line goes when it ends. */
+    suspend fun watch() {
+        try {
+            wait(AFTER_MS)
+            flow.value = true
+            awaitCancellation()
+        } finally {
+            flow.value = false
+        }
+    }
+
+    companion object {
+        const val AFTER_MS = 1_000L
+    }
+}
 
 /** The composer's mark of what happens to what is typed: [encrypted] a lock described by [text], else [text] as a line. */
 data class SendingMark(val text: LocalizedText, val encrypted: Boolean)
@@ -270,7 +296,19 @@ object EncryptionRules {
         EncryptionBlock.LOCKED -> text("e2e.composer_locked")
         EncryptionBlock.WAITING_KEYS -> text("e2e.composer_waiting")
         EncryptionBlock.UNAVAILABLE -> text("e2e.composer_unavailable")
+        EncryptionBlock.KEYS_LOADING -> text("e2e.account_state_loading")
     }
+
+    /**
+     * The room's keys are being loaded ([send]: the header's), as after each return to the app: the
+     * composer's field stays with what is typed, and nothing goes out until the header says something else.
+     */
+    fun held(send: SendAvailability?): Boolean =
+        send is SendAvailability.EncryptionRequired && send.block == EncryptionBlock.KEYS_LOADING
+
+    /** The composer shows the closed lock: what is sent by a tap now never goes out unencrypted (`only_encrypted`). */
+    fun sealed(header: RoomHeader?): Boolean =
+        header != null && (header.encryption.sending == SendEncryption.ENCRYPTED || held(header.send))
 
     /** The question open in a room whose header says [send]; null without one. */
     fun question(send: SendAvailability): EncryptionQuestion? {
@@ -298,8 +336,12 @@ object EncryptionRules {
         SendEncryption.ENCRYPTED, SendEncryption.OFF -> false
     }
 
-    /** The composer's line for [block]: LOCKED opens the sheet while the account's state asks for the passphrase. */
-    fun composer(block: EncryptionBlock, e: Encryption): EncryptionLine {
+    /**
+     * The composer's line for [block], null where the field stays ([held]): LOCKED opens the sheet while the
+     * account's state asks for the passphrase.
+     */
+    fun composer(block: EncryptionBlock, e: Encryption): EncryptionLine? {
+        if (block == EncryptionBlock.KEYS_LOADING) return null
         val unlock = block == EncryptionBlock.LOCKED && e is Encryption.PassphraseNeeded
         return EncryptionLine(
             blockText(block),
@@ -314,12 +356,13 @@ object EncryptionRules {
      * edit (an edit keeps its message's own form: a plain message stays plain, as on the
      * desktop); [SendEncryption.NOT_ENCRYPTED] the desktop's hint as a visible line, also over an
      * edit and before anything is typed; [SendEncryption.OFF] nothing, nor [SendEncryption.AGREED],
-     * which the empty field says ([fieldHint]).
+     * which the empty field says ([fieldHint]). A field that is [held] keeps the closed lock.
      */
-    fun sendingMark(sending: SendEncryption, editing: Boolean): SendingMark? = when (sending) {
-        SendEncryption.ENCRYPTED -> if (editing) null else SendingMark(text("mobile.e2e.composer_encrypted"), encrypted = true)
-        SendEncryption.NOT_ENCRYPTED -> SendingMark(text("e2e.composer_unencrypted"), encrypted = false)
-        SendEncryption.OFF, SendEncryption.AGREED -> null
+    fun sendingMark(sending: SendEncryption, editing: Boolean, held: Boolean = false): SendingMark? = when {
+        held || sending == SendEncryption.ENCRYPTED ->
+            if (editing) null else SendingMark(text("mobile.e2e.composer_encrypted"), encrypted = true)
+        sending == SendEncryption.NOT_ENCRYPTED -> SendingMark(text("e2e.composer_unencrypted"), encrypted = false)
+        else -> null
     }
 
     /** The room's body for [enc] (null: the messages as usual); [room] is the room's name. */

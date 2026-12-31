@@ -434,7 +434,9 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   navigation), `EncryptedWritingTest` (the composer's mark per `sending`, no attach on
   `ENCRYPTED`, a file that could no longer be encrypted and a refused command's sentence, each
   new refusal of a send and an edit with the text kept, a failed encrypted row, the draft never on
-  disk, the composer's wiring), `FileRouteTest` (how a file would go from every header, the
+  disk, the composer's wiring, the field while the keys load and its line after a second, a text
+  or a command tapped as encrypted that does not go out readable), `EncryptionTableTest` (the
+  words, locks and actions against `mobile/rules/encryption.json`), `FileRouteTest` (how a file would go from every header, the
   warning and the send sheet's refusal line), `EncryptedFilesTest` (a received encrypted file's
   mark from `Attachment.encrypted` only, the file list's encrypted rows), `EncryptionQuestionTest`
   (the question per reason, its button's first 800 ms, the text kept, the yes with the reason shown,
@@ -1872,7 +1874,17 @@ would go out unencrypted too.
   follows `RoomEncryption.marked`. A notification offers no reply in an encrypted room.
 - A row with `MessageRow.openLock` carries an open lock where a decrypted one has its closed one, in
   the time's grey, described "Not encrypted" (`EncryptionRules.lock`).
-- The composer of `EncryptionRequired` says the desktop's line for its block (with "Enter
+- While the room's keys load (`EncryptionBlock.KEYS_LOADING`, `EncryptionRules.held`), as after each
+  return to the app, the field of the room and of a thread stays with its text, cursor, keyboard and
+  closed lock, and typing goes on. What sends rests in its place: the button, "Save" of an edit,
+  Ctrl+Enter, "+", the suggestions, "Retry" and "Send now" of a row and "Retry" of a file.
+  "Loading keys" stands over the field once this was in sight for a second (`HeldLine`).
+  The first header that says something else ends it.
+- A send, "Retry" and "Send now" say to the facade whether the closed lock was there at the tap
+  (`EncryptionRules.sealed`, `only_encrypted`). A text that would now go out unencrypted comes back
+  into the field, before what was typed since, with "Not sent: when you tapped, messages here were
+  encrypted. …"; a row stays, and a notice says it. A slash command typed under the lock is not run.
+- The composer of any other `EncryptionRequired` says the desktop's line for its block (with "Enter
   password" for `LOCKED` while the passphrase is needed); a refused or failed send without a block
   in the header says that encryption is not ready. Where `RoomHeader.send` allows it the composer
   works as in any room and says what happens to what is typed from `RoomEncryption.sending` alone

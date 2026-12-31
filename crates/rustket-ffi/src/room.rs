@@ -467,7 +467,9 @@ impl Room {
     /// `\/text` are plain text); `Refused { RoomNotWritable }` when the room does not
     /// accept messages from the user (the header's `send` says why);
     /// `EncryptionRequired` while the header's `send` is `EncryptionRequired`
-    /// or `AskUnencrypted`; `MessageTooLong` above the
+    /// or `AskUnencrypted`; `Refused { EncryptionChanged }` with
+    /// `options.only_encrypted` when the text would go out readable;
+    /// `MessageTooLong` above the
     /// server's limit or above 1 MiB of UTF-8 (then with `max` 349,525). With
     /// `forwarding`: `InvalidArgument` for a message not chosen,
     /// `Refused { MessageGone }` or `Refused { Encrypted }` for one that is by
@@ -484,6 +486,7 @@ impl Room {
             forwarding: options.forwarding,
             also_to_room: options.also_to_room,
             id: options.id,
+            only_encrypted: options.only_encrypted,
             reply,
         })
         .await
@@ -513,7 +516,10 @@ impl Room {
     /// longer accepts messages from the user, `EncryptionRequired` when nothing
     /// can be encrypted now, the person has to agree first
     /// (`SendAvailability::AskUnencrypted`), or the message was accepted for
-    /// encryption and would go out readable, `Refused { CommandNotSent }` for a command text;
+    /// encryption and would go out readable, `Refused { EncryptionChanged }`
+    /// with `only_encrypted` (as `SendOptions.only_encrypted`: the person saw
+    /// this room encrypt as they tapped) when the message would go out
+    /// readable, `Refused { CommandNotSent }` for a command text;
     /// the message then stays as it was. The same whole text goes out again
     /// (a quote reply with its links).
     ///
@@ -522,11 +528,17 @@ impl Room {
     /// stays `Sending` for up to 10 seconds a question and becomes `Sent` when
     /// it is there, or goes when it was deleted there since. `Network` while
     /// only saved data is shown.
-    pub async fn retry_send(&self, message_id: String) -> Result<(), FfiError> {
+    #[uniffi::method(default(only_encrypted = false))]
+    pub async fn retry_send(
+        &self,
+        message_id: String,
+        only_encrypted: bool,
+    ) -> Result<(), FfiError> {
         let handle = self.handle;
         self.ask(|reply| RoomCmd::Retry {
             handle,
             id: message_id,
+            only_encrypted,
             reply,
         })
         .await

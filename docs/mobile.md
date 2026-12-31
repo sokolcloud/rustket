@@ -936,7 +936,9 @@ the notice.
 - `RoomHeader.upload` (`UploadAvailability`): `Allowed`, `Off` (the server
   takes no files, `FileUpload_Enabled`), `OffInDirectMessages`
   (`FileUpload_Enabled_Direct` off and this is a direct message) or
-  `Blocked` (the room takes no messages from the user: `send` says why) or
+  `Blocked` (the room takes no messages from the user: `send` says why;
+  while `send` says `KeysLoading` the two `Off` values, and `Encrypted` where
+  no key would let a file go, are said instead) or
   `Encrypted` (files may not go unencrypted into this encrypted room and this
   device cannot encrypt them: `send_file` is refused
   `FilesMustBeEncrypted`).
@@ -947,8 +949,9 @@ the notice.
   (a question to the person: Writing into encrypted rooms, below), `NotJoined`,
   `Archived`, `Muted`, `ReadOnly`, `YouBlocked`, `BlockedByPartner`. `block` (`EncryptionBlock`)
   says what an encrypted room waits for, as the desktop's composer says it:
-  `SettingsUnknown`, `RoomUnknown`, `Locked` (the passphrase), `WaitingKeys`
-  (the room's key), `Unavailable`. `RoomHeader.encryption` (`RoomEncryption`):
+  `SettingsUnknown`, `RoomUnknown`, `Locked` (the passphrase), `KeysLoading`
+  (keep the field: Writing into encrypted rooms, below), `WaitingKeys`
+  (a member has to share the room's key), `Unavailable`. `RoomHeader.encryption` (`RoomEncryption`):
   End-to-end encryption, below. `RoomHeader.can_react`:
   whether reaction chips may be tapped (a member, not muted, and in a
   read-only room only where reacting is allowed: the core's `can_react`).
@@ -1357,7 +1360,7 @@ the notice.
   below). Not done here, unlike the desktop: mention groups, the
   confirmation before `@all`/`@here`. Sends use the account's REST client,
   not the session: one that is on its way goes on while the session
-  reconnects or the app is suspended, and settles after the room is closed. `retry_send(id)` sends a
+  reconnects or the app is suspended, and settles after the room is closed. `retry_send(id, only_encrypted)` sends a
   `Failed` message again under the same id with the same whole text (the
   room checks apply first); `discard(id)` removes a `Failed` or `Sending`
   row (one on its way may still arrive).
@@ -4912,6 +4915,8 @@ What a host reads:
   `WaitingKeys`, also while a passphrase waits to be saved, for a `key` that
   is `WaitingKeys` or `Failed`: only a member can share the key, or the
   facade tries again, and the account's own banner asks for the saving.
+  `WaitingKeys` is never said while the room's handshake runs
+  (`Establishing`).
 - The room list's preview, a thread list's row, a thread's title, a
   `tshow` row's excerpt and a `message_list` hit show a decrypted message's
   text, and the encrypted placeholder (`preview.encrypted`, an empty hit
@@ -4966,6 +4971,33 @@ read when the call is made:
   goes into a room that was encrypted (the core's rule, `docs/e2e.md`
   §7.6.1). A call made then is refused `EncryptionRequired` with nothing
   sent.
+- `KeysLoading`: the settings and the room are known, encryption is on, and
+  the keys are on their way: the account's are being loaded, as after every
+  return to the app, or they are there and the room's handshake has not ended
+  (`RoomKeyState::Establishing`) or not begun, as right after encryption was
+  switched on in the room. It is there also while the app is suspended
+  or offline over saved data. It passes by itself, so a host keeps the message
+  field with its text, cursor and keyboard, lets the person type on, and
+  switches off whatever sends (the button, the keyboard's send key, files, a
+  saved edit, "Retry" and "Send now"). `e2e.account_state_loading` stands over
+  the field once this lasted a second, and the closed lock stays. What is typed
+  is an encrypted room's text: in memory only. The first header that says
+  something else ends it. `WaitingKeys` follows only when the handshake ended
+  without a key; keys that failed or are disabled are `Unavailable`, and
+  failed ones stay so while they are tried again. So does a room whose key
+  could not be made: `WaitingKeys` until a later try worked.
+- `SendOptions.only_encrypted` and the second argument of `retry_send` (both
+  false by default) say that the person saw the closed lock at the tap
+  (`sending` `Encrypted`, or `KeysLoading`). A text that would go out readable
+  when its turn comes, because the room's or the server's encryption went off
+  or its key cannot be used, and a yes was given before, is then
+  `Refused { EncryptionChanged }`: nothing is made, a retried row stays as it
+  was. Give the text back with `mobile.composer.less_secret`; the next tap is
+  the person's word on what the room says by then. It changes nothing for a
+  text that goes out encrypted: that one, a retried row too, is accepted for
+  encryption with the call and stays so while it waits behind another message.
+  `run_command` has no such argument: do not run a command that was typed under
+  the closed lock.
 - The question: `why` (`UnencryptedReason`) is `RoomOff` (`e2e.ask_room_off`),
   `ServerOff` (`e2e.ask_server_off`) or `NoKey` (`e2e.ask_no_key`, with
   `e2e.ask_key_password` where `key_locked`, else `e2e.ask_key_member`).
@@ -4991,8 +5023,9 @@ read when the call is made:
   the room's own handshake ended without a key (it waits for another
   member, or failed). While the app is suspended, after a session start
   until the account's keys are loaded, while loading them failed, and while
-  the room's key is still being loaded, created or accepted, an encrypted
-  room is refused (`EncryptionRequired { block }`, `sending: Off`), also
+  the room's key is still being loaded, created (for the first time, not
+  after a try that failed) or accepted, an encrypted room is refused
+  (`EncryptionRequired { block }`, `sending: Off`), also
   where the server allows unencrypted messages: the key may be on the
   device, so nothing goes out as plain text (`dto::encryption::send_mode`).
 - The pending row shows the typed text at once (a decrypted row's lock
@@ -5008,7 +5041,7 @@ read when the call is made:
   encryption is only ever sent encrypted: its retry is refused
   `EncryptionRequired` while the room's key is not usable, also where the
   server allows unencrypted messages (a message accepted as plain text may
-  be encrypted by a later retry).
+  be encrypted by a later retry, and is held to that from then on).
 - An edit keeps what it began with. `edit_source` notes for the account
   whether the message was shown decrypted then (`account::actions::Edits`, the
   newest 64); if it was, `edit` encrypts or is
@@ -5116,7 +5149,11 @@ under the facade's send mode (`dto::encryption::upload_mode`): `Encrypted`
 where files may not go unencrypted and this device cannot encrypt them (the
 server's `E2E_Enable_Encrypt_Files` off, or no usable key, with unencrypted
 messages not allowed: `send_file` is `Refused { FilesMustBeEncrypted }`),
-`Blocked` while the room waits for its keys (`EncryptionRequired`),
+`Blocked` while the room waits for its keys (`EncryptionRequired`; a server
+that takes no files says so first while they load, and one whose files could
+not go with the keys either says `Encrypted`, so that a host keeps its attach
+button, switched off, only where there was one; `send_file` is refused
+`EncryptionRequired` then, whatever `upload` says),
 `Allowed` otherwise; where the server keeps files unencrypted but allows
 unencrypted messages, or the key is not usable and it allows them, files
 go as they are (as the desktop and the web send them).
@@ -5168,7 +5205,7 @@ What the host shows (from `RoomHeader`, before a file is picked):
 | encrypted, `upload` `Allowed`, `files_encrypted` false | **as it is**: the server keeps files unencrypted and allows unencrypted messages (texts may still go encrypted, `sending` `Encrypted`), or the key is not usable here (`sending` `NotEncrypted`), or encryption is off on the server (`sending` `Agreed`). In the first two cases refused `EncryptionChanged` without `FileOptions.readable` | a warning before a file is picked and beside each file in the confirmation: "files, and the message sent with them, are sent unencrypted in this room"; the confirmation's button says "Send unencrypted" (`room_composer.upload.send_readable`), takes a tap only once it was in sight, and alone passes `readable` |
 | encrypted, `upload` `Encrypted` | refused `FilesMustBeEncrypted` | no attach; `e2e.files_unencrypted_refused` |
 | `send` `AskUnencrypted`, `upload` `Blocked` | refused `EncryptionRequired` | no attach; an open confirmation shows the question, and its button ("Send unencrypted") is the yes and sends |
-| encrypted, `upload` `Blocked` | refused (`send` says why: `EncryptionRequired { block }`, or the room's own refusal) | no attach; the composer's notice |
+| encrypted, `upload` `Blocked` | refused (`send` says why: `EncryptionRequired { block }`, or the room's own refusal) | no attach; the composer's notice. Under `KeysLoading` the attach button stays, switched off |
 | `upload` `Off`, `OffInDirectMessages` | refused `UploadsOff` | no attach |
 
 The desktop's upload dialog warns and has such a button where a file goes
@@ -5346,7 +5383,8 @@ room list per `AccountSnapshot.encryption`, the passphrase sheet
 (`encryption_unlock`), a full-screen, secure window for a generated
 passphrase (`encryption_passphrase`, `encryption_passphrase_saved`), the
 key mark and the body of an encrypted room, the lock of a decrypted row and
-a placeholder per reason, the composer's line per `EncryptionBlock`, the
+a placeholder per reason, the composer's line per `EncryptionBlock` (the
+field itself under `KeysLoading`), the
 composer's lock (`SendEncryption::Encrypted`) or the desktop's line that
 messages go unencrypted (`NotEncrypted`), no attach button on
 `UploadAvailability::Encrypted`, and
@@ -5384,7 +5422,7 @@ have no default branch that would hide one. `Refusal`, with the sentence each wa
 | `EditUnreadable` | `edit`, `edit_source`: the encrypted message is not decrypted on this device | the desktop's "This encrypted message cannot be edited here" |
 | `EditUnavailable` | `edit`, `edit_source`: the room's key is not usable for an edit; `edit` of a message that was shown decrypted when its edit began and is not any more | the desktop's "Encrypted messages can't be edited until the room's encryption key is available" |
 | `EditStartUnknown` | `edit` of a message that is not shown decrypted, whose beginning is not known (the app was restarted under it), in a room that was encrypted | "The app was restarted during this edit. Copy your text, cancel, and edit the message again." |
-| `EncryptionChanged` | `Room.write_unencrypted`: the question the person answered is not the open one any more; `send_file`, `retry_upload`, an upload's start: the file would go out readable in an encrypted room and `FileOptions.readable` was not set; before the confirm of a file that went as it is: the room encrypts by then (`retry_upload` sends it encrypted) | "The encryption has just changed. Look at what the room says now." |
+| `EncryptionChanged` | `send`, `retry_send` with `only_encrypted`: the text would go out readable (its sentence there: `mobile.composer.less_secret`); `Room.write_unencrypted`: the question the person answered is not the open one any more; `send_file`, `retry_upload`, an upload's start: the file would go out readable in an encrypted room and `FileOptions.readable` was not set; before the confirm of a file that went as it is: the room encrypts by then (`retry_upload` sends it encrypted) | "The encryption has just changed. Look at what the room says now." |
 | `ChangedMeanwhile` | `edit` alone: the message's text is another than `base` says | "This message was changed elsewhere meanwhile. Saving again replaces that text." (then call without `base`) |
 | `CatchingUp` | `edit` alone: connected, but the newest messages are still on their way, so the edit cannot be judged yet | "The newest messages are still being loaded: nothing was changed. Save again in a moment." (keep the text and the `base`) |
 | `EditPlaintextRefused` | `edit`, `edit_source`: a plaintext message in an encrypted room where new messages do not go out unencrypted | the desktop's "This message was sent unencrypted and cannot be edited in an encrypted room" |
@@ -9232,6 +9270,7 @@ rule changes, change the table and both rules.
 | `threads.json` | Threads and their list, in Kotlin (`ThreadRules`, `AlsoSendBox`, `ThreadListRules`) and in Swift (the same names) | `ThreadsTableTest`, `ThreadsTableTests` |
 | `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) and in Swift (`RoomWriting`, `MessageEdit`) | `SaveButtonTest`, `SaveButtonTableTests` |
 | `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) and in Swift (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`) | `PeopleTableTest`, `PeopleTableTests` |
+| `encryption.json` | End-to-end encryption's words, locks and actions, in Kotlin (`EncryptionRules`, `SendText`) | `EncryptionTableTest`; written for the iPhone app as well |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 | `files.json` | Pictures and files, looked at and sent, in Kotlin (`ImageBox`, `TapRules`, `Staging`, `AttachRules`, `FileRoute`, `SendSheet`, `UploadStrip`, `UploadTexts`) and in Swift (`PicturePlace`, `PictureLook`, `PictureTap`; only `place` and `picture` so far) | `FilesTableTest`, `FilesTableTests` |
 
@@ -9741,8 +9780,9 @@ here is null.
 - `names`, the name it is sent under (`Staging.name`): `given` by the system,
   null for none; `type`, and the `extension` the system gives for that type,
   each null for none. At most 200 bytes of UTF-8, a short extension kept.
-- `button`, whether there is a button to choose files (`AttachRules.shown`):
-  `upload` and `send` of the room's header, `editing` a message.
+- `button`, whether there is a button to choose files (`AttachRules.shown`,
+  `takesTap`): `upload` and `send` of the room's header (`"keysLoading"`: the
+  block of that name), `editing` a message. `takesTap`: false also without one.
 - `route`, how a file would go (`FileRoute.of`): from `upload`, `send`,
   `encrypted`, `filesEncrypted` and `sending` of the header. `goes`: `"plain"`,
   `"encrypted"`, `"plainInEncryptedRoom"` (said before a file is chosen and
@@ -9769,6 +9809,46 @@ here is null.
   gone) and its own (null: not told); `key` with its arguments `count`, `file`
   and `rooms` (`room` in the sentence of one file), each null when the sentence
   has none.
+
+`encryption.json` has eight lists, each with every case there is
+(`EncryptionTableTest` demands them). A member of words is a text's key,
+without its arguments, or null for none. A state is `Encryption`: `"off"`,
+`"loading"`, `"passphraseNeeded"`, `"passphraseToSave"`, `"ready"`,
+`"readOnly"` or `"failed"`; `opens` is `"unlock"` (the passphrase sheet),
+`"save"` (the save screen) or null. The table holds one rule: where an app
+still differs, its reader names the difference.
+
+- `account`, the account's row and the banner above the room list
+  (`EncryptionRules.stateText`, `banner`, `opens`): `state`, a failed one as
+  `{"failed": {"failure", "retrying"}}`; `laterTapped`: "Later" was tapped;
+  `ourRetry`: a retry the person asked for is under way. `words`: the row's;
+  `banner`: null, or its `text`, `detail` and `action`, whether the action
+  `takesTap`, and whether it has "Later" (`later`); `opens`: what the action
+  and the row open.
+- `line`, what stands in the composer's place (`EncryptionRules.composer`,
+  `held`): `block` and the account's `state`. `held`: the field stays, with
+  nothing going out, and `words` is null; else `words`, `action` and `opens`
+  of the line.
+- `mark`, what the field says about what is typed (`EncryptionRules.sendingMark`,
+  `fieldHint`): `sending`, `held` (as in `line`; `sending` is `"off"` then) and
+  `editing` a message. `mark`: `"closed"`, `"open"` or null, with its `words`;
+  `emptyRoom` and `emptyThread`: the empty field's words.
+- `question`, the question before readable text (`EncryptionRules.question`):
+  `why` and `keyLocked`; `words`, and the `help` under them.
+- `lock`, the lock of a message (`EncryptionRules.lock`, `lockLabel`, `note`):
+  `encrypted` (an `EncryptedMark` or null) and `openLock` of its row. `lock`:
+  `"closed"`, `"open"` or null, with its `words`; `note`: the line under the
+  text.
+- `placeholder`, what stands for a message that is not shown
+  (`EncryptionRules.placeholder`, `placeholderOpens`): `reason`; `explained`:
+  the room's body says why; the account's `state`. `words`; `opensUnlock`: a
+  tap opens the passphrase sheet.
+- `body`, the room's body (`EncryptionRules.body`): `body`, or null for the
+  messages as usual; `shows`: null, or `title`, `words`, `action` and `opens`.
+- `tap`, a text that is sent, or sent again (`tapped`: `"send"`, `"retry"`):
+  `lock`, as in `mark`, at the tap; `now`: how it would go out when its turn
+  comes, `"encrypted"` or `"readable"`. `then`: `"sent"`, or `"back"` with
+  `words` (into the field; a row stays).
 
 `letter-avatar.json` has one member, `letter`:
 

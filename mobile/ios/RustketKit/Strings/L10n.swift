@@ -1369,6 +1369,17 @@ public enum L10n {
     /// This text stays only until the app is closed.
     public static let mobile_composer_kept_until_closed = LocalizedText(key: "mobile.composer.kept_until_closed", args: [])
 
+    /// Not sent: when you tapped, messages here were encrypted. If you send it now, it goes out unencrypted.
+    public static let mobile_composer_less_secret = LocalizedText(key: "mobile.composer.less_secret", args: [])
+
+    /// What you had not sent in an encrypted room is gone. Texts of encrypted rooms are not saved when the app is closed.
+    public static let mobile_composer_lost_encrypted = LocalizedText(key: "mobile.composer.lost_encrypted", args: [])
+
+    /// What you had not sent in %{room} is gone. Texts of encrypted rooms are not saved when the app is closed.
+    public static func mobile_composer_lost_in_room(room: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.composer.lost_in_room", args: [TextArg(name: "room", value: room.textValue)])
+    }
+
     /// Not connected to the server: the message was not sent.
     public static let mobile_composer_not_connected = LocalizedText(key: "mobile.composer.not_connected", args: [])
 
@@ -1564,11 +1575,17 @@ public enum L10n {
     /// Messages you send here are encrypted
     public static let mobile_e2e_composer_encrypted = LocalizedText(key: "mobile.e2e.composer_encrypted", args: [])
 
+    /// The copy stays on this device and leaves the clipboard after 10 minutes.
+    public static let mobile_e2e_copy_stays = LocalizedText(key: "mobile.e2e.copy_stays", args: [])
+
     /// Not sent: the file could no longer be encrypted
     public static let mobile_e2e_file_not_encrypted = LocalizedText(key: "mobile.e2e.file_not_encrypted", args: [])
 
     /// Files and the message with them are sent unencrypted in this room
     public static let mobile_e2e_files_unencrypted = LocalizedText(key: "mobile.e2e.files_unencrypted", args: [])
+
+    /// Not shown while the screen is recorded or shared.
+    public static let mobile_e2e_hidden_while_recorded = LocalizedText(key: "mobile.e2e.hidden_while_recorded", args: [])
 
     /// Lost this password? Reset your encryption keys in the web or desktop app. Older encrypted messages will then be unreadable.
     public static let mobile_e2e_lost_password_hint = LocalizedText(key: "mobile.e2e.lost_password_hint", args: [])
@@ -1578,6 +1595,9 @@ public enum L10n {
 
     /// It was written to be sent encrypted and is never sent unencrypted
     public static let mobile_e2e_only_encrypted = LocalizedText(key: "mobile.e2e.only_encrypted", args: [])
+
+    /// Until you save it, it is only on this device: a backup does not bring it to another one, and it is gone if you delete the app.
+    public static let mobile_e2e_only_here = LocalizedText(key: "mobile.e2e.only_here", args: [])
 
     /// An encryption password that was never saved is still stored on this device and will be deleted. To see and save it, cancel and sign in again.
     public static let mobile_e2e_remove_signed_out_body = LocalizedText(key: "mobile.e2e.remove_signed_out_body", args: [])
@@ -1603,6 +1623,9 @@ public enum L10n {
 
     /// After this the app will not show this password again. Have you saved it?
     public static let mobile_e2e_saved_confirm_body = LocalizedText(key: "mobile.e2e.saved_confirm_body", args: [])
+
+    /// Your screenshot shows the encryption password. Delete it once the password is in a safe place.
+    public static let mobile_e2e_screenshot_taken = LocalizedText(key: "mobile.e2e.screenshot_taken", args: [])
 
     /// Your E2E password could not be shown.
     public static let mobile_e2e_show_failed = LocalizedText(key: "mobile.e2e.show_failed", args: [])

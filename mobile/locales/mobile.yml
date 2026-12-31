@@ -877,6 +877,31 @@ mobile.e2e.only_encrypted:
   es: "Se escribió para enviarse cifrado y nunca se envía sin cifrar"
   th: "ข้อความนี้เขียนเพื่อส่งแบบเข้ารหัส และจะไม่ถูกส่งแบบไม่เข้ารหัส"
   zh: "此消息是为加密发送而写的，不会以未加密方式发送"
+# The iPhone shows these five first; Android's words when it does the same.
+mobile.e2e.copy_stays:
+  en: "The copy stays on this device and leaves the clipboard after 10 minutes."
+  ru: "Копия останется только на этом устройстве и через 10 минут исчезнет из буфера обмена."
+  es: "La copia se queda en este dispositivo y desaparece del portapapeles a los 10 minutos."
+  th: "สำเนาจะอยู่ในอุปกรณ์นี้เท่านั้น และจะหายไปจากคลิปบอร์ดหลังจาก 10 นาที"
+  zh: "副本仅保留在此设备上，10 分钟后会从剪贴板中清除。"
+mobile.e2e.only_here:
+  en: "Until you save it, it is only on this device: a backup does not bring it to another one, and it is gone if you delete the app."
+  ru: "Пока вы его не сохранили, он есть только на этом устройстве: резервная копия не перенесёт его на другое, а при удалении приложения он пропадёт."
+  es: "Mientras no la guardes, solo está en este dispositivo: una copia de seguridad no la lleva a otro y se pierde si eliminas la aplicación."
+  th: "จนกว่าคุณจะบันทึก รหัสผ่านนี้จะอยู่ในอุปกรณ์นี้เท่านั้น ข้อมูลสำรองจะไม่นำรหัสผ่านไปยังอุปกรณ์อื่น และรหัสผ่านจะหายไปหากคุณลบแอป"
+  zh: "在你保存之前，它只存在于此设备上：备份不会把它带到其他设备，删除应用后它也会丢失。"
+mobile.e2e.screenshot_taken:
+  en: "Your screenshot shows the encryption password. Delete it once the password is in a safe place."
+  ru: "На вашем снимке экрана виден пароль шифрования. Удалите снимок, когда сохраните пароль в надёжном месте."
+  es: "Tu captura de pantalla muestra la contraseña de cifrado. Elimínala cuando la contraseña esté en un lugar seguro."
+  th: "ภาพหน้าจอของคุณแสดงรหัสผ่านการเข้ารหัส ลบภาพนั้นเมื่อเก็บรหัสผ่านไว้ในที่ปลอดภัยแล้ว"
+  zh: "你的截屏中显示了加密密码。将密码妥善保存后，请删除该截屏。"
+mobile.e2e.hidden_while_recorded:
+  en: "Not shown while the screen is recorded or shared."
+  ru: "Не показывается, пока экран записывается или транслируется."
+  es: "No se muestra mientras se graba o se comparte la pantalla."
+  th: "จะไม่แสดงขณะบันทึกหรือแชร์หน้าจอ"
+  zh: "录制或共享屏幕时不显示。"
 mobile.e2e.file_not_encrypted:
   en: "Not sent: the file could no longer be encrypted"
   ru: "Не отправлено: файл больше не удаётся зашифровать"
@@ -1132,6 +1157,26 @@ mobile.composer.kept_until_closed:
   es: "Este texto se conserva solo hasta que se cierre la aplicación."
   th: "ข้อความที่พิมพ์ไว้จะอยู่จนกว่าจะปิดแอปเท่านั้น"
   zh: "此文本仅保留到应用关闭为止。"
+# A text tapped as encrypted comes back when it would now go out readable.
+mobile.composer.less_secret:
+  en: "Not sent: when you tapped, messages here were encrypted. If you send it now, it goes out unencrypted."
+  ru: "Не отправлено: когда вы нажали, сообщения здесь шифровались. Если отправить сейчас, сообщение уйдёт без шифрования."
+  es: "No se envió: cuando tocaste, los mensajes aquí se cifraban. Si lo envías ahora, saldrá sin cifrar."
+  th: "ยังไม่ได้ส่ง: ตอนที่คุณแตะ ข้อความที่นี่ยังเข้ารหัสอยู่ หากส่งตอนนี้ ข้อความจะถูกส่งแบบไม่เข้ารหัส"
+  zh: "未发送：你点按时，此处的消息是加密的。如果现在发送，消息将以未加密方式发出。"
+# At the next start, when the system ended the app with an unsent text of an encrypted room.
+mobile.composer.lost_in_room:
+  en: "What you had not sent in %{room} is gone. Texts of encrypted rooms are not saved when the app is closed."
+  ru: "То, что вы не отправили в %{room}, пропало. Тексты зашифрованных комнат не сохраняются при закрытии приложения."
+  es: "Se ha perdido lo que no habías enviado en %{room}. Los textos de las salas cifradas no se guardan al cerrar la aplicación."
+  th: "สิ่งที่คุณยังไม่ได้ส่งใน %{room} หายไปแล้ว ข้อความที่พิมพ์ไว้ในห้องที่เข้ารหัสจะไม่ถูกบันทึกเมื่อปิดแอป"
+  zh: "你在 %{room} 中未发送的内容已丢失。应用关闭时不会保存加密聊天室中的文本。"
+mobile.composer.lost_encrypted:
+  en: "What you had not sent in an encrypted room is gone. Texts of encrypted rooms are not saved when the app is closed."
+  ru: "То, что вы не отправили в зашифрованной комнате, пропало. Тексты зашифрованных комнат не сохраняются при закрытии приложения."
+  es: "Se ha perdido lo que no habías enviado en una sala cifrada. Los textos de las salas cifradas no se guardan al cerrar la aplicación."
+  th: "สิ่งที่คุณยังไม่ได้ส่งในห้องที่เข้ารหัสหายไปแล้ว ข้อความที่พิมพ์ไว้ในห้องที่เข้ารหัสจะไม่ถูกบันทึกเมื่อปิดแอป"
+  zh: "你在加密聊天室中未发送的内容已丢失。应用关闭时不会保存加密聊天室中的文本。"
 mobile.composer.unsaved:
   en: "What you have not sent cannot be saved on this device now. It stays only until the app is closed. Check the free space."
   ru: "То, что вы не отправили, сейчас нельзя сохранить на этом устройстве. Оно останется только до закрытия приложения. Проверьте, есть ли свободное место."

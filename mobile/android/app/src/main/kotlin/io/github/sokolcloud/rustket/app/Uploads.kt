@@ -26,10 +26,14 @@ object AttachRules {
     /**
      * Only where the header says files may be sent ([UploadAvailability.ALLOWED]: the desktop
      * draws no upload button otherwise), the user may write ([send]; the composer is a line
-     * otherwise), and no message is being edited.
+     * otherwise), and no message is being edited. In a held field ([EncryptionRules.held]) it stays
+     * but is off ([takesTap]).
      */
-    fun shown(upload: UploadAvailability, send: SendAvailability, editing: Boolean): Boolean =
-        upload == UploadAvailability.ALLOWED && send == SendAvailability.Allowed && !editing
+    fun shown(upload: UploadAvailability, send: SendAvailability, editing: Boolean): Boolean = !editing &&
+        (takesTap(upload, send) || upload == UploadAvailability.BLOCKED && EncryptionRules.held(send))
+
+    fun takesTap(upload: UploadAvailability, send: SendAvailability): Boolean =
+        upload == UploadAvailability.ALLOWED && send == SendAvailability.Allowed
 }
 
 /** How a file sent into the room now would go, as the room's header says ([of]). */

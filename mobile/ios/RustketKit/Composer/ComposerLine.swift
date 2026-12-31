@@ -71,6 +71,7 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
             case .locked: return L10n.e2e_composer_locked
             case .waitingKeys: return L10n.e2e_composer_waiting
             case .unavailable: return L10n.e2e_composer_unavailable
+            case .keysLoading: return L10n.e2e_account_state_loading
             }
         case .askUnencrypted(let why, _): return text(of: why)
         case .notJoined: return L10n.room_composer_block_not_subscribed

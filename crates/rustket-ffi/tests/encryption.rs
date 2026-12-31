@@ -2821,7 +2821,7 @@ fn a_failed_encrypted_message_is_not_restored() {
 
 /// The server allows unencrypted messages, the device has the keys: while
 /// the app has put them away (suspended) and after `resume` until they are
-/// loaded again (the key fetch held), the room is refused, `Unavailable`,
+/// loaded again (the key fetch held), the room is refused, `KeysLoading`,
 /// `sending: Off`; a failed encrypted row's retry and a new send go nowhere.
 /// Once the keys are back the retry goes out encrypted. Seen red with
 /// `send_mode` passing the core's `Unencrypted` through (the retry while
@@ -2845,7 +2845,7 @@ fn a_device_that_put_its_keys_away_sends_no_plain_text() {
     let refused_here = |t: &TimelineSnapshot| {
         t.header.send
             == SendAvailability::EncryptionRequired {
-                block: EncryptionBlock::Unavailable,
+                block: EncryptionBlock::KeysLoading,
             }
             && t.header.encryption.sending == SendEncryption::Off
     };
@@ -3026,7 +3026,7 @@ fn commands_stay_refused_and_files_go_encrypted_in_encrypted_rooms() {
 /// plain).
 #[test]
 fn a_room_whose_key_is_being_made_sends_no_plain_text() {
-    use rustket_ffi::{SendAvailability, SendEncryption};
+    use rustket_ffi::{EncryptionBlock, SendAvailability, SendEncryption};
     use support::rooms::{RoomRec, open, send};
 
     let (mock, _rooms) = mock(true);
@@ -3043,10 +3043,11 @@ fn a_room_whose_key_is_being_made_sends_no_plain_text() {
     let obs = RoomRec::new();
     let room = open(&s.account, ENC, &obs).unwrap();
     let t = obs.wait_timeline("the room", |t| t.header.encryption.encrypted);
-    assert!(
-        matches!(t.header.send, SendAvailability::EncryptionRequired { .. }),
-        "{:?}",
-        t.header.send
+    assert_eq!(
+        t.header.send,
+        SendAvailability::EncryptionRequired {
+            block: EncryptionBlock::KeysLoading
+        }
     );
     assert_eq!(t.header.encryption.sending, SendEncryption::Off);
     let marker = "thornbury-6230";
@@ -3461,15 +3462,388 @@ fn a_failure_of_the_keys_is_no_question() {
         refused(agree(&room, UnencryptedReason::NoKey)),
         Refusal::EncryptionChanged
     );
-    let t = room.snapshot();
-    assert!(
-        matches!(
-            t.header.send,
-            rustket_ffi::SendAvailability::EncryptionRequired { .. }
-        ),
-        "{:?}",
-        t.header.send
+    assert_eq!(
+        room.snapshot().header.send,
+        rustket_ffi::SendAvailability::EncryptionRequired {
+            block: rustket_ffi::EncryptionBlock::Unavailable
+        }
     );
+    room.detach();
+}
+
+/// The block of a room nothing goes into.
+fn blocked(t: &TimelineSnapshot) -> Option<rustket_ffi::EncryptionBlock> {
+    match t.header.send {
+        rustket_ffi::SendAvailability::EncryptionRequired { block } => Some(block),
+        _ => None,
+    }
+}
+
+/// After a return from the background the keys are loaded anew: until then the
+/// room says that they load and nothing else, then it takes texts again. Seen
+/// red with the block as it was (`Unavailable`).
+#[test]
+fn a_return_says_that_the_keys_load() {
+    use rustket_ffi::{EncryptionBlock, RoomKeyState, SendAvailability};
+    use support::rooms::{send, send_only_encrypted};
+
+    let w = writer("e2e-return", |_| {});
+    let before = w.obs.seen.lock().unwrap().timelines.len();
+    let gate = Gate::new();
+    w.mock
+        .route("GET", "/api/v1/e2e.fetchMyKeys", my_keys(true).held(&gate));
+    let rk = w.s.rk.clone();
+    block_on_foreign(async move { rk.suspend().await }).unwrap();
+    let fetched = w.mock.requests_to("GET", "/api/v1/e2e.fetchMyKeys").len();
+    w.s.rk.resume();
+    wait_until("the keys asked for again", || {
+        w.mock.requests_to("GET", "/api/v1/e2e.fetchMyKeys").len() > fetched
+    });
+    let t = w.obs.wait_timeline("the keys load", |t| {
+        blocked(t) == Some(EncryptionBlock::KeysLoading)
+    });
+    assert_eq!(t.header.encryption.key, RoomKeyState::Locked);
+    assert_eq!(t.header.encryption.body, None);
+    assert_eq!(w.s.account.state().encryption, Encryption::Loading);
+    for r in [
+        send(&w.room, "merlewood-1"),
+        send_only_encrypted(&w.room, "merlewood-2"),
+    ] {
+        assert_eq!(r, Err(FfiError::EncryptionRequired));
+    }
+
+    gate.open();
+    w.obs
+        .wait_timeline("open again", |t| t.header.send == SendAvailability::Allowed);
+    for t in &w.obs.seen.lock().unwrap().timelines[before..] {
+        assert!(
+            matches!(blocked(t), None | Some(EncryptionBlock::KeysLoading)),
+            "{:?}",
+            t.header.send
+        );
+        assert_eq!(t.header.encryption.body, None);
+    }
+    assert!(!all_traffic(&w.mock).contains("merlewood"));
+    w.room.detach();
+}
+
+/// A room without a key waits for a member only once its own handshake has
+/// ended without one: not while the account's keys load, and not while the
+/// room is looked at anew after them (its key was reset while the account was
+/// locked). Seen red with the block as it was; that such a room does not say
+/// so for a moment is held by the core's
+/// `an_unlocked_account_looks_at_every_room_anew`.
+#[test]
+fn a_room_waits_for_a_member_only_after_its_handshake() {
+    use rustket_ffi::{EncryptedBody, EncryptionBlock, RoomKeyState};
+    use support::rooms::{RoomRec, open, room_event};
+
+    let (mock, _rooms) = mock(true);
+    keyed(&mock, false, json!({}));
+    let gate = Gate::new();
+    mock.route("GET", "/api/v1/e2e.fetchMyKeys", my_keys(true).held(&gate));
+    let store = Arc::new(HostStore::default());
+    let s = signed_in(&mock, "e2e-then-waits", &store);
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    let t = obs.wait_timeline("the keys load", |t| {
+        blocked(t) == Some(EncryptionBlock::KeysLoading)
+    });
+    assert_eq!(t.header.encryption.body, None);
+    gate.open();
+    // No key on this device: the passphrase first.
+    obs.wait_timeline("locked", |t| blocked(t) == Some(EncryptionBlock::Locked));
+
+    // The room's key is another one by now, which this device cannot have.
+    mock.stream(
+        "stream-notify-user",
+        &format!("{UID}/rooms-changed"),
+        json!([
+            "updated",
+            room_event(
+                ENC,
+                json!({"encrypted": true, "e2eKeyId": "a-key-nobody-has", "topic": "reset"})
+            )
+        ]),
+    );
+    obs.wait_timeline("the reset", |t| t.header.topic.is_some());
+    assert_eq!(unlock(&s.account, &passphrase()), Ok(()));
+    let t = obs.wait_timeline("a member is waited for", |t| {
+        blocked(t) == Some(EncryptionBlock::WaitingKeys)
+    });
+    assert_eq!(t.header.encryption.key, RoomKeyState::WaitingKeys);
+    assert_eq!(t.header.encryption.body, Some(EncryptedBody::WaitingKeys));
+    for t in &obs.seen.lock().unwrap().timelines {
+        let waits = t.header.encryption.key == RoomKeyState::WaitingKeys;
+        assert_eq!(blocked(t) == Some(EncryptionBlock::WaitingKeys), waits);
+        assert_eq!(
+            t.header.encryption.body == Some(EncryptedBody::WaitingKeys),
+            waits
+        );
+        assert_ne!(blocked(t), Some(EncryptionBlock::Unavailable));
+    }
+    room.detach();
+}
+
+/// A text or a row the person saw go out encrypted (`only_encrypted`) is not
+/// made readable, whichever way the room became readable and although the
+/// person agreed to that: nothing is made, the row stays. Without the word it
+/// goes out as the header says. Seen red without `check_seen` in `send` and
+/// in `retry`.
+#[test]
+fn what_was_seen_encrypted_never_goes_out_readable() {
+    use rustket_ffi::SendAvailability;
+    use support::rooms::{
+        RoomRec, ThreadRoutes, open_thread, retry, retry_only_encrypted, room_event, send,
+        send_only_encrypted,
+    };
+
+    for why in [
+        UnencryptedReason::RoomOff,
+        UnencryptedReason::ServerOff,
+        UnencryptedReason::NoKey,
+    ] {
+        let w = writer(&format!("e2e-seen-{why:?}"), |m| {
+            m.set_setting(
+                "E2E_Allow_Unencrypted_Messages",
+                json!(why == UnencryptedReason::NoKey),
+            );
+        });
+        let _threads = ThreadRoutes::install(&w.mock, &w.rooms);
+        let tobs = RoomRec::new();
+        let thread = open_thread(&w.s.account, ENC, "b-1", &tobs).unwrap();
+        // As long as the room encrypts the word changes nothing.
+        let id = send_only_encrypted(&w.room, "seen-0").unwrap();
+        w.obs
+            .wait_timeline("sent", |t| support::rooms::is_sent(t, &id));
+        sent_messages(&w.mock).iter().for_each(assert_encrypted);
+
+        match why {
+            UnencryptedReason::RoomOff => room_says(&w.mock, false),
+            UnencryptedReason::ServerOff => server_says(&w.mock, "E2E_Enable", false),
+            UnencryptedReason::NoKey => w.mock.stream(
+                "stream-notify-user",
+                &format!("{UID}/rooms-changed"),
+                json!([
+                    "updated",
+                    room_event(
+                        ENC,
+                        json!({"encrypted": true, "e2eKeyId": "a-key-nobody-has"})
+                    )
+                ]),
+            ),
+        }
+        w.obs.wait_timeline("asked", |t| asked(t) == Some(why));
+        assert_eq!(
+            send_only_encrypted(&w.room, "seen-1"),
+            Err(FfiError::EncryptionRequired)
+        );
+        // The yes comes from the thread.
+        assert_eq!(agree(&thread, why), Ok(()));
+
+        for (place, room, obs) in [("room", &w.room, &w.obs), ("thread", &thread, &tobs)] {
+            let t = obs.wait_timeline("readable", |t| t.header.send == SendAvailability::Allowed);
+            let (rows, requests) = (t.rows.len(), sent_messages(&w.mock).len());
+            assert_eq!(
+                send_only_encrypted(room, "seen-2").map_err(|e| refused(Err::<(), _>(e))),
+                Err(Refusal::EncryptionChanged),
+                "{why:?} {place}"
+            );
+            assert_eq!(room.snapshot().rows.len(), rows, "{why:?} {place}");
+            assert_eq!(sent_messages(&w.mock).len(), requests, "{why:?} {place}");
+
+            // A row that was accepted readable and failed.
+            w.rooms.send_fail.store(1, Ordering::SeqCst);
+            let id = send(room, &format!("readable-{place}")).unwrap();
+            obs.wait_timeline("failed", |t| failed_row(t, &id));
+            let requests = sent_messages(&w.mock).len();
+            assert_eq!(
+                refused(retry_only_encrypted(room, &id)),
+                Refusal::EncryptionChanged,
+                "{why:?} {place}"
+            );
+            assert!(failed_row(&room.snapshot(), &id), "{why:?} {place}");
+            assert_eq!(sent_messages(&w.mock).len(), requests, "{why:?} {place}");
+            assert_eq!(retry(room, &id), Ok(()), "{why:?} {place}");
+            obs.wait_timeline("sent", |t| support::rooms::is_sent(t, &id));
+            let sent = sent_messages(&w.mock);
+            assert_eq!(sent.last().unwrap()["msg"], format!("readable-{place}"));
+        }
+        assert!(!all_traffic(&w.mock).contains("seen-"), "{why:?}");
+        thread.detach();
+        w.room.detach();
+    }
+}
+
+/// "Retry" under the closed lock on a row that was accepted readable: it waits
+/// behind another message, and the room turns readable, with a yes, before its
+/// turn. It does not go out then. Seen red without the seal in `retry`.
+#[test]
+fn a_row_retried_under_the_lock_never_goes_out_readable() {
+    use rustket_ffi::SendAvailability;
+    use support::rooms::{is_sent, retry_only_encrypted, send};
+
+    let w = writer("e2e-retry-sealed", |_| {});
+    let readable = || {
+        room_says(&w.mock, false);
+        w.obs
+            .wait_timeline("asked", |t| asked(t) == Some(UnencryptedReason::RoomOff));
+        assert_eq!(agree(&w.room, UnencryptedReason::RoomOff), Ok(()));
+        w.obs
+            .wait_timeline("readable", |t| t.header.send == SendAvailability::Allowed);
+    };
+    readable();
+    w.rooms.send_fail.store(1, Ordering::SeqCst);
+    let id = send(&w.room, "larkspur-1").unwrap();
+    w.obs.wait_timeline("failed", |t| failed_row(t, &id));
+    let first = sent_messages(&w.mock).len();
+
+    room_says(&w.mock, true);
+    w.obs.wait_timeline("encrypts again", encrypts);
+    let gate = Gate::new();
+    *w.rooms.send_gate.lock().unwrap() = Some(gate.clone());
+    let ahead = send(&w.room, "ahead").unwrap();
+    wait_until("the other one on its way", || {
+        sent_messages(&w.mock).len() == first + 1
+    });
+    assert_eq!(retry_only_encrypted(&w.room, &id), Ok(()));
+    readable();
+    gate.open();
+    w.obs
+        .wait_timeline("the other one sent", |t| is_sent(t, &ahead));
+    // Its turn would have come before this one's.
+    let last = send(&w.room, "after").unwrap();
+    w.obs
+        .wait_timeline("a later one sent", |t| is_sent(t, &last));
+    assert!(!is_sent(&w.room.snapshot(), &id));
+    let sent = sent_messages(&w.mock);
+    assert_eq!(sent.len(), first + 2);
+    assert!(sent[first..].iter().all(|m| m["_id"] != id.as_str()));
+    w.room.detach();
+}
+
+/// Keys that failed are tried again by themselves: the room does not say each
+/// time that they load, or the field would come and go. Seen red without
+/// `keys_failed` in `block`.
+#[test]
+fn failed_keys_do_not_load_anew_with_every_try() {
+    use rustket_ffi::{EncryptionBlock, SendAvailability};
+    use support::rooms::{RoomRec, open, room_event};
+
+    let (mock, _rooms) = mock(true);
+    keyed(&mock, true, json!({}));
+    let broken = || Reply::json(500, json!({"success": false, "error": "broken"}));
+    mock.route("GET", "/api/v1/e2e.fetchMyKeys", broken());
+    let store = Arc::new(HostStore::default());
+    let s = signed_in_with(&mock, "e2e-fails-on", &store, |sid| cache_key(&store, sid));
+    s.rec.wait_state("the failure", |x| failed(x).is_some());
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    let unavailable = |t: &TimelineSnapshot| blocked(t) == Some(EncryptionBlock::Unavailable);
+    obs.wait_timeline("failed", unavailable);
+
+    for (i, reply) in [broken(), broken(), my_keys(true)].into_iter().enumerate() {
+        let gate = Gate::new();
+        mock.route("GET", "/api/v1/e2e.fetchMyKeys", reply.held(&gate));
+        let account = s.account.clone();
+        let again = std::thread::spawn(move || retry(&account));
+        wait_encryption(&s.rec, "tried again", Encryption::Loading);
+        // A header made while they load.
+        let topic = format!("try {i}");
+        let mut r = room_event(
+            ENC,
+            json!({"e2eKeyId": field("room_kid"), "topic": topic.clone()}),
+        );
+        let at = r["_updatedAt"]["$date"].as_i64().unwrap() + i as i64;
+        r["_updatedAt"] = json!({ "$date": at });
+        mock.stream(
+            "stream-notify-user",
+            &format!("{UID}/rooms-changed"),
+            json!(["updated", r]),
+        );
+        obs.wait_timeline("the topic", |t| t.header.topic.as_ref() == Some(&topic));
+        for t in &obs.seen.lock().unwrap().timelines {
+            assert_eq!(blocked(t), Some(EncryptionBlock::Unavailable), "try {i}");
+        }
+        gate.open();
+        assert_eq!(again.join().unwrap(), Ok(()));
+    }
+    obs.wait_timeline("open", |t| t.header.send == SendAvailability::Allowed);
+    room.detach();
+}
+
+/// Encryption is switched on in an open room: its key is on its way, nobody is
+/// waited for, also while the keys' manager is still busy with another room and
+/// has not looked at this one. Seen red with every state of the room but `Establishing` said as
+/// `WaitingKeys`.
+#[test]
+fn a_room_just_encrypted_waits_for_nobody() {
+    use rustket_ffi::{EncryptionBlock, SendAvailability};
+    use support::rooms::{QUIET, RoomRec, open, room_event};
+
+    let (mock, _rooms) = mock(true);
+    never_encrypted(&mock);
+    let gate = Gate::new();
+    mock.route("POST", "/api/v1/e2e.setRoomKeyID", ok().held(&gate));
+    mock.route("POST", "/api/v1/e2e.updateGroupKey", ok());
+    let store = Arc::new(HostStore::default());
+    let s = signed_in_with(&mock, "e2e-just-on", &store, |sid| cache_key(&store, sid));
+    wait_encryption(&s.rec, "the keys", Encryption::Ready);
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    obs.wait_timeline("plain", |t| t.header.send == SendAvailability::Allowed);
+    let says = |rid: &str, extra: Value| {
+        mock.stream(
+            "stream-notify-user",
+            &format!("{UID}/rooms-changed"),
+            json!(["updated", room_event(rid, extra)]),
+        );
+    };
+    // The manager takes its rooms in order: the call held for this one stops it.
+    says(QUIET, json!({"t": "p", "encrypted": true}));
+    mock.wait_request(|r| r.is("POST", "/api/v1/e2e.setRoomKeyID"));
+    says(ENC, json!({"encrypted": true}));
+    let t = obs.wait_timeline("encrypted", |t| t.header.encryption.encrypted);
+    assert_eq!(blocked(&t), Some(EncryptionBlock::KeysLoading));
+    gate.open();
+    obs.wait_timeline("open", encrypts);
+    for t in &obs.seen.lock().unwrap().timelines {
+        assert!(
+            matches!(blocked(t), None | Some(EncryptionBlock::KeysLoading)),
+            "{:?}",
+            t.header.send
+        );
+    }
+    room.detach();
+}
+
+/// An encrypted room of a type no key is ever made for: its field is not
+/// held for ever. Seen red without `takes_key` in `block`.
+#[test]
+fn a_room_that_takes_no_key_is_not_loading() {
+    use rustket_ffi::EncryptionBlock;
+    use support::rooms::{RoomRec, open};
+
+    let (mock, _rooms) = mock(true);
+    keyed(&mock, false, json!({"t": "c"}));
+    let mut sub = support::rooms::subscription(ENC);
+    sub["t"] = json!("c");
+    mock.route(
+        "GET",
+        "/api/v1/subscriptions.get",
+        Reply::json(
+            200,
+            json!({"update": support::rooms::subscriptions_with(sub), "remove": [], "success": true}),
+        ),
+    );
+    let store = Arc::new(HostStore::default());
+    let s = signed_in_with(&mock, "e2e-channel", &store, |sid| cache_key(&store, sid));
+    wait_encryption(&s.rec, "the keys", Encryption::Ready);
+    let obs = RoomRec::new();
+    let room = open(&s.account, ENC, &obs).unwrap();
+    obs.wait_timeline("no key", |t| {
+        blocked(t) == Some(EncryptionBlock::WaitingKeys)
+    });
     room.detach();
 }
 

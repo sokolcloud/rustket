@@ -8,19 +8,28 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Refusal
+import io.github.sokolcloud.rustket.ffi.RoomEncryption
+import io.github.sokolcloud.rustket.ffi.RoomHeader
+import io.github.sokolcloud.rustket.ffi.RoomKeyState
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendEncryption
+import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import io.github.sokolcloud.rustket.ffi.UploadAvailability
 import io.github.sokolcloud.rustket.ffi.UploadRow
 import io.github.sokolcloud.rustket.ffi.UploadState
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -248,16 +257,171 @@ class EncryptedWritingTest {
         }
     }
 
+    private fun encrypted(send: SendAvailability, sending: SendEncryption = SendEncryption.OFF) =
+        header(send = send).copy(encryption = RoomEncryption(true, RoomKeyState.READY, null, sending))
+
+    private val loading = SendAvailability.EncryptionRequired(EncryptionBlock.KEYS_LOADING)
+
+    /** A return to the app: typing goes on while the keys load, nothing goes out, and the first other header ends it. */
+    @Test
+    fun whatIsTypedWhileTheKeysLoadStaysAndNothingGoesOut() = runBlocking<Unit> {
+        val s = opened()
+        val c = restedComposer()
+        val row = message("m", 1, delivery = Delivery.Failed(ErrorInfo(ErrorKind.Network, null)))
+        fun publish(h: RoomHeader) = room.publish(timeline(row).copy(header = h))
+        val only = CopyOnWriteArrayList<Boolean>()
+        room.goesReadable = { only += it }
+        publish(encrypted(SendAvailability.Allowed, SendEncryption.ENCRYPTED))
+        c.type("sloe")
+        val held = encrypted(loading)
+        publish(held)
+        s.timeline.await("held") { it?.header?.send == loading }
+        var text = "sloe"
+        for (letter in "berry") {
+            text += letter
+            c.type(text)
+            assertFalse(s.send(c, held.send, sealed = EncryptionRules.sealed(held)))
+        }
+        s.retrySend("m")
+        assertEquals("sloeberry", c.state.value.text)
+        assertNull(c.state.value.error)
+        assertTrue(s.retrying.value.isEmpty())
+        assertTrue(EncryptionRules.sealed(held))
+        // An edit is kept as well.
+        val composer = restedComposer()
+        var send: SendAvailability = SendAvailability.Allowed
+        val a = MessageActions(scope, appScope, { room }, composer, { posted += it }, {}, { send }, clock = AtomicLong(1_000)::get)
+        a.beginEdit("m")
+        composer.state.await("editing") { it.editing != null }
+        composer.type("hedgewick")
+        send = loading
+        assertFalse(a.save())
+        assertEquals(false, composer.state.value.editing?.saving)
+        assertEquals("hedgewick", composer.state.value.text)
+        assertTrue(room.calls.none { it.startsWith("send:") || it.startsWith("retry:") || it.startsWith("edit:") })
+
+        val ready = encrypted(SendAvailability.Allowed, SendEncryption.ENCRYPTED)
+        publish(ready)
+        s.timeline.await("ready") { it?.header?.send == SendAvailability.Allowed }
+        assertTrue(s.send(c, ready.send, sealed = EncryptionRules.sealed(ready)))
+        c.state.await("sent") { !it.sending }
+        assertTrue("send:sloeberry" in room.calls)
+        s.retrySend("m")
+        s.retrying.await("answered") { it.isEmpty() }
+        assertEquals(listOf(true, true), only.toList())
+        assertTrue(posted.isEmpty())
+        s.close()
+    }
+
+    /** The line waits its second out, and one that was not waited for never stands. */
+    @Test
+    fun theLineOverAHeldFieldStandsAfterASecond() = runBlocking<Unit> {
+        val waits = Channel<Long>(Channel.UNLIMITED)
+        val over = Channel<Unit>()
+        val line = HeldLine { waits.send(it); over.receive() }
+        val first = launch { line.watch() }
+        assertEquals(1_000L, waits.receive())
+        assertFalse(line.shown.value)
+        // The keys are there sooner.
+        first.cancelAndJoin()
+        assertFalse(line.shown.value)
+        val second = launch { line.watch() }
+        assertEquals(1_000L, waits.receive())
+        assertFalse(line.shown.value)
+        over.send(Unit)
+        line.shown.await("the line") { it }
+        second.cancelAndJoin()
+        assertFalse(line.shown.value)
+        assertResolvable(EncryptionRules.blockText(EncryptionBlock.KEYS_LOADING))
+    }
+
+    /** Tapped under the closed lock, back in front of what was typed since when it would go out readable. */
+    @Test
+    fun aTextTappedAsEncryptedComesBackBeforeItGoesOutReadable() = runBlocking<Unit> {
+        val s = opened()
+        val less = text("mobile.composer.less_secret")
+        assertResolvable(less)
+        val c = Composer()
+        room.publish(timeline().copy(header = encrypted(SendAvailability.Allowed, SendEncryption.ENCRYPTED)))
+        val answer = CountDownLatch(1)
+        room.goesReadable = { only ->
+            assertTrue(answer.await(30, TimeUnit.SECONDS))
+            if (only) throw FfiException.Refused(Refusal.ENCRYPTION_CHANGED)
+        }
+        c.type("sloeberry")
+        assertTrue(s.send(c, SendAvailability.Allowed, sealed = true))
+        c.type("typed since")
+        answer.countDown()
+        val after = c.state.await("back") { it.error != null }
+        assertEquals("sloeberry\ntyped since", after.text)
+        assertEquals(less, after.error)
+        // Without the lock at the tap the refusal keeps its own words.
+        val refused = FfiException.Refused(Refusal.ENCRYPTION_CHANGED)
+        assertEquals(text("mobile.refusal.encryption_changed"), SendText.retryRefused(refused, null))
+        assertEquals(less, SendText.retryRefused(refused, null, sealed = true))
+        s.close()
+    }
+
+    /** A command goes out readable: one typed under the closed lock is not run, also when the room is not encrypted any more. */
+    @Test
+    fun aCommandTappedAsEncryptedIsNotRun() = runBlocking<Unit> {
+        val s = opened()
+        room.sendAnswer = { throw FfiException.Refused(Refusal.COMMAND_NOT_SENT) }
+        val cases = listOf(
+            encrypted(SendAvailability.Allowed, SendEncryption.ENCRYPTED) to "mobile.e2e.slash_unavailable",
+            encrypted(loading) to "mobile.e2e.slash_unavailable",
+            encrypted(SendAvailability.EncryptionRequired(EncryptionBlock.LOCKED)) to "e2e.composer_locked",
+            encrypted(SendAvailability.AskUnencrypted(UnencryptedReason.ROOM_OFF, false)) to "mobile.e2e.answer_first",
+            encrypted(SendAvailability.Allowed, SendEncryption.AGREED) to "mobile.composer.less_secret",
+        )
+        for ((now, key) in cases) {
+            room.publish(timeline().copy(header = now))
+            val c = Composer()
+            c.type("/shrug quillmarsh")
+            assertTrue(s.send(c, SendAvailability.Allowed, sealed = true))
+            val after = c.state.await(key) { !it.sending }
+            assertEquals("/shrug quillmarsh", after.text)
+            assertEquals(text(key), after.error)
+            assertResolvable(text(key))
+        }
+        assertTrue(room.calls.none { it.startsWith("command:") })
+        s.close()
+    }
+
+    @Test
+    fun aHeldFieldRestsInItsPlace() {
+        val path = "src/main/kotlin/io/github/sokolcloud/rustket/ui/"
+        fun code(name: String) = SourceGuard.stripComments(
+            listOf(java.io.File(path + name), java.io.File("app/$path$name")).first { it.isFile }.readText(),
+        )
+        val screen = code("RoomScreen.kt")
+        val submit = screen.substringAfter("val submit = {").substringBefore("\n    }")
+        assertTrue(submit.substringAfter("when {").trim().startsWith("held -> false"))
+        for (part in listOf(
+            "if (blocked != null && !held) {",
+            "if (suggestions != null && !held) {",
+            "SaveButton(editing.saving, state.canSend && !held, ",
+            "AttachButton(enabled = AttachRules.takesTap(header.upload, send), onClick = onAttach)",
+            "if (held) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { heldLine.watch() }",
+            "if (held && keysLoad) SendingLine(",
+            "session.send(composer, send, drawn, sealed)",
+        )) assertTrue(part, part in screen)
+        // The field itself stays open.
+        assertTrue("readOnly = fieldReadOnly(saving)," in screen)
+        assertTrue("enabled = row.id !in retrying && !EncryptionRules.held(send)," in code("MessageRow.kt"))
+        assertTrue("}, enabled = !rests, modifier = said) {" in code("SendFiles.kt"))
+    }
+
     @Test
     fun theComposerSendsWhatTheHeaderSaysAndShowsTheMark() {
         val path = "src/main/kotlin/io/github/sokolcloud/rustket/ui/RoomScreen.kt"
         val file = listOf(java.io.File(path), java.io.File("app/$path")).firstOrNull { it.isFile } ?: error("$path not found")
         val code = SourceGuard.stripComments(file.readText())
         assertTrue(code.contains("val send = header.send\n"))
-        assertTrue(code.contains("val mark = EncryptionRules.sendingMark(header.encryption.sending, editing = editing != null)"))
+        assertTrue(code.contains("val mark = EncryptionRules.sendingMark(header.encryption.sending, editing = editing != null, held = held)"))
         assertTrue(code.contains("if (mark != null && !mark.encrypted) SendingLine(tr(mark.text))"))
         assertTrue(code.contains("leadingIcon = mark?.takeIf { it.encrypted }?.let { m -> { SendingLock(tr(m.text)) } },"))
         assertTrue(code.contains("if (AttachRules.shown(header.upload, send, editing = editing != null)) {"))
-        assertTrue(code.contains("IconButton(onClick = { if (submit()) pressed = true }, enabled = state.canSend) {"))
+        assertTrue(code.contains("IconButton(onClick = { if (submit()) pressed = true }, enabled = state.canSend && !held) {"))
     }
 }

@@ -79,13 +79,18 @@
     {"name": "longer, the end is too long for an extension", "given": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddd", "type": null, "extension": null, "sent": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
   ],
   "button": [
-    {"name": "files may be sent", "upload": "allowed", "send": "allowed", "editing": false, "shown": true},
-    {"name": "a message is being edited", "upload": "allowed", "send": "allowed", "editing": true, "shown": false},
-    {"name": "the field is a line", "upload": "allowed", "send": "readOnly", "editing": false, "shown": false},
-    {"name": "the server takes no files", "upload": "off", "send": "allowed", "editing": false, "shown": false},
-    {"name": "none in direct messages", "upload": "offInDirectMessages", "send": "allowed", "editing": false, "shown": false},
-    {"name": "files must be encrypted and cannot be", "upload": "encrypted", "send": "allowed", "editing": false, "shown": false},
-    {"name": "the room cannot be written to", "upload": "blocked", "send": "archived", "editing": false, "shown": false}
+    {"name": "files may be sent", "upload": "allowed", "send": "allowed", "editing": false, "shown": true, "takesTap": true},
+    {"name": "a message is being edited", "upload": "allowed", "send": "allowed", "editing": true, "shown": false, "takesTap": false},
+    {"name": "the field is a line", "upload": "allowed", "send": "readOnly", "editing": false, "shown": false, "takesTap": false},
+    {"name": "the server takes no files", "upload": "off", "send": "allowed", "editing": false, "shown": false, "takesTap": false},
+    {"name": "none in direct messages", "upload": "offInDirectMessages", "send": "allowed", "editing": false, "shown": false, "takesTap": false},
+    {"name": "files must be encrypted and cannot be", "upload": "encrypted", "send": "allowed", "editing": false, "shown": false, "takesTap": false},
+    {"name": "the room cannot be written to", "upload": "blocked", "send": "archived", "editing": false, "shown": false, "takesTap": false},
+    {"name": "the room's keys load: off, not away", "upload": "blocked", "send": "keysLoading", "editing": false, "shown": true, "takesTap": false},
+    {"name": "the keys load over an edit", "upload": "blocked", "send": "keysLoading", "editing": true, "shown": false, "takesTap": false},
+    {"name": "the keys load where the server takes no files", "upload": "off", "send": "keysLoading", "editing": false, "shown": false, "takesTap": false},
+    {"name": "the keys load, none in direct messages", "upload": "offInDirectMessages", "send": "keysLoading", "editing": false, "shown": false, "takesTap": false},
+    {"name": "the keys load where files must be encrypted and cannot be", "upload": "encrypted", "send": "keysLoading", "editing": false, "shown": false, "takesTap": false}
   ],
   "route": [
     {"name": "a room without encryption", "upload": "allowed", "send": "allowed", "encrypted": false, "filesEncrypted": false, "sending": "off", "goes": "plain", "why": null},

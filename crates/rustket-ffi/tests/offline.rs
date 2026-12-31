@@ -624,10 +624,9 @@ fn a_locked_cache_holds_up_neither_suspend_nor_the_account() {
     while !suspend.is_finished() {
         let asked = Instant::now();
         let r = room.clone();
-        let _ = support::rooms::call(
-            "retry_send",
-            async move { r.retry_send("none".into()).await },
-        );
+        let _ = support::rooms::call("retry_send", async move {
+            r.retry_send("none".into(), false).await
+        });
         slowest = slowest.max(asked.elapsed());
         assert!(started.elapsed() < WAIT, "suspend did not return");
     }
@@ -669,10 +668,9 @@ fn row_ids(t: &rustket_ffi::TimelineSnapshot) -> Vec<String> {
 /// after them and after their batch).
 fn barrier(room: &Arc<rustket_ffi::room::Room>) {
     let r = room.clone();
-    let b = support::rooms::call(
-        "retry_send",
-        async move { r.retry_send("none".into()).await },
-    );
+    let b = support::rooms::call("retry_send", async move {
+        r.retry_send("none".into(), false).await
+    });
     assert!(matches!(
         b,
         Err(rustket_ffi::FfiError::InvalidArgument { .. })

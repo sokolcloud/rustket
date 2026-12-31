@@ -328,7 +328,9 @@ pub enum Refusal {
     /// holds now. `Room.send_file`, `retry_upload` and a failed upload's row:
     /// the file would go out readable although the room is encrypted, and
     /// `FileOptions.readable` did not say that the person agreed. Sentence:
-    /// `mobile.refusal.encryption_changed`.
+    /// `mobile.refusal.encryption_changed`. `Room.send` and `retry_send` with
+    /// `only_encrypted`: the text would go out readable now. Nothing was sent:
+    /// keep the text. Sentence: `mobile.composer.less_secret`.
     EncryptionChanged,
     /// `Account.encryption_change_passphrase`: the new passphrase misses a
     /// rule of `encryption_passphrase_rules`. Nothing was sent. Sentence:

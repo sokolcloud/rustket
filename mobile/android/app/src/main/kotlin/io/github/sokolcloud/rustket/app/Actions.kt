@@ -575,9 +575,11 @@ class MessageActions(
      * same text again is no second change). A text changed elsewhere since the edit began is
      * said and not replaced; the next save replaces it. Runs on [appScope]: the facade
      * finishes a save when the room is left meanwhile, and its answer still ends the edit.
-     * [drawn]: what the pressed button was drawn for; false when nothing was begun.
+     * [drawn]: what the pressed button was drawn for; false when nothing was begun, as while the
+     * room's keys load ([EncryptionRules.held]).
      */
     fun save(drawn: ButtonDrawn = composer.state.value.button): Boolean {
+        if (EncryptionRules.held(send())) return false
         val h = handle() ?: return false
         val out = composer.beginSave(drawn) ?: return false
         appScope.launch {

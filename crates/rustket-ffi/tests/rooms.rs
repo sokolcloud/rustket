@@ -1290,7 +1290,7 @@ fn mark_read_one_in_flight_then_again() {
     let more = std::thread::spawn(move || {
         call("mark_read", async move {
             let barrier = async {
-                let answer = r.retry_send("none".into()).await;
+                let answer = r.retry_send("none".into(), false).await;
                 barrier_tx.send(()).unwrap();
                 answer
             };
@@ -1488,7 +1488,7 @@ fn read_result_of_a_closed_room_settles_nothing_after_reopening() {
     let explicit = std::thread::spawn(move || {
         call("mark_read", async move {
             let barrier = async {
-                let answer = r.retry_send("none".into()).await;
+                let answer = r.retry_send("none".into(), false).await;
                 barrier_tx.send(()).unwrap();
                 answer
             };

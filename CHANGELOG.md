@@ -95,6 +95,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in memory, save the new password before you close the app, as before.
 - Desktop and Android apps: an encrypted room no longer says that it waits for another
   member while its key is still being set up on this device.
+- Android app: with end-to-end encryption, the message field stays when you come back to
+  the app, with your text and the keyboard, and you can type on while the keys load. It
+  gave way to a line of text each time.
+- Android app: a message that you send while the room shows the closed lock is never sent
+  unencrypted. When the encryption ends at that moment, the text comes back into the
+  field and the app says why.
 
 ## [0.7.0] - 2026-12-30
 

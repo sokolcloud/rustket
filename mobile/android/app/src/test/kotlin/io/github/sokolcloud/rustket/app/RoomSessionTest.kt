@@ -122,16 +122,27 @@ class FakeRoom : RoomHandle {
         return olderAnswer
     }
 
-    override suspend fun send(text: String, quoting: List<String>, alsoToRoom: Boolean, forwarding: List<ForwardedMessage>): String {
+    /** Told whether each send and retry asked for encryption only; throws as the facade then does. */
+    var goesReadable: (onlyEncrypted: Boolean) -> Unit = {}
+
+    override suspend fun send(
+        text: String,
+        quoting: List<String>,
+        alsoToRoom: Boolean,
+        forwarding: List<ForwardedMessage>,
+        onlyEncrypted: Boolean,
+    ): String {
         calls += (if (quoting.isEmpty()) "send:$text" else "send:$text|quoting:${quoting.joinToString(",")}") +
             (if (alsoToRoom) "|also" else "") +
             (if (forwarding.isEmpty()) "" else "|forwarding:${forwarding.joinToString(",") { "${it.rid}/${it.id}" }}")
         check()
+        goesReadable(onlyEncrypted)
         return sendAnswer()
     }
 
-    override suspend fun retrySend(id: String) {
+    override suspend fun retrySend(id: String, onlyEncrypted: Boolean) {
         calls += "retry:$id"
+        goesReadable(onlyEncrypted)
         retryAnswer?.await()
     }
 
@@ -889,7 +900,7 @@ class RoomSessionTest {
         room.publish(timeline(message("m3", 1), message("m4", 2, delivery = Delivery.Failed(ErrorInfo(ErrorKind.Network, null)))))
         s.view.await("rows") { it.messages == 2 }
         val refusing = object : RoomHandle by room {
-            override suspend fun retrySend(id: String) {
+            override suspend fun retrySend(id: String, onlyEncrypted: Boolean) {
                 throw FfiException.Refused(Refusal.ROOM_NOT_WRITABLE)
             }
         }

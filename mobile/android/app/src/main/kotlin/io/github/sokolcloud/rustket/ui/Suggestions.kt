@@ -104,6 +104,7 @@ internal fun SuggestPopup(
     serverId: String,
     clock: () -> Long,
     chosen: ChosenSuggestion,
+    enabled: Boolean,
     onPick: (Suggestion) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -137,7 +138,7 @@ internal fun SuggestPopup(
                         chosen.shown = true
                         onDispose { chosen.shown = false }
                     }
-                    SuggestBox(list, serverId, clock, height, with(density) { at.width.toDp() }, chosen.index, onPick)
+                    SuggestBox(list, serverId, clock, height, with(density) { at.width.toDp() }, chosen.index, enabled, onPick)
                 }
             }
         }
@@ -152,6 +153,7 @@ private fun SuggestBox(
     height: SuggestHeight,
     width: Dp,
     chosen: Int?,
+    enabled: Boolean,
     onPick: (Suggestion) -> Unit,
 ) {
     Box {
@@ -209,7 +211,7 @@ private fun SuggestBox(
                     if (!whole) rows.scrollToItem(chosen)
                 }
                 LazyColumn(Modifier.weight(1f, fill = false), state = rows) {
-                    itemsIndexed(list.items) { i, item -> SuggestionRow(item, serverId, clock, chosen = i == chosen) { onPick(item) } }
+                    itemsIndexed(list.items) { i, item -> SuggestionRow(item, serverId, clock, chosen = i == chosen, enabled) { onPick(item) } }
                 }
             }
         }
@@ -257,7 +259,7 @@ internal fun Modifier.suggestKeys(list: SuggestList?, chosen: ChosenSuggestion, 
  * TalkBack. [chosen] by the keyboard: a fill and a border, the colour alone would hardly show.
  */
 @Composable
-private fun SuggestionRow(item: Suggestion, serverId: String, clock: () -> Long, chosen: Boolean, onClick: () -> Unit) {
+private fun SuggestionRow(item: Suggestion, serverId: String, clock: () -> Long, chosen: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val row = SuggestRules.row(item)
     val title = row.hint?.let { "${row.title} ${tr(it)}" } ?: row.title
     val second = row.subtitle ?: row.subtitleText?.let { tr(it) }
@@ -272,7 +274,7 @@ private fun SuggestionRow(item: Suggestion, serverId: String, clock: () -> Long,
             // The field keeps the focus and the keys: in a window of its own the first row would take the
             // ring, and it would stay there while the arrows choose another.
             .focusProperties { canFocus = false }
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = description
                 if (chosen) selected = true

@@ -807,7 +807,23 @@ pub fn send_quoting(room: &Arc<Room>, text: &str, quoting: &[&str]) -> Result<St
 
 pub fn retry(room: &Arc<Room>, id: &str) -> Result<(), FfiError> {
     let (r, id) = (room.clone(), id.to_owned());
-    call("retry_send", async move { r.retry_send(id).await })
+    call("retry_send", async move { r.retry_send(id, false).await })
+}
+
+/// `Room.send` of a text the person saw go out encrypted.
+pub fn send_only_encrypted(room: &Arc<Room>, text: &str) -> Result<String, FfiError> {
+    let (r, text) = (room.clone(), text.to_owned());
+    let options = rustket_ffi::SendOptions {
+        only_encrypted: true,
+        ..Default::default()
+    };
+    call("send", async move { r.send(text, options).await })
+}
+
+/// `Room.retry_send` of a row the person saw go out encrypted.
+pub fn retry_only_encrypted(room: &Arc<Room>, id: &str) -> Result<(), FfiError> {
+    let (r, id) = (room.clone(), id.to_owned());
+    call("retry_send", async move { r.retry_send(id, true).await })
 }
 
 pub fn mark_read(room: &Arc<Room>, threads: bool) -> Result<(), FfiError> {

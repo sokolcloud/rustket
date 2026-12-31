@@ -1265,6 +1265,7 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
     val timeline = session.timeline.collectAsStateWithLifecycle()
     val send by remember(timeline) { derivedStateOf { timeline.value?.header?.send } }
     val encrypts by remember(timeline) { derivedStateOf { timeline.value?.header?.encryption?.sending == SendEncryption.ENCRYPTED } }
+    val sealed by remember(timeline) { derivedStateOf { EncryptionRules.sealed(timeline.value?.header) } }
     val lines = RowTexts.failed(row.delivery, send, encrypts, row.maybeSent, row.lostWithApp)
     val waits = row.delivery is Delivery.Waiting
     Column {
@@ -1274,11 +1275,11 @@ private fun Failed(session: RoomSession, row: MessageRow, toRow: () -> Unit, toF
             val again = RowTexts.sendButton(row.delivery)
             if (again != null) TextButton(
                 onClick = {
-                    session.retrySend(row.id)
+                    session.retrySend(row.id, sealed)
                     say(sending)
                     toRow()
                 },
-                enabled = row.id !in retrying,
+                enabled = row.id !in retrying && !EncryptionRules.held(send),
             ) {
                 Text(tr(again))
             }
