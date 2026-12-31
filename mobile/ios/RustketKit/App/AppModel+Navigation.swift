@@ -90,7 +90,8 @@ extension AppModel {
 
     /// From the rooms of the shown workspace, while they are in front; a room only when it is in the list.
     public func open(_ place: HomePlace) {
-        guard case .home(let id) = screen, showsRooms(of: id), let rooms = account(id)?.rooms else { return }
+        guard place != .notices, case .home(let id) = screen, showsRooms(of: id), let rooms = account(id)?.rooms
+        else { return }
         var row: RoomRow?
         var places = [place]
         if case .chat(let chat) = place {
@@ -102,6 +103,15 @@ extension AppModel {
         navigator.path = HomePath(server: id, places: places)
         rooms.open(row)
         rooms.letGo()
+    }
+
+    /// From "My account", while it is in front.
+    public func openNotices() {
+        guard !closed, case .home(let id) = screen, !browser.isUp, leave.ask == nil, warning == nil,
+            let next = PathRules.noticing(from: places)
+        else { return }
+        dropRequest()
+        navigator.path = HomePath(server: id, places: next)
     }
 
     /// What the back swipe leaves of the places. Anything else that a stack writes is out of date.
@@ -144,7 +154,7 @@ extension AppModel {
             switch $0 {
             case .chat(let chat): chat.rid != rid
             case .threads(let other): other != rid
-            case .account: true
+            case .account, .notices: true
             }
         }
         navigator.path = places.isEmpty ? nil : HomePath(server: id, places: places)

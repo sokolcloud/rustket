@@ -22,6 +22,8 @@ public enum HomePlace: Hashable, Sendable, Unprinted {
     /// The list of the threads of a room, over the room.
     case threads(rid: String)
     case account
+    /// The third-party notices, over "My account".
+    case notices
 
     /// The page of the room itself.
     public static func room(rid: String) -> HomePlace { .chat(Chat(rid: rid)) }
@@ -56,6 +58,11 @@ enum PathRules {
     /// The places with a thread on top that was chosen in that list: back leads to the list.
     static func choosing(_ thread: Chat, from places: [HomePlace]) -> [HomePlace] {
         listing(thread.rid, from: places) + [.chat(thread)]
+    }
+
+    /// The places with the third-party notices on top. Nil: "My account" is not, and only from there they open.
+    static func noticing(from places: [HomePlace]) -> [HomePlace]? {
+        places.last == .account ? places + [.notices] : nil
     }
 }
 

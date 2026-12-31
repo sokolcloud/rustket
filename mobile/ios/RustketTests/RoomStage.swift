@@ -26,6 +26,7 @@ final class RoomStage {
         let app: AppModel
         let shown: Shown
         let pictures: PictureLoaders?
+        let notices: NoticesFile?
 
         var body: some View {
             Group {
@@ -37,6 +38,7 @@ final class RoomStage {
             }
             .modifier(MessageBar(messages: app.messages, covered: false))
             .environment(\.texts, shown.texts)
+            .environment(\.notices, notices)
             .environment(\.scenePhase, shown.phase)
             .environment(
                 \.openURL,
@@ -60,12 +62,12 @@ final class RoomStage {
     private var revision: UInt64 = 10
     private let start = Date()
 
-    /// `pictures`: with the app's own root around the rooms, which gives them these.
+    /// `pictures`: with the app's own root around the rooms, which gives them these. `notices`: never the bundle's.
     init(
         _ language: TextLanguage = .en, rooms: [RoomRow] = [Records.row(RoomStage.rid), Records.row("random")],
         size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light, hasOther: Bool = false,
         clock: ModelClock = .system, texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil,
-        pictures: PictureLoaders? = nil
+        pictures: PictureLoaders? = nil, notices: NoticesFile? = nil
     ) async throws {
         for (id, account) in [("a", account), ("b", other)] {
             account.set(Records.info(id, username: "maya"))
@@ -89,7 +91,8 @@ final class RoomStage {
         try await waitUntil("the rooms") { self.app.screen == .home(id: "a") }
         window.traitOverrides.preferredContentSizeCategory = size
         window.overrideUserInterfaceStyle = style
-        window.rootViewController = UIHostingController(rootView: Root(app: app, shown: shown, pictures: pictures))
+        window.rootViewController = UIHostingController(
+            rootView: Root(app: app, shown: shown, pictures: pictures, notices: notices))
         // Of a window that is not the key one nothing counts as read.
         window.makeKeyAndVisible()
     }

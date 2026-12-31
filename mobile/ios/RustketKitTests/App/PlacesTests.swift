@@ -127,6 +127,67 @@ final class PlacesTests: XCTestCase {
         XCTAssertEqual(app.places, [])
     }
 
+    func testTheNoticesOpenOnlyFromMyAccount() async {
+        app.openNotices()
+        XCTAssertEqual(app.places, [])
+        app.open(.notices)
+        XCTAssertEqual(app.places, [])
+        app.open(room)
+        app.openNotices()
+        XCTAssertEqual(app.places, [room])
+        app.setPath([], for: "a")
+        app.open(.account)
+        app.openNotices()
+        XCTAssertEqual(app.places, [.account, .notices])
+        // A second tap on the line that is still under the finger.
+        app.openNotices()
+        XCTAssertEqual(app.places, [.account, .notices])
+        app.setPath([.account], for: "a")
+        XCTAssertEqual(app.places, [.account])
+        app.openNotices()
+        app.select("b")
+        XCTAssertEqual(app.places, [])
+        app.select("a")
+        XCTAssertEqual(app.places, [])
+    }
+
+    func testNoNoticesUnderAQuestionOrALinksWarning() async throws {
+        app.open(.account)
+        app.leave.ask(.remove, serverId: "a")
+        try await waitUntil("the question") { app.leave.ask != nil }
+        app.openNotices()
+        XCTAssertEqual(app.places, [.account])
+        app.leave.cancel()
+        try await waitUntil("no question") { app.leave.ask == nil }
+        core.onLink { _ in .otherOrigin(serverId: "a", url: "http://a.example.com:8080") }
+        app.handleLink("rocketchat://x")
+        try await waitUntil("the warning") { app.warning != nil }
+        app.openNotices()
+        XCTAssertEqual(app.places, [.account])
+    }
+
+    /// As "My account" itself.
+    func testWhatClosesTheNotices() async throws {
+        func enter() {
+            app.open(.account)
+            app.openNotices()
+            XCTAssertEqual(app.places, [.account, .notices])
+        }
+        enter()
+        core.onLink { _ in .openRoom(serverId: "a", rid: "random", path: nil, messageId: nil) }
+        app.handleLink("rocketchat://x")
+        try await waitUntil("the room of the link") { app.places == [.room(rid: "random")] }
+        app.setPath([], for: "a")
+        enter()
+        // They do not hang on a room.
+        try await publish(rooms(11, "random"))
+        XCTAssertEqual(app.places, [.account, .notices])
+        try await publish(a, .suspended, user: "alice")
+        XCTAssertEqual(app.places, [.account, .notices])
+        try await publish(a, .signedOut(reason: .forceLogout))
+        XCTAssertNil(app.navigator.path)
+    }
+
     /// Two quick taps, on a row and on one's own avatar.
     func testASecondTapReplacesNoPage() async throws {
         app.open(room)

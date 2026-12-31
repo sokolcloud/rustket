@@ -200,6 +200,13 @@ it. A stack that begins with a page (a link into another workspace) draws its ro
 before that way is told: so not only the root but each page, too, has a view that finds UIKit's stack. It knows for which
 place it is drawn: the number of pages can be right with another room on the last one.
 
+"Third-party notices" (`NoticesScreen`) is a place over "My account" and opens only from there; whatever closes "My
+account" closes it. The line that leads there stands over the buttons, and only when the app's bundle has the file
+(`NoticesFile.bundled`, asked for once): a build without the device's slice has none. The Kit reads the file off the main
+actor and cuts it as Android does (`NoticeBlocks`: at blank lines, 4000 UTF-16 units at most, never within a character), a
+lazy stack shows the blocks, and the text goes with the page. The titles that `packaging/notices.py` draws between two
+lines of 78 "-" or "=" are headings, shown without these lines. Text can be selected within one block (`textSelection`).
+
 - **The list is a `UICollectionView`, not a `List`** (`Screens/RoomCollection.swift`). A `List` jumps when
   its rows change without an animation, and keeps its place with one only under conditions that Apple does not
   promise. The cells draw SwiftUI (`RoomLine`) and keep no state; a line that changes is configured again,
@@ -720,6 +727,7 @@ What the walks find on the pages by its identifier:
 | `thread.replies` | the line with the number of the replies, under the first message; `timeline.retry` and `timeline.older` stand in it as in a room |
 | `row.<message id>.thread`, `row.<message id>.inThread` | the ways to the thread, within a row of the room: "3 replies" under a message, and "Replied in a thread" over a reply |
 | `home.missing` | in "My account": what this version cannot do |
+| `home.notices`, `notices.<n>`, `notices.loading` | the way to the third-party notices in "My account"; their blocks, from 0, and the ring of a file that takes long |
 
 `room.title`, `room.opening`, `room.typing`, `room.bottom` and `room.note` begin like the row of a room: a walk that looks for
 rows by `room.` does so on the page of the rooms.

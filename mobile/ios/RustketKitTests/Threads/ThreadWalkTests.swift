@@ -286,7 +286,7 @@ final class ThreadWalkTests: ThreadTestCase {
             switch place {
             case .chat(let chat): chat.rid == rid
             case .threads(let other): other == rid
-            case .account: false
+            case .account, .notices: false
             }
         }
         sentences = 1
@@ -520,6 +520,7 @@ final class ThreadWalkTests: ThreadTestCase {
         case .chat(let chat): chat.rid + (chat.thread.map { "/\($0)" } ?? "")
         case .threads(let rid): rid + "#"
         case .account: "account"
+        case .notices: "notices"
         }
     }
 }

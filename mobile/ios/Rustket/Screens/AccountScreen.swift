@@ -9,6 +9,7 @@ struct AccountScreen: View {
     let account: AccountModel
 
     @Environment(\.texts) private var texts
+    @Environment(\.notices) private var notices
 
     var body: some View {
         ScreenColumn(background: Color(.systemGroupedBackground), underBar: true) {
@@ -39,6 +40,7 @@ struct AccountScreen: View {
                 .font(.footnote)
                 .foregroundStyle(Color(.secondaryText))
                 .accessibilityIdentifier("home.missing")
+            if notices != nil { NoticesLine { app.openNotices() } }
             VStack(spacing: 12) {
                 LogoutButton(app: app, account: account)
                 SecondaryButton(label: L10n.status_menu_remove_server, role: .destructive) {

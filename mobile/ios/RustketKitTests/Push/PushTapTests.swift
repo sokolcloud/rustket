@@ -127,6 +127,8 @@ final class PushTapTests: XCTestCase {
         XCTAssertEqual(app.selectedAccount?.id, "b")
         XCTAssertTrue(app.places == [.room(rid: "other"), .chat(Chat(rid: "other", thread: "thread"))])
         app.open(.account)
+        app.openNotices()
+        XCTAssertEqual(app.places.count, 2)
         // Without a room: the list of its workspace.
         try await open("a")
         isAt("a")
