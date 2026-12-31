@@ -257,6 +257,23 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
 
     // Only plain text goes in
 
+    /// The system offers "Paste" in a text view for a text alone, whatever its `pasteConfiguration` accepts. Any other
+    /// view answers by that: whether a picture is there, and nothing of it is read.
+    private let asked: UIView = {
+        let view = UIView()
+        view.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [UTType.image.identifier])
+        return view
+    }()
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), takesPictures, isFirstResponder,
+            asked.canPerformAction(action, withSender: sender)
+        {
+            return true
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
     #if DEBUG
         override func paste(_ sender: Any?) {
             PasteNotes.noteBoard("asked")

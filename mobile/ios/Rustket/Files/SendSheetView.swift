@@ -26,6 +26,7 @@ struct SendSheetView: View, Unprinted {
     @Environment(\.verticalSizeClass) private var height
     /// What stands in the field: the sheet can take less of it.
     @State private var words = ""
+    @FocusState private var isTyped: Bool
     /// When a file came or went: the cross of another one may stand under the finger now.
     @State private var changedAt: ContinuousClock.Instant?
 
@@ -114,11 +115,15 @@ struct SendSheetView: View, Unprinted {
             TextField(text: $words, prompt: name.foregroundStyle(Color(.secondaryText)), axis: .vertical) { name }
                 .accessibilityLabel(name)
                 .lineLimit(1...FieldRules.mostLines)
+                .focused($isTyped)
                 .disabled(sheet.isSending)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
                 .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 22))
                 .overlay { RoundedRectangle(cornerRadius: 22).stroke(Color(.fieldBorder)) }
+                // All of what is drawn as the field takes the tap: its text alone is 22 points high.
+                .contentShape(.rect)
+                .onTapGesture { isTyped = true }
                 .accessibilityIdentifier("send.words")
             if let why = sheet.wordsError { ErrorLine(sentence: why) }
             if let warning = sheet.warning {

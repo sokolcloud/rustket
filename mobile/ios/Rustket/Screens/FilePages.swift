@@ -208,7 +208,7 @@ private struct UnreadablePage: View, Unprinted {
             } icon: {
                 Image(systemName: MenuEntry.shareSymbol)
             }
-            .frame(minHeight: 44)
+            .frame(minHeight: SheetFrame<EmptyView>.finger)
             .contentShape(.rect)
         }
         .buttonStyle(.borderless)

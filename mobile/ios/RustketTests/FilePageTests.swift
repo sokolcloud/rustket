@@ -306,7 +306,10 @@ final class FilePageTests: FileTestCase {
         try await waitUntil("said") { Ear.element("file.said", in: sheet.view) != nil }
         XCTAssertEqual(Ear.element("file.said", in: sheet.view)?.label, "This file cannot be shown here.")
         XCTAssertEqual(copies, 0)
-        XCTAssertTrue(try XCTUnwrap(Ear.element("file.share", in: sheet.view)).activate())
+        // The system draws a sheet of half the height smaller than it is.
+        let button = try XCTUnwrap(Ear.element("file.share", in: sheet.view))
+        XCTAssertGreaterThanOrEqual(button.object.accessibilityFrame.height, 43.9)
+        XCTAssertTrue(button.activate())
         try await waitUntil("the system's sheet") { self.presented.first is UIActivityViewController }
         XCTAssertEqual(presented.count, 1)
         model.closeOver()
