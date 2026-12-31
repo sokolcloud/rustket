@@ -743,9 +743,14 @@ the room of its notification. In the background the system shows what comes with
   build with `.sandbox` behind it (`PushEnvironment`). It is made of `RustketPushEnvironment` in the Info.plist, which
   is the build setting `APS_ENVIRONMENT`: `development` in Debug, `production` in Release. A Release build that Xcode puts
   on a phone over the cable gets no notifications: its development profile makes Apple's token one of the other service.
-- **For a phone `APS_ENVIRONMENT` is empty**, in both, until the App ID has Push Notifications and the app has the
-  entitlement. Such a build asks nothing and registers nothing, "My account" says that it cannot receive notifications,
-  and the log has one line, "notifications: not in this build".
+- The entitlement `aps-environment` (`Rustket/Rustket.entitlements`) has the same setting for its value, and only a build
+  for a phone has it (`CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]`): a simulator with it would get an address from Apple too.
+  The gateway sends to a Debug build only with a key for Apple's sandbox (`[apns.sandbox]`, `docs/push-setup.md`):
+  without one "My account" says that the phone is registered, and nothing comes. With a key for production alone
+  notifications are tried in TestFlight.
+- A build whose setting is empty asks nothing and registers nothing, "My account" says that it cannot receive
+  notifications, and the log has one line, "notifications: not in this build". One signed without a team or for an App ID
+  that has no Push Notifications needs that: `APS_ENVIRONMENT= CODE_SIGN_ENTITLEMENTS=` on the command line.
 - A notification that comes while the app is in front is shown only when it names no room, as the administrator's test,
   and the switch is on: the rooms themselves show what is new. Nothing is shown before the core has started, under the
   terms, or when the core reads nothing in it (`PushModel.arrived`).
@@ -1226,10 +1231,12 @@ workspace version; CI fails when it differs from `[workspace.package] version` i
 `Cargo.toml`, so a release bumps both) and `CURRENT_PROJECT_VERSION` (default `1`). Override both on the
 command line, e.g. `xcodebuild … MARKETING_VERSION=0.7.0 CURRENT_PROJECT_VERSION=7`.
 
-No signing team, entitlements or capabilities are set yet; simulator builds use Xcode's
-"Sign to Run Locally". For a phone the team is given on the command line
-(`DEVELOPMENT_TEAM=…`). Without a keychain entitlement the keychain may be unavailable, in
-which case the core keeps secrets in memory only (`testAppleKeychain` prints what it got).
+No signing team is set; simulator builds use Xcode's "Sign to Run Locally". For a phone the
+team is given on the command line (`DEVELOPMENT_TEAM=…`), and the profile has to allow Push
+Notifications, the one entitlement of the app's own. The App ID is the Mac app's too: a change
+of its capabilities makes the profile of the Mac App Store build invalid (`docs/app-store.md`).
+Without a keychain entitlement the keychain may be unavailable, in which case the core keeps
+secrets in memory only (`testAppleKeychain` prints what it got).
 
 ## Tests
 

@@ -113,7 +113,11 @@ Before any upload:
    document, so start early.
 3. [AH/Admin] Certificates, Identifiers & Profiles → Identifiers → +: explicit
    App ID `io.github.sokolcloud.rustket`, macOS, description "Rustket", prefix
-   = Team ID `D6JXBXV9Q5`, no capabilities.
+   = Team ID `D6JXBXV9Q5`. The Mac app needs no capability. The iPhone app has
+   the same App ID and needs **Push Notifications**. Every change of the App
+   ID's capabilities makes the profile of step 8 invalid: open it under
+   Profiles, Edit, Generate, Download, and set `MAS_PROVISIONING_PROFILE` anew
+   (below) before the next run that signs.
 4. [AH/Admin/App Manager] App Store Connect → Apps → + New App: macOS, name
    **Rustket**, primary language English (U.S.), the bundle ID, SKU
    `rustket-macos`, full access. Note the numeric **Apple ID** for

@@ -129,15 +129,15 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
-      # Empty for a phone until the App ID has Push Notifications and the app has the entitlement: without them Apple
-      # gives no address, and an app with an empty word says that it cannot receive notifications.
+        # For a phone alone: with it a simulator gets an address from Apple too, and the walks would register it.
+        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": Rustket/Rustket.entitlements
+      # Which of Apple's two services gives the phone its address: the entitlement and the Info.plist say it, and
+      # check-push.sh holds the two together.
       configs:
         Debug:
           APS_ENVIRONMENT: development
-          "APS_ENVIRONMENT[sdk=iphoneos*]": ""
         Release:
           APS_ENVIRONMENT: production
-          "APS_ENVIRONMENT[sdk=iphoneos*]": ""
 
   # The Kit's own tests, the ones `dev/ios-kit.sh test` runs, here on iOS.
   RustketKitTests:
