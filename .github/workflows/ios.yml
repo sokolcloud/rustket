@@ -164,8 +164,16 @@ jobs:
     # `minutes`: above the sum of the part's step limits.
     strategy:
       fail-fast: false
+      # GitHub gives five Macs at once and cancels a job that waits for one longer than some 15
+      # minutes. The fifth is for ci.yml; the others wait here, where nothing cancels them.
+      max-parallel: 4
       matrix:
         include:
+          # The newest walks start first.
+          - part: threads, viewer
+            passes: ' 31 35 37 38 '
+            pictures: ios-pictures-6
+            minutes: 360
           - part: tests, signing in
             passes: ' 1 2 3 4 5 6 24 '
             pictures: ios-pictures-1
@@ -185,10 +193,6 @@ jobs:
           - part: a message
             passes: ' 26 27 28 29 30 33 34 '
             pictures: ios-pictures-5
-            minutes: 360
-          - part: threads, viewer
-            passes: ' 31 35 37 38 '
-            pictures: ios-pictures-6
             minutes: 360
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
     # others and for the pictures. A usual run takes less than half of it.

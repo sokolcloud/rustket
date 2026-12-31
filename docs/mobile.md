@@ -7703,8 +7703,9 @@ weekly and by hand; the same log and annotations):
   the app is linked with it there, unsigned. On a branch nothing compiles the C
   code or links for the device (the clippy above writes empty files for the C
   code): such a break shows on `main`, or earlier in a device build on a Mac.
-- **Six Macs** share the walks (the matrix of the job `app`; GitHub runs five
-  at once, the sixth waits for the first to end): the tests and
+- **Six Macs** share the walks (the matrix of the job `app`), four at a time
+  (`max-parallel`): GitHub gives five at once, `ci.yml` needs one, and a job that
+  waits for a Mac longer than some 15 minutes is cancelled. The tests and
   the passes 1 to 6 and 24 on one, the rooms with the passes 8 to 11, 17 and 23
   on the second, a room with 12 to 16 and 25 on the third, writing with 7 and 18
   to 22 on the fourth, what is done to a message with 26 to 30 and its pictures with
