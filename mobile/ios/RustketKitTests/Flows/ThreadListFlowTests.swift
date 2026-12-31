@@ -129,7 +129,9 @@ final class ThreadListFlowTests: WritingFlowTestCase {
         XCTAssertTrue(list.rows.first?.id == "\(Self.rid)-t01")
         XCTAssertEqual(list.rows.first?.mark, .draft)
         XCTAssertEqual(list.rows.count, 38)
-        // Not on its first page, in another process, without a server.
+        // Not on its first page, in another process, without a server. The room asks for the thread's first message,
+        // and the port can close over that.
+        phone.passingLog.insert("first message of a thread not looked up: network")
         await account.saveTexts().value
         try await stopSaved()
         try await phone.start()
