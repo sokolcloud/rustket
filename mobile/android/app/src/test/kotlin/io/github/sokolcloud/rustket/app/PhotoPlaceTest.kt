@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.zip.CRC32
 import kotlin.random.Random
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -156,6 +157,106 @@ class PhotoPlaceTest {
         }
     }
 
+    private fun part(type: String, body: ByteArray): ByteArray {
+        val named = join(text(type), body)
+        val sum = CRC32().apply { update(named) }.value.toInt()
+        return join(ByteBuffer.allocate(4).putInt(body.size).array(), named, ByteBuffer.allocate(4).putInt(sum).array())
+    }
+
+    private fun png(vararg parts: ByteArray) =
+        join(text("\u0089PNG\r\n\u001a\n"), part("IHDR", ByteArray(13)), *parts, part("IEND", ByteArray(0)))
+
+    private fun clean(order: ByteOrder) = exif(order).also {
+        it.fill(0, 38, 64)
+        it.fill(0, 68, 92)
+    }
+
+    /** Exif before the pixels and behind them (a second reading by the system sees only the one before), bare and with its name. */
+    @Test
+    fun thePlaceGoesOutOfAPng() {
+        val pixels = part("IDAT", text("eXIf and GPSLatitude=\"13,45N\" are no words of the picture"))
+        val name = text("Exif\u0000\u0000")
+        for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+            for (head in listOf(ByteArray(0), name)) {
+                fun before(exif: ByteArray) = png(part("eXIf", join(head, exif)), pixels)
+                assertArrayEquals(before(clean(order)), removed(before(exif(order)), gone = true))
+                fun behind(exif: ByteArray) = png(pixels, part("eXIf", join(head, exif)), part("tEXt", text("Title\u0000A trip")))
+                assertArrayEquals(behind(clean(order)), removed(behind(exif(order)), gone = true))
+            }
+        }
+        fun xmp(latitude: String) = png(
+            pixels,
+            part("iTXt", text("XML:com.adobe.xmp\u0000\u0000\u0000\u0000\u0000<x:xmpmeta><exif:GPSLatitude>$latitude</exif:GPSLatitude></x:xmpmeta>")),
+        )
+        assertArrayEquals(xmp("      "), removed(xmp("13,45N"), gone = true))
+    }
+
+    /** Packed XMP, and what ImageMagick writes of a photo's Exif, are not read: the whole word goes, its neighbours stay. */
+    @Test
+    fun aWordOfAPngThatHidesThePlaceGoes() {
+        val title = part("tEXt", text("Title\u0000A trip"))
+        for (
+            (type, word) in listOf(
+                "iTXt" to "XML:com.adobe.xmp\u0000\u0001\u0000\u0000\u0000packed",
+                "zTXt" to "XML:com.adobe.xmp\u0000\u0000packed",
+                "zTXt" to "Raw profile type exif\u0000\u0000packed",
+                "tEXt" to "Raw profile type APP1\u0000\nexif\n 114\n457869660000",
+                "tEXt" to "exif:GPSLatitude\u000013/1, 45/1, 22/1",
+                "iTXt" to "XML:com.adobe.xmp\u0000\u0000\u0000\u0000\u0000" + "x".repeat(1024 * 1024),
+            )
+        ) {
+            val before = png(title, part(type, text(word)), title)
+            assertArrayEquals(word.take(30), png(title, part("noNe", ByteArray(word.length)), title), removed(before, gone = true))
+        }
+        // The camera's other words, and a profile of colours.
+        for ((type, word) in listOf("tEXt" to "exif:Make\u0000TestCam", "zTXt" to "Raw profile type icc\u0000\u0000packed", "tEXt" to "no key at all")) {
+            val same = png(part(type, text(word)))
+            assertArrayEquals(word, same, removed(same, gone = false))
+        }
+    }
+
+    @Test
+    fun thePlaceGoesOutOfAWebp() {
+        fun part(type: String, body: ByteArray) =
+            join(text(type), ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(body.size).array(), body, ByteArray(body.size % 2))
+        fun webp(vararg parts: ByteArray): ByteArray = join(*parts).let {
+            join(text("RIFF"), ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(it.size + 4).array(), text("WEBP"), it)
+        }
+        // An odd length: the next part begins behind a filling byte.
+        val pixels = part("VP8 ", text("EXIF and GPSLatitude=\"13,45N\" are no words"))
+        for (head in listOf("", "Exif\u0000\u0000")) {
+            fun photo(exif: ByteArray, latitude: String) = webp(
+                pixels,
+                part("EXIF", join(text(head), exif)),
+                part("XMP ", text("<x:xmpmeta><exif:GPSLatitude>$latitude</exif:GPSLatitude></x:xmpmeta>")),
+            )
+            val order = ByteOrder.LITTLE_ENDIAN
+            assertArrayEquals(photo(clean(order), "      "), removed(photo(exif(order), "13,45N"), gone = true))
+        }
+        fun long(type: String, body: ByteArray) = webp(pixels, part(type, body), pixels)
+        val size = 1024 * 1024 + 1
+        assertArrayEquals(long("noNe", ByteArray(size)), removed(long("XMP ", ByteArray(size) { 'x'.code.toByte() }), gone = true))
+    }
+
+    @Test
+    fun thePlaceGoesOutOfAGif() {
+        val trailer = ByteArray(257) { (255 - it).toByte() }
+        fun gif(latitude: String) = join(
+            text("GIF89a"),
+            ByteArray(7),
+            byteArrayOf(0x21, 0xff.toByte(), 11),
+            text("XMP DataXMP<?xpacket begin=\"\"?><x:xmpmeta><rdf:Description exif:GPSLatitude=\"$latitude\"/></x:xmpmeta>"),
+            byteArrayOf(1),
+            trailer,
+            text(",GPSLatitude=\"13,45N\" is no word of the picture;"),
+        )
+        for (version in listOf("GIF87a", "GIF89a")) {
+            fun of(latitude: String) = gif(latitude).also { text(version).copyInto(it) }
+            assertArrayEquals(of("      "), removed(of("13,45N"), gone = true))
+        }
+        assertArrayEquals(gif("      "), removed(gif("      "), gone = false))
+    }
+
     @Test
     fun appleSWordOfThePlaceGoesOutOfAVideo() {
         fun video(place: String) = join(
@@ -182,6 +283,10 @@ class PhotoPlaceTest {
             jpeg(segment(0xe1, join(head, exif(order, gpsAt = 0)))),
             jpeg(segment(0xe1, join(head, exif(order, entries = 0xffff)))),
             whole.copyOf(60),
+            // The last part claims more than the file has.
+            png(part("eXIf", exif(order))).copyOf(100),
+            join(png().copyOf(33), byteArrayOf(-1, -1, -1, -1), text("eXIf"), exif(order)),
+            join(text("RIFF"), ByteArray(4), text("WEBPEXIF"), byteArrayOf(-1, -1, -1, -1), exif(order)),
             join(box("ftyp", ByteArray(8)), ByteBuffer.allocate(16).putInt(1).put(text("moov")).putLong(Long.MAX_VALUE).array()),
         )
         for ((i, bytes) in same.withIndex()) assertArrayEquals("$i", bytes, removed(bytes, gone = false))
@@ -197,9 +302,12 @@ class PhotoPlaceTest {
     fun noFileMakesItFail() {
         val video = join(box("ftyp", ByteArray(8)), box("moov", box("udta", box("\u00a9xyz", ByteArray(20)), box("loci", ByteArray(20)))))
         val photo = jpeg(segment(0xe1, join(text("Exif\u0000\u0000"), exif(ByteOrder.BIG_ENDIAN))))
+        val drawn = png(part("eXIf", exif(ByteOrder.BIG_ENDIAN)), part("tEXt", text("exif:GPSLatitude\u000013/1")))
+        val webp = join(text("RIFF"), ByteArray(4), text("WEBPEXIF"), byteArrayOf(108, 0, 0, 0), exif(ByteOrder.LITTLE_ENDIAN), text("XMP "), byteArrayOf(20, 0, 0, 0), text("GPSLatitude=\"13,45N\""))
+        val all = listOf(photo, video, drawn, webp)
         val random = Random(1)
-        repeat(3_000) { n ->
-            val bytes = (if (n % 2 == 0) photo else video).copyOf()
+        repeat(6_000) { n ->
+            val bytes = all[n % all.size].copyOf()
             repeat(1 + n % 4) { bytes[random.nextInt(bytes.size)] = random.nextInt().toByte() }
             val f = File(root, "photo").apply { writeBytes(bytes) }
             PhotoPlace.remove(f)

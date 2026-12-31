@@ -1540,9 +1540,10 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   copy's own bytes, its size unchanged): of what "Photos and videos", the camera, another app's share and
   "Choose a picture" of the profile bring. The system's photo picker does it by itself (seen on Android 16); the choice
   that stands in for it on an older Android (seen on 8) and the camera do not. A file chosen with "Files" goes out as
-  it is (`PickedItem.asIs`; Android leaves the place in there too). JPEG with what stands behind its end, HEIC, AVIF (Exif and
-  XMP), MP4 and MOV (`©xyz`, `loci`, Apple's `location.ISO6709`). Not looked for, as no phone's camera is known
-  to write them: a place in WebP or PNG, in words (a town's name in XMP), in a track of a film of its own.
+  it is (`PickedItem.asIs`; Android leaves the place in there too). JPEG with what stands behind its end, HEIC, AVIF, PNG
+  with what stands behind its pixels, WebP (Exif and XMP), GIF (XMP), MP4 and MOV (`©xyz`, `loci`, Apple's
+  `location.ISO6709`). Not looked for, as no phone's camera is known to write them: a place in words (a town's name in
+  XMP), in a track of a film of its own.
 - The "Send files" sheet (`SendSheet`, kept by the room's session, so a rotation keeps its files
   and text; full height): each file with a small picture (a raster image decoded sampled down in the
   picture process, under the header check of a message's picture, never an SVG) or its kind's mark,
