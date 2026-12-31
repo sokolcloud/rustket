@@ -3323,18 +3323,20 @@ fn live_room_details() {
             })
         })
     });
-    let r = alice_room.clone();
-    let query = FilesQuery {
-        kind: FileKind::Texts,
-        text: "f8-notes".into(),
-        offset: 0,
-    };
-    let files = call("files", async move { r.files(query).await }).unwrap();
-    let row = files
-        .rows
-        .into_iter()
-        .find(|f| f.name == "f8-notes.txt")
-        .expect("the file in the room's files");
+    // The server lists the file a moment after it sent its message.
+    let mut row = None;
+    poll_until("the file in the room's files", || {
+        let r = alice_room.clone();
+        let query = FilesQuery {
+            kind: FileKind::Texts,
+            text: "f8-notes".into(),
+            offset: 0,
+        };
+        let files = call("files", async move { r.files(query).await }).unwrap();
+        row = files.rows.into_iter().find(|f| f.name == "f8-notes.txt");
+        row.is_some()
+    });
+    let row = row.unwrap();
     assert_eq!(row.size, 9);
     assert!(row.url.starts_with(&server), "{}", row.url);
     assert!(row.uploader.as_ref().is_some_and(|u| u.is_me));
