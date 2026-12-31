@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer passed to Rocket.Chat's gateway, which cannot deliver it. The
   official apps' pushes are passed on as before.
 
+### Changed
+
+- Android app: "Set as owner" on a person's card asks before it makes them an owner
+  of the room. One tap was enough before.
+
 ### Fixed
 
 - Android app: a second tap on "Save" of an edited message no longer sends the draft

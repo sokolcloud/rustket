@@ -166,9 +166,9 @@ class MemberActionsTest {
     }
 
     @Test
-    fun onlyMutingRemovingAndBlockingAskFirstNamingThePersonAndTheRoom() {
+    fun onlyMakingAnOwnerMutingRemovingAndBlockingAskFirstNamingThePersonAndTheRoom() {
         for (a in MemberAction.entries) {
-            val asks = a == MemberAction.MUTE || a == MemberAction.REMOVE || a == MemberAction.BLOCK
+            val asks = a == MemberAction.SET_OWNER || a == MemberAction.MUTE || a == MemberAction.REMOVE || a == MemberAction.BLOCK
             assertEquals("$a", asks, MemberRules.confirms(a))
             val q = MemberRules.question(a, "Bob", "general")
             assertEquals("$a", asks, q != null)
@@ -186,12 +186,14 @@ class MemberActionsTest {
         assertEquals(text("moderation.done_unblocked", "user" to "Bob"), MemberRules.done(MemberAction.UNBLOCK, "Bob"))
         assertEquals(text("room_panel.confirm_remove", "user" to "Bob", "room" to "general"), MemberRules.question(MemberAction.REMOVE, "Bob", "general"))
         assertEquals(text("room_panel.confirm_mute", "user" to "Bob", "room" to "general"), MemberRules.question(MemberAction.MUTE, "Bob", "general"))
+        assertEquals(text("mobile.member.confirm_owner", "user" to "Bob", "room" to "general"), MemberRules.question(MemberAction.SET_OWNER, "Bob", "general"))
         // A team's main room removes from the team.
         assertEquals(text("room_panel.remove_from_team"), MemberRules.label(MemberAction.REMOVE, team = true))
         assertEquals(text("room_panel.remove_from_room"), MemberRules.label(MemberAction.REMOVE))
         assertResolvable(text("mobile.member.this_room"))
         // A room without a name: "from this room" and "in this room" each in their own case.
         assertEquals(text("mobile.member.this_room_from"), MemberRules.thisRoom(MemberAction.REMOVE))
+        assertEquals(text("mobile.member.this_room_from"), MemberRules.thisRoom(MemberAction.SET_OWNER))
         assertEquals(text("mobile.member.this_room"), MemberRules.thisRoom(MemberAction.MUTE))
         assertResolvable(MemberRules.thisRoom(MemberAction.REMOVE))
     }

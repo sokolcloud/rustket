@@ -589,6 +589,7 @@
     "mobile.login.tfa_email_not_sent": "No new e-mail was sent: enter the code from the earlier e-mail, or send a new one.",
     "mobile.login.tfa_expired": "The code has expired. Send a new one.",
     "mobile.login.tfa_expires": "The code is valid until %{time}.",
+    "mobile.member.confirm_owner": "Set %{user} as an owner of %{room}? They will be able to change the room and its members.",
     "mobile.member.may_have_happened": "This may have been done. Check the member's state.",
     "mobile.member.this_room": "this room",
     "mobile.member.this_room_from": "this room",

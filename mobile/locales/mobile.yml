@@ -2511,6 +2511,14 @@ mobile.member.this_room_from:
   es: "esta sala"
   th: "ห้องนี้"
   zh: "此聊天室"
+# Asked before "Set as owner". %{room} is the room's name or, without one,
+# mobile.member.this_room_from.
+mobile.member.confirm_owner:
+  en: "Set %{user} as an owner of %{room}? They will be able to change the room and its members."
+  ru: "Назначить %{user} владельцем %{room}? Пользователь сможет изменять комнату и состав участников."
+  es: "¿Establecer a %{user} como propietario de %{room}? Podrá modificar la sala y sus miembros."
+  th: "ตั้ง %{user} เป็นเจ้าของ %{room} ใช่ไหม ผู้ใช้นี้จะเปลี่ยนแปลงห้องและสมาชิกของห้องได้"
+  zh: "将 %{user} 设为 %{room} 的所有者？该用户将可以更改聊天室及其成员。"
 mobile.invite.adding:
   en: "Adding… It goes on even if you leave this screen."
   ru: "Добавление… Оно продолжится, даже если вы уйдёте с этого экрана."

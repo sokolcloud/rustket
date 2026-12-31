@@ -616,6 +616,7 @@
     <string name="mobile_login_tfa_email_not_sent">未发送新邮件：请输入之前邮件中的验证码，或重新发送。</string>
     <string name="mobile_login_tfa_expired">验证码已过期，请重新发送。</string>
     <string name="mobile_login_tfa_expires">验证码有效期至 %1$s。</string>
+    <string name="mobile_member_confirm_owner">将 %2$s 设为 %1$s 的所有者？该用户将可以更改聊天室及其成员。</string>
     <string name="mobile_member_may_have_happened">此操作可能已完成。请检查该成员的状态。</string>
     <string name="mobile_member_this_room">此聊天室</string>
     <string name="mobile_member_this_room_from">此聊天室</string>

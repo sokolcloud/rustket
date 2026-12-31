@@ -625,6 +625,7 @@
     <string name="mobile_login_tfa_email_not_sent">No new e-mail was sent: enter the code from the earlier e-mail, or send a new one.</string>
     <string name="mobile_login_tfa_expired">The code has expired. Send a new one.</string>
     <string name="mobile_login_tfa_expires">The code is valid until %1$s.</string>
+    <string name="mobile_member_confirm_owner">Set %2$s as an owner of %1$s? They will be able to change the room and its members.</string>
     <string name="mobile_member_may_have_happened">This may have been done. Check the member\'s state.</string>
     <string name="mobile_member_this_room">this room</string>
     <string name="mobile_member_this_room_from">this room</string>

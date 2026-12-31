@@ -105,6 +105,11 @@ enum MemberRules {
     /// Nil: it is done without asking. `room`: its name; nil: it has none.
     static func question(_ action: MemberAction, _ card: UserCard, user: String, room: String?) -> LocalizedText? {
         switch action {
+        case .setOwner:
+            guard let room else {
+                return L10n.mobile_member_confirm_owner(room: L10n.mobile_member_this_room_from, user: user)
+            }
+            return L10n.mobile_member_confirm_owner(room: room, user: user)
         case .mute:
             guard let room else { return L10n.room_panel_confirm_mute(room: L10n.mobile_member_this_room, user: user) }
             return L10n.room_panel_confirm_mute(room: room, user: user)

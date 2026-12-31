@@ -634,6 +634,7 @@
     <string name="mobile_login_tfa_email_not_sent">No se envió un correo nuevo: introduce el código del correo anterior o envía uno nuevo.</string>
     <string name="mobile_login_tfa_expired">El código ha caducado. Envía uno nuevo.</string>
     <string name="mobile_login_tfa_expires">El código es válido hasta las %1$s.</string>
+    <string name="mobile_member_confirm_owner">¿Establecer a %2$s como propietario de %1$s? Podrá modificar la sala y sus miembros.</string>
     <string name="mobile_member_may_have_happened">Puede que se haya hecho. Comprueba el estado del miembro.</string>
     <string name="mobile_member_this_room">esta sala</string>
     <string name="mobile_member_this_room_from">esta sala</string>

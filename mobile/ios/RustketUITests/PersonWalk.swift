@@ -307,6 +307,9 @@ final class PersonWalk: WalkCase {
         try await walk.openCard(of: desk.line("sam"), sam)
         try await walk.mock.answer(server, on: .member, how: .refused)
         try await walk.act("setOwner", server)
+        try await walk.needQuestion(
+            try walk.words("mobile.member.confirm_owner", ["user": sam, "room": desk.name]), "make an owner")
+        try await walk.agree(to: "room_panel.set_owner", server)
         try await walk.needSaid(try walk.words("admin.not_allowed"), "refused")
         try await walk.expectSaidInSight("refused")
         try await walk.shoot("ends-01-refused")

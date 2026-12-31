@@ -20,7 +20,7 @@ final class MemberActionsTests: PeopleTestCase {
         XCTAssertEqual(room.people.deeds, [])
     }
 
-    func testOnlyMutingRemovingAndBlockingAskFirst() async throws {
+    func testOnlyMakingAnOwnerMutingRemovingAndBlockingAskFirst() async throws {
         let all = P.member(
             owner: .set, moderator: .set, leader: .set, mute: .either, remove: true, ignore: .ignore)
         for action: MemberAction in [
@@ -29,7 +29,7 @@ final class MemberActionsTests: PeopleTestCase {
             let card = try await shown(P.card(member: all, blocking: .block, ignores: true))
             let before = room.people.deeds.count + asked.deeds.count
             card.choose(action)
-            guard [.mute, .remove, .block].contains(action) else {
+            guard [.setOwner, .mute, .remove, .block].contains(action) else {
                 XCTAssertNil(card.question)
                 XCTAssertTrue(card.underWay == action)
                 try await waitUntil("done") { card.takesTap }
@@ -53,8 +53,8 @@ final class MemberActionsTests: PeopleTestCase {
         let gate = Gate()
         room.people.onMember { _ in await gate.pass() }
         let card = try await shown(P.card(member: P.everything, canReport: true))
-        card.choose(.setOwner)
-        card.choose(.setOwner)
+        card.choose(.removeModerator)
+        card.choose(.removeModerator)
         card.choose(.setLeader)
         card.choose(.mute)
         app.report(from: card)
@@ -71,12 +71,12 @@ final class MemberActionsTests: PeopleTestCase {
         // Its end is known, and what can be done now is not yet.
         XCTAssertNil(card.underWay)
         XCTAssertNotNil(card.person)
-        card.choose(.setOwner)
+        card.choose(.removeModerator)
         XCTAssertNil(card.underWay)
         reading.open()
         try await waitUntil("anew") { !card.isReading }
         XCTAssertTrue(card.offers.isEmpty)
-        XCTAssertEqual(room.people.deeds, [.member("u-bob", "bob", .setOwner)])
+        XCTAssertEqual(room.people.deeds, [.member("u-bob", "bob", .removeModerator)])
     }
 
     func testEachEndIsSaidInTheCardWhichIsReadAgain() async throws {

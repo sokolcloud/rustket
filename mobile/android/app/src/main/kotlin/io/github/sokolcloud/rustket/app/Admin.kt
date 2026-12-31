@@ -131,9 +131,12 @@ object MemberRules {
         }
     }
 
-    /** Whether [action] asks first, as the desktop: muting and removing a member, blocking (not unblocking). */
+    /**
+     * Whether [action] asks first: as the desktop muting and removing a member and blocking (not
+     * unblocking), and here also making an owner, which stands first in the card, right under a thumb.
+     */
     fun confirms(action: MemberAction): Boolean =
-        action == MemberAction.MUTE || action == MemberAction.REMOVE || action == MemberAction.BLOCK
+        action == MemberAction.SET_OWNER || action == MemberAction.MUTE || action == MemberAction.REMOVE || action == MemberAction.BLOCK
 
     /** Whether [action] is drawn in the error colour: removing a member, blocking. */
     fun destructive(action: MemberAction): Boolean = action == MemberAction.REMOVE || action == MemberAction.BLOCK
@@ -156,14 +159,17 @@ object MemberRules {
     }
 
     /**
-     * The room's place in [action]'s question when the room has no name: "from this room" and "in
-     * this room" take different cases in some languages (Russian).
+     * The room's place in [action]'s question when the room has no name: "from this room" ("an owner
+     * of this room") and "in this room" take different cases in some languages (Russian).
      */
-    fun thisRoom(action: MemberAction): LocalizedText =
-        if (action == MemberAction.REMOVE) text("mobile.member.this_room_from") else text("mobile.member.this_room")
+    fun thisRoom(action: MemberAction): LocalizedText = when (action) {
+        MemberAction.SET_OWNER, MemberAction.REMOVE -> text("mobile.member.this_room_from")
+        else -> text("mobile.member.this_room")
+    }
 
-    /** The question before [action] on [user] in room [room] (the desktop's sentences); null for one that does not ask. */
+    /** The question before [action] on [user] in room [room] (the desktop's sentences where it asks); null for one that does not ask. */
     fun question(action: MemberAction, user: String, room: String): LocalizedText? = when (action) {
+        MemberAction.SET_OWNER -> text("mobile.member.confirm_owner", "user" to user, "room" to room)
         MemberAction.MUTE -> text("room_panel.confirm_mute", "user" to user, "room" to room)
         MemberAction.REMOVE -> text("room_panel.confirm_remove", "user" to user, "room" to room)
         // The direct room is the person's: it is not named.

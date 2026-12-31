@@ -643,6 +643,7 @@
     <string name="mobile_login_tfa_email_not_sent">Новое письмо не отправлялось: введите код из предыдущего письма или отправьте код ещё раз.</string>
     <string name="mobile_login_tfa_expired">Срок действия кода истёк. Отправьте новый.</string>
     <string name="mobile_login_tfa_expires">Код действует до %1$s.</string>
+    <string name="mobile_member_confirm_owner">Назначить %2$s владельцем %1$s? Пользователь сможет изменять комнату и состав участников.</string>
     <string name="mobile_member_may_have_happened">Возможно, действие выполнено. Проверьте состояние участника.</string>
     <string name="mobile_member_this_room">этой комнате</string>
     <string name="mobile_member_this_room_from">этой комнаты</string>

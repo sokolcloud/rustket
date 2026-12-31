@@ -589,6 +589,7 @@
     "mobile.login.tfa_email_not_sent": "No se envió un correo nuevo: introduce el código del correo anterior o envía uno nuevo.",
     "mobile.login.tfa_expired": "El código ha caducado. Envía uno nuevo.",
     "mobile.login.tfa_expires": "El código es válido hasta las %{time}.",
+    "mobile.member.confirm_owner": "¿Establecer a %{user} como propietario de %{room}? Podrá modificar la sala y sus miembros.",
     "mobile.member.may_have_happened": "Puede que se haya hecho. Comprueba el estado del miembro.",
     "mobile.member.this_room": "esta sala",
     "mobile.member.this_room_from": "esta sala",

@@ -107,8 +107,10 @@
     {"name": "unmute", "action": "unmute", "direct": false, "ignores": true, "asks": null, "noName": null},
     {"name": "ignore", "action": "ignore", "direct": false, "ignores": true, "asks": null, "noName": null},
     {"name": "unignore", "action": "unignore", "direct": false, "ignores": false, "asks": null, "noName": null},
-    {"name": "a role given", "action": "setOwner", "direct": false, "ignores": true, "asks": null, "noName": null},
-    {"name": "a role taken", "action": "removeOwner", "direct": false, "ignores": true, "asks": null, "noName": null}
+    {"name": "make an owner", "action": "setOwner", "direct": false, "ignores": true, "asks": "mobile.member.confirm_owner", "noName": "mobile.member.this_room_from"},
+    {"name": "no longer an owner", "action": "removeOwner", "direct": false, "ignores": true, "asks": null, "noName": null},
+    {"name": "a lesser role given", "action": "setModerator", "direct": false, "ignores": true, "asks": null, "noName": null},
+    {"name": "a role without rights given", "action": "setLeader", "direct": false, "ignores": true, "asks": null, "noName": null}
   ],
   "memberEnd": [
     {"name": "done", "action": "setOwner", "errors": [],

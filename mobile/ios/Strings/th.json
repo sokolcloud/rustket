@@ -589,6 +589,7 @@
     "mobile.login.tfa_email_not_sent": "ไม่ได้ส่งอีเมลใหม่: กรอกรหัสจากอีเมลก่อนหน้า หรือส่งรหัสใหม่",
     "mobile.login.tfa_expired": "รหัสหมดอายุแล้ว โปรดส่งรหัสใหม่",
     "mobile.login.tfa_expires": "รหัสใช้ได้ถึง %{time}",
+    "mobile.member.confirm_owner": "ตั้ง %{user} เป็นเจ้าของ %{room} ใช่ไหม ผู้ใช้นี้จะเปลี่ยนแปลงห้องและสมาชิกของห้องได้",
     "mobile.member.may_have_happened": "การดำเนินการนี้อาจเสร็จแล้ว โปรดตรวจสอบสถานะของสมาชิก",
     "mobile.member.this_room": "ห้องนี้",
     "mobile.member.this_room_from": "ห้องนี้",

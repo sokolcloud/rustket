@@ -6285,7 +6285,9 @@ The writes:
    as owner" and so on by `RoleAction`, "Mute" or "Unmute" by
    `MuteAction` (both for `Either`), "Remove from room", "Ignore" or
    "Unignore". Ask for a confirmation before muting and before removing a
-   member, as the desktop does. Keep a busy mark on the action until the
+   member, as the desktop does, and before making an owner, which the
+   desktop does not (`mobile.member.confirm_owner`: the row stands first,
+   and a slip gives the room away). Keep a busy mark on the action until the
    call returns, then call `user_card` again: it shows the change (but see
    the read-only exception under `member_action`; the roles come from the
    server, the muted and ignored marks from the account's copy, which the

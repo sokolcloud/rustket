@@ -605,6 +605,7 @@ object L10nTable {
         "mobile.login.tfa_email_not_sent" to L10nEntry(R.string.mobile_login_tfa_email_not_sent, false, listOf()),
         "mobile.login.tfa_expired" to L10nEntry(R.string.mobile_login_tfa_expired, false, listOf()),
         "mobile.login.tfa_expires" to L10nEntry(R.string.mobile_login_tfa_expires, false, listOf("time")),
+        "mobile.member.confirm_owner" to L10nEntry(R.string.mobile_member_confirm_owner, false, listOf("room", "user")),
         "mobile.member.may_have_happened" to L10nEntry(R.string.mobile_member_may_have_happened, false, listOf()),
         "mobile.member.this_room" to L10nEntry(R.string.mobile_member_this_room, false, listOf()),
         "mobile.member.this_room_from" to L10nEntry(R.string.mobile_member_this_room_from, false, listOf()),

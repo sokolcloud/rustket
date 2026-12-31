@@ -1993,6 +1993,11 @@ public enum L10n {
         LocalizedText(key: "mobile.login.tfa_expires", args: [TextArg(name: "time", value: time.textValue)])
     }
 
+    /// Set %{user} as an owner of %{room}? They will be able to change the room and its members.
+    public static func mobile_member_confirm_owner(room: some TextArgument, user: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.member.confirm_owner", args: [TextArg(name: "room", value: room.textValue), TextArg(name: "user", value: user.textValue)])
+    }
+
     /// This may have been done. Check the member's state.
     public static let mobile_member_may_have_happened = LocalizedText(key: "mobile.member.may_have_happened", args: [])
 

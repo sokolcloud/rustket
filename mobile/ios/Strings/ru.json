@@ -589,6 +589,7 @@
     "mobile.login.tfa_email_not_sent": "Новое письмо не отправлялось: введите код из предыдущего письма или отправьте код ещё раз.",
     "mobile.login.tfa_expired": "Срок действия кода истёк. Отправьте новый.",
     "mobile.login.tfa_expires": "Код действует до %{time}.",
+    "mobile.member.confirm_owner": "Назначить %{user} владельцем %{room}? Пользователь сможет изменять комнату и состав участников.",
     "mobile.member.may_have_happened": "Возможно, действие выполнено. Проверьте состояние участника.",
     "mobile.member.this_room": "этой комнате",
     "mobile.member.this_room_from": "этой комнаты",

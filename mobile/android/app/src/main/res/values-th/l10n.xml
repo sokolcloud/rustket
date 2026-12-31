@@ -616,6 +616,7 @@
     <string name="mobile_login_tfa_email_not_sent">ไม่ได้ส่งอีเมลใหม่: กรอกรหัสจากอีเมลก่อนหน้า หรือส่งรหัสใหม่</string>
     <string name="mobile_login_tfa_expired">รหัสหมดอายุแล้ว โปรดส่งรหัสใหม่</string>
     <string name="mobile_login_tfa_expires">รหัสใช้ได้ถึง %1$s</string>
+    <string name="mobile_member_confirm_owner">ตั้ง %2$s เป็นเจ้าของ %1$s ใช่ไหม ผู้ใช้นี้จะเปลี่ยนแปลงห้องและสมาชิกของห้องได้</string>
     <string name="mobile_member_may_have_happened">การดำเนินการนี้อาจเสร็จแล้ว โปรดตรวจสอบสถานะของสมาชิก</string>
     <string name="mobile_member_this_room">ห้องนี้</string>
     <string name="mobile_member_this_room_from">ห้องนี้</string>
