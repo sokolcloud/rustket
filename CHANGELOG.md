@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   such a file may have been sent all the same.
 - Android app: a picture whose loading was cut off with the connection loads by itself
   once the connection is back. It could stay "The picture did not load" until a tap.
+- Android and desktop app: a room opened right after the start, or from a notification,
+  no longer stays unread after you have read its newest message. It could when the
+  message was there before the server had said that it is unread.
 
 ## [0.7.0] - 2026-12-30
 

@@ -25,7 +25,9 @@ use rocketchat::{RestClient, ServerUrl};
 use rustket_core::config::UiPrefs;
 pub use rustket_core::permissions::preview_blocked;
 pub(crate) use rustket_core::reads::mark_clears;
-use rustket_core::reads::{SeenCount, newest_from_others, room_read_due};
+use rustket_core::reads::{
+    MarkedUpto, SeenCount, counted_since, newest_from_others, room_read_due,
+};
 use rustket_core::sync::{RoomSync, driver};
 use rustket_core::timeline::{FailedFirstPage, PageTicket};
 use rustket_core::workspace::{Changes, ConnectionState};
@@ -175,6 +177,12 @@ pub fn orphan_result(
         }
         _ => Vec::new(),
     }
+}
+
+/// Whether a read mark would tell the server something: with read receipts on
+/// also when only unread threads hold the alert ([`room_read_due`]).
+fn unseen(sub: &rocketchat::models::Subscription, receipts: bool) -> bool {
+    mark_clears(sub) || (receipts && sub.alert)
 }
 
 fn no_session() -> rocketchat::Error {
@@ -505,10 +513,10 @@ pub struct RoomView {
     /// read mark, or history loaded after the read mark of `open`): the
     /// automatic read mark only runs for messages newer than that, so an
     /// unread mark made elsewhere is not undone.
-    marked_upto: Option<i64>,
+    marked_upto: MarkedUpto,
     /// `marked_upto` and `read_on_show` before the read mark in flight:
     /// restored when it fails, so the mark is tried again.
-    mark_undo: Option<(Option<i64>, bool)>,
+    mark_undo: Option<(MarkedUpto, bool)>,
     /// `UiPrefs::mark_read_on_open` (refreshed by `set_visible`).
     mark_on_open: bool,
     /// What was in the room when an explicit "Mark as read" was asked for:
@@ -662,7 +670,7 @@ impl RoomView {
             on_screen: false,
             visible: false,
             was_readable: false,
-            marked_upto: None,
+            marked_upto: MarkedUpto::default(),
             mark_undo: None,
             mark_on_open: ctx.prefs.mark_read_on_open,
             dismissed: None,
@@ -766,7 +774,7 @@ impl RoomView {
             sub,
             ws.settings().read_receipts_enabled(),
             newest_from_others(ws, &self.rid),
-            self.marked_upto,
+            self.marked_upto.get(),
         )
     }
 
@@ -1349,9 +1357,8 @@ impl RoomView {
         self.marking_read = true;
         self.mark_undo = Some((self.marked_upto, self.read_on_show));
         self.read_on_show = false;
-        self.marked_upto = self
-            .marked_upto
-            .max(newest_from_others(ctx.workspace, &self.rid));
+        self.marked_upto
+            .sent(newest_from_others(ctx.workspace, &self.rid));
         let before = ctx.workspace.reading_here(&self.rid);
         let rid = self.rid.clone();
         ctx.rest_task(
@@ -1418,7 +1425,8 @@ impl RoomView {
                     ctx.workspace.refuse_page(&self.rid, None, false);
                 }
                 // The history of `open` counts as seen once the open's read
-                // mark was sent (or nothing was unread). A reload after a
+                // mark was sent (or nothing was unread, until the server says
+                // otherwise: `MarkedUpto::follow`). A reload after a
                 // timeline reset may bring messages nobody has read yet: the
                 // automatic mark checks them (`App` on the timeline change,
                 // `set_visible` once shown).
@@ -1430,17 +1438,11 @@ impl RoomView {
                     let newest = newest_from_others(ctx.workspace, &self.rid);
                     // Read when opened but unread now (messages arrived
                     // before the page) and no mark in flight: only what
-                    // the server counts as seen (`ls`) is seen. With read
-                    // receipts on, an alert held by unread threads counts
-                    // too (`room_read_due`).
+                    // the server counts as seen (`ls`) is seen.
                     let receipts = ctx.workspace.settings().read_receipts_enabled();
-                    let unseen = mark_clears(sub) || (receipts && sub.alert);
-                    let seen = if unseen && !self.marking_read {
-                        newest.min(sub.ls.map(|d| d.timestamp_millis()))
-                    } else {
-                        newest
-                    };
-                    self.marked_upto = self.marked_upto.max(seen);
+                    let ls = sub.ls.map(|d| d.timestamp_millis());
+                    self.marked_upto
+                        .loaded(newest, ls, unseen(sub, receipts), self.marking_read);
                 }
                 // A page of hidden thread replies only: fetch the next one.
                 let empty_page = ctx.workspace.timeline(&self.rid).is_some_and(|t| {
@@ -1628,7 +1630,7 @@ impl RoomView {
     /// Up to where (ms) the room and its open thread were marked read.
     #[cfg(test)]
     pub(crate) fn marked(&self) -> (Option<i64>, Option<i64>) {
-        (self.marked_upto, self.panel.thread_marked())
+        (self.marked_upto.get(), self.panel.thread_marked())
     }
 
     /// What the read marks of the room and its open thread are decided by.
@@ -1680,12 +1682,13 @@ impl RoomView {
         // With read receipts on an alert held by unread threads stays after
         // a read (`room_read_due`), so `ls` counts then too.
         let receipts = ws.settings().read_receipts_enabled();
-        if let Some(sub) = ws.subscription(&self.rid)
-            && sub.unread == 0
-            && (!sub.alert || (receipts && sub.has_unread_threads()))
-            && let Some(ls) = &sub.ls
-        {
-            self.marked_upto = self.marked_upto.max(Some(ls.timestamp_millis()));
+        if let Some(sub) = ws.subscription(&self.rid) {
+            let read = sub.unread == 0 && (!sub.alert || (receipts && sub.has_unread_threads()));
+            let ls = sub.ls.map(|d| d.timestamp_millis());
+            self.marked_upto
+                .follow(ls, read, unseen(sub, receipts), || {
+                    counted_since(ws, &self.rid, ls)
+                });
         }
         // While nobody looks at the room, the unread divider follows the
         // server's `ls` (like the web's `updateSubscription`): back in the
@@ -4068,6 +4071,112 @@ mod tests {
         sensor_shows(&mut rv, &mut ctx, "m");
         let _ = rv.set_visible(true, &mut ctx);
         assert!(rv.marking_read, "m seen at the bottom but not marked read");
+    }
+
+    /// The first page holds a message that the subscription does not count yet:
+    /// the page counted as read, and once the server had counted the message
+    /// nothing marked it.
+    #[test]
+    fn message_of_the_first_page_that_is_counted_later_is_marked() {
+        let mut ws = workspace();
+        unread_room(&mut ws, 0);
+        let sid = ServerId("s".into());
+        let url = ServerUrl::parse("http://chat.test").unwrap();
+        let images = Images::new(None);
+        let prefs = UiPrefs::default();
+        let mut ctx = UpdateCtx {
+            server_id: &sid,
+            server: &url,
+            rid: "R1",
+            workspace: &mut ws,
+            session: None,
+            images: &images,
+            prefs: &prefs,
+        };
+        let (mut rv, _) = RoomView::open(&mut ctx);
+        let _ = rv.set_visible(true, &mut ctx);
+        let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+        let _ = rv.update(
+            Message::HistoryPage(
+                c,
+                t,
+                Ok(vec![from_bob("old", 500_000), from_bob("m", 2_000_000)]),
+            ),
+            &mut ctx,
+        );
+        let ch = ctx.workspace.take_changes();
+        let _ = rv.on_changes(&ch, &mut ctx);
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(!rv.marking_read, "the server says it is read");
+        unread_room(ctx.workspace, 1);
+        let ch = ctx.workspace.take_changes();
+        let _ = rv.on_changes(&ch, &mut ctx);
+        assert!(rv.wants_auto_read(ctx.workspace), "the page swallowed m");
+        let _ = rv.mark_read(&mut ctx);
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(!rv.marking_read, "m not on screen yet");
+        sensor_shows(&mut rv, &mut ctx, "m");
+        let _ = rv.set_visible(true, &mut ctx);
+        assert!(rv.marking_read, "m seen at the bottom but not marked read");
+    }
+
+    /// The same with read receipts on, when an unread thread holds the alert too;
+    /// and a room marked as unread elsewhere by its last message, a join that
+    /// never made it unread, stays so.
+    #[test]
+    fn the_first_page_counts_as_read_until_the_server_says_otherwise() {
+        for (receipts, join, due) in [
+            (true, false, true),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let mut ws = workspace();
+            unread_room(&mut ws, 0);
+            if receipts {
+                ws.apply_setting(
+                    rustket_core::Change::Updated,
+                    rocketchat::models::Setting {
+                        id: "Message_Read_Receipt_Enabled".into(),
+                        value: serde_json::json!(true),
+                        ..Default::default()
+                    },
+                );
+                assert!(ws.settings().read_receipts_enabled());
+            }
+            let sid = ServerId("s".into());
+            let url = ServerUrl::parse("http://chat.test").unwrap();
+            let images = Images::new(None);
+            let prefs = UiPrefs::default();
+            let mut ctx = UpdateCtx {
+                server_id: &sid,
+                server: &url,
+                rid: "R1",
+                workspace: &mut ws,
+                session: None,
+                images: &images,
+                prefs: &prefs,
+            };
+            let (mut rv, _) = RoomView::open(&mut ctx);
+            let _ = rv.set_visible(true, &mut ctx);
+            let mut last = from_bob("m", 2_000_000);
+            last.t = join.then(|| "uj".to_owned());
+            let (c, t) = ctx.workspace.begin_load_older_ticket("R1").unwrap();
+            let page = Ok(vec![from_bob("old", 500_000), last]);
+            let _ = rv.update(Message::HistoryPage(c, t, page), &mut ctx);
+            assert_eq!(rv.marked_upto.get(), Some(2_000_000));
+            if join {
+                let mut sub = ctx.workspace.subscription("R1").unwrap().clone();
+                sub.ls = RcDate::from_millis(1_999_999);
+                (sub.unread, sub.alert) = (1, true);
+                ctx.workspace
+                    .apply_subscription(rustket_core::Change::Updated, sub);
+            } else {
+                unread_sub(ctx.workspace, 0, Some(vec!["t".into()]));
+            }
+            let ch = ctx.workspace.take_changes();
+            let _ = rv.on_changes(&ch, &mut ctx);
+            assert_eq!(rv.wants_auto_read(ctx.workspace), due, "{receipts} {join}");
+        }
     }
 
     /// Review: a failed automatic mark was never retried: the room stayed

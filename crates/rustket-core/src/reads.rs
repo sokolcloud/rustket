@@ -9,13 +9,14 @@
 //! an origin `O` and get it back in [`Done`].
 //!
 //! The read-state rules the app applies before queueing: [`newest_from_others`],
-//! [`mark_clears`], [`room_read_due`], [`newest_reply_from_others`] and
-//! [`thread_read_due`].
+//! [`mark_clears`], [`MarkedUpto`], [`counted_since`], [`room_read_due`],
+//! [`newest_reply_from_others`] and [`thread_read_due`].
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::Workspace;
+use crate::unseen::marks_unread;
 
 /// Time between two DDP read marks (under 10 per 10 s).
 pub const DDP_INTERVAL: Duration = Duration::from_millis(1200);
@@ -309,6 +310,36 @@ fn newest_in(ws: &Workspace, t: &crate::timeline::Timeline) -> Option<i64> {
         .map(|d| d.timestamp_millis())
 }
 
+/// Whether a loaded message of someone else is one that the server counts as
+/// unread by the last seen time `ls` (ms). Never when `ls` is what "mark as
+/// unread" leaves, the time just before a loaded message (`unreadMessages.ts`;
+/// for a whole room its last one of any kind, so `ls` can move ahead with it).
+pub fn counted_since(ws: &Workspace, rid: &str, ls: Option<i64>) -> bool {
+    let Some(t) = ws.timeline(rid) else {
+        return false;
+    };
+    let me = ws.user_id();
+    let mut counted = false;
+    for m in t
+        .iter()
+        .rev()
+        .filter(|i| !i.is_pending())
+        .map(|i| &i.message)
+    {
+        let Some(ts) = m.ts.map(|d| d.timestamp_millis()) else {
+            continue;
+        };
+        if Some(ts) <= ls {
+            break;
+        }
+        if ls.is_some_and(|ls| ls.checked_add(1) == Some(ts)) {
+            return false;
+        }
+        counted |= me != Some(m.u.id.as_str()) && m.tmid.is_none() && marks_unread(m);
+    }
+    counted
+}
+
 /// Whether a read mark (without threads) clears anything the sidebar
 /// shows: the room is unread, or only the alert is set without unread
 /// threads (the server keeps the alert of unread threads). The web sends
@@ -316,6 +347,87 @@ fn newest_in(ws: &Workspace, t: &crate::timeline::Timeline) -> Option<i64> {
 /// manager); with read receipts on, [`room_read_due`] follows it.
 pub fn mark_clears(sub: &rocketchat::models::Subscription) -> bool {
     sub.unread > 0 || (sub.alert && !sub.has_unread_threads())
+}
+
+/// Up to where (ms) the messages from others in an open room need no automatic
+/// read mark: a mark sent from here covered them, the server says they are read,
+/// or they came with the history of a room that was not unread. An unread mark
+/// made elsewhere brings no newer message, so it is not undone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MarkedUpto {
+    upto: Option<i64>,
+    history: Option<History>,
+}
+
+/// History that counted as read by the subscription known when it came. That one
+/// may be the older of the two: saved, or its event on its way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct History {
+    /// [`MarkedUpto::upto`] without it.
+    before: Option<i64>,
+    /// The subscription's last seen time then.
+    ls: Option<i64>,
+    /// The room was unread, and its read mark on its way.
+    marking: bool,
+}
+
+impl MarkedUpto {
+    pub fn get(self) -> Option<i64> {
+        self.upto
+    }
+
+    /// A read mark goes out: it covers what is loaded, up to `newest`.
+    pub fn sent(&mut self, newest: Option<i64>) {
+        self.upto = self.upto.max(newest);
+        self.history = None;
+    }
+
+    /// A page of history came under the timeline the room was opened with;
+    /// `newest`: of the messages loaded now, `ls`: the last seen time known.
+    /// `unread`: a read mark would clear something; `marking`: one is on its way.
+    pub fn loaded(&mut self, newest: Option<i64>, ls: Option<i64>, unread: bool, marking: bool) {
+        if unread && !marking {
+            // Only what the server counts as seen is.
+            self.upto = self.upto.max(newest.min(ls));
+            return;
+        }
+        self.history = Some(History {
+            before: self.history.map_or(self.upto, |h| h.before),
+            ls,
+            marking: unread,
+        });
+        self.upto = self.upto.max(newest);
+    }
+
+    /// The subscription changed: `ls` is its last seen time, `read` whether the
+    /// server says that the room is read up to it, `unread` whether a read mark
+    /// would clear something (both with read receipts and an alert that only
+    /// threads hold). `counted`: [`counted_since`] `ls`.
+    pub fn follow(
+        &mut self,
+        ls: Option<i64>,
+        read: bool,
+        unread: bool,
+        counted: impl FnOnce() -> bool,
+    ) {
+        if read {
+            self.upto = self.upto.max(ls);
+        }
+        let Some(h) = &mut self.history else {
+            return;
+        };
+        if read && ls >= h.ls {
+            h.before = h.before.max(ls);
+            h.ls = ls;
+            h.marking = false;
+        }
+        // An unread mark made elsewhere moves `ls` back.
+        let later = ls > h.ls || ls == h.ls && !h.marking;
+        if unread && later && counted() {
+            self.upto = h.before.max(ls);
+            self.history = None;
+        }
+    }
 }
 
 /// How many unread messages the server counted in a room when what was loaded
@@ -606,6 +718,148 @@ mod tests {
         assert!(thread_read_due(false, true, Some(5), Some(4)));
         assert!(!thread_read_due(false, true, Some(5), Some(5)));
         assert!(!thread_read_due(false, true, None, None));
+    }
+
+    /// What the server says of the room: read, unread, an alert that only threads
+    /// hold, and that one with read receipts on.
+    #[derive(Debug, Clone, Copy)]
+    enum Says {
+        Read,
+        Unread,
+        Threads,
+        ThreadsWithReceipts,
+    }
+
+    fn follow(m: &mut MarkedUpto, ls: Option<i64>, says: Says, counted: bool) {
+        let read = matches!(says, Says::Read | Says::ThreadsWithReceipts);
+        let unread = matches!(says, Says::Unread | Says::ThreadsWithReceipts);
+        m.follow(ls, read, unread, || counted);
+    }
+
+    /// History that came before the word of the server that it holds an unread
+    /// message is not read by that; an unread mark made elsewhere moves the last
+    /// seen time back and is kept.
+    #[test]
+    fn history_counts_as_read_until_the_server_counts_a_message() {
+        use Says::*;
+        let (page, ls) = (Some(200), Some(10));
+        let loaded = |ls, unread, marking| {
+            let mut m = MarkedUpto::default();
+            m.loaded(page, ls, unread, marking);
+            m
+        };
+        let read = loaded(ls, false, false);
+        assert_eq!(read.get(), page);
+        // The changes that follow: the last seen time, what the room is by them,
+        // whether the server counted a loaded message since.
+        for (changes, upto) in [
+            (vec![(10, Unread, true)], 10),
+            (vec![(10, ThreadsWithReceipts, true)], 10),
+            // Any other change of the room comes first.
+            (vec![(10, Read, true), (10, Unread, true)], 10),
+            (vec![(10, Threads, true), (10, Unread, true)], 10),
+            // Read elsewhere up to 150, and a message since.
+            (vec![(150, Unread, true)], 150),
+            (vec![(150, Read, true), (150, Unread, true)], 150),
+            (vec![(300, Read, true), (300, Unread, true)], 300),
+            // What the server counted is not here yet.
+            (vec![(10, Unread, false)], 200),
+            (vec![(10, ThreadsWithReceipts, false)], 200),
+            (vec![(10, Unread, false), (10, Unread, true)], 10),
+            // Marked as unread elsewhere, after a reply in a thread too.
+            (vec![(9, Unread, true)], 200),
+            (vec![(150, Read, true), (100, Unread, true)], 200),
+            (vec![(300, Read, true), (100, Unread, true)], 300),
+            (vec![(10, Threads, true), (9, Unread, true)], 200),
+        ] {
+            let mut m = read;
+            for (ls, says, counted) in &changes {
+                follow(&mut m, Some(*ls), *says, *counted);
+            }
+            assert_eq!(m.get(), Some(upto), "{changes:?}");
+        }
+        // Never read before.
+        let mut m = loaded(None, false, false);
+        follow(&mut m, None, Unread, true);
+        assert_eq!(m.get(), None);
+        // A second page changes nothing of it.
+        let mut m = read;
+        m.loaded(page, ls, false, false);
+        follow(&mut m, ls, Unread, true);
+        assert_eq!(m.get(), ls);
+    }
+
+    #[test]
+    fn history_beside_a_read_mark() {
+        use Says::*;
+        let (page, ls) = (Some(200), Some(10));
+        // Unread and no mark on its way: only what the server says.
+        let mut m = MarkedUpto::default();
+        m.loaded(page, ls, true, false);
+        assert_eq!(m.get(), ls);
+        // One is: its own change comes later, also as one with the next message.
+        let mut m = MarkedUpto::default();
+        m.sent(None);
+        m.loaded(page, ls, true, true);
+        follow(&mut m, ls, Unread, true);
+        assert_eq!(m.get(), page, "the mark has not come there yet");
+        let mut other = m;
+        follow(&mut m, Some(150), Unread, true);
+        assert_eq!(m.get(), Some(150));
+        follow(&mut other, Some(150), Read, true);
+        assert_eq!(other.get(), page);
+        follow(&mut other, Some(150), Unread, true);
+        assert_eq!(other.get(), Some(150));
+        // Whatever a mark covers stays covered.
+        let mut m = MarkedUpto::default();
+        m.loaded(page, ls, false, false);
+        m.sent(page);
+        follow(&mut m, ls, Unread, true);
+        assert_eq!(m.get(), page);
+    }
+
+    #[test]
+    fn counted_since_knows_what_the_server_counts() {
+        use crate::test_util::{me, msg, room};
+        use crate::workspace::Change;
+        use rocketchat::models::RoomType;
+        let since = |ls: Option<i64>, rows: &[(&str, &str, Option<&str>)]| {
+            let mut ws = Workspace::new();
+            ws.apply_me(me("me", "me"));
+            ws.apply_room(Change::Inserted, room("r", "room", RoomType::Channel));
+            ws.open_room("r");
+            for (at, (uid, t, tmid)) in (100..).step_by(100).zip(rows) {
+                let mut m = msg(&format!("m{at}"), "r", at, uid);
+                m.t = (!t.is_empty()).then(|| (*t).to_owned());
+                m.tmid = tmid.map(str::to_owned);
+                m.tshow = tmid.map(|_| true);
+                ws.apply_message(m);
+            }
+            assert_eq!(ws.timeline("r").unwrap().iter().count(), rows.len());
+            counted_since(&ws, "r", ls)
+        };
+        let plain = ("bob", "", None);
+        for (ls, rows, counted) in [
+            (Some(150), vec![plain, plain], true),
+            (None, vec![plain], true),
+            (Some(100), vec![plain], false),
+            (Some(250), vec![plain, plain], false),
+            // Not what makes a room unread.
+            (Some(10), vec![("me", "", None)], false),
+            (Some(10), vec![("bob", "uj", None)], false),
+            (Some(10), vec![("bob", "", Some("p"))], false),
+            (Some(10), vec![("bob", "videoconf", None)], true),
+            (Some(10), vec![("bob", "e2e", None)], true),
+            (Some(10), vec![plain, ("bob", "uj", None)], true),
+            // Marked as unread from a message, or the room by its last one.
+            (Some(99), vec![plain, plain], false),
+            (Some(199), vec![plain, plain], false),
+            (Some(199), vec![plain, ("bob", "uj", None)], false),
+            (Some(199), vec![plain, ("me", "", None), plain], false),
+        ] {
+            assert_eq!(since(ls, &rows), counted, "{ls:?} {rows:?}");
+        }
+        assert!(!counted_since(&Workspace::new(), "r", None));
     }
 
     #[test]

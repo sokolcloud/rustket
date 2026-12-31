@@ -13,6 +13,7 @@
 
 mod support;
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -912,6 +913,143 @@ fn mark_by_a_change_in_flight_across_a_suspension_is_retried() {
     wait_log(&logs, &sid, "subscriptions.read failed");
     s.rk.resume();
     wait_reads(&s.mock, MAIN, 2);
+}
+
+/// Reports every row of the newest timeline, once for each viewing, as a host
+/// whose screen holds them all, until the server has `n` read marks of `rid`.
+fn read_along(s: &Setup, room: &Arc<Room>, rid: &str, n: usize) {
+    let told = Cell::new(None);
+    wait_until("the read mark", || {
+        let t = current(room);
+        if told.replace(Some(t.viewing)) != Some(t.viewing) {
+            report_as(room, t.viewing, t.rows.iter().map(|r| r.id.clone()));
+        }
+        reads_of(&s.mock, rid) >= n
+    });
+}
+
+/// The first page holds a message that the subscription does not count yet:
+/// the room was read when it was saved, or the message came that moment (a
+/// room opened from its notification). Counted, it is marked under either
+/// rule. Seen to catch: the page counted as marked for good.
+#[test]
+fn a_page_that_comes_before_its_message_is_counted_is_marked() {
+    for rule_a in [false, true] {
+        let s = setup_b(&format!("read-b-page-first-{rule_a}"));
+        s.rk.set_mark_read_on_open(rule_a);
+        let (ls, ts) = (T0 + 10_000, T0 + 200_000);
+        store(
+            &s,
+            QUIET,
+            ts,
+            message(QUIET, "early", ts, (BOB, "bob"), "new"),
+        );
+        let (room, obs) = opened(&s, QUIET);
+        room.set_visible(true);
+        obs.wait_timeline("the message", |t| row(t, "early").is_some());
+        no_more_reads(&s.mock, &room, QUIET, 0);
+        count_one_more(&s.mock, QUIET, ts, ls);
+        read_along(&s, &room, QUIET, 1);
+        no_more_reads(&s.mock, &room, QUIET, 1);
+    }
+}
+
+/// The room is read, and its page holds a message that never made it unread: a
+/// join, or a reply in a thread that went to the room too, whose alert comes after
+/// it. Marked as unread elsewhere, as a whole (`ls` a millisecond before its last
+/// message, which is ahead of the one before) or from an older message, it stays
+/// so. Seen to catch: the history taken back for any alert, or for any `ls` that
+/// did not go back.
+#[test]
+fn marked_unread_elsewhere_after_a_page_that_counted_as_read_stays() {
+    let ts = T0 + 200_000;
+    let cases = [
+        ("join", false, ts - 1),
+        ("reply", false, ts - 1),
+        ("reply", true, ts - 1),
+        ("reply", true, T0 + 1_999),
+    ];
+    for (i, (kind, alert, ls)) in cases.into_iter().enumerate() {
+        for rule_a in [false, true] {
+            println!("{kind}, alert {alert}, {ls}, rule A {rule_a}");
+            let s = setup_b(&format!("read-b-unread-kept-{i}-{rule_a}"));
+            s.rk.set_mark_read_on_open(rule_a);
+            let mut last = message(QUIET, "last", ts, (BOB, "bob"), "last");
+            match kind {
+                "join" => last["t"] = json!("uj"),
+                _ => {
+                    last["tmid"] = json!(mid(QUIET, 0));
+                    last["tshow"] = json!(true);
+                }
+            }
+            store(&s, QUIET, ts, last);
+            let (room, obs) = opened(&s, QUIET);
+            room.set_visible(true);
+            obs.wait_timeline("the message", |t| row(t, "last").is_some());
+            let mut sub = sub_event(QUIET);
+            if alert {
+                sub["alert"] = json!(true);
+                sub["tunread"] = json!([mid(QUIET, 0)]);
+                sub["_updatedAt"] = json!({"$date": ts + 1});
+                stream_sub(&s.mock, sub.clone());
+                no_more_reads(&s.mock, &room, QUIET, 0);
+            }
+            sub["unread"] = json!(1);
+            sub["alert"] = json!(true);
+            sub["ls"] = json!({"$date": ls});
+            sub["f"] = json!(true);
+            sub["_updatedAt"] = json!({"$date": ts + 2});
+            stream_sub(&s.mock, sub);
+            s.rec.wait_list("the unread mark", |l| {
+                l.sections
+                    .iter()
+                    .flat_map(|s| &s.rooms)
+                    .any(|r| r.rid == QUIET && r.favorite && r.indicator.marked)
+            });
+            for _ in 0..3 {
+                let t = current(&room);
+                report_as(&room, t.viewing, t.rows.iter().map(|r| r.id.clone()));
+                std::thread::sleep(WINDOW / 3);
+            }
+            no_more_reads(&s.mock, &room, QUIET, 0);
+        }
+    }
+}
+
+/// The page comes while the mark of the opening is on its way (rule A), and
+/// holds a message that came after the server had taken the mark: that one is
+/// marked too. Seen to catch: as above.
+#[test]
+fn a_page_beside_a_mark_on_its_way_is_not_covered_by_it() {
+    let s = setup_b("read-a-page-beside-mark");
+    s.rk.set_mark_read_on_open(true);
+    // The mock answers with what it holds when it is asked.
+    let (ls, ts) = (T0 + 150_000, T0 + 200_000);
+    store(
+        &s,
+        MAIN,
+        ts,
+        message(MAIN, "later", ts, (BOB, "bob"), "new"),
+    );
+    let (page, mark) = (Gate::new(), Gate::new());
+    *s.rooms.history_gate.lock().unwrap() = Some(page.clone());
+    *s.rooms.read_gate.lock().unwrap() = Some(mark.clone());
+    let obs = RoomRec::new();
+    let room = open(&s.account, MAIN, &obs).unwrap();
+    room.set_visible(true);
+    wait_reads(&s.mock, MAIN, 1);
+    page.open();
+    obs.wait_timeline("the message", |t| row(t, "later").is_some());
+    read_upto(&s.mock, MAIN, ls, ts - 1);
+    let mut sub = sub_event(MAIN);
+    sub["unread"] = json!(1);
+    sub["alert"] = json!(true);
+    sub["ls"] = json!({"$date": ls});
+    sub["_updatedAt"] = json!({"$date": ts});
+    stream_sub(&s.mock, sub);
+    mark.open();
+    wait_reads(&s.mock, MAIN, 2);
+    no_more_reads(&s.mock, &room, MAIN, 2);
 }
 
 /// Read and hidden; meanwhile the room is marked unread elsewhere from

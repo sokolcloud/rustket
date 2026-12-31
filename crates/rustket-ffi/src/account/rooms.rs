@@ -26,7 +26,7 @@ use rustket_core::e2e::E2eManager;
 use rustket_core::e2e::outgoing::{self, Mode};
 use rustket_core::indicators::IndicatorScheme;
 use rustket_core::permissions;
-use rustket_core::reads::{SeenCount, mark_clears, newest_from_others};
+use rustket_core::reads::{MarkedUpto, SeenCount, counted_since, mark_clears, newest_from_others};
 use rustket_core::send_queue::{self, Earlier, LookUp};
 use rustket_core::sync::{RoomSync, driver};
 use rustket_core::timeline::{DeliveryState, FailedFirstPage, PageTicket, WaitFor};
@@ -741,7 +741,7 @@ struct ReadState {
     /// The room was unread when a handle was opened and not marked since.
     on_show: bool,
     /// Newest message from others (ms) counted as read.
-    marked_upto: Option<i64>,
+    marked_upto: MarkedUpto,
     /// What the last read mark sent from here covered (ms), until the
     /// subscription's `ls` reaches it: rule B measures the first unread from
     /// it meanwhile (`reading::first_unread`), from `ls` alone afterwards.
@@ -821,7 +821,7 @@ impl ReadState {
 }
 
 /// `ReadState::undo`.
-type Undo = (Option<i64>, bool, Option<i64>, Option<reading::UnreadState>);
+type Undo = (MarkedUpto, bool, Option<i64>, Option<reading::UnreadState>);
 
 /// Row (e) of rule B (`reading`): what the server was asked, and answered,
 /// about the room's unread states.
@@ -2139,19 +2139,16 @@ fn page_done(
     };
     room.history_error = error.as_ref().map(ErrorInfo::from);
     // As `RoomView`: history loaded under the open's epoch counts as seen
-    // once the open's read mark went out (or nothing was unread); while the
-    // room is unread and no mark is in flight, only up to `ls`.
+    // once the open's read mark went out (or nothing was unread, until the
+    // server says otherwise); while the room is unread and no mark is in
+    // flight, only up to `ls`.
     if !room.read.on_show
         && room.open_epoch.is_some()
         && room.open_epoch == epoch_now
         && let Some((clears, ls)) = sub
     {
-        let seen = if clears && room.read.in_flight.is_none() {
-            newest.min(ls)
-        } else {
-            newest
-        };
-        room.read.marked_upto = room.read.marked_upto.max(seen);
+        let marking = room.read.in_flight.is_some();
+        room.read.marked_upto.loaded(newest, ls, clears, marking);
     }
     if let Some(e) = error {
         let waiters = std::mem::take(&mut room.older);
@@ -3186,7 +3183,7 @@ fn wants_auto_read(actor: &Actor, rid: &str) -> bool {
         return sub.alert && !sub.has_unread_threads();
     }
     let room = actor.rooms.rooms.get(rid);
-    let upto = room.and_then(|r| r.read.marked_upto);
+    let upto = room.and_then(|r| r.read.marked_upto.get());
     newest_from_others(&actor.ws, rid) > upto
         || !mark_on_open(actor)
             && room.is_some_and(|r| {
@@ -3630,8 +3627,8 @@ fn send_read(actor: &mut Actor, rid: &str, threads: bool, waiters: Vec<Reply<()>
     r.waiters = waiters;
     r.undo = Some((r.marked_upto, r.on_show, r.ls_due, r.due_state));
     r.on_show = false;
-    r.marked_upto = r.marked_upto.max(newest);
-    r.ls_due = r.marked_upto;
+    r.marked_upto.sent(newest);
+    r.ls_due = r.marked_upto.get();
     r.due_state = state;
     let (tx, epoch, rid) = (actor.done_tx.clone(), actor.epoch, rid.to_owned());
     tokio::spawn(async move {
@@ -3989,17 +3986,15 @@ fn room_changed(actor: &mut Actor, rid: &str, changes: &Changes) {
     let visible = actor.rooms.rooms.get(rid).is_some_and(OpenRoom::visible);
     if entry_changed {
         let sub = actor.ws.subscription(rid);
-        // The server says the room is read: everything up to `ls` was seen.
-        let read_ls = sub
-            .filter(|s| s.unread == 0 && !s.alert)
-            .and_then(|s| s.ls)
-            .map(|d| d.timestamp_millis());
         let unread = sub.is_some_and(|s| s.unread > 0 || s.alert);
         let ls = sub.and_then(|s| s.ls).map(|d| d.timestamp_millis());
+        let (known, clears) = (sub.is_some(), sub.is_some_and(mark_clears));
         if let Some(room) = actor.rooms.rooms.get_mut(rid) {
             room.room_rev += 1;
-            if read_ls.is_some() {
-                room.read.marked_upto = room.read.marked_upto.max(read_ls);
+            if known {
+                // Read: everything up to `ls` was seen.
+                let counted = || counted_since(&actor.ws, rid, ls);
+                room.read.marked_upto.follow(ls, !unread, clears, counted);
             }
             // The server's `ls` came after the mark sent from here: the
             // first unread is measured from `ls` again (a "mark unread"
