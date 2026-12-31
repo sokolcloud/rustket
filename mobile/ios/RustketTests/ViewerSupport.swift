@@ -89,13 +89,13 @@ class ViewerTestCase: XCTestCase {
 
     /// Pictures p0, p1, … between words.
     func rows(_ count: Int, from: Int = 0) -> [MessageRow] {
-        (from..<from + count).flatMap { number in
-            [
-                Records.message(
-                    "w\(number)", at: Int64(number + 100) * 10_000, body: RowRecords.plain("words \(number)")),
-                picture("p\(number)", at: Int64(number + 100) * 10_000 + 1),
-            ]
+        var rows: [MessageRow] = []
+        for number in from..<from + count {
+            let ms = Int64(number + 100) * 10_000
+            rows.append(Records.message("w\(number)", at: ms, body: RowRecords.plain("words \(number)")))
+            rows.append(picture("p\(number)", at: ms + 1))
         }
+        return rows
     }
 
     func open(
