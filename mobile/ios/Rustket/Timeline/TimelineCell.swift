@@ -12,7 +12,17 @@ final class TimelineCell: UICollectionViewCell {
     /// So strong is the accent behind a lit line: every colour of its words can still be read on it.
     static let strength: CGFloat = 0.16
 
+    /// A cell that waits may hold so many. Drawing a row into an empty cell costs the scroll time, and rows with more are
+    /// rare.
+    static let mostPictures = 4
+
     private var isLit = false
+    /// Its line, and how many pictures that has.
+    var holds: (line: String, pictures: Int)?
+    /// Draws its line anew; nil: it stands there.
+    private var refill: (() -> Void)?
+
+    var isEmptied: Bool { refill != nil }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -28,6 +38,7 @@ final class TimelineCell: UICollectionViewCell {
 
     /// Nothing for a line that has gone.
     func show(_ line: TimelineLine?, _ item: TimelineItem?, _ drawing: TimelineDrawing) {
+        refill = nil
         guard let line, let item else {
             contentConfiguration = nil
             return
@@ -45,10 +56,20 @@ final class TimelineCell: UICollectionViewCell {
 
     /// A line of the room's end.
     func show(_ line: some View, texts: Texts) {
+        refill = nil
         contentConfiguration = UIHostingConfiguration { line.environment(\.texts, texts) }
             .margins(.all, 0)
             .minSize(width: 0, height: 0)
     }
+
+    /// It has left the screen, and waits. `draw` gets its line if it comes back with that.
+    func dropPictures(_ draw: @escaping (String) -> Void) {
+        guard let holds, holds.pictures > Self.mostPictures else { return }
+        contentConfiguration = nil
+        refill = { draw(holds.line) }
+    }
+
+    func fill() { refill?() }
 
     /// The message that a link or a quote led to. `fades`: it goes slowly.
     func light(_ isLit: Bool, fades: Bool = false) {
@@ -78,6 +99,8 @@ final class TimelineCell: UICollectionViewCell {
     override func preferredLayoutAttributesFitting(
         _ attributes: UICollectionViewLayoutAttributes
     ) -> UICollectionViewLayoutAttributes {
+        // The list asks this of a cell that it takes back, before it shows it.
+        fill()
         let size = contentView.systemLayoutSizeFitting(
             CGSize(width: attributes.size.width, height: 0), withHorizontalFittingPriority: .required,
             verticalFittingPriority: .fittingSizeLevel)

@@ -25,10 +25,13 @@ final class RoomStage {
     private struct Root: View {
         let app: AppModel
         let shown: Shown
+        let pictures: PictureLoaders?
 
         var body: some View {
             Group {
-                if let account = app.selectedAccount {
+                if let pictures {
+                    ScreenView(app: app, pictures: pictures)
+                } else if let account = app.selectedAccount {
                     HomeStack(title: nil, app: app, account: account).id(account.id)
                 }
             }
@@ -57,10 +60,12 @@ final class RoomStage {
     private var revision: UInt64 = 10
     private let start = Date()
 
+    /// `pictures`: with the app's own root around the rooms, which gives them these.
     init(
         _ language: TextLanguage = .en, rooms: [RoomRow] = [Records.row(RoomStage.rid), Records.row("random")],
         size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light, hasOther: Bool = false,
-        clock: ModelClock = .system, texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil
+        clock: ModelClock = .system, texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil,
+        pictures: PictureLoaders? = nil
     ) async throws {
         for (id, account) in [("a", account), ("b", other)] {
             account.set(Records.info(id, username: "maya"))
@@ -73,7 +78,9 @@ final class RoomStage {
                     ]))
         }
         core = FakeCore(hasOther ? [account, other] : [account])
-        app = AppModel(core: core, clock: clock, texts: texts, push: push, pushName: "app", log: { _ in })
+        app = AppModel(
+            core: core, pictures: pictures?.avatars, messagePictures: pictures?.messages, clock: clock, texts: texts,
+            push: push, pushName: "app", log: { _ in })
         shown = Shown(language)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
@@ -82,7 +89,7 @@ final class RoomStage {
         try await waitUntil("the rooms") { self.app.screen == .home(id: "a") }
         window.traitOverrides.preferredContentSizeCategory = size
         window.overrideUserInterfaceStyle = style
-        window.rootViewController = UIHostingController(rootView: Root(app: app, shown: shown))
+        window.rootViewController = UIHostingController(rootView: Root(app: app, shown: shown, pictures: pictures))
         // Of a window that is not the key one nothing counts as read.
         window.makeKeyAndVisible()
     }

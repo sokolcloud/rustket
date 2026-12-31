@@ -234,23 +234,36 @@ final class TimelineControllerTests: XCTestCase {
         XCTAssertGreaterThan(room.tops.count, told, "not told when it is back")
     }
 
-    /// What a person reads stays, and no line keeps the height of the other letters.
+    /// What a person reads stays, and no line keeps the height of the other letters. Of a line that goes on above the
+    /// upper edge the same share stays above it: its words wrap anew.
     func testBoldText() async throws {
-        try await open(size: .extraExtraExtraLarge)
-        scroll { list.contentSize.height / 2 }
-        try await still()
-        let before = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
-        let first = try XCTUnwrap(
-            before.lines.filter { $0.key.hasPrefix("m:") && $0.value.lowerBound >= before.free.lowerBound }
-                .min { $0.value.lowerBound < $1.value.lowerBound })
-        let known = room.controller.heightsKnown
-        XCTAssertGreaterThan(known, 0)
-        window.traitOverrides.legibilityWeight = .bold
-        window.layoutIfNeeded()
-        XCTAssertLessThan(room.controller.heightsKnown, known, "heights of the other letters")
-        try await still()
-        let after = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
-        XCTAssertEqual(try XCTUnwrap(after.lines[first.key]).lowerBound, first.value.lowerBound, accuracy: 1)
+        for part in [2, 3, 4] as [CGFloat] {
+            window?.leave()
+            try await open(size: .extraExtraExtraLarge)
+            scroll { list.contentSize.height / part }
+            try await still()
+            let before = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
+            let edge = before.free.lowerBound
+            let first = try XCTUnwrap(
+                before.lines.filter { $0.key.hasPrefix("m:") && $0.value.upperBound > edge + 0.5 }
+                    .min { $0.value.lowerBound < $1.value.lowerBound })
+            let known = room.controller.heightsKnown
+            XCTAssertGreaterThan(known, 0)
+            window.traitOverrides.legibilityWeight = .bold
+            window.layoutIfNeeded()
+            XCTAssertLessThan(room.controller.heightsKnown, known, "heights of the other letters")
+            try await still()
+            let after = try XCTUnwrap(TimelineRecorder.frame(of: room.controller))
+            XCTAssertEqual(after.free.lowerBound, edge)
+            let now = try XCTUnwrap(after.lines[first.key])
+            func height(_ line: ClosedRange<CGFloat>) -> CGFloat { line.upperBound - line.lowerBound }
+            let above = edge - first.value.lowerBound
+            let wanted = above > 0 ? above / height(first.value) * height(now) : above
+            print(
+                "timeline: bold 1/\(part): \(height(first.value)) high, then \(height(now)), \(above) above, then "
+                    + "\(edge - now.lowerBound), by the rule \(wanted)")
+            XCTAssertEqual(edge - now.lowerBound, wanted, accuracy: 1)
+        }
     }
 
     /// Something that goes on for good must not hold the list for good.

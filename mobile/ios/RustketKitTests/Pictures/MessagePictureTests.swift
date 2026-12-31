@@ -123,6 +123,48 @@ final class MessagePictureTests: XCTestCase {
         try await settled(2)
     }
 
+    /// It began before the account was reachable again and fails after that: this is no failure of now.
+    func testADownloadOfBeforeTheReturnThatFailsIsAskedForOnceMore() async throws {
+        for (fails, end) in [(false, PictureShown.bitmap), (true, .failed)] {
+            make()
+            let before = server.asked.count
+            server.hold("/a")
+            server.fail("/a", FfiError.Timeout)
+            draw(look("/a"))
+            try await waitUntil("under way") { server.inside == 1 }
+            if !fails { server.fail("/a", nil) }
+            // However often it is back meanwhile.
+            loader.retry("s1")
+            loader.retry("s1")
+            server.open("/a")
+            try await shows(look("/a"), are: [end])
+            try await settled(before + 2)
+        }
+    }
+
+    func testADownloadOfBeforeThatCanNeverBeShownIsNotAskedForAgain() async throws {
+        server.hold("/a")
+        server.fail("/a", FfiError.Unsupported(reason: "too large"))
+        draw(look("/a"))
+        try await waitUntil("under way") { server.inside == 1 }
+        loader.retry("s1")
+        server.open("/a")
+        try await shows(look("/a"), are: [.file])
+        try await settled(1)
+    }
+
+    /// The return of another server changes nothing.
+    func testAFailureAfterTheReturnOfAnotherServerStays() async throws {
+        server.hold("/a")
+        server.fail("/a", FfiError.Timeout)
+        draw(look("/a"))
+        try await waitUntil("under way") { server.inside == 1 }
+        loader.retry("s2")
+        server.open("/a")
+        try await shows(look("/a"), are: [.failed])
+        try await settled(1)
+    }
+
     func testWhatCanNeverBeShownIsNotAskedForAgain() async throws {
         server.answer("/odd", Records.asset("odd"))
         server.answer("/svg", Records.asset("<svg/>"))
@@ -223,6 +265,40 @@ final class MessagePictureTests: XCTestCase {
         XCTAssertEqual(whole.times, 2)
     }
 
+    func testAReturnAndASignOutAreToldToTheRows() async throws {
+        let (failed, there) = (look("/a"), look("/b", 1))
+        server.fail("/a", FfiError.Timeout)
+        try await shows(failed, there, are: [.failed, .bitmap])
+        let whole = watch { [row, loader] in _ = row!.shown([failed, there], from: loader!, server: "s1", scale: 3) }
+        let first = watch { [row] in _ = row!.look(failed) }
+        let second = watch { [row] in _ = row!.look(there) }
+        for name in ["/a", "/b"] { server.hold(name) }
+        loader.retry("s1")
+        try await waitUntil("asked for again") { whole.times == 1 && first.times == 1 }
+        XCTAssertEqual(second.times, 0)
+        loader.drop("s1")
+        try await waitUntil("forgotten") { second.times == 1 }
+        XCTAssertEqual(draw(failed, there), [.loading, .loading])
+    }
+
+    /// The row is drawn, and its place not yet.
+    func testAnAnswerBeforeThePlaceIsDrawn() async throws {
+        for (fails, end) in [(false, PictureShown.bitmap), (true, .failed)] {
+            make()
+            let one = look("/a")
+            server.hold("/a")
+            server.fail("/a", fails ? FfiError.Timeout : nil)
+            let whole = watch { [row, loader] in _ = row!.shown([one], from: loader!, server: "s1", scale: 3) }
+            try await waitUntil("under way") { server.inside == 1 }
+            server.open("/a")
+            try await waitUntil("ended") { server.inside == 0 }
+            try await waitUntil("the row knows") { whole.times == (fails ? 1 : 0) }
+            try await waitUntil("the place") { row.look(one).shown == end }
+            try await quietWindow(0.05)
+            XCTAssertEqual(whole.times, fails ? 1 : 0)
+        }
+    }
+
     // A row that leaves
 
     func testARowThatHasLeftWantsNothing() async throws {
@@ -258,6 +334,75 @@ final class MessagePictureTests: XCTestCase {
         try await quietWindow(0.05)
         XCTAssertEqual(drawn.times, 1)
         try await settled(1)
+    }
+
+    func testARowThatComesBackHearsWhatFailedMeanwhile() async throws {
+        let one = look("/a")
+        server.hold("/a")
+        server.fail("/a", FfiError.Timeout)
+        let whole = watch { [row, loader] in _ = row!.shown([one], from: loader!, server: "s1", scale: 3) }
+        let place = watch { [row] in _ = row!.look(one) }
+        try await waitUntil("under way") { server.inside == 1 }
+        row.leave()
+        server.open("/a")
+        try await settled(1)
+        XCTAssertEqual([whole.times, place.times], [0, 0])
+        row.comesBack()
+        try await waitUntil("drawn") { whole.times == 1 && place.times == 1 }
+        XCTAssertEqual(row.look(one).shown, .failed)
+    }
+
+    /// Its words have changed: the row knows of the picture then, and its place does not.
+    func testThePlaceHearsWhatCameWhenItsRowWasDrawnAnewMeanwhile() async throws {
+        for (fails, end) in [(false, PictureShown.bitmap), (true, .failed)] {
+            make()
+            let one = look("/a")
+            server.hold("/a")
+            server.fail("/a", fails ? FfiError.Timeout : nil)
+            let before = server.asked.count
+            draw(one)
+            let place = watch { [row] in _ = row!.look(one) }
+            try await waitUntil("under way") { server.inside == 1 }
+            row.leave()
+            server.open("/a")
+            try await settled(before + 1)
+            XCTAssertEqual(draw(one), [end])
+            XCTAssertEqual(place.times, 0)
+            row.comesBack()
+            try await waitUntil("drawn") { place.times == 1 }
+            row.leave()
+            row.comesBack()
+            try await quietWindow(0.05)
+            XCTAssertEqual(place.times, 1)
+        }
+    }
+
+    func testAPictureThatHasGoneFromTheMemoryStaysInItsPlace() async throws {
+        let one = look("/a")
+        try await shows(one, are: [.bitmap])
+        let place = watch { [row] in _ = row!.look(one) }
+        row.leave()
+        loader.emptyCache()
+        server.hold("/a")
+        row.comesBack()
+        try await waitUntil("asked for again") { server.inside == 1 }
+        try await quietWindow(0.05)
+        XCTAssertEqual(place.times, 0, "it goes grey")
+        server.open("/a")
+        try await waitUntil("drawn") { place.times == 1 }
+        XCTAssertEqual(row.look(one).shown, .bitmap)
+    }
+
+    func testNothingIsKeptOfAViewerThatHasLeft() async throws {
+        final class Owner {}
+        var owner: Owner? = Owner()
+        weak var left = owner
+        let viewer = UUID()
+        _ = loader.look(server: "s1", address: "/a", pixels: 300, for: viewer) { [owner] _ in _ = owner }
+        owner = nil
+        XCTAssertNotNil(left)
+        loader.leave(viewer)
+        XCTAssertNil(left)
     }
 
     /// The cell shows one row after another.

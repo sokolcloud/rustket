@@ -450,10 +450,15 @@ there are and what stays in place, the views only draw.
     side of its place in pixels and never larger than the file, 64 MiB of drawn pixels. Both loaders make their
     pictures in the one queue of `Pictures`, and each has its four downloads for a server.
   - One that failed is asked for again by no clock: by a tap, by "Retry" of VoiceOver, or when the account is online
-    again. What can never be shown (no picture, an SVG whatever it calls itself, more than 8 MiB) is not asked for
-    again.
+    again; a download that began before that and fails after it is made once more. What can never be shown (no picture,
+    an SVG whatever it calls itself, more than 8 MiB) is not asked for again.
   - Asked for only by a row that is drawn (`RowPictures`, one for each row): one that leaves the screen wants nothing
-    more, and what is under way for it ends and is kept.
+    more, and what is under way for it ends and is kept. The place and the words of a row are drawn apart, so
+    `PictureViewer` remembers for each what it showed last: a row that comes back draws whichever is behind.
+  - A cell that left the screen waits with what it showed, and UIKit empties it only when memory is short. With more
+    than four pictures (`TimelineCell.mostPictures`) it shows nothing while it waits: 32 large ones in each
+    of two messages can take 190 MB. For all rows this would cost the scroll a tenth and more of its time.
+  - Smart Invert leaves pictures and avatars as they are, and inverts signs and letters.
   - A picture that comes draws its own part anew, not the words of its row. One that fails draws the row, whose name
     for VoiceOver then ends with the reason: loading and coming are not said.
   - A tap on one that failed takes the line of its file along, so that it is large enough for a finger. In a quote
@@ -1249,7 +1254,8 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
   a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to
   do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowPictureTests`:
-  the pictures of messages in a list; `RowPictureSheetTests`: all their states with that folder, and with
+  the pictures of messages in a list; `RoomMessagePicturesTests`: their loader in the app; `RowPictureSheetTests`:
+  all their states with that folder, and with
   `TEST_RUNNER_RUSTKET_MEASURE=1` what sixty of them cost; `RowPicturesTests`: no text is cut,
   and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page
   around them over a core without a server; `RoomScreenPicturesTests`: its states, only with that folder;

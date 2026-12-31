@@ -33,7 +33,7 @@ struct RootView: View {
 }
 
 /// The one screen that `ScreenRules` decides on.
-private struct ScreenView: View {
+struct ScreenView: View {
     let app: AppModel
     let pictures: PictureLoaders
     /// How often "Retry" was tapped on a screen that it may lead back to: the start's, or an account's

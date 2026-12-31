@@ -37,7 +37,7 @@ extension TimelineDrawing {
     }
 }
 
-/// What a message of 1 to 40 lines is made of, some with a file, some with a header.
+/// What a message of 1 to 40 lines is made of, some with a picture, some with a header.
 struct MadeRow {
     let number: Int
     var revision: UInt64 = 1
@@ -87,7 +87,7 @@ struct MadeRow {
     }
 
     func value(_ context: RowContext) -> RowValue {
-        let row = RowRecords.row(body, attachments: hasFile ? [RowRecords.file()] : [])
+        let row = RowRecords.row(body, attachments: hasFile ? [RowRecords.image()] : [])
         return RowValue(row.named("\(number)", revision: revision, atMs: Int64(number) * 1000), in: context)
     }
 }

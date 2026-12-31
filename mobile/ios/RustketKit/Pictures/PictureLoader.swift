@@ -114,7 +114,12 @@ public final class PictureLoader<Picture: Sendable> {
         let until: ContinuousClock.Instant?
     }
 
-    private final class Flight {}
+    private final class Flight {
+        /// How often its server was reachable again before.
+        let returns: Int
+
+        init(_ returns: Int) { self.returns = returns }
+    }
 
     /// Grows when a picture has come or was forgotten: ask again.
     public private(set) var changes = 0
@@ -133,6 +138,8 @@ public final class PictureLoader<Picture: Sendable> {
     @ObservationIgnored private var flights: [Key: Flight] = [:]
     /// The downloads under way of each server, also those whose answer counts no more.
     @ObservationIgnored private var running: [String: Int] = [:]
+    /// How often each server was reachable again.
+    @ObservationIgnored private var returns: [String: Int] = [:]
     @ObservationIgnored private var steps = 0
     @ObservationIgnored private var waiting: (until: ContinuousClock.Instant, task: Task<Void, Never>)?
 
@@ -224,7 +231,7 @@ public final class PictureLoader<Picture: Sendable> {
     /// The oldest wishes first, as many at once as may be.
     private func start() {
         while let fetch, isInFront, let key = next() {
-            let flight = Flight()
+            let flight = Flight(returns[key.server, default: 0])
             flights[key] = flight
             running[key.server, default: 0] += 1
             Task { [weak self, kind] in
@@ -275,6 +282,8 @@ public final class PictureLoader<Picture: Sendable> {
                 keep(shown, key)
                 for (viewer, wish) in wishes where wish.key == key { wishes[viewer]?.shown = shown }
                 changes += 1
+            // It began before the server was reachable again: that is no failure of now.
+            case .failure(let why) where why != .lasting && flight.returns != returns[key.server, default: 0]: break
             case .failure(let why):
                 let attempts = (failures[key]?.attempts ?? 0) + 1
                 let pause = kind.triesByItself ? PictureRules.pause(why, attempts: attempts) : nil
@@ -340,6 +349,7 @@ extension PictureLoader: AccountPictures {
     }
 
     func retry(_ server: String) {
+        returns[server, default: 0] += 1
         let passed = failures.filter { $0.key.server == server && $0.value.why != .lasting }
         for key in passed.keys { failures[key] = nil }
         tell { passed[$0] != nil }

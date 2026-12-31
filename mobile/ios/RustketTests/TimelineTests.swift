@@ -204,7 +204,7 @@ final class TimelineTests: XCTestCase {
         for step in [-60, -110] {
             try await open(100_000..<100_050)
             // Into the tenth page, also where a narrow phone makes the lines higher.
-            let frames = 84_000 / -step
+            let frames = 100_000 / -step
             var pages = 0
             var seen: [String] = []
             try await scroll(.finger, by: CGFloat(step), frames: frames) { _ in
@@ -224,7 +224,9 @@ final class TimelineTests: XCTestCase {
             XCTAssertEqual(Set(numbers).count, numbers.count, "a line twice")
             let (low, high) = (numbers.min() ?? 0, numbers.max() ?? 0)
             XCTAssertEqual(high - low + 1, numbers.count, "a line is missing")
-            print("timeline: 3 lines seen \(numbers.count), rows \(room.rows.count)")
+            print(
+                "timeline: 3 lines seen \(numbers.count), rows \(room.rows.count), the offset \(list.contentOffset.y) "
+                    + "of \(list.contentSize.height)")
         }
     }
 

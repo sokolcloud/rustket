@@ -378,6 +378,152 @@ final class RowPictureTests: XCTestCase {
         XCTAssertEqual(Set(stage.server.asked).count, stage.server.asked.count, "one is fetched twice")
     }
 
+    private func isRed(_ id: String) throws -> Bool {
+        let middle = try middle(id)
+        let pixel = try Pixel(try stage.picture(), x: Int(middle.x), y: Int(middle.y))
+        return pixel.red > 200 && pixel.green < 80
+    }
+
+    /// When the words of a row change that is off the screen.
+    private enum Change: CaseIterable { case none, beforeThePicture, afterIt }
+
+    /// The row leaves the screen while its picture is under way, the picture comes or fails, and the row is back.
+    private func leavesAndComesBack(
+        _ end: End, others: Int, leave: () throws -> Void, back: () throws -> Void
+    ) async throws {
+        for change in Change.allCases {
+            stage = try PictureStage()
+            stage.server.hold("/p")
+            prepare(end)
+            func rows(_ words: String, _ revision: UInt64) -> [MessageRow] {
+                let row = R.row(R.plain(words), attachments: [R.image(url: "/p")])
+                return self.words(0..<others) + [row.named("p", revision: revision)]
+            }
+            try await stage.show(rows("one", 1))
+            try await waitUntil("under way") { self.stage.server.inside == 1 }
+            try leave()
+            // SwiftUI tells the row a moment later.
+            try await Task.sleep(for: .milliseconds(500))
+            var drawn = 0
+            PictureParts.heard = { _ in drawn += 1 }
+            if change == .beforeThePicture {
+                stage.put(rows("two", 2))
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            stage.server.open("/p")
+            try await waitUntil("ended") { self.stage.server.inside == 0 && self.shown() != .loading }
+            if change == .afterIt { stage.put(rows("two", 2)) }
+            try await Task.sleep(for: .milliseconds(200))
+            // Else SwiftUI may draw it off the screen.
+            if change != .beforeThePicture { XCTAssertEqual(drawn, 0) }
+            try back()
+            let what = "\(end), the words change: \(change)"
+            if end == .fails {
+                try await waitUntil("the sign of the failure: \(what)") { drawn > 0 }
+                try await stage.still()
+                stage.server.fail("/p", nil)
+                prepare(.comes)
+                try await TestFinger.tap(try middle("p"), in: stage.window)
+                try await waitUntil("asked again: \(what)") { self.count() == 2 }
+            }
+            try await waitUntil("the picture: \(what)") { (try? self.isRed("p")) == true }
+            XCTAssertEqual(count(), end == .fails ? 2 : 1)
+            PictureParts.heard = nil
+            stage.close()
+            stage = nil
+        }
+    }
+
+    func testAPictureThatEndedUnderAnotherPageIsThereAfterwards() async throws {
+        for end in [End.comes, .fails] {
+            var page: UIViewController?
+            try await leavesAndComesBack(end, others: 0) {
+                page = stage.window.rootViewController
+                stage.window.rootViewController = UIViewController()
+            } back: {
+                stage.window.rootViewController = page
+            }
+        }
+    }
+
+    func testAPictureThatEndedWhileItsRowWasAwayIsThereAfterwards() async throws {
+        for end in [End.comes, .fails] {
+            try await leavesAndComesBack(end, others: 40) {
+                let end = stage.list.contentOffset.y
+                scroll { $0 > end - 900 }
+                XCTAssertNil(stage.controller.cell("m:p"))
+            } back: {
+                let list = stage.list
+                scroll(-120) {
+                    $0 < list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height - 1
+                }
+            }
+        }
+    }
+
+    /// The pictures that somebody still holds.
+    private final class Alive: @unchecked Sendable {
+        private let lock = NSLock()
+        private let all = NSHashTable<UIImage>.weakObjects()
+
+        func add(_ image: UIImage?) { lock.withLock { if let image { all.add(image) } } }
+
+        var count: Int { lock.withLock { all.allObjects.count } }
+    }
+
+    /// Those of one message can take a hundred megabytes, beside the memory that is counted.
+    func testACellThatWaitsDoesNotHoldManyPictures() async throws {
+        let alive = Alive()
+        stage = try PictureStage(decode: { asset, pixels in
+            let image = await Pictures.whole(asset, pixels: pixels)
+            alive.add(image)
+            return image
+        })
+        let count = TimelineCell.mostPictures + 1
+        let images = (0..<count).map { number in
+            stage.server.answer("/\(number)", PictureStage.png(PictureStage.image(100, 60)))
+            return R.image(url: "/\(number)", width: 100, height: 60)
+        }
+        try await stage.show(words(0..<60) + [R.row(R.plain("many"), attachments: images).named("p")])
+        try await waitUntil("the pictures") { alive.count == count && self.stage.server.inside == 0 }
+        try await stage.still()
+        let height = try stage.frame("p").height
+        let list = stage.list
+        /// Nil: no point of it is on screen.
+        func seen() -> TimelineCell? {
+            stage.controller.cell("m:p").flatMap { $0.frame.intersects(list.bounds) ? $0 : nil }
+        }
+        func leave(by way: CGFloat) {
+            scroll(40) { _ in seen() != nil }
+            let edge = list.contentOffset.y
+            scroll(40) { $0 > edge - way }
+        }
+        // Up and down at its edge: the list takes the same cell back.
+        for way in [40, 200, 400, 1200] as [CGFloat] {
+            leave(by: way)
+            try await waitUntil("nobody holds them after \(way), \(alive.count) are there") {
+                self.stage.loader.emptyCache()
+                return alive.count == 0
+            }
+            var last: CGFloat?
+            scroll(-40) { offset in
+                if let cell = seen() {
+                    XCTAssertFalse(cell.isEmptied, "nothing stands there after \(way)")
+                    XCTAssertEqual(cell.bounds.height, height, accuracy: 0.5)
+                }
+                if let last { XCTAssertEqual(offset, last + 40, accuracy: 0.5, "the list jumps") }
+                last = offset
+                return offset < list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height - 40
+            }
+            try await waitUntil("the pictures again") {
+                guard let frame = try? self.stage.frame("p"), let image = try? self.stage.picture(),
+                    let pixel = try? Pixel(image, x: Int(frame.minX) + 110, y: Int(frame.maxY) - 32)
+                else { return false }
+                return pixel.red > 200 && pixel.green < 80
+            }
+        }
+    }
+
     /// 120 points at a time, as long as `goesOn` with the offset.
     private func scroll(_ step: CGFloat = 120, while goesOn: (CGFloat) -> Bool) {
         let list = stage.list

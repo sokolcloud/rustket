@@ -14,7 +14,9 @@ public final class PictureViewer<Picture: Sendable> {
     @ObservationIgnored private let id = UUID()
     @ObservationIgnored private weak var loader: PictureLoader<Picture>?
     @ObservationIgnored private var wanted: (server: String, address: String, pixels: Int)?
-    @ObservationIgnored private var last = PictureShown.loading
+    /// What stands in the place, and what its row says of it, each as last drawn: the one can be drawn without the other.
+    @ObservationIgnored private var drawn = PictureShown.loading
+    @ObservationIgnored private var said = PictureShown.loading
 
     public init() {}
 
@@ -28,7 +30,9 @@ public final class PictureViewer<Picture: Sendable> {
         from loader: PictureLoader<Picture>, server: String, address: String, pixels: Int
     ) -> PictureLoader<Picture>.Look {
         _ = changes
-        return ask(loader, server, address, pixels)
+        let look = ask(loader, server, address, pixels)
+        drawn = look.shown
+        return look
     }
 
     /// The same for one that need not know when the picture comes, but when it fails.
@@ -36,7 +40,8 @@ public final class PictureViewer<Picture: Sendable> {
         from loader: PictureLoader<Picture>, server: String, address: String, pixels: Int
     ) -> PictureShown {
         _ = failures
-        return ask(loader, server, address, pixels).shown
+        said = ask(loader, server, address, pixels).shown
+        return said
     }
 
     private func ask(
@@ -45,17 +50,19 @@ public final class PictureViewer<Picture: Sendable> {
         if self.loader !== loader { leave() }
         self.loader = loader
         wanted = (server, address, pixels)
-        let look = loader.look(server: server, address: address, pixels: pixels, for: id) { [weak self] in
+        return loader.look(server: server, address: address, pixels: pixels, for: id) { [weak self] in
             self?.told($0.shown)
         }
-        last = look.shown
-        return look
     }
 
+    /// Neither memory is written here: what has been told is not drawn yet.
     private func told(_ shown: PictureShown) {
-        if shown != last, shown.isFailure || last.isFailure { failures += 1 }
-        last = shown
         changes += 1
+        tellRow(shown)
+    }
+
+    private func tellRow(_ shown: PictureShown) {
+        if shown != said, shown.isFailure || said.isFailure { failures += 1 }
     }
 
     /// Asks for a picture that failed once more, now.
@@ -68,11 +75,9 @@ public final class PictureViewer<Picture: Sendable> {
     /// that has gone from the memory stays until it is there again.
     public func comesBack() {
         guard let loader, let wanted else { return }
-        let before = last
         let now = ask(loader, wanted.server, wanted.address, wanted.pixels).shown
-        guard now != before, now != .loading || before.isFailure else { return }
-        last = before
-        told(now)
+        if now != drawn, now != .loading || drawn.isFailure { changes += 1 }
+        tellRow(now)
     }
 }
 

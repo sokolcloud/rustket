@@ -87,6 +87,7 @@ private struct PlaceContent: View, Unprinted {
             Image(uiImage: image)
                 .resizable()
                 .scaledToFit()
+                .accessibilityIgnoresInvertColors()
                 .comesAtOnce()
         case .failed where tries:
             Reason(symbol: "arrow.clockwise", words: texts.resolve(L10n.mobile_room_image_failed), side: side)

@@ -29,9 +29,10 @@ final class PictureStage {
     }
 
     init(
-        _ language: TextLanguage = .en, size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light
+        _ language: TextLanguage = .en, size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light,
+        decode: @escaping @Sendable (Asset, Int) async -> UIImage? = Pictures.whole
     ) throws {
-        loader = PictureLoader(clock: clock.model, .messages(size: Pictures.bytes, decode: Pictures.whole))
+        loader = PictureLoader(clock: clock.model, .messages(size: Pictures.bytes, decode: decode))
         loader.connect { [server] in try await server.fetch($0, $1) }
         drawing = .made(language, acts: acts)
         drawing.pictures = PictureSource(loader: loader, server: "a")
@@ -51,11 +52,19 @@ final class PictureStage {
     var list: UICollectionView { controller.view as! UICollectionView }
 
     func show(_ rows: [MessageRow], opensSpoilers: Bool = false) async throws {
+        put(rows, opensSpoilers: opensSpoilers)
+        try await waitUntil("the lines") { !self.list.visibleCells.isEmpty }
+        try await still()
+    }
+
+    /// Without a wait: the list may be off the screen.
+    func put(_ rows: [MessageRow], opensSpoilers: Bool = false) {
         number += 1
         let context = drawing.context()
         let lines = rows.enumerated().map { index, row in
             TimelineLine(
-                id: "m:\(row.id)", look: opensSpoilers ? 1 : 0, atMs: Int64(index), startsGroup: true)
+                id: "m:\(row.id)", revision: row.revision, look: opensSpoilers ? 1 : 0, atMs: Int64(index),
+                startsGroup: true)
         }
         let items = Dictionary(
             uniqueKeysWithValues: rows.map { ("m:\($0.id)", TimelineItem.message(RowValue($0, in: context))) })
@@ -67,8 +76,6 @@ final class PictureStage {
             RustketKit.TimelineView(
                 epoch: 1, number: number, viewing: 1, lines: lines, items: items, top: (.more, false), tapped: nil),
             drawing)
-        try await waitUntil("the lines") { !self.list.visibleCells.isEmpty }
-        try await still()
     }
 
     /// Until the list has stopped changing.

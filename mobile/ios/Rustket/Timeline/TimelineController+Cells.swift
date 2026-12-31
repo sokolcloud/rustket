@@ -38,8 +38,24 @@ extension TimelineController {
         return list
     }
 
+    /// The cell may wait long for its next line, and the pictures of one message can take a hundred megabytes.
+    func collectionView(
+        _ list: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt path: IndexPath
+    ) {
+        guard let cell = cell as? TimelineCell else { return }
+        cell.dropPictures { [weak self, weak cell] line in
+            if let cell { self?.draw(line, in: cell) }
+        }
+    }
+
+    /// The list can take a cell back for the same line without asking for it.
+    func collectionView(_ list: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt path: IndexPath) {
+        (cell as? TimelineCell)?.fill()
+    }
+
     func draw(_ id: String, in cell: TimelineCell) {
         cellsDrawn += 1
+        cell.holds = (id, message(id)?.face.pictures.count ?? 0)
         cell.light(id == lit)
         if id == Self.endId, let first = end?.first { return cell.show(RoomEndLine(end: first), texts: drawing.texts) }
         if id == Self.noteId, let note = end?.more { return cell.show(RoomNoteLine(note: note), texts: drawing.texts) }

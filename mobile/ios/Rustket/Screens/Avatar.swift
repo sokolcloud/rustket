@@ -77,6 +77,7 @@ private struct ServerAvatar<Letter: View>: View, Unprinted {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+                    .accessibilityIgnoresInvertColors()
                     // A picture may be clear in places.
                     .background(Color(.secondarySystemBackground))
                     .comesAtOnce()

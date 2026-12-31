@@ -227,6 +227,13 @@ private enum ViewSourceRules {
                 report(field, "a text field whose accessibilityLabel is not its label")
             }
         }
+        // Smart Invert would show a photo as its negative.
+        for image in places(#/\bImage\(\s*uiImage\s*:/#) {
+            let expression = code[image..<SwiftText.endOfChain(in: code, from: image)]
+            if SwiftText.occurrences(of: ".accessibilityIgnoresInvertColors()", in: expression).first?.depth != 0 {
+                report(image, "a picture that Smart Invert inverts")
+            }
+        }
         /// Every view that `pattern` finds has this identity, and there is one.
         func demand(_ id: String, _ pattern: Regex<Substring>, _ what: String) {
             let shows = places(pattern)
@@ -796,6 +803,16 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines("Text(a).font(\(font))"), ["Rustket/A.swift:1: a fixed font size"], font)
         }
         XCTAssertEqual(lines("Text(a).font(.system(.body, design: .monospaced))"), [])
+    }
+
+    func testSmartInvertLeavesPicturesAlone() {
+        let breach = ["Rustket/A.swift:1: a picture that Smart Invert inverts"]
+        let good = "Image(uiImage: image)\n    .resizable()\n    .accessibilityIgnoresInvertColors()"
+        XCTAssertEqual(lines(good), [])
+        XCTAssertEqual(lines("Image(uiImage: image).resizable()"), breach)
+        XCTAssertEqual(lines("Image(uiImage: a).overlay { b.accessibilityIgnoresInvertColors() }"), breach)
+        // Signs and letters are inverted as all words are.
+        XCTAssertEqual(lines("Image(systemName: name)"), [])
     }
 
     func testOnlyTheLetterOfAnAvatarDoesNotGrow() {

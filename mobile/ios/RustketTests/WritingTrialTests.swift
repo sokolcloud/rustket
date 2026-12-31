@@ -204,28 +204,31 @@ final class WritingTrialTests: WritingTestCase {
     /// A finger takes the list while the keyboard opens: nothing jumps when all has arrived.
     func testAFingerOnTheWay() async throws {
         try await open()
-        let id = try anchorFromEnd(3)
         recorder.clear()
         midway {
             self.room.controller.scrollViewWillBeginDragging(self.list)
             self.list.contentOffset.y -= 80
         }
         try await openKeyboard()
-        var steps: [CGFloat] = []
-        for (one, two) in zip(recorder.frames, recorder.frames.dropFirst()) {
-            let (old, new) = (try XCTUnwrap(one.list.lines[id]), try XCTUnwrap(two.list.lines[id]))
-            steps.append(new.lowerBound - old.lowerBound - two.composer.lowerBound + one.composer.lowerBound)
+        // How many lines the keyboard leaves on screen is a matter of their heights.
+        let staying = room.rows.map(\.id).filter { id in recorder.frames.allSatisfy { $0.list.lines[id] != nil } }
+        XCTAssertFalse(staying.isEmpty, "no line is there in every frame")
+        for id in staying {
+            var steps: [CGFloat] = []
+            for (one, two) in zip(recorder.frames, recorder.frames.dropFirst()) {
+                let (old, new) = (try XCTUnwrap(one.list.lines[id]), try XCTUnwrap(two.list.lines[id]))
+                steps.append(new.lowerBound - old.lowerBound - two.composer.lowerBound + one.composer.lowerBound)
+            }
+            let jumps = steps.map(abs).filter { $0 > 0.5 }
+            let line = room.rows.first { $0.id == id }
+            print(
+                "writing: 2 a finger while the keyboard opens, line \(line?.number ?? 0), picture "
+                    + "\(line?.hasFile == true): \(jumps.count) step(s) beside the composer, \(jumps)")
+            XCTAssertEqual(jumps.count, 1, "only the finger's own")
+            XCTAssertEqual(jumps.first ?? 0, 80, accuracy: most)
         }
-        let jumps = steps.map(abs).filter { $0 > 0.5 }
-        print("writing: 2 a finger while the keyboard opens: \(jumps.count) step(s) beside the composer, \(jumps)")
-        XCTAssertEqual(jumps.count, 1, "only the finger's own")
-        XCTAssertEqual(jumps.first ?? 0, 80, accuracy: most)
         room.controller.scrollViewDidEndDragging(list, willDecelerate: false)
         try await rest()
-    }
-
-    private func anchorFromEnd(_ count: Int) throws -> String {
-        try XCTUnwrap(room.rows.suffix(count).first).id
     }
 
     // 1b
