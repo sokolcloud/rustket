@@ -167,41 +167,6 @@ extension EnvironmentValues {
     }
 }
 
-/// Of a picture, or another file: it cannot be opened yet, and nothing here looks as if it could.
-struct FileLine: View, Unprinted {
-    let file: FileLook
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: file.symbol.symbol)
-                .foregroundStyle(Color(.secondaryText))
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if file.lock != nil {
-                        Image(systemName: "lock")
-                            .imageScale(.small)
-                            .foregroundStyle(Color(.secondaryText))
-                            .comesAtOnce()
-                    }
-                    Text(verbatim: file.title.name()).fontWeight(.medium).whole()
-                }
-                if let details = file.details {
-                    Text(verbatim: details)
-                        .font(.footnote)
-                        .foregroundStyle(Color(.secondaryText))
-                        .comesAtOnce()
-                }
-            }
-            .multilineTextAlignment(.leading)
-            .whole()
-        }
-        .font(.subheadline)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 10))
-    }
-}
-
 extension CardLook {
     /// A link without an address below it has the address as its title: the Kit has cut that already, and left the
     /// place that it leads to whole.
@@ -246,16 +211,5 @@ private struct QuietLines: View, Unprinted {
             .foregroundStyle(Color(.secondaryText))
             .multilineTextAlignment(.leading)
             .whole()
-    }
-}
-
-extension FileSymbol {
-    var symbol: String {
-        switch self {
-        case .picture: return "photo"
-        case .audio: return "waveform"
-        case .video: return "play.rectangle"
-        case .other: return "doc"
-        }
     }
 }

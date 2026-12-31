@@ -86,13 +86,13 @@ final class OpenRooms {
 
     func listHas(_ rid: String) { unlisted = unlisted.filter { $0.rid != rid } }
 
-    /// What was looked for in a room under another page is not any more, nothing of it lies over that page, and a file
-    /// that is loading opens nothing afterwards.
+    /// What was looked for in a room under another page is not any more, nothing of it lies over that page, a sound of
+    /// it ends, and a file that is loading opens nothing afterwards.
     func covered(by top: HomePlace?) {
         for (chat, model) in models where top != .chat(chat) {
             model.reading.stopSeek()
             model.closeOver()
-            model.files.goesOn()
+            model.files.leaves()
         }
         // The end of a touch that has opened another page never comes.
         for (rid, list) in lists where top != .threads(rid: rid) { list.letGo() }

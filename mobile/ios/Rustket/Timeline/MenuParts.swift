@@ -25,9 +25,10 @@ extension MenuEntry {
         }
     }
 
-    /// Of what is no entry of the message: all of its menu, and all emoji.
+    /// Of what is no entry of the message: all of its menu, all emoji, and its files.
     static let moreSymbol = "ellipsis.circle"
     static let pickerSymbol = "plus.circle"
+    static let shareSymbol = "square.and.arrow.up"
 }
 
 extension QuickReaction {

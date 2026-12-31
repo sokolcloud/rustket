@@ -9,6 +9,8 @@ private let finger = SheetFrame<EmptyView>.finger
 struct MenuSheet: View, Unprinted {
     enum Choice: Unprinted {
         case entry(MenuEntry)
+        /// By its number.
+        case share(Int)
         case quick(QuickReaction)
         case picker
     }
@@ -43,29 +45,41 @@ struct MenuSheet: View, Unprinted {
             EmojiGrid(emoji: reactions, id: "quick", pick: { choose(.quick($0)) }, more: { choose(.picker) })
         case .entries(let entries):
             ForEach(entries, id: \.self) { entry in
-                Button {
-                    choose(.entry(entry))
-                } label: {
-                    Group {
-                        let name = Text(verbatim: texts.resolve(entry.name)).whole()
-                        // Beside a picture the largest words would be torn.
-                        if textSize.isAccessibilitySize {
-                            name
-                        } else {
-                            Label {
-                                name
-                            } icon: {
-                                Image(systemName: entry.symbol)
-                            }
-                        }
-                    }
-                    .foregroundStyle(entry.isDestructive ? Color(.errorText) : Color.primary)
-                    .frame(maxWidth: .infinity, minHeight: finger, alignment: .leading)
-                    .contentShape(.rect)
-                }
-                .accessibilityIdentifier("menu.\(entry)")
+                row(
+                    entry.name, entry.symbol, "\(entry)",
+                    color: entry.isDestructive ? Color(.errorText) : .primary, .entry(entry))
+            }
+        case .files(let files):
+            ForEach(files, id: \.number) { file in
+                row(file.share, MenuEntry.shareSymbol, "shareFile.\(file.number)", .share(file.number))
             }
         }
+    }
+
+    private func row(
+        _ name: LocalizedText, _ symbol: String, _ id: String, color: Color = .primary, _ choice: Choice
+    ) -> some View {
+        Button {
+            choose(choice)
+        } label: {
+            Group {
+                let name = Text(verbatim: texts.resolve(name)).whole()
+                // Beside a picture the largest words would be torn.
+                if textSize.isAccessibilitySize {
+                    name
+                } else {
+                    Label {
+                        name
+                    } icon: {
+                        Image(systemName: symbol)
+                    }
+                }
+            }
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, minHeight: finger, alignment: .leading)
+            .contentShape(.rect)
+        }
+        .accessibilityIdentifier("menu.\(id)")
     }
 }
 

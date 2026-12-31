@@ -295,9 +295,11 @@ public struct RowChoices: Equatable, Sendable {
     public let copy: Bool
     /// "More": the server may take a change of the message.
     public let more: Bool
+    /// To be shared, each by itself.
+    public var files: [FileChoice] = []
 
     /// There is a menu.
-    public var any: Bool { quote || copy || more }
+    public var any: Bool { quote || copy || more || !files.isEmpty }
 
     static let none = RowChoices(quote: false, copy: false, more: false)
 }
@@ -517,7 +519,9 @@ private struct RowBuilding {
 
     func look(_ content: RowContent) -> RowValue.Look {
         let choices = RowChoices(
-            quote: QuoteRules.canQuote(row, context.line), copy: hasText(content), more: MenuRules.mayAct(row))
+            quote: QuoteRules.canQuote(row, context.line), copy: hasText(content), more: MenuRules.mayAct(row),
+            // The name of a covered message's file is no secret, but a tap anywhere shows what is covered first.
+            files: content.isCovered ? [] : FileChoice.of(content.attachments))
         if isSystem {
             // Its time is only heard.
             let spoken = RowSpoken(

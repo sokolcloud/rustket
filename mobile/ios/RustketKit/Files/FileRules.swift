@@ -9,7 +9,7 @@ public enum FileTap: Hashable, CaseIterable, Sendable {
     /// It is there: `FileOpening` says how.
     case openFile
     case openVideo
-    /// The player in the row has it.
+    /// The player in the row has it: it is loaded first, plays or stands still.
     case audio
 
     /// `isThere`: the loaded file is still on the disk.
@@ -34,7 +34,7 @@ public enum FileOpening: Hashable, CaseIterable, Sendable {
     case system
     /// Nothing here shows it: only the system's sheet.
     case share
-    /// It should be the system's, but has nothing to show. It can still be shared.
+    /// It should be the system's or a film, but nothing can show it. It can still be shared.
     case unreadable
 
     /// Of a loaded file. An error: it is not there any more.
@@ -48,6 +48,7 @@ public enum FileOpening: Hashable, CaseIterable, Sendable {
         if fitting == .system, ending(file.type) == "pdf", await !disk.isReadablePDF(file.path) {
             return .unreadable
         }
+        if fitting == .video, await !disk.isFilm(file) { return .unreadable }
         return fitting
     }
 
@@ -279,8 +280,11 @@ enum CopyName {
     }
 }
 
-/// What is said of a download that is under way.
+/// What is said of a download that is under way, and of a tap.
 public enum FileWords {
+    /// As high as one line.
+    public static let blank = " "
+
     /// "Downloading 1.2 MB of 3 MB", without a total only the first; nil: it is not under way.
     public static func progress(_ state: DownloadState, in context: RowContext) -> LocalizedText? {
         guard case .running(let done, let total) = state, let received = AttachmentRules.size(done, context) else {
@@ -293,9 +297,41 @@ public enum FileWords {
         return L10n.room_render_downloading(received: received, total: all)
     }
 
+    /// The longest one that `progress` can come to while this is under way: who keeps room for it stands still.
+    public static func longest(_ state: DownloadState, in context: RowContext) -> LocalizedText? {
+        guard case .running(let done, let total) = state else { return nil }
+        guard let total, total > 0, done <= total, let all = AttachmentRules.size(total, context) else {
+            return AttachmentRules.size(1023 << 10, context).map { L10n.mobile_files_downloading(received: $0) }
+        }
+        return AttachmentRules.size(min(1023 << 10, total), context)
+            .map { L10n.room_render_downloading(received: $0, total: all) }
+    }
+
     /// 0 to 1; nil: not known.
     public static func share(_ state: DownloadState) -> Double? {
         guard case .running(let done, let total?) = state, total > 0, done <= total else { return nil }
         return Double(done) / Double(total)
+    }
+
+    /// What a tap on the line of a file does now, for the ear.
+    public static func tap(_ kind: FileSymbol, _ state: DownloadState, _ sound: SoundModel.Phase?) -> LocalizedText {
+        switch sound {
+        case .loading?: return L10n.mobile_audio_stop_loading
+        case .playing?: return L10n.mobile_audio_pause
+        case .paused?, .failed?: return L10n.room_render_play
+        case nil: break
+        }
+        if case .running = state { return L10n.mobile_files_cancel_download }
+        return kind == .audio || kind == .video ? L10n.room_render_play : L10n.room_render_open_file
+    }
+
+    /// How a sound stands, for the ear.
+    public static func state(_ sound: SoundModel.Phase) -> LocalizedText? {
+        switch sound {
+        case .loading: nil
+        case .playing: L10n.mobile_audio_playing
+        case .paused: L10n.mobile_audio_paused
+        case .failed: SoundModel.words
+        }
     }
 }

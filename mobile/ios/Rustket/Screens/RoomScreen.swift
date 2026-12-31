@@ -306,7 +306,7 @@ struct RoomPage: View, Unprinted {
                 texts: texts, formats: formats, avatars: avatars, pictures: pictures, acts: acts),
             value: ComposerValue(model, isLarge: isLarge, hasList: list != nil, in: texts),
             tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long),
-            over: [model.over?.number, model.viewer?.number],
+            over: [model.over?.number, model.viewer?.number, model.files.handed?.number],
             top: top, bottom: bottom
         ) { [place = $composer] in
             place.wrappedValue = $0

@@ -17,6 +17,13 @@ final class TimelineActs {
     var openThread: (String, Int64) -> Void = { _, _ in }
     /// Opens the viewer at a picture of a message.
     var openPicture: (FilePlace) -> Void = { _ in }
+    /// A tap on the line of a file, and "Share" of a file or a picture.
+    var tapFile: (FilePlace) -> Void = { _ in }
+    var shareFile: (FilePlace) -> Void = { _ in }
+    /// How the files stand. Only the smallest views read it: it changes many times while one loads.
+    weak var files: RoomFiles?
+    /// For the sizes that are said of them.
+    var context: RowContext?
     /// Sends a message that failed once more, by its id.
     var retry: (String) -> Void = { _ in }
     /// Takes it away, by its id.

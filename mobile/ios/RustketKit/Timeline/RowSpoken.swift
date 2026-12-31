@@ -17,6 +17,10 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case failed(FailedAction.Kind)
         /// Opens a picture of the message itself, by the number of its attachment.
         case openPicture(Int)
+        /// What a tap on the line of a file does, by the same number. Its name is that of a file that is not loaded:
+        /// `RowAction.now`.
+        case openFile(FileChoice)
+        case shareFile(Int)
         /// Asks once more for its pictures that failed.
         case loadPictures
         /// Quotes the message in the next one.
@@ -35,6 +39,12 @@ public struct RowAction: Equatable, Sendable, Unprinted {
 
     public let name: String
     public let kind: Kind
+
+    /// With the name that it has while its file stands so.
+    public func now(_ state: DownloadState, _ sound: SoundModel.Phase?, in texts: Texts) -> RowAction {
+        guard case .openFile(let choice) = kind else { return self }
+        return RowAction(name: choice.named(FileWords.tap(choice.file.kind, state, sound), in: texts), kind: kind)
+    }
 }
 
 /// What VoiceOver hears of a row, which is one element. Its label takes the links away as elements of their
@@ -156,7 +166,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             // While something is covered a tap anywhere shows it, on a quote too.
             let ways = Way.named(links.filter { !isCovered || !$0.isQuote })
             // First what the person has to decide.
-            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + opened + chosen + ways
+            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + opened + files + chosen + ways
                 + (thread.map { [RowAction(name: $0, kind: .openThread)] } ?? [])
                 + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
                 + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : []) + card
@@ -172,14 +182,22 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 })
         }
 
+        private var files: [RowAction] {
+            choices.files.filter { $0.file.kind != .picture }.map { file in
+                RowAction(name: file.named(FileWords.tap(file.file.kind, .idle, nil), in: texts), kind: .openFile(file))
+            }
+        }
+
         private var chosen: [RowAction] {
+            let shares = choices.files.map { RowAction(name: texts.resolve($0.share), kind: .shareFile($0.number)) }
             let all: [(RowAction.Kind, LocalizedText, Bool)] = [
                 (.quote, L10n.room_timeline_act_quote, choices.quote),
                 (.copy, L10n.room_timeline_act_copy_text, choices.copy),
                 (.selectText, L10n.mobile_room_select_text, choices.copy),
-                (.more, L10n.room_timeline_more, choices.more),
             ]
-            return all.filter(\.2).map { RowAction(name: texts.resolve($0.1), kind: $0.0) }
+            let more = RowAction(name: texts.resolve(L10n.room_timeline_more), kind: .more)
+            return all.filter(\.2).map { RowAction(name: texts.resolve($0.1), kind: $0.0) } + shares
+                + (choices.more ? [more] : [])
         }
 
         private var card: [RowAction] {

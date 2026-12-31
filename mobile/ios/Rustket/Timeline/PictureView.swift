@@ -18,26 +18,27 @@ extension EnvironmentValues {
         set { self[TriesPicturesKey.self] = newValue }
     }
 
-    /// Opens a picture of the row, by its number.
-    var openPicture: OpenPicture? {
-        get { self[OpenPictureKey.self] }
-        set { self[OpenPictureKey.self] = newValue }
+    /// The files of the row: what opens its pictures, and what a tap on a line does.
+    var rowFiles: RowFiles? {
+        get { self[RowFilesKey.self] }
+        set { self[RowFilesKey.self] = newValue }
     }
 }
 
 /// The same one for the same row, as a closure would not be: else each drawing of a row would draw its pictures too.
-struct OpenPicture: Equatable {
+struct RowFiles: Equatable {
     let message: String
     let acts: TimelineActs
 
     static func == (one: Self, other: Self) -> Bool { one.message == other.message && one.acts === other.acts }
 
-    @MainActor
-    func callAsFunction(_ number: Int) { acts.openPicture(FilePlace(message: message, number: number)) }
+    func place(_ number: Int) -> FilePlace { FilePlace(message: message, number: number) }
+
+    func id(_ number: Int) -> String { "row.\(message).file.\(number)" }
 }
 
-private struct OpenPictureKey: EnvironmentKey {
-    static var defaultValue: OpenPicture? { nil }
+private struct RowFilesKey: EnvironmentKey {
+    static var defaultValue: RowFiles? { nil }
 }
 
 private struct MessagePicturesKey: EnvironmentKey {
@@ -55,7 +56,7 @@ struct PictureParts: View, Unprinted {
 
     @Environment(\.messagePictures) private var pictures
     @Environment(\.triesPictures) private var tries
-    @Environment(\.openPicture) private var open
+    @Environment(\.rowFiles) private var files
 
     #if DEBUG
         /// For a test: the number of a picture that is drawn.
@@ -76,14 +77,16 @@ struct PictureParts: View, Unprinted {
                 // For a walk alone: to VoiceOver the row is one element.
                 // The place itself has the name, and the symbol in it keeps its own.
                 .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(open.map { "row.\($0.message).picture.\(picture.number)" } ?? "")
+                .accessibilityIdentifier(files.map { "row.\($0.message).picture.\(picture.number)" } ?? "")
         }
         // With the line it is large enough for a finger, whatever the picture's place is.
         .contentShape(.rect)
         .gesture(
-            TapGesture().onEnded { if tap == .retry { pictures?.again(picture) } else { open?(picture.number) } },
+            TapGesture().onEnded { if tap == .retry { pictures?.again(picture) } else { open() } },
             including: tap == .retry || tap == .viewer ? .all : .subviews)
     }
+
+    private func open() { if let files { files.acts.openPicture(files.place(picture.number)) } }
 }
 
 /// As large as the place, whatever stands in it, and smaller only where the row is.

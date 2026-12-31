@@ -49,7 +49,10 @@ extension RowSpoken {
     /// What the row itself offers, without what every message does.
     var ways: [RowAction] {
         actions.filter { action in
-            if case .author = action.kind { false } else { ![.quote, .copy, .selectText, .more].contains(action.kind) }
+            switch action.kind {
+            case .author, .shareFile: false
+            default: ![.quote, .copy, .selectText, .more].contains(action.kind)
+            }
         }
     }
 }

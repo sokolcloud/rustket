@@ -83,6 +83,88 @@ final class FileRulesTests: XCTestCase {
         for state in unknown { XCTAssertNil(FileWords.share(state)) }
     }
 
+    /// Whoever keeps room for these words stands still while a file loads.
+    func testTheLongestWordsOfADownload() {
+        let context = RowRecords.context()
+        func words(_ done: UInt64, _ total: UInt64?) -> String? {
+            FileWords.longest(.running(done: done, total: total), in: context).map(Texts.english.resolve)
+        }
+        XCTAssertNil(FileWords.longest(.idle, in: context))
+        XCTAssertEqual(words(0, 900), "Downloading 900 B of 900 B")
+        XCTAssertEqual(words(0, 5 << 20), "Downloading 1023 KB of 5.0 MB")
+        XCTAssertEqual(words(0, 3 << 30), "Downloading 1023 KB of 3.0 GB")
+        XCTAssertEqual(words(2 << 20, nil), "Downloading 1023 KB")
+        XCTAssertEqual(words(0, nil), "Downloading 1023 KB")
+    }
+
+    // What a row and its menu offer
+
+    private func face(_ attachments: Attachment..., covered: Bool = false) -> RowFace {
+        let words = RowRecords.rich(RowRecords.block(.paragraph, RowRecords.span("words", spoiler: covered)))
+        return RowValue(RowRecords.row(words, attachments: attachments), in: RowRecords.context())
+            .face(startsGroup: true)
+    }
+
+    private func names(_ face: RowFace) -> [String] { face.spoken.actions.map(\.name) }
+
+    func testOneFileIsOpenedAndSharedWithoutItsName() {
+        let one = face(RowRecords.file(name: "plan.pdf"))
+        XCTAssertEqual(
+            names(one), ["Open file", "Quote", "Copy text", "Select text…", "Share file", "More"])
+        XCTAssertEqual(names(face(RowRecords.file(media: .audio))).first, "Play")
+        XCTAssertEqual(names(face(RowRecords.image())).prefix(1), ["Open picture"])
+        XCTAssertTrue(names(face(RowRecords.image())).contains("Share file"))
+    }
+
+    func testOfSeveralEachHasItsName() {
+        let both = face(
+            RowRecords.file(name: "a.pdf"), RowRecords.image(name: "p.png"), RowRecords.file(name: "a.pdf"),
+            RowRecords.file(name: "gone.pdf", url: ""), RowRecords.quote(), RowRecords.file(name: "q.pdf", depth: 1))
+        XCTAssertEqual(both.choices.files.map(\.number), [0, 1, 2], "none without an address, none of a quote")
+        XCTAssertEqual(
+            both.choices.files.map { Texts.english.resolve($0.share) },
+            ["Share a.pdf", "Share p.png", "Share a.pdf 2"])
+        let names = names(both).filter { $0.hasPrefix("Open") }
+        XCTAssertEqual(names, ["Open picture", "Open file (a.pdf)", "Open file (a.pdf 2)"])
+    }
+
+    func testACoveredRowOffersNoFile() {
+        XCTAssertEqual(face(RowRecords.file(), covered: true).choices.files, [])
+    }
+
+    func testTheNameOfATapGoesWithTheState() throws {
+        let one = face(RowRecords.file(name: "a.mp3", media: .audio), RowRecords.file(name: "b.pdf"))
+        let actions = one.spoken.actions
+        func now(_ index: Int, _ state: DownloadState, _ sound: SoundModel.Phase? = nil) -> String {
+            actions[index].now(state, sound, in: .english).name
+        }
+        let runs = DownloadState.running(done: 1, total: nil)
+        XCTAssertEqual(now(0, .idle), "Play (a.mp3)")
+        XCTAssertEqual(now(0, runs), "Cancel download (a.mp3)")
+        XCTAssertEqual(now(0, .idle, .playing), "Pause (a.mp3)")
+        XCTAssertEqual(now(0, .idle, .paused), "Play (a.mp3)")
+        XCTAssertEqual(now(0, .idle, .loading), "Stop loading (a.mp3)")
+        XCTAssertEqual(now(1, .idle), "Open file (b.pdf)")
+        XCTAssertEqual(now(1, runs), "Cancel download (b.pdf)")
+        XCTAssertEqual(now(2, runs), "Quote")
+    }
+
+    /// After what copies, before what changes the message.
+    func testTheFilesHaveTheirPlaceInTheMenu() {
+        let own = face(RowRecords.file(name: "a.pdf")).choices
+        let menu = MenuRules.menu([.quote, .copyLink, .pin, .delete], own: own)
+        XCTAssertEqual(
+            menu.parts,
+            [
+                .entries([.quote]), .entries([.copyText, .selectText, .copyLink]), .files(own.files), .entries([.pin]),
+                .entries([.delete]),
+            ])
+        XCTAssertEqual(MenuRules.menu([.pin], own: .none).parts, [.entries([.pin])])
+        let only = RowChoices(quote: false, copy: false, more: false, files: own.files)
+        XCTAssertTrue(only.any)
+        XCTAssertFalse(MenuRules.menu([], own: only).isEmpty)
+    }
+
     func testWhyADownloadFailed() {
         let cases: [(FfiError, String, Bool)] = [
             (.Refused(refusal: .fileTooLarge), "This file is too large.", false),

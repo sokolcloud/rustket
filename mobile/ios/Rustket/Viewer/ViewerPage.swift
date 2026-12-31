@@ -779,7 +779,7 @@ extension ViewerPage: CustomReflectable {
     nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
 }
 
-/// The system's sheet for one file, over the viewer.
+/// The system's sheet for one file, over the viewer or a room.
 @MainActor
 final class ViewerShare {
     /// So long an entry of the sheet may go on with the file without a word after the sheet has gone.
@@ -797,13 +797,13 @@ final class ViewerShare {
     private var watch: Task<Void, Never>?
 
     init(
-        _ number: Int, _ copy: URL, over page: UIViewController, from place: @escaping @MainActor () -> CGRect,
-        gone: @escaping () -> Void
+        _ number: Int, _ copy: URL, over page: UIViewController, isDark: Bool = true,
+        from place: @escaping @MainActor () -> CGRect, gone: @escaping () -> Void
     ) {
         (self.number, self.page, self.gone) = (number, page, gone)
         sheet = UIActivityViewController(activityItems: [copy], applicationActivities: nil)
         // As dark as the page under it, through which it shines.
-        sheet.overrideUserInterfaceStyle = .dark
+        if isDark { sheet.overrideUserInterfaceStyle = .dark }
         sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in self?.isDone = true }
         // Only a larger screen points at something.
         sheet.popoverPresentationController?.sourceView = page.view

@@ -9,6 +9,7 @@ public final class MenuList {
     public enum Section: Equatable, Sendable, Unprinted {
         case quick([QuickReaction])
         case entries([MenuEntry])
+        case files([FileChoice])
     }
 
     public private(set) var sections: [Section]
@@ -50,6 +51,8 @@ public final class MenuList {
         for section in Self.sections(menu) {
             switch section {
             case .quick: if !hasQuick { sections.append(section) }
+            // The row has said them already.
+            case .files: break
             case .entries(let entries):
                 let new = entries.filter { !there.contains($0) }
                 if !new.isEmpty { sections.append(.entries(new)) }
@@ -58,7 +61,13 @@ public final class MenuList {
     }
 
     private static func sections(_ menu: MessageMenu) -> [Section] {
-        (menu.quick.isEmpty ? [] : [.quick(menu.quick)]) + menu.groups.map(Section.entries)
+        (menu.quick.isEmpty ? [] : [.quick(menu.quick)])
+            + menu.parts.map { part in
+                switch part {
+                case .entries(let entries): .entries(entries)
+                case .files(let files): .files(files)
+                }
+            }
     }
 }
 

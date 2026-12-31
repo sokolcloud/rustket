@@ -68,7 +68,8 @@ final class RoomStage {
         _ language: TextLanguage = .en, rooms: [RoomRow] = [Records.row(RoomStage.rid), Records.row("random")],
         size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light, hasOther: Bool = false,
         clock: ModelClock = .system, texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil,
-        pictures: PictureLoaders? = nil, notices: NoticesFile? = nil, disk: any FileDisk = NoDisk()
+        pictures: PictureLoaders? = nil, notices: NoticesFile? = nil, disk: any FileDisk = NoDisk(),
+        sound: (any SoundDriver)? = nil
     ) async throws {
         for (id, account) in [("a", account), ("b", other)] {
             account.set(Records.info(id, username: "maya"))
@@ -83,7 +84,7 @@ final class RoomStage {
         core = FakeCore(hasOther ? [account, other] : [account])
         app = AppModel(
             core: core, pictures: pictures?.avatars, messagePictures: pictures?.messages, clock: clock, texts: texts,
-            disk: disk, push: push, pushName: "app", log: { _ in })
+            disk: disk, sound: sound, push: push, pushName: "app", log: { _ in })
         shown = Shown(language)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))

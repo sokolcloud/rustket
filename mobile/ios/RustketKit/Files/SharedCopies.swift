@@ -1,8 +1,25 @@
 import Foundation
 import RustketCore
 
+#if canImport(AVFoundation)
+    import AVFoundation
+#endif
 #if canImport(CoreGraphics)
     import CoreGraphics
+#endif
+
+#if canImport(AVFoundation)
+    extension LocalFile {
+        /// Read as the server's type says, since the core's name for it says nothing; what it names elsewhere is not
+        /// asked for.
+        public var film: AVURLAsset {
+            var options: [String: Any] = [
+                AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
+            ]
+            if let type { options[AVURLAssetOverrideMIMETypeKey] = type }
+            return AVURLAsset(url: URL(fileURLWithPath: path), options: options)
+        }
+    }
 #endif
 
 /// What is done on the disk with a loaded file.
@@ -14,6 +31,8 @@ protocol FileDisk: Sendable {
     func whole(_ path: String) async -> Data?
     /// Whether the system can read it as a PDF, also with a password still to be given.
     func isReadablePDF(_ path: String) async -> Bool
+    /// Whether the system plays it as a film.
+    func isFilm(_ file: LocalFile) async -> Bool
     /// A copy of this name in a folder of its own.
     func copy(_ path: String, as name: String) async throws -> URL
     /// With its folder.
@@ -28,6 +47,7 @@ struct NoDisk: FileDisk {
     func start(of path: String, _ count: Int) async -> Data? { nil }
     func whole(_ path: String) async -> Data? { nil }
     func isReadablePDF(_ path: String) async -> Bool { false }
+    func isFilm(_ file: LocalFile) async -> Bool { false }
     func copy(_ path: String, as name: String) async throws -> URL { throw FfiError.Storage(failure: .other) }
     func remove(_ copy: URL) async {}
     func sweep() async throws {}
@@ -60,6 +80,15 @@ actor SharedFolder: FileDisk {
         guard isThere(path) else { return false }
         #if canImport(CoreGraphics)
             return CGPDFDocument(URL(fileURLWithPath: path) as CFURL) != nil
+        #else
+            return true
+        #endif
+    }
+
+    nonisolated func isFilm(_ file: LocalFile) async -> Bool {
+        guard isThere(file.path) else { return false }
+        #if canImport(AVFoundation)
+            return (try? await file.film.load(.isPlayable)) == true
         #else
             return true
         #endif
@@ -149,9 +178,12 @@ extension SharedFolder: CustomReflectable {
 
 /// What the rooms of an account share for its files.
 struct AccountFiles {
+    let id = UUID()
     let downloads: Downloads
     let copies: SharedCopies
     let disk: any FileDisk
+    /// The app's.
+    let sounds: SoundModel
 }
 
 extension AccountFiles {
@@ -164,6 +196,6 @@ extension AccountFiles {
         let disk = NoDisk()
         return AccountFiles(
             downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
-            copies: SharedCopies(disk), disk: disk)
+            copies: SharedCopies(disk), disk: disk, sounds: SoundModel(nil))
     }
 }

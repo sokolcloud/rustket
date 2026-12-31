@@ -28,7 +28,7 @@ class ViewerTestCase: XCTestCase {
         func set(_ url: String, _ answer: Answer) { lock.withLock { answers[url] = answer } }
 
         func load(_ ask: DownloadAsk) async throws -> DownloadedFile {
-            var told = false
+            var told: UInt64?
             while true {
                 let (answer, number) = lock.withLock {
                     numbers += 1
@@ -42,8 +42,8 @@ class ViewerTestCase: XCTestCase {
                     return DownloadedFile(path: file.path, contentType: type, size: UInt64(bytes.count))
                 case .fails(let error): throw error
                 case .held(let done, let total):
-                    if !told { try ask.listener.onProgress(done: done, total: total) }
-                    told = true
+                    if told != done { try ask.listener.onProgress(done: done, total: total) }
+                    told = done
                     try await Task.sleep(for: .milliseconds(10))
                 case nil: throw FfiError.Timeout
                 }
@@ -68,6 +68,9 @@ class ViewerTestCase: XCTestCase {
         (stage, room) = (nil, nil)
         try? FileManager.default.removeItem(at: files.folder)
     }
+
+    /// Nil: nothing is played.
+    var sound: (any SoundDriver)? { nil }
 
     static let red = PictureStage.image(480, 300, .red)
 
@@ -105,7 +108,7 @@ class ViewerTestCase: XCTestCase {
         let asset = PictureStage.png(small)
         stage = try await RoomStage(
             language, size: size, pictures: loaders,
-            disk: SharedFolder(files.folder.appendingPathComponent("shared")))
+            disk: SharedFolder(files.folder.appendingPathComponent("shared")), sound: sound)
         stage.account.onAsset { _ in asset }
         stage.account.onDownload { [files] in try await files!.load($0) }
         room = try await stage.open(Records.timeline(rows, more: more, version: 5))

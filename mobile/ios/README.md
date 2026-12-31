@@ -474,11 +474,10 @@ there are and what stays in place, the views only draw.
     does alone.
   - A tap on one that is there, or on its way, opens the viewer (`PictureTap`), on its line and its place, 44 points high
     at least. To VoiceOver each is an action of the row, "Open picture", with its name where there are several. What is
-    no picture opens nothing yet.
+    no picture is opened by the line of its file, below.
   - Known: a moving picture stands still in its row, on its first frame. The same picture in a message and in a quote is fetched
     twice, since it has two sizes.
-- **The files** (`RustketKit/Files`; of the views only the viewer uses them, for "Share"). `Downloads` has the downloads of an account: one for each
-  address, with one state for the row, the viewer and whoever else shows it. One goes on when its page has gone, and
+- **The files** (`RustketKit/Files`). `Downloads` has the downloads of an account: one for each address, with one state for the row, the viewer and whoever else shows it. One goes on when its page has gone, and
   ends with the session. A failed one begins again only by a tap, never by itself or with the connection. A word of
   one draws its own line, ten times a second at most. The core's file is read or copied, never moved or changed. Its
   path is kept in memory while the session lasts, and nowhere else; a file that is gone from the disk is asked for again.
@@ -496,6 +495,22 @@ there are and what stays in place, the views only draw.
   - Another app gets a copy, `<Caches>/shared/<random>/<name>` (`CopyName`, `SharedFolder`): it goes with its page or
     sheet and with the session, and all of them at a start. A name that the disk refuses is replaced by that of its
     kind. On a Mac the Kit has no such folder unless one is named.
+  - The line of a file (`FileLine`) is a button over its whole card. What the download says is drawn alone
+    (`FileDetails`): no row and no cell with it. Under the name one line is always kept, and while a file loads the room
+    of its longest words, so that at usual sizes nothing moves. A reason, and larger words, make the row higher: then the
+    list holds its place as for any row that grows.
+  - `RoomOver` shows `handed` by its number, as it does the viewer (`FilePages`): the system's page (`QLPreviewController`,
+    full screen, changes nothing), its player for films, the share sheet of the viewer (`ViewerShare`), or a sheet with a
+    sentence and "Share". A link in a document closes the page first and is then opened as one of a message. A film has
+    no picture in picture, no other screen and no entry on the lock screen. One that breaks off, or cannot be played,
+    gives way to the sentence.
+- **A sound** (`SoundModel`, `PhoneSound`) plays in its row, one in the whole app. It stops when another one or a film
+  begins, and with its page, its message and its session; not when its row scrolls away or a sheet lies over the room. A
+  call, headphones that are pulled out and the background hold it: it keeps its place and goes on only by a tap. The
+  app takes the phone's sound (`PhoneAudio`, `.playback`: also with the ring switch off) at the first tone and gives
+  it back at the end. A length that no sound has is not shown, and its bar cannot be moved; one that cannot be read, or
+  breaks off, says so in its row. To VoiceOver the player is an element of its own after the row (`SoundEar`), whose
+  value is moved by swipes. A sound that its message does not call one has a sheet instead.
 - **The viewer** (`RustketKit/Viewer`, `Rustket/Viewer`). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
   `isCovered` says that something lies there. It goes through the pictures that the drawn rows show, oldest first;
   one in a quote is shown alone. The place is the message and the number of its attachment (`FilePlace`): the
@@ -767,8 +782,14 @@ What the walks find on the pages by its identifier:
 | `viewer.said`, `viewer.retry`, `viewer.older`, `viewer.older.retry` | what is said of the picture, and of a page of older messages, each with its button |
 | `row.<message id>.author` | the author's name in the head of its row; the row is one element, so a UI test may find it only by its place |
 | `row.<message id>.busy` | the ring of a change that takes long, within its row |
+| `row.<id>.file.<number>`, `row.<id>.file.<number>.state` | the line of a file, which is a button; what stands under its name. Not for VoiceOver, which has the row as one element |
+| `row.<id>.file.<number>.player` | the player of a sound, for VoiceOver |
+| `player.place`, `player.time` | the bar and the time of the one sound that is open, in its row or on its page |
+| `file.page` | what shows a file over the room: the system's page, its player, a sheet |
+| `file.said`, `file.share`, `file.close`, `player.play` | of that sheet: the sentence, its buttons, and the button of a sound |
 | `sheet.menu`, `sheet.picker`, `sheet.reacted` | what lies over the messages: the menu of a message, the emoji, who reacted; each with `sheet.close` |
 | `menu.<entry>` | an entry of the sheet, by its name in `MenuEntry` |
+| `menu.shareFile.<number>` | "Share" of a file of the message, in the menu and in the sheet |
 | `quick.<n>`, `quick.more` | the quick reactions in it, from 0, and the way to all emoji |
 | `emoji.<group>.<n>` | an emoji to react with, both from 0 |
 | `reacted.<n>`, `reacted.retry` | the head of a reaction in "who reacted", from 0, and "Retry" |
@@ -1547,7 +1568,9 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   the pictures of messages in a list; `RoomMessagePicturesTests`: their loader in the app; `ViewerWaysTests`,
   `ViewerPageTests`, `ViewerShareTests`: the picture viewer; `ViewerMovingTests`: its moving pictures, and with
   `TEST_RUNNER_RUSTKET_MOVING_FILES=<folder>` those files in the player; `ViewerPictureSheetTests`: its states, only with
-  that folder; `PictureQueueTests`; `RowPictureSheetTests`:
+  that folder; `FileLineTests`, `FilePageTests`, `SoundRowTests`: the files of messages, what shows them, and the
+  sounds, over the phone's own; `FilePictureSheetTests`: their states, only with that folder; `PictureQueueTests`;
+  `RowPictureSheetTests`:
   all their states with that folder, and with
   `TEST_RUNNER_RUSTKET_MEASURE=1` what sixty of them cost; `RowPicturesTests`: no text is cut,
   and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page
@@ -2054,6 +2077,8 @@ the rules below that can be read there.
 - "Room list display" is a sheet, not a menu.
 - The filters and the search field of the threads scroll with them.
 - The menu of a message is the system's and fills no more once it is open; its "More…" opens the whole of it as a sheet.
+- A file is shared from the menu of its message; Android has that in a menu on the file.
+- A sound is held in the background and keeps its place.
 - For half a second after a tap on a reaction no other tap on one counts.
 - A picture that failed for its server's certificate or TLS is asked for again soon: it may have been the login
   page of a hotel's network.

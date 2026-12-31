@@ -708,10 +708,14 @@ final class RowPictureTests: XCTestCase {
         for address in ["/p", "/n"] { stage.server.hold(address) }
         try await stage.show([row])
         func element() throws -> Ear.Element { try XCTUnwrap(Ear.element("row.p", in: stage.list), "no row") }
+        // "Share" is there in every state, as in the menu.
+        func own() throws -> [UIAccessibilityCustomAction] {
+            try element().own.filter { !$0.name.hasPrefix("Share") }
+        }
         let texts = stage.drawing.texts
         let failed = texts.resolve(L10n.mobile_room_image_failed)
         XCTAssertFalse(try element().label.contains(failed))
-        XCTAssertEqual(try element().own.count, 2, "each opens while it loads")
+        XCTAssertEqual(try own().count, 2, "each opens while it loads")
         XCTAssertEqual(Ear.elements(stage.list).count, 1, "the row is one element")
         for address in ["/p", "/n"] { stage.server.open(address) }
         try await ends("/n")
@@ -720,15 +724,14 @@ final class RowPictureTests: XCTestCase {
         XCTAssertTrue(try element().label.contains(texts.resolve(L10n.mobile_viewer_not_a_picture)))
         prepare(.comes)
         stage.server.fail("/p", nil)
-        let own = try element().own
-        XCTAssertEqual(own.map(\.name), [texts.resolve(L10n.room_timeline_retry)])
-        try XCTUnwrap(own.first).act()
+        XCTAssertEqual(try own().map(\.name), [texts.resolve(L10n.room_timeline_retry)])
+        try XCTUnwrap(try own().first).act()
         try await ends()
         try await waitUntil("said no more") { (try? element().label.contains(failed)) == false }
         XCTAssertEqual([count(), count("/n")], [2, 1])
         let opened = Opened(stage)
-        try await waitUntil("it can be opened") { (try? element().own.count) == 1 }
-        try XCTUnwrap(try element().own.first).act()
+        try await waitUntil("it can be opened") { (try? own().count) == 1 }
+        try XCTUnwrap(try own().first).act()
         XCTAssertEqual(opened.numbers, [0])
     }
 }

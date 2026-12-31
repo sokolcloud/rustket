@@ -144,6 +144,8 @@ struct SheetFrame<Content: View>: View {
     var closeName = L10n.app_close
     /// The person may close it.
     var closes = true
+    /// Of its button.
+    var closeId = "sheet.close"
     let close: () -> Void
     @ViewBuilder let content: Content
 
@@ -165,7 +167,7 @@ struct SheetFrame<Content: View>: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(action: close) { Text(verbatim: texts.resolve(closeName)) }
                             .disabled(!closes)
-                            .accessibilityIdentifier("sheet.close")
+                            .accessibilityIdentifier(closeId)
                     }
                 }
         }

@@ -18,6 +18,7 @@ class WritingAppTestCase: XCTestCase {
     var rowPictures: PictureLoader<String>?
     /// The loaded files, and the copies of them.
     let loadedFiles = FakeDisk()
+    let sound = FakeSound()
     /// Before the app of a new process has asked the first workspace anything.
     var prepares: (FakeAccount) -> Void = { _ in }
 
@@ -35,7 +36,7 @@ class WritingAppTestCase: XCTestCase {
         core = FakeCore([a, b])
         app = AppModel(
             core: core, messagePictures: rowPictures, clock: clock.model, sendingTime: time, texts: files,
-            disk: loadedFiles,
+            disk: loadedFiles, sound: sound,
             log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)

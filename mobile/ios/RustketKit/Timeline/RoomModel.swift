@@ -492,6 +492,7 @@ public final class RoomModel {
         newest = snapshot
         threadList?.headerChanged(snapshot.header)
         dropOver()
+        files.rowsChanged()
         followWho()
         if let id = writing.edit.message, isDeleted(id, atMs: writing.edit.atMs) { writing.edit.messageIsGone() }
         reading.take(snapshot)

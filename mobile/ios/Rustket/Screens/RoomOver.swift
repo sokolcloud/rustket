@@ -23,15 +23,19 @@ final class RoomOver {
     private static let mostWait = Duration.seconds(2)
     private static let pause = Duration.milliseconds(100)
 
+    private enum Kind { case over, viewer, file }
+
     private struct Shown {
         let number: Int
+        let kind: Kind
         /// Where VoiceOver goes after it: to the first of these that can be seen.
         let lines: () -> [String]
         let page: UIViewController
         let isOfEdit: Bool
-        let isViewer: Bool
         /// The keyboard was there.
         let hadKeyboard: Bool
+        /// It has something that works on by itself.
+        var ends: () -> Void = {}
         /// It was presented.
         var hasCome = false
         /// Since when it is not there though nothing holds it back.
@@ -41,6 +45,8 @@ final class RoomOver {
     private weak var page: WritingController?
     private weak var model: RoomModel?
     private var shown: Shown?
+    /// The system's sheet for a file, which looks after its own end.
+    private var sharing: (sheet: ViewerShare, line: String, hadKeyboard: Bool)?
     /// What was chosen in a sheet, for when that has gone.
     private var chosen: (() -> Void)?
     private var watch: Task<Void, Never>?
@@ -57,7 +63,7 @@ final class RoomOver {
     init(_ page: WritingController, _ model: RoomModel) { (self.page, self.model) = (page, model) }
 
     /// Nothing is there, and VoiceOver was brought back from the last one.
-    var isIdle: Bool { shown == nil }
+    var isIdle: Bool { shown == nil && sharing == nil }
 
     // What is asked for
 
@@ -76,6 +82,8 @@ final class RoomOver {
     func who(_ id: String, _ atMs: Int64? = nil) { open { $0.showWho(id, atMs: atMs) } }
     func tap(_ chip: ReactionChip, _ id: String) { open { $0.tap(chip, of: id) } }
     func picture(_ place: FilePlace) { open { $0.openPicture(place) } }
+    func tap(_ place: FilePlace) { open { $0.files.tap(place) } }
+    func share(_ place: FilePlace) { open { $0.files.share(place) } }
 
     func react(_ reaction: QuickReaction, _ id: String, _ atMs: Int64) {
         guard let model, !model.saysGone(id, atMs: atMs) else { return }
@@ -135,9 +143,12 @@ final class RoomOver {
             now.hasCome = now.hasCome || isThere
             if now.hasCome || page.isPresentedOver { now.isMissed = nil } else { now.isMissed = now.isMissed ?? .now }
             shown = now
-            let isWanted = (now.isViewer ? model?.viewer?.number : model?.over?.number) == now.number
+            let isWanted = wanted(now.kind) == now.number
             if isThere {
-                if !isWanted { Self.leave(now.page) }
+                if !isWanted {
+                    now.ends()
+                    Self.leave(now.page)
+                }
                 return
             }
             if !now.hasCome {
@@ -150,9 +161,14 @@ final class RoomOver {
             }
             hasGone(now, page)
         }
-        guard shown == nil, let model, model.over != nil || model.viewer != nil else { return }
+        if let sharing, model?.viewer != nil || model?.files.handed?.number != sharing.sheet.number {
+            sharing.sheet.end()
+            shareHasGone()
+        }
+        guard isIdle, let model, model.isCovered else { return }
         guard !model.isUnderPage else { return model.closeOver() }
         if let viewer = model.viewer { return show(viewer, of: model, over: page) }
+        if let handed = model.files.handed { return show(handed, of: model, over: page) }
         guard let over = model.over else { return }
         var isOfEdit = false
         if case .edit = over.kind { isOfEdit = true }
@@ -160,7 +176,7 @@ final class RoomOver {
         let (next, line) = (made(over, model, drawing), over.line)
         show(
             Shown(
-                number: over.number, lines: { [line] }, page: next, isOfEdit: isOfEdit, isViewer: false,
+                number: over.number, kind: .over, lines: { [line] }, page: next, isOfEdit: isOfEdit,
                 hadKeyboard: false), over: page)
     }
 
@@ -168,7 +184,7 @@ final class RoomOver {
         shown = new
         // By ear no menu has done so.
         page.keepCovered()
-        if new.isViewer { page.field.closeKeyboard() }
+        if new.kind != .over { page.field.closeKeyboard() }
         present(new.page, over: page)
         look()
     }
@@ -186,9 +202,78 @@ final class RoomOver {
         )
         show(
             Shown(
-                number: number,
-                lines: { [viewer.picture.place.line, first] }, page: next, isOfEdit: false, isViewer: true,
+                number: number, kind: .viewer,
+                lines: { [viewer.picture.place.line, first] }, page: next, isOfEdit: false,
                 hadKeyboard: page.field.isFirstResponder), over: page)
+    }
+
+    private func wanted(_ kind: Kind) -> Int? {
+        switch kind {
+        case .over: model?.over?.number
+        case .viewer: model?.viewer?.number
+        case .file: model?.files.handed?.number
+        }
+    }
+
+    private func close(_ old: Shown) {
+        switch old.kind {
+        case .over: model?.closeOver(old.number)
+        case .viewer: model?.closeViewer(old.number)
+        case .file: model?.files.close(old.number)
+        }
+    }
+
+    // A file
+
+    private func show(_ handed: HandedFile, of model: RoomModel, over page: WritingController) {
+        let (number, line) = (handed.number, handed.place.line)
+        guard let drawing = page.timeline?.drawing ?? drawing else { return model.files.close(number) }
+        let hadKeyboard = page.field.isFirstResponder
+        if case .share(let copy) = handed.how {
+            page.keepCovered()
+            page.field.closeKeyboard()
+            let sheet = ViewerShare(number, copy, over: page, isDark: false) { [weak page] in
+                guard let page, let cell = page.timeline?.cell(line) else { return .null }
+                return cell.convert(cell.bounds, to: page.view)
+            } gone: { [weak self, weak files = model.files] in
+                files?.close(number)
+                self?.shareHasGone()
+            }
+            sharing = (sheet, line, hadKeyboard)
+            return
+        }
+        let made = FilePages.made(
+            handed, of: model.files, drawing, isWanted: { [weak model] in model?.files.handed?.number == number },
+            closed: { [weak model] in model?.files.close(number) },
+            // The app's own way, over the room and not over this page.
+            open: { [weak self, acts = drawing.acts] link in self?.leave(number) { acts.open(link) } },
+            share: { [weak self, weak files = model.files] in self?.leave(number) { files?.share(handed.place) } })
+        show(
+            Shown(
+                number: number, kind: .file, lines: { [line] }, page: made.page, isOfEdit: false,
+                hadKeyboard: hadKeyboard, ends: made.ends), over: page)
+    }
+
+    /// This one closes, and then this happens.
+    private func leave(_ number: Int, _ next: @escaping () -> Void) {
+        guard let model, model.files.handed?.number == number else { return }
+        chosen = next
+        model.files.close(number)
+        follow()
+    }
+
+    private func shareHasGone() {
+        guard let sharing, let page else { return }
+        self.sharing = nil
+        Task {
+            // Its way out: until then VoiceOver and the keyboard would find no room.
+            let end = ContinuousClock.now + Self.mostWait
+            while page.isPresentedOver, .now < end {
+                do { try await Task.sleep(for: Self.pause) } catch { return }
+            }
+            guard isIdle else { return }
+            comesBack(to: [sharing.line], hadKeyboard: sharing.hadKeyboard, page)
+        }
     }
 
     private func present(_ next: UIViewController, over page: UIViewController) {
@@ -199,22 +284,33 @@ final class RoomOver {
         shown = nil
         question?.goes()
         question = nil
-        if old.isViewer { model?.closeViewer(old.number) } else { model?.closeOver(old.number) }
+        old.ends()
+        close(old)
         let chosen = chosen
         self.chosen = nil
         // The question about a link may have taken it away.
         guard !page.isPresentedOver else { return }
+        // A file opens only over a room that knows of it.
+        page.timeline?.witness.tellPlace()
         chosen?()
         // One that was chosen brings VoiceOver to the field.
-        guard model?.isCovered == false, model?.isUnderPerson != true, !page.isFieldAwaited, model?.isUnderPage != true
-        else { return }
-        if old.hadKeyboard { page.bringKeyboardBack() }
+        guard isClear(page) else { return }
         if old.isOfEdit, model?.writing.edit.isOpen == true {
             if let stop = page.composer.editStop { Say.changed(stop) }
             return
         }
+        comesBack(to: old.lines(), hadKeyboard: old.hadKeyboard, page)
+    }
+
+    private func isClear(_ page: WritingController) -> Bool {
+        model?.isCovered == false && model?.isUnderPerson != true && !page.isFieldAwaited
+            && model?.isUnderPage != true
+    }
+
+    private func comesBack(to lines: [String], hadKeyboard: Bool, _ page: WritingController) {
+        guard isClear(page) else { return }
+        if hadKeyboard { page.bringKeyboardBack() }
         guard let list = page.timeline else { return }
-        let lines = old.lines()
         guard let line = lines.first(where: { lines.count == 1 || list.isInSight($0) }) ?? lines.last,
             let cell = list.cell(list.drawing.acts.back(to: line))
         else { return }
@@ -236,8 +332,11 @@ final class RoomOver {
     func goes() {
         watch?.cancel()
         model?.closeOver()
+        shown?.ends()
         if let shown { Self.leave(shown.page, keepsAsking: true) }
         shown = nil
+        sharing?.sheet.end()
+        sharing = nil
         question?.goes()
         question = nil
     }
@@ -277,6 +376,7 @@ final class RoomOver {
                         if self.model?.saysLost(entry, id, atMs: atMs) != true {
                             drawing.acts.choose(entry, id, atMs: atMs)
                         }
+                    case .share(let number): self.share(FilePlace(message: id, number: number))
                     case .quick(let reaction): self.react(reaction, id, atMs)
                     case .picker: self.picker(id, atMs)
                     }

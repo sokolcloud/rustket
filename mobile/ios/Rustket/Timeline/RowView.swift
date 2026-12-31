@@ -39,25 +39,19 @@ struct RowView: View, Unprinted {
             .contentShape(.accessibility, .rect)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: spoken.label))
-            .modifier(BusyValue(state: state))
+            .modifier(RowState(state: state, files: files, choices: face.choices.files))
             // Without it a double tap would be a finger's tap in the middle of the row, on whatever quote or link is
             // there.
             .accessibilityAction { if let shows = spoken.shows { act(shows) } }
             // The action brings it, and most rows do nothing.
             .accessibilityRemoveTraits(.isButton)
-            .accessibilityActions {
-                // SwiftUI hands them to VoiceOver from the last to the first (seen on iOS 27.3).
-                ForEach(actions.indices.reversed(), id: \.self) { index in
-                    let action = actions[index]
-                    Button {
-                        act(action.kind)
-                    } label: {
-                        Text(verbatim: action.name)
-                    }
-                }
-            }
+            .modifier(RowActions(actions: actions, files: files, act: act))
             .accessibilityIdentifier("row.\(row.id)")
+            // Beside the row and not in it: only so its bar can be moved by ear.
+            .overlayPreferenceValue(SoundPlaces.self) { SoundEars(places: $0, files: files) }
     }
+
+    private var files: RowFiles { RowFiles(message: row.id, acts: acts) }
 
     /// For the eye and the finger.
     var drawn: some View {
@@ -86,7 +80,7 @@ struct RowView: View, Unprinted {
         .environment(\.messagePictures, pictures)
         // A tap on a covered row shows what is covered.
         .environment(\.triesPictures, !isCovered)
-        .environment(\.openPicture, OpenPicture(message: row.id, acts: acts))
+        .environment(\.rowFiles, files)
         .environment(\.goToQuoted, isCovered ? nil : { acts.goToQuoted($0, row.id) })
         // The one way out for every link of the row.
         .environment(
@@ -134,6 +128,8 @@ struct RowView: View, Unprinted {
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)
         case .openPicture(let number): acts.openPicture(FilePlace(message: row.id, number: number))
+        case .openFile(let file): acts.tapFile(FilePlace(message: row.id, number: file.number))
+        case .shareFile(let number): acts.shareFile(FilePlace(message: row.id, number: number))
         case .loadPictures: pictures.again()
         case .quote: acts.choose(.quote, row.id, atMs: row.atMs)
         case .copy: acts.choose(.copyText, row.id, atMs: row.atMs)
@@ -339,13 +335,48 @@ private struct BusyRing: View, Unprinted {
     }
 }
 
-private struct BusyValue: ViewModifier {
+/// What is under way of the message and its files, for the ear. The row is not drawn anew with it.
+private struct RowState: ViewModifier {
     let state: MessageState?
+    let files: RowFiles
+    let choices: [FileChoice]
 
     @Environment(\.texts) private var texts
 
     func body(content: Content) -> some View {
-        content.accessibilityValue(
-            Text(verbatim: state?.isSlow == true ? texts.resolve(L10n.mobile_details_busy) : String()))
+        content.accessibilityValue(Text(verbatim: words.joined(separator: ", ")))
+    }
+
+    private var words: [String] {
+        (state?.isSlow == true ? [texts.resolve(L10n.mobile_details_busy)] : [])
+            + choices.compactMap { files.words($0.file).map { texts.resolve($0.text) } }
+    }
+}
+
+/// What VoiceOver offers. The name of what a tap on a file does goes with its state, and the row is not drawn anew.
+private struct RowActions: ViewModifier {
+    let actions: [RowAction]
+    let files: RowFiles
+    let act: (RowAction.Kind) -> Void
+
+    @Environment(\.texts) private var texts
+
+    func body(content: Content) -> some View {
+        content.accessibilityActions {
+            // SwiftUI hands them to VoiceOver from the last to the first (seen on iOS 27.3).
+            ForEach(actions.indices.reversed(), id: \.self) { index in
+                let action = now(actions[index])
+                Button {
+                    act(action.kind)
+                } label: {
+                    Text(verbatim: action.name)
+                }
+            }
+        }
+    }
+
+    private func now(_ action: RowAction) -> RowAction {
+        guard case .openFile(let choice) = action.kind else { return action }
+        return action.now(files.state(of: choice.file), files.sound(choice.number), in: texts)
     }
 }

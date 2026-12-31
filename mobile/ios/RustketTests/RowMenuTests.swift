@@ -292,7 +292,7 @@ final class RowMenuTests: RoomReadingTestCase {
         XCTAssertNil(try MadeMenu(controller, on: "m:61"), "one of an ignored author")
         XCTAssertNotNil(try MadeMenu(controller, on: "m:62"))
         XCTAssertNil(try MadeMenu(controller, at: CGPoint(x: 100, y: list.contentSize.height + 50)), "no line")
-        expect(try await entries("62"), ["Quote"], "it has no text")
+        expect(try await entries("62"), ["Quote", "Share file"], "it has no text")
         expect(try await entries("59"), ["Quote", "Copy text", "Select text…"])
         try await stage.publish(
             Records.timeline(rows(0..<20), version: 9, send: .readOnly, encrypted: false), in: room)

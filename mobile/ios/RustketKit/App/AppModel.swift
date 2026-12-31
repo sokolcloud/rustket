@@ -74,6 +74,8 @@ public final class AppModel {
     @ObservationIgnored private let sendingTime: (any SendingTime)?
     @ObservationIgnored private let texts: (any TextFiles)?
     @ObservationIgnored private let disk: any FileDisk
+    /// Of all rooms.
+    @ObservationIgnored let sounds: SoundModel
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
@@ -106,17 +108,18 @@ public final class AppModel {
     /// closes them. `texts`: a folder for what was typed and not sent, which only this model writes to; without one
     /// it goes with the process. `push` and `pushName` (`PushEnvironment`): without one of them there are no
     /// notifications. `shared`: a folder for the copies of files that are given to other apps, `shared` in the caches
-    /// unless it is named; what is in it goes at each start.
+    /// unless it is named; what is in it goes at each start. `sound`: without one nothing is played.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
         messagePictures: PictureLoader<Picture>, sendingTime: (any SendingTime)? = nil, texts: URL? = nil,
-        shared: URL? = nil, push: (any PushPlatform)? = nil, pushName: String? = nil, makeCore: () throws -> Rustket
+        shared: URL? = nil, sound: (any SoundDriver)? = nil, push: (any PushPlatform)? = nil,
+        pushName: String? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(
             core: FacadeCore(try makeCore()), window: window, pictures: pictures, messagePictures: messagePictures,
             sendingTime: sendingTime, texts: texts.map { TextFolder($0) },
-            disk: (shared ?? Self.sharedFolder).map { SharedFolder($0) } ?? NoDisk(), push: push, pushName: pushName,
-            log: log)
+            disk: (shared ?? Self.sharedFolder).map { SharedFolder($0) } ?? NoDisk(), sound: sound, push: push,
+            pushName: pushName, log: log)
     }
 
     /// Only where the caches are the app's own.
@@ -134,7 +137,8 @@ public final class AppModel {
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
         messagePictures: (any AccountPictures)? = nil, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
-        push: (any PushPlatform)? = nil, pushName: String? = nil, log: @escaping @Sendable (String) -> Void
+        sound: (any SoundDriver)? = nil, push: (any PushPlatform)? = nil, pushName: String? = nil,
+        log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
@@ -144,6 +148,7 @@ public final class AppModel {
         self.sendingTime = sendingTime
         self.texts = texts
         self.disk = disk
+        sounds = SoundModel(sound)
         self.log = log
         avatars = pictures
         self.pictures = [pictures, messagePictures].compactMap { $0 }
@@ -259,6 +264,7 @@ public final class AppModel {
         if phase == .background {
             leaveWays()
             openRooms.letGoOfLists()
+            sounds.hold()
         }
         // Hidden before the core is suspended: the lifecycle makes its calls later, in a loop of its own.
         openRooms.scene(isActive: phase == .active)
@@ -481,7 +487,7 @@ public final class AppModel {
         let id = calls.serverId()
         let account = AccountModel(
             calls: calls, tracker: tracker, browser: browser, clock: clock, sendingTime: sendingTime,
-            texts: texts, disk: disk,
+            texts: texts, disk: disk, sounds: sounds,
             openPages: { [weak self] in
                 guard let self, let path = navigator.path, path.server == id else { return [] }
                 return path.chats(of: $0).compactMap(openRooms.model).filter { $0.phase == .open }

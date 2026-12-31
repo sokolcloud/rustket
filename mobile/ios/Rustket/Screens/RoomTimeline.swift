@@ -25,7 +25,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let value: ComposerValue
     /// The line over the field when not all of what was put in had room.
     let tooLong: String
-    /// Of what lies over the messages, and of the viewer. Another answer brings the page up to date.
+    /// Of what lies over the messages, of the viewer and of a file. Another answer brings the page up to date.
     let over: [Int?]
     /// What lies over the page's upper end and over the composer.
     let top: CGFloat
@@ -42,6 +42,13 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     /// Opens a card or a report; `back`: brings VoiceOver to where it was.
     let person: @MainActor (_ ask: PersonAsk, _ message: String?, _ back: @escaping @MainActor () -> Void) -> Void
 
+    /// For what is said of files.
+    fileprivate var context: RowContext? {
+        model.header.map {
+            RowContext($0, formats: drawing.formats.rows, texts: drawing.texts, me: nil, now: RowClock.now)
+        }
+    }
+
     func makeCoordinator() -> RoomKeeper { RoomKeeper(model) }
 
     func makeUIViewController(context: Context) -> WritingController {
@@ -56,6 +63,9 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         let over = context.coordinator.over
         acts.selectText = { [weak over] in over?.text($0, $1) }
         acts.openPicture = { [weak over] in over?.picture($0) }
+        acts.tapFile = { [weak over] in over?.tap($0) }
+        acts.shareFile = { [weak over] in over?.share($0) }
+        acts.files = model.files
         acts.does = { [weak over] in over?.does($0, $1, $2) }
         acts.react = { [weak over] in over?.react($0, $1, $2) }
         acts.pick = { [weak over] in over?.picker($0, $1) }
@@ -96,6 +106,8 @@ final class RoomKeeper {
     private var tooLong = String()
     private var say: @MainActor (LocalizedText) -> Void = { _ in }
     private var texts: Texts?
+    /// For what is said of files.
+    private var context: RowContext?
     private var unput: Unput?
     /// What lies over the messages.
     let over: RoomOver
@@ -185,6 +197,13 @@ final class RoomKeeper {
         page.gate.seen = { [weak self] in
             if case .question(let why) = ComposerLine.of(self?.model?.header) { self?.say(ComposerLine.text(of: why)) }
         }
+        model.files.says = { [weak self] said in
+            switch said {
+            case .sentence(let sentence): self?.say(sentence)
+            case .loading(let state):
+                if let words = self?.context.flatMap({ FileWords.progress(state, in: $0) }) { self?.say(words) }
+            }
+        }
         page.log = { Logger(subsystem: LogForwarder.subsystem, category: "app").info("\($0, privacy: .public)") }
     }
 
@@ -194,6 +213,8 @@ final class RoomKeeper {
         over.markUnread = new.markUnread
         over.opensPerson = new.person
         over.drawing = new.drawing
+        context = new.context
+        new.drawing.acts.context = context
         (openThread, isBack) = (new.openThread, new.comesBack)
         over.replyInThread = { [weak self] in self?.opensThread($0, $1, toWrite: true) }
         page.cover(top: new.top, bottom: new.bottom)

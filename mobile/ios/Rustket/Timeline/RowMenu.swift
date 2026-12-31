@@ -64,17 +64,31 @@ final class RowMenu: NSObject, UIContextMenuInteractionDelegate {
         guard let list else { return UIMenu() }
         let (menu, texts) = (opening.core.menu, list.drawing.texts)
         var parts = quick(menu.quick, opening, list)
-        parts += menu.groups.map { group in
-            line(
-                group.map { entry in
-                    UIAction(
-                        title: texts.resolve(entry.name), image: UIImage(systemName: entry.symbol),
-                        attributes: entry.isDestructive ? .destructive : []
-                    ) { [weak list] _ in
-                        // The message may be gone by now, and its line be another one's.
-                        list?.drawing.acts.choose(entry, opening.id, atMs: opening.atMs)
-                    }
-                })
+        parts += menu.parts.map { part in
+            switch part {
+            case .entries(let group):
+                line(
+                    group.map { entry in
+                        UIAction(
+                            title: texts.resolve(entry.name), image: UIImage(systemName: entry.symbol),
+                            attributes: entry.isDestructive ? .destructive : []
+                        ) { [weak list] _ in
+                            // The message may be gone by now, and its line be another one's.
+                            list?.drawing.acts.choose(entry, opening.id, atMs: opening.atMs)
+                        }
+                    })
+            case .files(let files):
+                line(
+                    files.map { file in
+                        let action = UIAction(
+                            title: texts.resolve(file.share), image: UIImage(systemName: MenuEntry.shareSymbol)
+                        ) { [weak list] _ in
+                            list?.drawing.acts.shareFile(FilePlace(message: opening.id, number: file.number))
+                        }
+                        action.accessibilityIdentifier = "menu.shareFile.\(file.number)"
+                        return action
+                    })
+            }
         }
         if !opening.core.isAnswered {
             let more = UIAction(

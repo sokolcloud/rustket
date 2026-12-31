@@ -74,6 +74,7 @@ public final class AccountModel: Identifiable {
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
+        sounds: SoundModel? = nil,
         openPages: @escaping @MainActor (String) -> [RoomModel] = { _ in [] },
         isOnTop: @escaping @MainActor (Chat) -> Bool = { _ in false },
         areThreadsOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
@@ -121,7 +122,7 @@ public final class AccountModel: Identifiable {
         changes = MessageChanges(tracker: tracker, clock: clock, log: log)
         files = AccountFiles(
             downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
-            copies: SharedCopies(disk), disk: disk)
+            copies: SharedCopies(disk), disk: disk, sounds: sounds ?? SoundModel(nil))
         people = People(calls: PersonCalls(calls, tracker: tracker), clock: clock, log: log)
         self.isOnTop = isOnTop
         self.areThreadsOnTop = areThreadsOnTop
@@ -448,6 +449,7 @@ public final class AccountModel: Identifiable {
         }
         leftRooms.drop()
         files.copies.drop()
+        files.sounds.stop(account: files.id)
         switch end {
         case .signedOut, .sessionEnded: files.downloads.drop()
         case .removed, .closed: files.downloads.close()

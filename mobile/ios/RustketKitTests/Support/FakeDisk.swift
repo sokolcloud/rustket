@@ -40,6 +40,7 @@ final class FakeDisk: FileDisk, @unchecked Sendable {
     /// The disk takes no copy of such a name.
     func refuses(_ names: @escaping (String) -> Bool) { lock.withLock { isRefused = names } }
 
+    /// Nor does a film play.
     func breaksPDF(_ path: String) { lock.withLock { _ = broken.insert(path) } }
 
     /// Each file goes just before it is read.
@@ -70,6 +71,8 @@ final class FakeDisk: FileDisk, @unchecked Sendable {
     }
 
     func isReadablePDF(_ path: String) async -> Bool { lock.withLock { !broken.contains(path) } }
+
+    func isFilm(_ file: LocalFile) async -> Bool { lock.withLock { !broken.contains(file.path) } }
 
     func copy(_ path: String, as name: String) async throws -> URL {
         await lock.withLock { gate }?.pass()
