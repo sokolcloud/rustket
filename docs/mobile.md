@@ -7671,10 +7671,10 @@ weekly and by hand; the same log and annotations):
 - **Five Macs** share the walks (the matrix of the job `app`): the tests and
   the passes 1 to 6 and 24 on one, the rooms with the passes 8 to 11, 17 and 23
   on the second, a room with 12 to 16 and 25 on the third, writing with 7 and 18
-  to 22 on the fourth, what is done to a message with 26 to 30 on the fifth, which has
-  room for more. The step limits of the others come near the 360 minutes that GitHub
+  to 22 on the fourth, what is done to a message with 26 to 30 and its pictures with
+  33 and 34 on the fifth. The step limits of each come near the 360 minutes that GitHub
   gives a job, and may not go over them. A new pass gets a step, its number in
-  one of the five lists and room under that part's limit. The hosted tests of
+  one of the five lists and room under that part's limit, or a sixth part. The hosted tests of
   writing are too long for the first and run on the fourth (`walks.sh tests
   writing`; the first runs `tests others`): a class that `walks.sh` does not
   list runs with the others.
