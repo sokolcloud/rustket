@@ -198,7 +198,7 @@ public final class ReadingModel {
             }
             let isAway = !FollowRules.showsNewest(layout.standing, newest: newest)
             // What a fling passes was not seen.
-            if !isAway, layout.isSettled { counter.seen = newest.map(TimelineLines.message(ofLine:)) }
+            if !isAway, layout.isSettled { counter.seen = lastSeen(drawn.rows.lines) }
             if self.isAway != isAway {
                 self.isAway = isAway
                 countBelow()
@@ -468,9 +468,18 @@ public final class ReadingModel {
         sayArrivals()
     }
 
+    /// The newest message of these lines. The first one of a thread only while the thread has no replies: those that are
+    /// still to load are not new.
+    private func lastSeen(_ lines: [TimelineLine]) -> String? {
+        guard let id = lines.last(where: \.isMessage).map({ TimelineLines.message(ofLine: $0.id) }),
+            id != thread || newest.map({ $0.firstPageLoaded && !$0.hasMoreBefore && $0.rows.isEmpty }) == true
+        else { return nil }
+        return id
+    }
+
     /// Whoever sees the newest message sees what comes; elsewhere it waits below.
     private func countBelow() {
-        let below = !isAway ? 0 : counter.count(newest?.rows ?? [])
+        let below = !isAway ? 0 : counter.count(newest?.messages ?? [])
         if self.below != below { self.below = below }
     }
 

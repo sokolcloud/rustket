@@ -565,14 +565,17 @@ class ListMemory(val epoch: ULong) {
 
 /**
  * The "new messages below" count of the button to the bottom: messages from others newer than
- * the newest one the user had at the bottom.
+ * the newest one the user had at the bottom. In a thread without replies that is its first message.
  */
 class BelowCounter {
     private var seen: String? = null
 
     /** The list is at the bottom of [view]: everything there is seen. */
     fun atBottom(view: TimelineView) {
-        seen = view.snapshot?.rows?.lastOrNull()?.id
+        val s = view.snapshot
+        // Replies that are still to load are not new ones.
+        val none = s != null && s.firstPageLoaded && !s.hasMoreBefore
+        seen = s?.rows?.lastOrNull()?.id ?: if (none) s.thread?.parent?.id else null
     }
 
     fun reset() {
@@ -581,10 +584,12 @@ class BelowCounter {
 
     /** How many messages from others arrived below what was seen. */
     fun below(view: TimelineView): Int {
-        val rows = view.snapshot?.rows ?: return 0
+        val s = view.snapshot ?: return 0
+        val rows = s.rows
         val mark = seen ?: return 0
         val at = rows.indexOfLast { it.id == mark }
-        if (at < 0) return 0
+        // The first message stands above every reply.
+        if (at < 0 && s.thread?.parent?.id != mark) return 0
         return (at + 1 until rows.size).count { !rows[it].author.isMe && rows[it].delivery == Delivery.Sent }
     }
 }

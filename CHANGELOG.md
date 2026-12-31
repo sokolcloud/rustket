@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: with threads switched off on the server, a link to a reply that was also
   sent to the channel, or a quote of it, leads to it there. It opened a page that closed
   at once.
+- Android app: the button to the newest reply counts new replies also in a thread that
+  had none when you opened it.
 
 ## [0.7.0] - 2026-12-30
 

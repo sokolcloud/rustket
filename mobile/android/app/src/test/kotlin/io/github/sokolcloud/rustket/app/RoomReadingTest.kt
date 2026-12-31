@@ -5,8 +5,10 @@ import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.Indicator
+import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomReading
+import io.github.sokolcloud.rustket.ffi.ThreadInfo
 import java.io.File
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -309,6 +311,26 @@ class RoomReadingTest {
         c.reset()
         assertEquals(0, c.below(later))
     }
+
+    /** Catches: no number over a thread whose first message was all there was to see. */
+    @Test
+    fun theFirstRepliesOfAThreadAreCountedToo() {
+        fun view(vararg replies: MessageRow, more: Boolean = false, loaded: Boolean = true) =
+            TimelineView.of(timeline(*replies, thread = info(message("p", 1)), more = more, loaded = loaded), utc)
+        val c = BelowCounter()
+        c.atBottom(view())
+        assertEquals(0, c.below(view()))
+        assertEquals(2, c.below(view(message("a", 2), message("mine", 3, me = true), message("b", 4))))
+        c.atBottom(view(message("a", 2)))
+        assertEquals(1, c.below(view(message("a", 2), message("b", 4))))
+        // Replies that were still to load are not new.
+        for (early in listOf(view(loaded = false), view(more = true))) {
+            c.atBottom(early)
+            assertEquals(0, c.below(view(message("a", 2))))
+        }
+    }
+
+    private fun info(parent: MessageRow) = ThreadInfo("p", parent, null, text("room_panel.thread"), 0u, null, null)
 
     private val unread = Indicator(0u, null, dot = false, highlighted = true, marked = true)
 

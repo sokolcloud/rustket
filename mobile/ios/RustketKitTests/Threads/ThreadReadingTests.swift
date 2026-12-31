@@ -317,6 +317,57 @@ final class ThreadReadingTests: ThreadTestCase {
         XCTAssertEqual(messages(), [])
     }
 
+    /// Its first message is longer than the screen, and there was nothing else to see.
+    func testTheFirstRepliesOfAThreadAreCountedToo() async throws {
+        app.open(.chat(Self.general))
+        let first = Records.message("start", at: 10)
+        let room = try await page(Self.general, [first, question])
+        let info = Records.thread("start", parent: first, replies: 0)
+        app.openThread(of: "start", in: room.model)
+        let thread = try await page(Chat(rid: "general", thread: "start"), [], thread: info)
+        let reading = thread.model.reading
+        func lay(end: CGFloat) {
+            let view = thread.model.view
+            let lines = [(end - 940, end - 40), (end - 40, end)].enumerated().map { index, place in
+                TimelineStanding.Line(view.lines[index], top: place.0, bottom: place.1)
+            }
+            reading.laidOut(
+                RoomLayout(
+                    number: view.number, viewing: view.viewing,
+                    standing: TimelineStanding(lines: lines, free: 0...500, isAtBottom: end == 500), isSettled: true,
+                    list: thread.list.place))
+        }
+        XCTAssertEqual(thread.model.view.lines.count, 2)
+        lay(end: 500)
+        XCTAssertNil(reading.toNewest)
+        lay(end: 900)
+        XCTAssertEqual(reading.toNewest, L10n.room_timeline_jump_to_latest)
+        let mine = Records.message("n2", at: 2000, mine: true, tmid: "start")
+        let replies = [1, 3].map { Records.message("n\($0)", at: Int64($0) * 1000, tmid: "start") }
+        try await publish([replies[0], mine, replies[1]], in: thread, thread: info)
+        XCTAssertEqual(reading.toNewest, L10n.room_panel_thread_new_replies(count: "2"))
+    }
+
+    /// They were there before, and come a little later than the first message.
+    func testRepliesThatAreStillToLoadAreNoNewOnes() async throws {
+        let room = try await enterRoom()
+        app.openThread(of: "p", in: room.model)
+        let model = try XCTUnwrap(app.room(Self.thread))
+        model.draw(in: Records.setting())
+        try await waitUntil("open") { model.phase == .open }
+        let handle = try XCTUnwrap(a.opened.last)
+        let info = Records.thread("p", parent: parent)
+        try handle.publish(Records.timeline([], loading: true, loaded: false, version: 8000, thread: info))
+        try await waitUntil("drawn") { model.view.lines.first?.id == TimelineLines.id(ofMessage: "p") }
+        XCTAssertEqual(model.view.lines.count, 2)
+        let list = ScreenList(model)
+        try await list.stand()
+        try handle.publish(Records.timeline(replies(1...40), version: 8001, thread: info))
+        try await waitUntil("drawn") { model.view.lines.count > 40 }
+        list.lay()
+        XCTAssertEqual(model.reading.toNewest, L10n.room_timeline_jump_to_latest)
+    }
+
     /// Older replies come under the first message: held by it they would push down what one reads.
     func testWhatStaysWhenOlderRepliesCome() async {
         func line(_ id: String, _ at: Int64, isMessage: Bool = true) -> TimelineLine {
