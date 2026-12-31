@@ -94,6 +94,20 @@ public final class RoomModel {
     }
     @ObservationIgnored var overs = 0
 
+    /// The viewer over the messages. It stays when the message of its picture is deleted.
+    public internal(set) var viewer: ViewerModel? {
+        didSet {
+            guard oldValue !== viewer else { return }
+            oldValue?.close()
+            coverChanged()
+        }
+    }
+    /// What a tap on a file does, and a file that lies over the messages.
+    public let files: RoomFiles
+    @ObservationIgnored let cover: RoomCover
+    /// Whatever of this room lies over it.
+    @ObservationIgnored let isAppInFront: @MainActor () -> Bool
+
     /// The last menu that was opened.
     @ObservationIgnored var opening: MenuOpening?
     /// What the core has answered to it, for the next opening: that one's answer may come too late for it.
@@ -160,6 +174,8 @@ public final class RoomModel {
     @ObservationIgnored private var failed: PageAnswer?
     /// The timeline as the last page was answered: what it says of the parent may not be drawn yet.
     @ObservationIgnored private var answered: PageAnswer?
+    /// The messages of the drawn timeline are loaded from this time on, all when nil; the greatest: it is not known.
+    @ObservationIgnored private(set) var drawnFromMs: Int64?
     /// The number of the lines whose top was reached while a page was asked for.
     @ObservationIgnored private var waitingTop: Int?
 
@@ -169,7 +185,7 @@ public final class RoomModel {
     init(
         chat: Chat, by opener: String? = nil, account: any AccountCalls, tracker: CallTracker,
         around: RoomSurroundings = RoomSurroundings(),
-        desk: Composers.Desk? = nil, changes: MessageChanges? = nil,
+        desk: Composers.Desk? = nil, changes: MessageChanges? = nil, files: AccountFiles? = nil,
         onGone: @escaping @MainActor () -> Void,
         onThreadGone: @escaping @MainActor (LocalizedText?) -> Void = { _ in },
         log: @escaping @Sendable (String) -> Void
@@ -179,6 +195,11 @@ public final class RoomModel {
         self.chat = chat
         self.account = account
         self.tracker = tracker
+        let files = RoomFiles(files, or: { .own(account, tracker, around.clock, log) }, log: log)
+        self.files = files
+        cover = RoomCover()
+        isAppInFront = around.isInFront
+        let around = around.watched(files, cover)
         self.around = around
         self.onGone = onGone
         self.log = log
@@ -195,7 +216,7 @@ public final class RoomModel {
     init(
         _ opened: OpenedRoom, account: any AccountCalls, tracker: CallTracker,
         around: RoomSurroundings = RoomSurroundings(), desk: Composers.Desk? = nil, changes: MessageChanges? = nil,
-        onGone: @escaping @MainActor () -> Void,
+        files: AccountFiles? = nil, onGone: @escaping @MainActor () -> Void,
         onThreadGone: @escaping @MainActor (LocalizedText?) -> Void = { _ in },
         log: @escaping @Sendable (String) -> Void
     ) {
@@ -204,6 +225,11 @@ public final class RoomModel {
         self.onThreadGone = onThreadGone
         self.account = account
         self.tracker = tracker
+        let files = RoomFiles(files, or: { .own(account, tracker, around.clock, log) }, log: log)
+        self.files = files
+        cover = RoomCover()
+        isAppInFront = around.isInFront
+        let around = around.watched(files, cover)
         self.around = around
         self.onGone = onGone
         self.log = log
@@ -222,6 +248,7 @@ public final class RoomModel {
 
     private func connect() {
         writing.edit.room = self
+        files.begin(self)
         writing.taken = { [weak reading] in reading?.sends() }
         writing.timeline = { [weak self] in self.flatMap { $0.isHeld ? nil : $0.newest } }
         writing.page = { [weak self] in
@@ -286,6 +313,7 @@ public final class RoomModel {
             drawTop(restingTop.isFailed ? .loading : nil)
             draw()
         }
+        followViewer()
         let number = number
         Task { [weak self, tracker] in
             let older = await Self.older(calls, tracker)
@@ -354,6 +382,8 @@ public final class RoomModel {
         feed = nil
         newest = nil
         laid = nil
+        viewer = nil
+        files.end()
         opening?.end()
         opening = nil
         known = nil
@@ -502,6 +532,7 @@ public final class RoomModel {
         drawnVersion = snapshot.version
         drawnHasPage = snapshot.firstPageLoaded && !snapshot.savedRows
         drawnViewing = snapshot.viewing
+        drawnFromMs = snapshot.loadedFromMs ?? (snapshot.hasMoreBefore ? .max : nil)
         if header != snapshot.header { header = snapshot.header }
         let typing = isHeld ? nil : snapshot.typing
         if self.typing != typing { self.typing = typing }
@@ -592,6 +623,7 @@ public final class RoomModel {
                     number: view.number, epoch: view.epoch, version: drawnVersion, hasPage: drawnHasPage,
                     rows: built.loaded))
             nameQuotes()
+            followViewer()
         }
         let epoch = epoch ?? view.epoch
         drawParent()
@@ -620,6 +652,19 @@ public final class RoomModel {
     }
 
     // Older messages
+
+    /// For the viewer: a page is under way until its lines are drawn.
+    var olderPictures: OlderPictures {
+        let isComing =
+            answered.map { !$0.top.isFailed && $0.place.oldest.epoch == view.epoch && $0.version > drawnVersion } ?? false
+        if isAsking || isHeld || isComing { return .loading }
+        switch restingTop {
+        case .start: return .nothing
+        case .more: return .more
+        case .loading: return .loading
+        case .failed: return .failed
+        }
+    }
 
     private struct Older: Sendable, Unprinted {
         /// What counts is how the timeline stands afterwards, whatever the call says: it answers false also while
@@ -687,7 +732,7 @@ extension TimelineSnapshot {
 private struct PageAnswer: Sendable, Unprinted {
     let place: PagePlace
     let top: TopState
-    private let version: UInt64
+    let version: UInt64
 
     init(_ snapshot: TimelineSnapshot) {
         place = PagePlace(snapshot)

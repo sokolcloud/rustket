@@ -33,8 +33,9 @@ public struct OverRoom: Sendable, Unprinted {
 }
 
 extension RoomModel {
-    /// What lies over the messages. A question of the edit waits until nothing else does.
-    public var over: OverRoom? { laid ?? asked }
+    /// What lies over the messages, beside the viewer and a file (`isCovered`). A question of the edit waits until
+    /// nothing else does.
+    public var over: OverRoom? { laid ?? (viewer == nil && files.handed == nil ? asked : nil) }
 
     /// Not on the page that slides away from under another one of this room.
     private var asked: OverRoom? {
@@ -54,12 +55,18 @@ extension RoomModel {
     /// In place of what was there.
     func lay(_ kind: OverRoom.Kind, _ id: String, atMs: Int64?) {
         overs += 1
+        viewer = nil
+        files.close()
         laid = OverRoom(number: overs, message: id, atMs: atMs, kind: kind)
     }
 
     /// The person has closed it, or something else has taken it away. `number`: only this one, else also what waits.
     public func closeOver(_ number: Int? = nil) {
         if let laid, number == nil || laid.number == number { self.laid = nil }
+        if number == nil {
+            files.close()
+            viewer = nil
+        }
         guard writing.edit.room === self, let question = writing.edit.question else { return }
         if number == nil || question.over == number { answer(question.id, yes: false) }
     }

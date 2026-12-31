@@ -17,6 +17,8 @@ public struct FileLook: Equatable, Sendable, Unprinted {
     /// What the symbol says, unless the title says it.
     let kind: String?
     let size: String?
+    /// What a tap loads. Nil: nothing can be loaded.
+    public let file: MessageFile?
     /// What stands below the line; nil: nothing.
     public let picture: PictureLook?
 }
@@ -91,6 +93,7 @@ public enum AttachmentRules {
     private static func look(
         _ attachment: Attachment, number: Int, in context: RowContext, budget: inout TextBudget
     ) -> AttachmentLook? {
+        let whole = MessageFile(attachment, number: number).flatMap { $0.hasAddress ? $0 : nil }
         let lock = attachment.encrypted ? context.texts.resolve(L10n.e2e_encrypted_file) : nil
         switch attachment.content {
         case .image(let url, let fullUrl, let width, let height, let mime, let size, let name, let caption):
@@ -98,9 +101,10 @@ public enum AttachmentRules {
                 width: width.map { Int($0) }, height: height.map { Int($0) }, isInside: attachment.depth > 0)
             let picture = PictureLook(number: number, address: url, original: fullUrl, type: mime, place: place)
             return .file(
-                file(.picture, name, size, lock, rich(caption, in: context, budget: &budget), context, picture))
+                file(.picture, name, size, lock, rich(caption, in: context, budget: &budget), context, whole, picture))
         case .file(_, let name, _, let size, let media, let caption):
-            return .file(file(symbol(media), name, size, lock, rich(caption, in: context, budget: &budget), context))
+            return .file(
+                file(symbol(media), name, size, lock, rich(caption, in: context, budget: &budget), context, whole))
         case .quote(let author, _, let tsMs, let text, let messageId, let host):
             return .quote(
                 QuoteLook(
@@ -120,7 +124,7 @@ public enum AttachmentRules {
 
     private static func file(
         _ symbol: FileSymbol, _ name: String?, _ size: UInt64?, _ lock: String?, _ caption: [RichBlock],
-        _ context: RowContext, _ picture: PictureLook? = nil
+        _ context: RowContext, _ whole: MessageFile?, _ picture: PictureLook? = nil
     ) -> FileLook {
         let name = name.flatMap(SpokenRules.said)
         let kind = context.texts.resolve(kindText(symbol))
@@ -128,7 +132,7 @@ public enum AttachmentRules {
         let details = [size, fileExtension(name)].compactMap { $0 }
         return FileLook(
             symbol: symbol, title: name ?? kind, details: details.isEmpty ? nil : details.joined(separator: " · "),
-            lock: lock, caption: caption, kind: name == nil ? nil : kind, size: size,
+            lock: lock, caption: caption, kind: name == nil ? nil : kind, size: size, file: whole,
             picture: picture)
     }
 
@@ -172,7 +176,7 @@ public enum AttachmentRules {
         return [RichBlock(.paragraph, [RichRun(budget.isCut ? kept + RichRules.ellipsis : kept)])]
     }
 
-    private static func symbol(_ media: FileMedia) -> FileSymbol {
+    static func symbol(_ media: FileMedia) -> FileSymbol {
         switch media {
         case .audio: return .audio
         case .video: return .video

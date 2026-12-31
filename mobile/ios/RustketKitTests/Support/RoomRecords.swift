@@ -27,16 +27,19 @@ extension Records {
         _ id: String, at ms: Int64 = 0, revision: UInt64 = 1, text: String = "", body: MessageBody? = nil,
         follows: Bool = false, mine: Bool = false, delivery: Delivery = .sent,
         maybeSent: Bool = false, ephemeral: Bool = false, reactions: [ReactionStub] = [],
-        thread: ThreadSummary? = nil, tmid: String? = nil, inThread: String? = nil, threadUnsent: UnsentMark? = nil
+        thread: ThreadSummary? = nil, tmid: String? = nil, inThread: String? = nil, threadUnsent: UnsentMark? = nil,
+        attachments: [Attachment] = [], collapsed: Collapsed? = nil
     ) -> MessageRow {
         MessageRow(
             id: id, revision: revision, tsMs: ms,
             author: Author(userId: "u", username: "leo", name: "Leo", avatarUrl: nil, isMe: mine),
-            body: body ?? .system(text: L10n.mobile_text(text: text)), edited: false,
+            body: body
+                ?? (attachments.isEmpty ? .system(text: L10n.mobile_text(text: text)) : RowRecords.plain("words")),
+            edited: false,
             thread: thread, tmid: tmid, inThread: inThread,
-            attachments: [], moreAttachments: 0, partHidden: false, reactions: reactions, moreReactions: 0,
+            attachments: attachments, moreAttachments: 0, partHidden: false, reactions: reactions, moreReactions: 0,
             delivery: delivery,
-            ephemeral: ephemeral, followsPrevious: follows, maybeSent: maybeSent, threadUnsent: threadUnsent)
+            ephemeral: ephemeral, collapsed: collapsed, followsPrevious: follows, maybeSent: maybeSent, threadUnsent: threadUnsent)
     }
 
     static func timeline(

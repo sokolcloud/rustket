@@ -28,6 +28,9 @@ public final class AccountModel: Identifiable {
 
     @ObservationIgnored private let composers: Composers
     @ObservationIgnored private let leftRooms: LeftRooms
+    @ObservationIgnored private let files: AccountFiles
+    /// The files that are loaded or loading, for all rooms.
+    public var downloads: Downloads { files.downloads }
     @ObservationIgnored private let tracker: CallTracker
     @ObservationIgnored private let clock: ModelClock
     /// Which sign-out `signingOut` belongs to.
@@ -67,7 +70,7 @@ public final class AccountModel: Identifiable {
     /// `notifies`: the phone shows the notifications that servers send.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
-        sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
+        sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
         openPages: @escaping @MainActor (String) -> [RoomModel] = { _ in [] },
         isOnTop: @escaping @MainActor (Chat) -> Bool = { _ in false },
         areThreadsOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
@@ -113,6 +116,9 @@ public final class AccountModel: Identifiable {
             openPages: openPages, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) },
             threadIsGone: { [weak composers] in composers?.threadIsGone($0) })
         changes = MessageChanges(tracker: tracker, clock: clock, log: log)
+        files = AccountFiles(
+            downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
+            copies: SharedCopies(disk), disk: disk)
         self.isOnTop = isOnTop
         self.areThreadsOnTop = areThreadsOnTop
         self.named = named
@@ -316,11 +322,11 @@ public final class AccountModel: Identifiable {
             if let opened {
                 RoomModel(
                     opened, account: calls, tracker: tracker, around: around, desk: desk, changes: changes,
-                    onGone: onGone, onThreadGone: onThreadGone, log: log)
+                    files: files, onGone: onGone, onThreadGone: onThreadGone, log: log)
             } else {
                 RoomModel(
                     chat: chat, by: opener, account: calls, tracker: tracker, around: around, desk: desk,
-                    changes: changes, onGone: onGone, onThreadGone: onThreadGone, log: log)
+                    changes: changes, files: files, onGone: onGone, onThreadGone: onThreadGone, log: log)
             }
         model.texts(in: composers.threads(of: chat.rid), hasAny: composers.hasThreads(in: chat.rid))
         return model
@@ -398,6 +404,11 @@ public final class AccountModel: Identifiable {
         case .closed: composers.close()
         }
         leftRooms.drop()
+        files.copies.drop()
+        switch end {
+        case .signedOut, .sessionEnded: files.downloads.drop()
+        case .removed, .closed: files.downloads.close()
+        }
     }
 
     /// Before the core is asked to remove the workspace: what was typed is on the disk, and nothing is written from now

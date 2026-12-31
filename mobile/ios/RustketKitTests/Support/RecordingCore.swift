@@ -452,6 +452,12 @@ private final class RecordingAccount: AccountCalls {
 
     func fetchAsset(_ url: String) async throws -> Asset { try await real.fetchAsset(url) }
 
+    func download(
+        _ url: String, name: String?, maxBytes: UInt64?, listener: any TransferListener
+    ) async throws -> DownloadedFile {
+        try await real.download(url, name: name, maxBytes: maxBytes, listener: listener)
+    }
+
     func openRoom(_ chat: Chat, by message: String?, observer: any RoomObserver) async throws -> any RoomCalls {
         let observer = RecordingRoomObserver(observer, see: rooms.see)
         return await opened(try await real.openRoom(chat, by: message, observer: observer))

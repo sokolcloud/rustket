@@ -33,12 +33,15 @@ enum PictureRules {
 
     /// Whether a decoder may see it: never an SVG, whatever type the server gives it, and nothing that says it
     /// is no image. In gzip or UTF-16 an SVG would not show as one here.
-    static func mayDecode(_ asset: Asset) -> Bool {
-        if let type = asset.contentType, !type.hasPrefix("image/") || type == "image/svg+xml" { return false }
+    static func mayDecode(_ asset: Asset) -> Bool { mayDecode(type: asset.contentType, asset.bytes) }
+
+    /// `start`: of the file, or all of it.
+    static func mayDecode(type: String?, _ start: Data) -> Bool {
+        if let type, !type.hasPrefix("image/") || type == "image/svg+xml" { return false }
         let hidden: [[UInt8]] = [[0x1F, 0x8B], [0xFF, 0xFE], [0xFE, 0xFF]]
-        if hidden.contains(where: asset.bytes.starts(with:)) { return false }
+        if hidden.contains(where: start.starts(with:)) { return false }
         let bom: [UInt8] = [0xEF, 0xBB, 0xBF]
-        let text = asset.bytes.starts(with: bom) ? asset.bytes.dropFirst(bom.count) : asset.bytes
+        let text = start.starts(with: bom) ? start.dropFirst(bom.count) : start
         let white: Set<UInt8> = [0x09, 0x0A, 0x0D, 0x20]
         // No image of pixels begins so.
         return text.first { !white.contains($0) } != UInt8(ascii: "<")

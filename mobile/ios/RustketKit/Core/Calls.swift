@@ -52,6 +52,11 @@ protocol AccountCalls: AnyObject, Sendable {
     func setRoomFilter(_ filter: String)
     /// A picture of this server; at most 8 MiB, up to 120 s.
     func fetchAsset(_ url: String) async throws -> Asset
+    /// A file of this server, written for the app to read; from the disk when it is there. An error that `listener`
+    /// throws stops it. `maxBytes`: a larger one is refused. Only `Downloads` calls it.
+    func download(
+        _ url: String, name: String?, maxBytes: UInt64?, listener: any TransferListener
+    ) async throws -> DownloadedFile
     /// The first timeline is given to `observer` before this returns; the first page follows by itself. The
     /// room is there until `detach()`, also one that nobody waits for any more.
     /// `message`: the thread is named by this one of it, which the core may have at hand.

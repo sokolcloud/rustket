@@ -1,0 +1,207 @@
+import RustketCore
+
+/// What lies before the oldest picture of a row.
+public enum OlderPictures: Hashable, CaseIterable, Sendable {
+    /// The row is whole.
+    case nothing
+    /// Pages that are not loaded.
+    case more
+    case loading
+    /// The last page could not be loaded; asking again is possible.
+    case failed
+
+    /// What the viewer says at its oldest picture.
+    public var words: LocalizedText? {
+        switch self {
+        case .nothing, .more: nil
+        case .loading: L10n.room_timeline_loading_older
+        case .failed: L10n.room_timeline_history_failed
+        }
+    }
+}
+
+/// Older stands to the left, where the writing goes from right to left too.
+public enum Turn: Hashable, CaseIterable, Sendable {
+    case older
+    case newer
+}
+
+/// A picture that the viewer can show.
+public struct ViewerPicture: Equatable, Sendable, Unprinted {
+    public let place: FilePlace
+    /// The file's name, or what kind of file it is; `details`: "121 KB · PNG".
+    public let title: String
+    public let details: String?
+    let file: MessageFile
+    /// As it stands in the row; nil for one that has no place there.
+    let look: PictureLook?
+    let atMs: Int64
+
+    func with(_ file: MessageFile) -> ViewerPicture {
+        ViewerPicture(place: place, title: title, details: details, file: file, look: look, atMs: atMs)
+    }
+}
+
+/// The pictures that the viewer goes along, oldest first.
+struct PictureRow: Equatable, Sendable, Unprinted {
+    let pictures: [ViewerPicture]
+    let older: OlderPictures
+    /// Where an older page comes in: in a thread after the pictures of its parent.
+    var gap = 0
+    /// The time from which on the messages are loaded; nil when all are.
+    var fromMs: Int64?
+
+    func index(of place: FilePlace) -> Int? { pictures.firstIndex { $0.place == place } }
+
+    /// The pictures that stand in a message itself: none in a quote, and none that is no picture or has no whole file.
+    static func pictures(of face: RowFace, in message: String, atMs: Int64) -> [ViewerPicture] {
+        all(of: face, in: message, atMs: atMs, quoted: false)
+            .filter { $0.look?.original != nil && $0.file.hasAddress }
+    }
+
+    /// One of a message, wherever it stands there: also in a quote, or a file that is a picture by the server's type.
+    static func picture(_ place: FilePlace, of face: RowFace, atMs: Int64) -> ViewerPicture? {
+        all(of: face, in: place.message, atMs: atMs, quoted: true)
+            .first { $0.place == place && $0.file.hasAddress }
+    }
+
+    private static func all(of face: RowFace, in message: String, atMs: Int64, quoted: Bool) -> [ViewerPicture] {
+        func walk(_ nodes: [AttachmentNode]) -> [ViewerPicture] {
+            nodes.flatMap { node -> [ViewerPicture] in
+                var found: [ViewerPicture] = []
+                switch node.look {
+                case .quote? where !quoted: return []
+                case .file(let look)?:
+                    if let file = look.file {
+                        found.append(
+                            ViewerPicture(
+                                place: FilePlace(message: message, number: file.number), title: look.title,
+                                details: look.details, file: file, look: look.picture, atMs: atMs))
+                    }
+                case .quote?, .card?, .removed?, nil: break
+                }
+                return found + walk(node.children)
+            }
+        }
+        return face.parts.flatMap { part -> [ViewerPicture] in
+            if case .attachments(let nodes) = part { return walk(nodes) } else { return [] }
+        }
+    }
+}
+
+/// The person's place among the pictures while the row changes under them.
+struct PictureWalk: Unprinted {
+    enum Step: Equatable {
+        /// Another picture is shown.
+        case moved
+        /// The next older page is to be asked for.
+        case load
+        /// There is nothing that way, or the page is on its way.
+        case stays
+    }
+
+    private enum Stand { case isIn, gone, unloaded }
+
+    private enum Wait { case none, asked, loading }
+
+    private(set) var shown: ViewerPicture
+    private var row: PictureRow
+    private var at: Int
+    private var stand = Stand.isIn
+    /// A step to an older picture that waits for its page.
+    private var wait = Wait.none
+    /// Of the last step.
+    private var way: Turn?
+
+    /// Nil: `place` is not in the row, and is shown alone.
+    init?(_ row: PictureRow, at place: FilePlace) {
+        guard let at = row.index(of: place) else { return nil }
+        (self.row, self.at, shown) = (row, at, row.pictures[at])
+    }
+
+    /// Deleted, or not to be seen any more.
+    var isGone: Bool { stand == .gone }
+
+    /// What lies beyond the oldest loaded picture, when that is the shown one.
+    var older: OlderPictures? { isAtGap ? row.older : nil }
+
+    private var isAtGap: Bool { at == row.gap && row.older != .nothing }
+
+    private func next(_ way: Turn) -> Int? {
+        // One that is gone has the one after it in its place.
+        let next = way == .older ? at - 1 : stand == .isIn ? at + 1 : at
+        return row.pictures.indices.contains(next) ? next : nil
+    }
+
+    func can(_ way: Turn) -> Bool { next(way) != nil || way == .older && isAtGap }
+
+    /// Which of how many, once all are known.
+    var position: (number: Int, all: Int)? {
+        row.older == .nothing && stand == .isIn && row.pictures.count > 1 ? (at + 1, row.pictures.count) : nil
+    }
+
+    /// A step further on the way taken: the only one that may be loaded beforehand.
+    var ahead: ViewerPicture? { way.flatMap(next).map { row.pictures[$0] } }
+
+    mutating func step(_ way: Turn) -> Step {
+        wait = .none
+        guard way == .older, isAtGap else { return go(way) }
+        wait = row.older == .loading ? .loading : .asked
+        return wait == .asked ? .load : .stays
+    }
+
+    /// The person does something else: a step that waits is not made any more.
+    mutating func stay() { wait = .none }
+
+    private mutating func go(_ way: Turn) -> Step {
+        guard let next = next(way) else { return .stays }
+        (at, shown, stand, self.way) = (next, row.pictures[next], .isIn, way)
+        return .moved
+    }
+
+    /// The row as it is now. The shown picture stays, wherever it stands; a step that waited for a page is made with it.
+    mutating func follow(_ now: PictureRow) -> Step {
+        var places: [FilePlace: Int] = [:]
+        places.reserveCapacity(now.pictures.count)
+        for (index, picture) in now.pictures.enumerated() where places[picture.place] == nil {
+            places[picture.place] = index
+        }
+        let old = row.pictures
+        let place = Self.moved(shown, in: now, at: places[shown.place])
+        if let place {
+            shown = now.pictures[place]
+            at = place
+        } else {
+            let before = old[..<min(at, old.count)].reversed().lazy.compactMap { places[$0.place] }.first
+            let after = old[min(stand == .isIn ? at + 1 : at, old.count)...].lazy.compactMap { places[$0.place] }.first
+            at = before.map { $0 + 1 } ?? after ?? 0
+        }
+        // Its part of the history may only not be loaded any more.
+        stand = place != nil ? .isIn : now.fromMs.map { shown.atMs < $0 } == true ? .unloaded : .gone
+        let was = row.older
+        row = now
+        return goesOn(was)
+    }
+
+    private mutating func goesOn(_ was: OlderPictures) -> Step {
+        guard wait != .none else { return .stays }
+        if isAtGap {
+            if row.older == .loading {
+                wait = .loading
+                return .stays
+            }
+            // Not asked for yet when this row was made.
+            if wait == .asked, row.older == was { return .stays }
+        }
+        wait = .none
+        // Not one picture on the page, or no page.
+        return isAtGap ? .stays : go(.older)
+    }
+
+    /// An edit can give the same file another number in its message.
+    private static func moved(_ shown: ViewerPicture, in row: PictureRow, at index: Int?) -> Int? {
+        if let index, row.pictures[index].file.address == shown.file.address { return index }
+        let own = row.pictures.indices.filter { row.pictures[$0].place.message == shown.place.message }
+        return own.first { row.pictures[$0].file.address == shown.file.address } ?? index
+    }
+}

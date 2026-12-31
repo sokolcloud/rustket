@@ -112,6 +112,11 @@ final class OpenRooms {
         refresh()
     }
 
+    /// The app came to the front or went to the background.
+    func scene(inFront: Bool) { for model in models.values { model.viewer?.scene(inFront: inFront) } }
+
+    func memoryIsShort() { for model in models.values { model.viewer?.memoryIsShort() } }
+
     /// Whether a room is in front may have changed.
     func refresh() {
         for model in models.values {

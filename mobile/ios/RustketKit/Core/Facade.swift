@@ -138,6 +138,12 @@ final class FacadeAccount: AccountCalls {
 
     func fetchAsset(_ url: String) async throws -> Asset { try await account.fetchAsset(url: url) }
 
+    func download(
+        _ url: String, name: String?, maxBytes: UInt64?, listener: any TransferListener
+    ) async throws -> DownloadedFile {
+        try await account.download(url: url, name: name, maxBytes: maxBytes, listener: listener)
+    }
+
     func openRoom(_ chat: Chat, by message: String?, observer: any RoomObserver) async throws -> any RoomCalls {
         guard let thread = chat.thread else {
             return FacadeRoom(try await account.openRoom(rid: chat.rid, observer: observer))

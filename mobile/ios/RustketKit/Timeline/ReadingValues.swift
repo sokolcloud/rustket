@@ -78,6 +78,19 @@ struct RoomSurroundings {
     /// A message that was looked for on this page stands on another one of the same room.
     var elsewhere: @MainActor (FoundElsewhere) -> Void = { _ in }
 
+    /// For the parts of a room: they are not in front under what lies over it, and what the person does ends what was to
+    /// be opened.
+    @MainActor
+    func watched(_ files: RoomFiles, _ cover: RoomCover) -> RoomSurroundings {
+        var around = self
+        around.isInFront = { [isInFront] in !cover.isOver && isInFront() }
+        around.goesOn = { [goesOn, weak files] in
+            files?.goesOn()
+            goesOn()
+        }
+        return around
+    }
+
     /// The room's name stands before the sentence wherever its page is not on top.
     @MainActor
     func tell(_ sentence: LocalizedText, of room: String) { tell(said(sentence, of: room)) }

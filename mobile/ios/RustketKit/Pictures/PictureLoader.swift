@@ -220,6 +220,17 @@ public final class PictureLoader<Picture: Sendable> {
         start()
     }
 
+    /// The largest one of this address that is there now, for a viewer or in the memory. Nothing is fetched for it.
+    func kept(server: String, address: String) -> Picture? {
+        _ = changes
+        let all =
+            kept.map { ($0.key, $0.value.shown) }
+            + wishes.values.compactMap { wish in wish.shown.map { (wish.key, $0) } }
+        let own = all.filter { $0.0.server == server && $0.0.address == address }
+        guard case .picture(let picture)? = own.max(by: { $0.0.pixels < $1.0.pixels })?.1 else { return nil }
+        return picture
+    }
+
     /// When the system wants memory. What is on screen stays.
     public func emptyCache() {
         kept = [:]

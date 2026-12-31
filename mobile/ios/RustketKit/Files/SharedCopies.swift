@@ -1,0 +1,133 @@
+import Foundation
+import RustketCore
+
+/// What is done on the disk with a loaded file.
+protocol FileDisk: Sendable {
+    func isThere(_ path: String) -> Bool
+    /// At most so many bytes from its start; nil: it is not there.
+    func start(of path: String, _ count: Int) async -> Data?
+    /// A copy of this name in a folder of its own.
+    func copy(_ path: String, as name: String) async throws -> URL
+    /// With its folder.
+    func remove(_ copy: URL) async
+    /// All copies.
+    func sweep() async throws
+}
+
+/// Of a model without a disk.
+struct NoDisk: FileDisk {
+    func isThere(_ path: String) -> Bool { false }
+    func start(of path: String, _ count: Int) async -> Data? { nil }
+    func copy(_ path: String, as name: String) async throws -> URL { throw FfiError.Storage(failure: .other) }
+    func remove(_ copy: URL) async {}
+    func sweep() async throws {}
+}
+
+/// A folder of the app for the copies that are shared: `<folder>/<random>/<name>`.
+actor SharedFolder: FileDisk {
+    private let folder: URL
+
+    init(_ folder: URL) { self.folder = folder }
+
+    /// A link is no file of the core.
+    nonisolated func isThere(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
+    }
+
+    nonisolated func start(of path: String, _ count: Int) async -> Data? {
+        guard isThere(path), let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: count) ?? Data()
+    }
+
+    func copy(_ path: String, as name: String) throws -> URL {
+        guard isThere(path) else { throw FfiError.Storage(failure: .other) }
+        let own = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let copy = own.appendingPathComponent(name, isDirectory: false)
+        do {
+            try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: copy)
+            return copy
+        } catch {
+            try? FileManager.default.removeItem(at: own)
+            // The system's error has the path in it.
+            let isFull = (error as? CocoaError)?.code == .fileWriteOutOfSpace
+            throw FfiError.Storage(failure: isFull ? .full : .other)
+        }
+    }
+
+    func remove(_ copy: URL) {
+        let own = copy.deletingLastPathComponent()
+        guard own.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path else {
+            return
+        }
+        try? FileManager.default.removeItem(at: own)
+    }
+
+    func sweep() throws {
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        do { try FileManager.default.removeItem(at: folder) } catch { throw FfiError.Storage(failure: .other) }
+    }
+}
+
+/// The copies that one account has given out. None outlives its sheet or the session.
+@MainActor
+final class SharedCopies {
+    private let disk: any FileDisk
+    private var copies: Set<URL> = []
+    /// Another one after each end of a session.
+    private var session = 0
+
+    init(_ disk: any FileDisk) { self.disk = disk }
+
+    func make(_ file: LocalFile, as name: String) async throws -> URL {
+        let session = session
+        let copy = try await disk.copy(file.path, as: name)
+        guard session == self.session else {
+            await disk.remove(copy)
+            throw FfiError.Cancelled
+        }
+        copies.insert(copy)
+        return copy
+    }
+
+    func remove(_ copy: URL) {
+        guard copies.remove(copy) != nil else { return }
+        Task { [disk] in await disk.remove(copy) }
+    }
+
+    func drop() {
+        session += 1
+        for copy in copies { remove(copy) }
+    }
+}
+
+extension SharedCopies: CustomReflectable {
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension SharedFolder: CustomReflectable {
+    nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+/// What the rooms of an account share for its files.
+struct AccountFiles {
+    let downloads: Downloads
+    let copies: SharedCopies
+    let disk: any FileDisk
+}
+
+extension AccountFiles {
+    /// Of a room that is opened without an account's model.
+    @MainActor
+    static func own(
+        _ calls: any AccountCalls, _ tracker: CallTracker, _ clock: ModelClock,
+        _ log: @escaping @Sendable (String) -> Void
+    ) -> AccountFiles {
+        let disk = NoDisk()
+        return AccountFiles(
+            downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
+            copies: SharedCopies(disk), disk: disk)
+    }
+}

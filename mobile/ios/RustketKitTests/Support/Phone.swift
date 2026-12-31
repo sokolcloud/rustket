@@ -30,6 +30,8 @@ final class Phone {
     /// Lines that may come at any time, also at the end of the test, and are not compared. The core says `storage` when
     /// it could not read its saved messages within two seconds, as on a busy machine; it is asked again then.
     var passingLog: Set<String> = ["messages of the core not looked up: storage"]
+    /// The copies of files for other apps.
+    var shared: URL { dirs.root.appendingPathComponent("shared", isDirectory: true) }
     /// The files with what was typed, of the running app.
     private(set) var texts: HeldFiles
     /// Before the next app that starts touches them.
@@ -58,7 +60,7 @@ final class Phone {
         preparesTexts(texts)
         app = AppModel(
             core: core, window: window, pictures: pictures, messagePictures: messagePictures, sendingTime: sendingTime,
-            texts: texts, push: push,
+            texts: texts, disk: SharedFolder(shared), push: push,
             pushName: PushEnvironment.name(bundle: "io.github.sokolcloud.rustket", word: "development"),
             log: { [log] in log.write($0) })
         app.launch()

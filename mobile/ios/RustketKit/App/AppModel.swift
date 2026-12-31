@@ -73,6 +73,7 @@ public final class AppModel {
     @ObservationIgnored let clock: ModelClock
     @ObservationIgnored private let sendingTime: (any SendingTime)?
     @ObservationIgnored private let texts: (any TextFiles)?
+    @ObservationIgnored private let disk: any FileDisk
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
@@ -104,23 +105,36 @@ public final class AppModel {
     /// the avatars, and `messagePictures` are the caller's, for its views; this model tells them of the accounts and
     /// closes them. `texts`: a folder for what was typed and not sent, which only this model writes to; without one
     /// it goes with the process. `push` and `pushName` (`PushEnvironment`): without one of them there are no
-    /// notifications.
+    /// notifications. `shared`: a folder for the copies of files that are given to other apps, `shared` in the caches
+    /// unless it is named; what is in it goes at each start.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
         messagePictures: PictureLoader<Picture>, sendingTime: (any SendingTime)? = nil, texts: URL? = nil,
-        push: (any PushPlatform)? = nil, pushName: String? = nil, makeCore: () throws -> Rustket
+        shared: URL? = nil, push: (any PushPlatform)? = nil, pushName: String? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(
             core: FacadeCore(try makeCore()), window: window, pictures: pictures, messagePictures: messagePictures,
-            sendingTime: sendingTime, texts: texts.map { TextFolder($0) }, push: push, pushName: pushName, log: log)
+            sendingTime: sendingTime, texts: texts.map { TextFolder($0) },
+            disk: (shared ?? Self.sharedFolder).map { SharedFolder($0) } ?? NoDisk(), push: push, pushName: pushName,
+            log: log)
+    }
+
+    /// Only where the caches are the app's own.
+    private static var sharedFolder: URL? {
+        #if os(iOS)
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("shared", isDirectory: true)
+        #else
+            nil
+        #endif
     }
 
     /// Without a window a browser sign-in cannot open. `pictures`: the avatars.
     init(
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
         messagePictures: (any AccountPictures)? = nil, clock: ModelClock = .system,
-        sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil,
-        pushName: String? = nil, log: @escaping @Sendable (String) -> Void
+        sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
+        push: (any PushPlatform)? = nil, pushName: String? = nil, log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
@@ -129,6 +143,7 @@ public final class AppModel {
         self.clock = clock
         self.sendingTime = sendingTime
         self.texts = texts
+        self.disk = disk
         self.log = log
         avatars = pictures
         self.pictures = [pictures, messagePictures].compactMap { $0 }
@@ -146,6 +161,7 @@ public final class AppModel {
             termsPending: { owner.app?.terms.state.pending ?? true },
             started: {
                 owner.app?.sweepTexts(known: $0)
+                owner.app?.sweepCopies()
                 owner.app?.terms.readAgain()
                 owner.app?.roomPrefs.read()
                 owner.app?.readRule.read()
@@ -254,6 +270,8 @@ public final class AppModel {
         for account in accounts {
             account.scene(inFront: move == .foreground)
         }
+        // The viewer keeps the small picture that the loader is about to drop.
+        openRooms.scene(inFront: move == .foreground)
         for pictures in pictures { pictures.scene(inFront: move == .foreground) }
         switch move {
         case .foreground:
@@ -371,6 +389,17 @@ public final class AppModel {
         }
     }
 
+    /// The system wants memory. To be told before the loaders of pictures are: a viewer keeps the small one of its
+    /// picture.
+    public func memoryIsShort() { openRooms.memoryIsShort() }
+
+    /// Of a process that ended while a file was shared.
+    private func sweepCopies() {
+        Task { [log, disk] in
+            do { try await disk.sweep() } catch { log("copies not swept: \(ErrorName.of(error))") }
+        }
+    }
+
     func account(_ id: String) -> AccountModel? { accounts.first { $0.id == id } }
 
     /// Whether a screen of this workspace shows that can be left so: it is not being removed, and for a
@@ -447,7 +476,7 @@ public final class AppModel {
         let id = calls.serverId()
         let account = AccountModel(
             calls: calls, tracker: tracker, browser: browser, clock: clock, sendingTime: sendingTime,
-            texts: texts,
+            texts: texts, disk: disk,
             openPages: { [weak self] in
                 guard let self, let path = navigator.path, path.server == id else { return [] }
                 return path.chats(of: $0).compactMap(openRooms.model).filter { $0.phase == .open }

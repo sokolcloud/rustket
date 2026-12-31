@@ -52,6 +52,8 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var filterAnswer: (@Sendable (_ filter: String) -> Void)?
     private var askedAssets: [String] = []
     private var assetAnswer: (@Sendable (_ url: String) async throws -> Asset)?
+    private var askedDownloads: [DownloadAsk] = []
+    private var downloadAnswer: (@Sendable (_ ask: DownloadAsk) async throws -> DownloadedFile)?
     private var openedRooms: [FakeRoom] = []
     /// Of all its rooms.
     let outbox = FakeOutbox()
@@ -165,6 +167,14 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     /// Without an answer a picture is a PNG of no bytes.
     func onAsset(_ answer: @escaping @Sendable (_ url: String) async throws -> Asset) {
         lock.withLock { assetAnswer = answer }
+    }
+
+    /// What was asked to be downloaded, in order.
+    var downloads: [DownloadAsk] { lock.withLock { askedDownloads } }
+
+    /// Without an answer a file is there at once, a PNG of ten bytes.
+    func onDownload(_ answer: @escaping @Sendable (_ ask: DownloadAsk) async throws -> DownloadedFile) {
+        lock.withLock { downloadAnswer = answer }
     }
 
     /// Runs before the room is there; when it throws, there is none. Without one a room opens at once.
@@ -329,6 +339,17 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         return try await answer?(url) ?? Records.asset()
     }
 
+    func download(
+        _ url: String, name: String?, maxBytes: UInt64?, listener: any TransferListener
+    ) async throws -> DownloadedFile {
+        let ask = DownloadAsk(url: url, name: name, most: maxBytes, listener: listener)
+        let answer = lock.withLock {
+            askedDownloads.append(ask)
+            return downloadAnswer
+        }
+        return try await answer?(ask) ?? DownloadedFile(path: "/core/\(url)", contentType: "image/png", size: 10)
+    }
+
     /// The messages by which the rooms and threads were asked for; nil: by themselves.
     var openers: [String?] { lock.withLock { askedBy } }
 
@@ -417,4 +438,12 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
             return value()
         }
     }
+}
+
+/// One download that the core was asked for.
+struct DownloadAsk: Sendable {
+    let url: String
+    let name: String?
+    let most: UInt64?
+    let listener: any TransferListener
 }
