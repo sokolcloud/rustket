@@ -261,8 +261,8 @@ impl Timeline {
             }
         }
         self.seen_ls = last_seen(ws, &self.rid);
-        if let Some(sub) = ws.subscription(&self.rid) {
-            self.seen_count = SeenCount::of(sub);
+        if ws.subscription(&self.rid).is_some() {
+            self.seen_count = SeenCount::of_loaded(ws, &self.rid);
         }
     }
 

@@ -958,18 +958,20 @@ fn a_page_that_comes_before_its_message_is_counted_is_marked() {
 /// join, or a reply in a thread that went to the room too, whose alert comes after
 /// it. Marked as unread elsewhere, as a whole (`ls` a millisecond before its last
 /// message, which is ahead of the one before) or from an older message, it stays
-/// so. Seen to catch: the history taken back for any alert, or for any `ls` that
-/// did not go back.
+/// so; so does a room that was read elsewhere, kept its alert for a thread, and is
+/// marked from a reply there. Seen to catch: the history taken back for any alert,
+/// or for any `ls` that did not go back; the reading elsewhere not followed.
 #[test]
 fn marked_unread_elsewhere_after_a_page_that_counted_as_read_stays() {
     let ts = T0 + 200_000;
     let cases = [
-        ("join", false, ts - 1),
-        ("reply", false, ts - 1),
-        ("reply", true, ts - 1),
-        ("reply", true, T0 + 1_999),
+        ("join", false, None, ts - 1),
+        ("reply", false, None, ts - 1),
+        ("reply", true, None, ts - 1),
+        ("reply", true, None, T0 + 1_999),
+        ("plain", true, Some(ts + 1), T0 + 99_999),
     ];
-    for (i, (kind, alert, ls)) in cases.into_iter().enumerate() {
+    for (i, (kind, alert, read, ls)) in cases.into_iter().enumerate() {
         for rule_a in [false, true] {
             println!("{kind}, alert {alert}, {ls}, rule A {rule_a}");
             let s = setup_b(&format!("read-b-unread-kept-{i}-{rule_a}"));
@@ -977,6 +979,7 @@ fn marked_unread_elsewhere_after_a_page_that_counted_as_read_stays() {
             let mut last = message(QUIET, "last", ts, (BOB, "bob"), "last");
             match kind {
                 "join" => last["t"] = json!("uj"),
+                "plain" => {}
                 _ => {
                     last["tmid"] = json!(mid(QUIET, 0));
                     last["tshow"] = json!(true);
@@ -994,11 +997,17 @@ fn marked_unread_elsewhere_after_a_page_that_counted_as_read_stays() {
                 stream_sub(&s.mock, sub.clone());
                 no_more_reads(&s.mock, &room, QUIET, 0);
             }
+            if let Some(read) = read {
+                sub["ls"] = json!({"$date": read});
+                sub["_updatedAt"] = json!({"$date": ts + 2});
+                stream_sub(&s.mock, sub.clone());
+                no_more_reads(&s.mock, &room, QUIET, 0);
+            }
             sub["unread"] = json!(1);
             sub["alert"] = json!(true);
             sub["ls"] = json!({"$date": ls});
             sub["f"] = json!(true);
-            sub["_updatedAt"] = json!({"$date": ts + 2});
+            sub["_updatedAt"] = json!({"$date": ts + 3});
             stream_sub(&s.mock, sub);
             s.rec.wait_list("the unread mark", |l| {
                 l.sections
@@ -4109,6 +4118,52 @@ fn message_within_the_grace_period_asks_nothing() {
     shown(&room, "m-new");
     wait_reads(&s.mock, MAIN, 1);
     assert_eq!(syncs_of(&s.mock, MAIN), 0);
+}
+
+/// The row was on screen before the server counted it (the page of a room
+/// opened from a notification can come first). A message that names the person
+/// is the one counted then: the room is marked at once, also for whoever leaves
+/// it a second later. After a plain one the number tells of another message, and
+/// the room waits for that. Seen to catch: the subscription's number alone taken
+/// for what was seen (it waits in both).
+#[test]
+fn a_row_seen_before_it_is_counted_is_not_waited_for() {
+    let logs = logs();
+    for named in [true, false] {
+        let s = setup_b(&format!("read-b-seen-first-{named}"));
+        s.account.set_unexplained_grace_for_tests(GRACE);
+        let sid = s.account.server_id();
+        let ts = T0 + 200_000;
+        let mut early = message(QUIET, "early", ts, (BOB, "bob"), "new");
+        if named {
+            early["mentions"] = json!([{"_id": UID, "username": "alice"}]);
+        }
+        store(&s, QUIET, ts, early);
+        let (room, obs) = opened(&s, QUIET);
+        room.set_visible(true);
+        obs.wait_timeline("the message", |t| row(t, "early").is_some());
+        shown(&room, "early");
+        no_more_reads(&s.mock, &room, QUIET, 0);
+        // Another change of the room that comes first says nothing of it.
+        let mut sub = sub_event(QUIET);
+        sub["f"] = json!(true);
+        sub["_updatedAt"] = json!({"$date": ts + 1});
+        stream_sub(&s.mock, sub);
+        s.rec.wait_list("the favourite", |l| {
+            l.sections
+                .iter()
+                .flat_map(|s| &s.rooms)
+                .any(|r| r.rid == QUIET && r.favorite)
+        });
+        count_one_more(&s.mock, QUIET, ts + 1, T0 + 10_000);
+        if named {
+            read_along(&s, &room, QUIET, 1);
+            assert_eq!(periods(&logs, &sid), 0);
+        } else {
+            wait_until("the grace period", || periods(&logs, &sid) == 1);
+            no_more_reads(&s.mock, &room, QUIET, 0);
+        }
+    }
 }
 
 /// An alert whose message was deleted at once: nothing comes within the

@@ -416,7 +416,9 @@ impl MarkedUpto {
         let Some(h) = &mut self.history else {
             return;
         };
-        if read && ls >= h.ls {
+        // With an alert that only threads hold as well: read elsewhere, the room
+        // keeps it.
+        if (read || !unread) && ls >= h.ls {
             h.before = h.before.max(ls);
             h.ls = ls;
             h.marking = false;
@@ -436,24 +438,90 @@ impl MarkedUpto {
 /// only then the message (`sendMessage.ts`, `notifyUsersOnMessage.ts`), so a
 /// higher number tells of one nobody saw while everything loaded was.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SeenCount(u64);
+pub struct SeenCount {
+    seen: u64,
+    /// The subscription's number and last seen time, as last followed.
+    now: u64,
+    ls: Option<rocketchat::RcDate>,
+}
 
 impl SeenCount {
     pub fn of(sub: &rocketchat::models::Subscription) -> Self {
-        Self(sub.unread)
+        Self {
+            seen: sub.unread,
+            now: sub.unread,
+            ls: sub.ls,
+        }
     }
 
-    /// The number fell (messages read elsewhere): the next message counts
-    /// from there.
+    /// With what the server is known to count of the loaded messages where it has
+    /// counted none yet: a page can come before the number (a room opened from a
+    /// notification). A number is taken as it is: "mark as unread" leaves 1,
+    /// however many messages follow.
+    pub fn of_loaded(ws: &Workspace, rid: &str) -> Self {
+        let Some(sub) = ws.subscription(rid) else {
+            return Self::default();
+        };
+        let mut count = Self::of(sub);
+        if sub.unread == 0 {
+            count.seen = surely_counted(ws, sub);
+        }
+        count
+    }
+
+    /// The number fell or the last seen time moved (messages read elsewhere): the
+    /// next message counts from there.
     pub fn follow(&mut self, sub: &rocketchat::models::Subscription) {
-        self.0 = self.0.min(sub.unread);
+        if sub.unread < self.now || sub.ls != self.ls {
+            self.seen = self.seen.min(sub.unread);
+        }
+        self.now = sub.unread;
+        self.ls = sub.ls;
     }
 
     /// A message was counted since. Never known where the server counts
     /// mentions only and this was none.
     pub fn exceeded(self, sub: &rocketchat::models::Subscription) -> bool {
-        sub.unread > self.0
+        sub.unread > self.seen
     }
+}
+
+/// How many of the loaded messages of `sub`'s room raise its number of unread
+/// messages (`updateUsersSubscriptions`). Fewer where it is not certain: `@all`
+/// and `@here` do not when somebody else is named beside them, a name may have
+/// come with an edit, which is never counted, a call's own pointer to its
+/// discussion is not, and highlights are not looked for.
+fn surely_counted(ws: &Workspace, sub: &rocketchat::models::Subscription) -> u64 {
+    use crate::inbox::{is_group_mention, mentions_me};
+    use rocketchat::models::RoomType;
+    let (setting, default) = match sub.t {
+        RoomType::Direct => ("Unread_Count_DM", "all_messages"),
+        RoomType::Livechat => ("Unread_Count_Omni", "all_messages"),
+        _ => ("Unread_Count", "user_and_group_mentions_only"),
+    };
+    let setting = ws.settings().str(setting).unwrap_or(default);
+    let all = setting == "all_messages";
+    let named = all || setting != "group_mentions_only";
+    let (Some(t), Some(ls)) = (ws.timeline(&sub.rid), sub.ls) else {
+        return 0;
+    };
+    let me = ws.user_id().unwrap_or_default();
+    let username = ws.username().unwrap_or_default();
+    let raises = |m: &rocketchat::models::Message| {
+        me != m.u.id
+            && m.tmid.is_none()
+            && marks_unread(m)
+            && !is_group_mention(m)
+            && m.t.as_deref() != Some("discussion-created")
+            && (all || named && m.edited_at.is_none() && mentions_me(m, username, me))
+    };
+    t.iter()
+        .rev()
+        .filter(|i| !i.is_pending())
+        .map(|i| &i.message)
+        .take_while(|m| m.ts.is_none_or(|ts| ts > ls))
+        .filter(|m| m.ts.is_some() && raises(m))
+        .fold(0, |n, _| n + 1)
 }
 
 /// Whether the automatic room read (without threads) is due: unread > 0
@@ -680,6 +748,114 @@ mod tests {
         assert!(seen.exceeded(&alerted(2, &[])));
     }
 
+    /// What the server will count of the loaded messages, before it says so.
+    #[test]
+    fn what_is_loaded_counts_before_the_server_says_so() {
+        use crate::test_util::{me, msg, room};
+        use crate::workspace::Change;
+        use rocketchat::models::{Mention, RoomType};
+        let name = |id: &str| Mention {
+            id: id.into(),
+            username: Some(id.into()),
+            ..Default::default()
+        };
+        // For each message who wrote it and whom it names.
+        let with = |t: RoomType,
+                    setting: Option<(&str, &str)>,
+                    unread: u64,
+                    rows: &[(&str, &[&str])],
+                    change: &dyn Fn(&mut rocketchat::models::Message)| {
+            let mut ws = Workspace::new();
+            ws.apply_me(me("me", "me"));
+            if let Some((id, value)) = setting {
+                ws.apply_setting(
+                    Change::Updated,
+                    rocketchat::models::Setting {
+                        id: id.into(),
+                        value: value.into(),
+                        ..Default::default()
+                    },
+                );
+            }
+            ws.apply_room(Change::Inserted, room("r", "room", t));
+            let mut sub = alerted(unread, &[]);
+            sub.rid = "r".into();
+            sub.t = t;
+            sub.ls = rocketchat::RcDate::from_millis(150);
+            ws.apply_subscription(Change::Inserted, sub);
+            ws.open_room("r");
+            for (at, (uid, names)) in (100..).step_by(100).zip(rows) {
+                let mut m = msg(&format!("m{at}"), "r", at, uid);
+                m.mentions = Some(names.iter().map(|n| name(n)).collect());
+                change(&mut m);
+                ws.apply_message(m);
+            }
+            SeenCount::of_loaded(&ws, "r").seen
+        };
+        let seen = |t, setting, rows| with(t, setting, 0, rows, &|_| ());
+        use RoomType::*;
+        // The first is older than the last seen time.
+        let plain: &[(&str, &[&str])] = &[("bob", &[]), ("bob", &[]), ("me", &[]), ("bob", &[])];
+        assert_eq!(seen(Direct, None, plain), 2);
+        assert_eq!(seen(Livechat, None, plain), 2);
+        assert_eq!(seen(Channel, None, plain), 0);
+        assert_eq!(
+            seen(Direct, Some(("Unread_Count_DM", "mentions_only")), plain),
+            0
+        );
+        assert_eq!(
+            seen(Private, Some(("Unread_Count", "all_messages")), plain),
+            2
+        );
+        let named: &[(&str, &[&str])] = &[("bob", &["me"]), ("bob", &["me"]), ("bob", &["eve"])];
+        assert_eq!(seen(Channel, None, named), 1);
+        assert_eq!(
+            seen(
+                Channel,
+                Some(("Unread_Count", "group_mentions_only")),
+                named
+            ),
+            0
+        );
+        // `@all` beside another name counts for that one alone.
+        let all: &[(&str, &[&str])] = &[("bob", &[]), ("bob", &["all", "eve"])];
+        assert_eq!(seen(Channel, None, all), 0);
+        assert_eq!(seen(Direct, None, all), 0);
+        // A number is the server's word: "mark as unread" leaves 1.
+        assert_eq!(with(Direct, None, 1, plain, &|_| ()), 1);
+        assert_eq!(with(Direct, None, 7, plain, &|_| ()), 7);
+        // A name that came with an edit is not counted, the message was.
+        let edited = |m: &mut rocketchat::models::Message| m.edited_at = m.ts;
+        assert_eq!(with(Channel, None, 0, named, &edited), 0);
+        assert_eq!(with(Direct, None, 0, named, &edited), 2);
+        let pointer = |m: &mut rocketchat::models::Message| m.t = Some("discussion-created".into());
+        assert_eq!(with(Direct, None, 0, plain, &pointer), 0);
+    }
+
+    /// Seen to catch: a number that the server has not raised yet lowered by any
+    /// other change.
+    #[test]
+    fn a_number_ahead_of_the_server_stays_until_the_server_lowers_its_own() {
+        let ahead = SeenCount {
+            seen: 1,
+            ..SeenCount::of(&alerted(0, &[]))
+        };
+        let mut seen = ahead;
+        seen.follow(&alerted(0, &[]));
+        seen.follow(&alerted(1, &[]));
+        assert!(!seen.exceeded(&alerted(1, &[])));
+        assert!(seen.exceeded(&alerted(2, &[])));
+        seen.follow(&alerted(0, &[]));
+        assert!(seen.exceeded(&alerted(1, &[])));
+        // Read elsewhere before the server counted it here.
+        let mut seen = ahead;
+        let mut read = alerted(0, &[]);
+        read.ls = rocketchat::RcDate::from_millis(9_000);
+        seen.follow(&read);
+        read.unread = 1;
+        assert!(seen.exceeded(&read));
+    }
+
     #[test]
     fn room_read_due_follows_unread_alert_and_receipts() {
         // Unread: only a newer message from others is due (an unread mark
@@ -755,6 +931,9 @@ mod tests {
         for (changes, upto) in [
             (vec![(10, Unread, true)], 10),
             (vec![(10, ThreadsWithReceipts, true)], 10),
+            // Read elsewhere while a thread keeps the alert, then marked as
+            // unread from a reply there.
+            (vec![(250, Threads, true), (150, Unread, true)], 200),
             // Any other change of the room comes first.
             (vec![(10, Read, true), (10, Unread, true)], 10),
             (vec![(10, Threads, true), (10, Unread, true)], 10),

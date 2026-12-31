@@ -3322,9 +3322,9 @@ fn count_seen(actor: &mut Actor, rid: &str, now: &reading::FirstUnread) {
             .map(|i| reading::position(&i.message)),
         );
     }
-    let number = actor.ws.subscription(rid).map(SeenCount::of);
+    let number = SeenCount::of_loaded(&actor.ws, rid);
     if let Some(room) = actor.rooms.rooms.get_mut(rid) {
-        room.read.seen.count(rows, number.unwrap_or_default());
+        room.read.seen.count(rows, number);
     }
 }
 

@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android and desktop app: a room opened right after the start, or from a notification,
   no longer stays unread after you have read its newest message. It could when the
   message was there before the server had said that it is unread.
+- Android and desktop app: a direct chat or a mention that you open from a notification,
+  read and leave within a few seconds is now marked as read. It could stay unread when
+  the server's count came after the message was already on the screen.
 
 ## [0.7.0] - 2026-12-30
 
