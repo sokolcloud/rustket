@@ -26,6 +26,14 @@ public enum Sentences {
         (error as? FfiError).map { inRoom($0.info()) } ?? text(error)
     }
 
+    /// Why a photo or a film was not sent. Nil: there is no text yet that says it.
+    public static func whyNotSent(_ error: PlaceError) -> LocalizedText? {
+        switch error {
+        case .unreadable: return L10n.mobile_send_files_read_failed
+        case .unclean, .noRoom: return nil
+        }
+    }
+
     /// False for an error the person caused themselves, such as a call a newer one replaced.
     public static func worthTelling(_ error: any Error) -> Bool {
         (error as? FfiError)?.info().worthTelling() ?? true
