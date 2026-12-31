@@ -115,6 +115,8 @@ final class MockServer: Sendable {
         case thread, threads
         /// Of the scene `people`: `member` is all that is done to a person, the rest a part of it.
         case people, roles, member, ignore, block, create, hide, report
+        /// The two steps of an upload: the bytes, and the message.
+        case media, confirm
     }
     enum Answer: String {
         case ok, hold, cut, error
@@ -205,6 +207,26 @@ final class MockServer: Sendable {
     /// The longest message, in UTF-16 units.
     func longest(_ units: Int) async throws {
         let _: Nothing = try await ask("POST", "setting", "&key=Message_MaxAllowedSize&value=\(units)")
+    }
+
+    /// A file that came in whole, in order of arrival.
+    struct Upload: Decodable, Sendable {
+        let rid: String
+        let tmid: String?
+        let size: Int
+        let mime: String
+        /// Of the words that came with it, in Unicode code points.
+        let textLength: Int?
+        /// So many requests asked for its message; and it is there.
+        let confirms: Int
+        let confirmed: Bool
+    }
+
+    private struct Uploads: Decodable { let uploads: [Upload] }
+
+    func uploads() async throws -> [Upload] {
+        let all: Uploads = try await ask("GET", "uploads")
+        return all.uploads
     }
 
     enum RoomState: String { case ro, archived, muted, encrypted }

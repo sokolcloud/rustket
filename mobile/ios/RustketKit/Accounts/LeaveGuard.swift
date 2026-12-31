@@ -12,6 +12,8 @@ public enum LeaveLoss: Hashable, Sendable {
     case drafts
     /// Messages that failed, or that an earlier process or session left behind.
     case messages
+    /// Files that were chosen, are on their way or failed.
+    case files
 }
 
 public struct LeaveAsk: Identifiable, Equatable, Sendable {
@@ -33,14 +35,18 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
         LeaveAsk(id: id, serverId: serverId, leave: leave, step: step, losses: losses)
     }
 
-    /// What there is of drafts and messages; nil: neither.
+    /// What there is of drafts, messages and files; nil: none of them.
     private var texts: LocalizedText? {
-        switch (losses.contains(.drafts), losses.contains(.messages)) {
-        case (true, true):
-            return L10n.mobile_leave_two(first: L10n.mobile_leave_drafts, second: L10n.mobile_leave_messages)
-        case (true, false): return L10n.mobile_leave_drafts
-        case (false, true): return L10n.mobile_leave_messages
-        case (false, false): return nil
+        let named: [(LeaveLoss, LocalizedText)] = [
+            (.drafts, L10n.mobile_leave_drafts), (.messages, L10n.mobile_leave_messages),
+            (.files, L10n.mobile_leave_files),
+        ]
+        let all = named.filter { losses.contains($0.0) }.map(\.1)
+        switch all.count {
+        case 0: return nil
+        case 1: return all[0]
+        case 2: return L10n.mobile_leave_two(first: all[0], second: all[1])
+        default: return L10n.mobile_leave_three(first: all[0], second: all[1], third: all[2])
         }
     }
 
@@ -63,7 +69,7 @@ public struct LeaveAsk: Identifiable, Equatable, Sendable {
 
 /// Before a sign-out or a removal: both delete an encryption password that was not saved yet, so the
 /// core is asked whether one waits, and the person is warned. No answer in time and an error count
-/// as one. Both delete what was typed and not sent, too: the warning says it, or the removal's own question when
+/// as one. Both delete what was typed and not sent, and the files that were not, too: the warning says it, or the removal's own question when
 /// there is nothing else to warn of. With nothing to lose the sign-out goes on at once and the removal shows its
 /// question.
 ///

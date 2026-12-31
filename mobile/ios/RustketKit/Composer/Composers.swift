@@ -51,6 +51,10 @@ final class Composers {
     var onUnsaved: @MainActor (Bool) -> Void = { _ in }
     /// A message went with its room, and nothing has told of the room's end. Nil: its name is not known.
     var onRoomGone: @MainActor (String?) -> Void = { _ in }
+    /// The words that stand with the files chosen in a thread that is gone; the files go.
+    var wordsWithFiles: @MainActor (Chat) -> String? = { _ in nil }
+    /// The rooms that the server's whole list has.
+    var onListed: @MainActor (Set<String>) -> Void = { _ in }
     /// The room or the thread is on top of all pages.
     var isOnTop: @MainActor (Chat) -> Bool = { _ in true }
 
@@ -138,6 +142,7 @@ final class Composers {
     /// when more of it comes later, as a message that was at its call.
     func threadIsGone(_ thread: Chat) {
         guard !isOpening else { return }
+        if let words = wordsWithFiles(thread) { of(thread).restore(Written(text: words, quotes: [])) }
         desk(thread).edit.threadIsGone()
         // First, or a message that the room asks the server for could come before them.
         recovers(thread)
@@ -342,6 +347,7 @@ final class Composers {
         }
         listed = rids
         store.forgetMissing(in: rids) { has($0) { $0.isOpen } }
+        onListed(rids)
     }
 
     /// A page, or whoever waited for a message there, has told that the room is gone, and its messages with it.

@@ -324,6 +324,28 @@ private final class RecordingRoom: RoomCalls {
         try await real.markUnread(messageId)
     }
 
+    func sendFile(_ file: FileToSend, _ options: FileOptions) async throws -> String {
+        record("sendFile")
+        return try await real.sendFile(file, options)
+    }
+
+    func uploads() -> [UploadRow] { real.uploads() }
+
+    func cancelUpload(_ id: String) async throws {
+        record("cancelUpload")
+        try await real.cancelUpload(id)
+    }
+
+    func retryUpload(_ id: String) async throws {
+        record("retryUpload")
+        try await real.retryUpload(id)
+    }
+
+    func discardUpload(_ id: String) {
+        record("discardUpload")
+        real.discardUpload(id)
+    }
+
     func threadList(
         _ filter: ThreadFilter, words: String, observer: any ThreadListObserver
     ) async throws -> any ThreadListCalls {
@@ -460,6 +482,10 @@ private final class RecordingAccount: AccountCalls {
     func keptMessages() async throws -> [CoreMessage] { try await real.keptMessages() }
 
     func newMessageId() -> String { real.newMessageId() }
+
+    func takeCutUploads() async throws -> [CutUpload] { try await real.takeCutUploads() }
+
+    func uploadsSummary() -> UploadsSummary { real.uploadsSummary() }
 
     func reconnect() { real.reconnect() }
 

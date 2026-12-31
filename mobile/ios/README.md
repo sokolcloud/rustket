@@ -125,7 +125,8 @@ Rules:
 - The same sentence twice is two events: `tries` counts the failures, and VoiceOver goes by it.
 - `LeaveGuard` stands before every sign-out and removal. Both delete an encryption password that was
   not saved yet, so the core is asked first (5 s at most); a yes, an error and no answer give the
-  warning. A question about a workspace that is no longer on screen goes away.
+  warning. A question about a workspace that is no longer on screen goes away. Files that were not sent are named beside
+  messages and drafts, also those that only stand in a sheet.
 - A link to a room of a workspace whose sign-out is under way waits: what is typed there would go with it. It is dropped
   when the workspace is signed out, and opens its room when it is not. A tap on a row opens the room all the same.
 - A removal runs to its end whatever the screen does and has a screen of its own meanwhile; then the
@@ -523,6 +524,36 @@ there are and what stays in place, the views only draw.
     its top is not given to it (`SoundBoxes`, which reads the headers alone: the time grows with the square of their
     number). Each other one is read on a thread of its own and given up after 10 s. At most two are read at once, whether
     or not somebody still waits; the next one waits for its turn within its own 10 s.
+- **Files that are sent** (`RustketKit/Files`; no view yet). `SendRules` has the rules of `mobile/rules/files.json`. An
+  encrypted room has no button, since it has no field; a sheet that is open when a room becomes one goes by the tables.
+  - The system gives a file only until its handler returns. `SendSheet.expect` makes a `FileSeat` for each chosen file,
+    before the system has it; `FileSeat.take` runs on the handler's own thread and has the file when it returns. The
+    rest is made afterwards: the file stands as "Preparing…", and taking it out stops the system's work too.
+  - A file lies in a folder of its own, `<Caches>/outgoing/<random>/<name>` (`OutgoingFolder`), whole or not at all, in
+    no backup and closed until the first unlocking. A link, a folder and an empty file are refused, as is one that is
+    larger than the room takes (2 GiB without a limit) or would leave less than 256 MiB free.
+  - Photos, the camera's and what is pasted go through the app's `FileCleaner`, which takes the place out of them.
+    What it did not clean is never sent, and without a cleaner none of them is. A file from "Files" goes as it is.
+  - **The files lie there readable while they wait, also those for an encrypted room**, and only as long as needed: each
+    folder goes when its upload has left the core's list, its file was taken out of the sheet, the room or thread has
+    ended, or the person signs out. A failed upload keeps its file for "Retry". At a start those go that are older
+    than a day or were not finished.
+  - `RoomModel.sheet` is one for each room and thread and lives as long as its account's model, also while the page is
+    away; its words are on no disk. The field, its quotes and an open edit are not touched. One call is made after the
+    other, the words go with the first file that the core takes, and refused words stop the rest. While it sends it
+    cannot be closed. What a tap agrees to is what was drawn (`SheetTap`): after each change of the button's meaning to
+    "Send unencrypted", and after each sending, it rests as the button of a field does. When the room asks for more
+    than was agreed to while files go out, they stop.
+  - Which folder is needed only a list of an open room tells, and one that the core has not filled yet would say
+    "none". So the handle of a page that was left stays open until its last upload has ended (`UploadHandle`). The
+    core gives no notice of a failure meanwhile: `OutgoingFiles` tells it then, as for a page that lies under
+    another one.
+  - `RoomModel.uploads` is the strip (`UploadStrip`). Its `said` is for VoiceOver, and only while the page is seen. That
+    a file is gone from the list is no word that it arrived: it can have gone with the room.
+  - A failure elsewhere is a message with "Show" (`ShownMessage.button`, `AppModel.show`). What the end of a process cut
+    off is named once, in front; nothing of it goes out by itself.
+  - `AppModel.hasUploads` and `uploadsAreOver()` are for the time that the system gives in the background. When it
+    ends, nothing has failed: the core goes on at the return.
 - **The viewer** (`RustketKit/Viewer`, `Rustket/Viewer`). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
   `isCovered` says that something lies there. It goes through the pictures that the drawn rows show, oldest first;
   one in a quote is shown alone. The place is the message and the number of its attachment (`FilePlace`): the
@@ -2112,7 +2143,7 @@ the rules below that can be read there.
   is cut.
 - Without a connection a message waits and goes out by itself while the app is open; without a session it says "Not
   connected to the server: the message was not sent."
-- An encrypted room has no field, also where Android writes in it.
+- An encrypted room has no field, also where Android writes in it, and no button for files.
 - The messages and retries of a room go out one after the other, and a room that is left waits for its own and says when
   one was not sent.
 - An international host is compared in ASCII: where a server's own address is set in other letters, its links open in

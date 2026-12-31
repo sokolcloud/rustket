@@ -4,24 +4,59 @@ import RustketCore
 final class RoomRelay: RoomObserver {
     private let timelines: AsyncStream<TimelineSnapshot>.Continuation
     private let ends: AsyncStream<RoomClosedReason>.Continuation
+    private let uploads: AsyncStream<Void>.Continuation
 
     init(
-        timelines: AsyncStream<TimelineSnapshot>.Continuation, ends: AsyncStream<RoomClosedReason>.Continuation
+        timelines: AsyncStream<TimelineSnapshot>.Continuation, ends: AsyncStream<RoomClosedReason>.Continuation,
+        uploads: AsyncStream<Void>.Continuation
     ) {
         self.timelines = timelines
         self.ends = ends
+        self.uploads = uploads
     }
 
     func onTimeline(timeline: TimelineSnapshot) throws { timelines.yield(timeline) }
 
     func onClosed(reason: RoomClosedReason) throws { ends.yield(reason) }
 
-    /// Nothing can be sent yet.
-    func onUploads(uploads: [UploadRow]) throws {}
+    /// Only that there is a list: `RoomCalls.uploads()` can be newer by the time that somebody looks.
+    func onUploads(uploads: [UploadRow]) throws { self.uploads.yield() }
 
     func finish() {
         timelines.finish()
         ends.finish()
+    }
+}
+
+/// Tells the main actor that the list of a handle's files is another one. It can go on when the page of the room has
+/// gone, for the files that are on their way.
+@MainActor
+final class UploadNews {
+    private let end: @Sendable () -> Void
+    private var hasCome = false
+    private var changed: (@MainActor () -> Void)?
+    /// `RoomFeed.close` leaves it.
+    var isKept = false
+
+    fileprivate init(_ news: AsyncStream<Void>, end: @escaping @Sendable () -> Void) {
+        self.end = end
+        Task { [weak self] in for await _ in news { self?.come() } }
+    }
+
+    private func come() {
+        hasCome = true
+        changed?()
+    }
+
+    /// At once when a list has come already.
+    func listen(_ changed: @escaping @MainActor () -> Void) {
+        self.changed = changed
+        if hasCome { changed() }
+    }
+
+    func close() {
+        changed = nil
+        end()
     }
 }
 
@@ -31,6 +66,7 @@ final class RoomRelay: RoomObserver {
 @MainActor
 final class RoomFeed {
     let relay: RoomRelay
+    let uploads: UploadNews
     /// They end after `close()`.
     private(set) var consumers: [Task<Void, Never>] = []
 
@@ -43,7 +79,9 @@ final class RoomFeed {
     init() {
         let timelines = AsyncStream.makeStream(of: TimelineSnapshot.self, bufferingPolicy: .bufferingNewest(1))
         let ends = AsyncStream.makeStream(of: RoomClosedReason.self, bufferingPolicy: .unbounded)
-        relay = RoomRelay(timelines: timelines.continuation, ends: ends.continuation)
+        let news = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        relay = RoomRelay(timelines: timelines.continuation, ends: ends.continuation, uploads: news.continuation)
+        uploads = UploadNews(news.stream) { news.continuation.finish() }
         consumers = [
             Task { [weak self] in
                 for await timeline in timelines.stream { self?.take(timeline) }
@@ -78,6 +116,7 @@ final class RoomFeed {
         pause()
         newest = nil
         relay.finish()
+        if !uploads.isKept { uploads.close() }
     }
 
     private func take(_ timeline: TimelineSnapshot) {

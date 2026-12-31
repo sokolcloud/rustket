@@ -4,6 +4,11 @@ import RustketCore
 public struct ShownMessage: Identifiable, Equatable, Sendable {
     public let id: Int
     public let text: LocalizedText
+    /// Where "Show" leads.
+    var target: PushTarget?
+
+    /// Of the button beside it, `AppModel.show(_:)`; nil: there is none.
+    public var button: LocalizedText? { target == nil ? nil : L10n.mobile_notice_show }
 }
 
 /// The short messages that belong to no screen, one on screen at a time.
@@ -36,8 +41,13 @@ public final class Messages {
 
     /// The number is for `close`, when what the message says is not so any more.
     @discardableResult
-    public func post(_ text: LocalizedText) -> Int {
-        let message = ShownMessage(id: nextId, text: text)
+    public func post(_ text: LocalizedText) -> Int { post(text, target: nil) }
+
+    /// One with a way to the same place that waits still says it already.
+    @discardableResult
+    func post(_ text: LocalizedText, target: PushTarget?) -> Int {
+        if target != nil, let same = waiting.first(where: { $0.text == text && $0.target == target }) { return same.id }
+        let message = ShownMessage(id: nextId, text: text, target: target)
         waiting.append(message)
         nextId += 1
         if waiting.count > Self.most { waiting.removeFirst() }
@@ -51,8 +61,7 @@ extension Messages: CustomReflectable {
 }
 
 enum NoticeText {
-    /// The message of an account's notice; nil for one that the state shows or that has no screen
-    /// yet. `server`: the workspace's label; `inBrowser`: its last sign-in was there.
+    /// The message of an account's notice; nil for one that the state shows or the account's model tells of. `server`: the workspace's label; `inBrowser`: its last sign-in was there.
     static func of(_ notice: AccountNotice, server: String, inBrowser: Bool) -> LocalizedText? {
         switch notice {
         case .loginFailed(let error):

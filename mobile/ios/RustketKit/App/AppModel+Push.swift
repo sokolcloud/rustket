@@ -76,7 +76,7 @@ extension AppModel {
         lead(to: target)
     }
 
-    private func lead(to target: PushTarget) {
+    func lead(to target: PushTarget) {
         var request = target.room.map { RoomRequest(server: target.account, room: $0, thread: target.thread) }
         if let request, stays(for: request) { return }
         dropRequest()

@@ -164,7 +164,7 @@ final class CoreOutboxTests: CoreOutboxTestCase {
     /// The drafts are ours, and iOS ends an app that touches a file while it is suspended.
     func testWhatTheCoreSaves() async throws {
         XCTAssertEqual(
-            FacadeCore.keeps, KeepUnsent(messages: true, drafts: false, uploads: false, whileSuspended: false))
+            FacadeCore.keeps, KeepUnsent(messages: true, drafts: false, uploads: true, whileSuspended: false))
     }
 
     // The id of a new message

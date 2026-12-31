@@ -52,6 +52,7 @@ public final class AccountModel: Identifiable {
     /// Nil once closed: the core ends only with its last reference.
     @ObservationIgnored private var calls: (any AccountCalls)?
     @ObservationIgnored private var feed: AccountFeed?
+    @ObservationIgnored private var isInFront = false
 
     /// The models' closures need this model before it is whole. They hold it weakly: it owns them.
     @MainActor
@@ -70,11 +71,13 @@ public final class AccountModel: Identifiable {
     /// `areThreadsOnTop`: the same of the list of this room's threads; `openThreads`: the lists that are open;
     /// `named`: a room's name for a sentence that can stand over another workspace; `onUnseen`: a room that was before
     /// the person's eyes is not any more, and what is taken away for a room that is seen has to know it now;
+    /// `onUploadFailed`: files were not sent there;
     /// `notifies`: the phone shows the notifications that servers send.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
         sounds: SoundModel? = nil,
+        outgoing: any OutgoingDisk = NoOutgoing(), cleaner: FileCleaner? = nil,
         openPages: @escaping @MainActor (String) -> [RoomModel] = { _ in [] },
         isOnTop: @escaping @MainActor (Chat) -> Bool = { _ in false },
         areThreadsOnTop: @escaping @MainActor (String) -> Bool = { _ in false },
@@ -88,6 +91,7 @@ public final class AccountModel: Identifiable {
         onNotice: @escaping @MainActor (AccountNotice) -> Void, onLink: @escaping @MainActor (String, Int) -> Void,
         tell: @escaping @MainActor (LocalizedText) -> Void,
         onUnsaved: @escaping @MainActor (Bool) -> Void = { _ in },
+        onUploadFailed: @escaping @MainActor (Chat) -> Void = { _ in },
         onUnseen: @escaping @MainActor () -> Void = {},
         notifies: @escaping @MainActor () -> Bool = { false },
         log: @escaping @Sendable (String) -> Void
@@ -115,6 +119,12 @@ public final class AccountModel: Identifiable {
             guard Self.user(calls.state()) == user else { throw CancellationError() }
             return kept
         }
+        let outgoing = OutgoingFiles(disk: outgoing, cleaner: cleaner, tracker: tracker, clock: clock, log: log)
+        outgoing.onFailed = onUploadFailed
+        outgoing.onLeft = { tell(L10n.mobile_send_files_left) }
+        outgoing.threadGoes = { [weak composers] in composers?.threadIsGone($0) }
+        composers.wordsWithFiles = { [weak outgoing] in outgoing?.threadIsGone($0) }
+        composers.onListed = { [weak outgoing] in outgoing?.listed($0) }
         composers.onRoomGone = { tell(Self.goneWithMessage($0.map(named))) }
         leftRooms = LeftRooms(
             openPages: openPages, named: named, tell: tell, onSaidGone: { [weak composers] in composers?.saidGone($0) },
@@ -122,7 +132,7 @@ public final class AccountModel: Identifiable {
         changes = MessageChanges(tracker: tracker, clock: clock, log: log)
         files = AccountFiles(
             downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
-            copies: SharedCopies(disk), disk: disk, sounds: sounds ?? SoundModel(nil))
+            copies: SharedCopies(disk), disk: disk, sounds: sounds ?? SoundModel(nil), outgoing: outgoing)
         people = People(calls: PersonCalls(calls, tracker: tracker), clock: clock, log: log)
         self.isOnTop = isOnTop
         self.areThreadsOnTop = areThreadsOnTop
@@ -168,7 +178,10 @@ public final class AccountModel: Identifiable {
                 composers.take($0)
                 onList(isReadFurther)
             },
-            onNotice: onNotice)
+            onNotice: { [weak self] in
+                self?.noticed($0)
+                onNotice($0)
+            })
         self.feed = feed
         // The state already shown; the list comes with it when somebody is signed in.
         feed.offer(state)
@@ -351,6 +364,10 @@ public final class AccountModel: Identifiable {
             threadIsGone: { [weak composers] in composers?.threadIsGone(chat) }, elsewhere: elsewhere,
             isUnderPerson: { [weak people] in people?.over != nil })
         let desk = composers.desk(chat)
+        let onGone = { [outgoing = files.outgoing] in
+            outgoing.roomIsGone(chat.rid)
+            onGone()
+        }
         let model =
             if let opened {
                 RoomModel(
@@ -451,8 +468,12 @@ public final class AccountModel: Identifiable {
         files.copies.drop()
         files.sounds.stop(account: files.id)
         switch end {
-        case .signedOut, .sessionEnded: files.downloads.drop()
-        case .removed, .closed: files.downloads.close()
+        case .signedOut, .sessionEnded:
+            files.downloads.drop()
+            files.outgoing.drop()
+        case .removed, .closed:
+            files.downloads.close()
+            files.outgoing.close()
         }
     }
 
@@ -469,15 +490,58 @@ public final class AccountModel: Identifiable {
     /// The app is in front.
     func readTexts() { composers.readAgain() }
 
-    /// Which of what was typed a sign-out or a removal would delete.
-    func lostTexts() -> Set<LeaveLoss> { composers.lostTexts() }
+    /// Which of what was typed or chosen a sign-out or a removal would delete.
+    func lostTexts() -> Set<LeaveLoss> { composers.lostTexts().union(files.outgoing.hasFiles ? [.files] : []) }
 
-    /// After `close()`, when no call is under way any more: ends when all is on the disk.
-    func textsWritten() async { await composers.idle() }
+    /// After `close()`, when no call is under way any more: ends when all is on the disk, and no file of ours is left
+    /// there.
+    func textsWritten() async {
+        await composers.idle()
+        await files.outgoing.idle()
+    }
+
+    /// Of all rooms. Nil once closed.
+    func uploadsSummary() -> UploadsSummary? { calls?.uploadsSummary() }
+
+    private func noticed(_ notice: AccountNotice) {
+        switch notice {
+        case .uploadFailed(let rid, let tmid): files.outgoing.failedUnseen(Chat(rid: rid, thread: tmid))
+        case .uploadsCut: takesCut()
+        default: break
+        }
+    }
+
+    /// The files that the end of an earlier process cut off may not have been told of yet.
+    @ObservationIgnored private var mayBeCut = true
+    @ObservationIgnored private var isAskingForCut = false
+
+    private func takesCut() {
+        mayBeCut = true
+        askForCut()
+    }
+
+    /// Each is named once: only when the person is there to read it.
+    private func askForCut() {
+        guard mayBeCut, !isAskingForCut, isInFront, state.phase == .signedIn, let calls else { return }
+        (mayBeCut, isAskingForCut) = (false, true)
+        Task {
+            do {
+                let files = try await tracker.run { try await calls.takeCutUploads() }
+                if let words = CutWords.of(files) { tell(words) }
+                isAskingForCut = false
+                // A notice has come meanwhile.
+                askForCut()
+            } catch {
+                log("cut uploads not named: \(ErrorName.of(error))")
+                (mayBeCut, isAskingForCut) = (true, false)
+            }
+        }
+    }
 
     /// The app came to the front or went to the background.
     func scene(inFront: Bool) {
-        if !inFront { rooms.letGo() }
+        isInFront = inFront
+        if inFront { askForCut() } else { rooms.letGo() }
         composers.scene(inFront: inFront)
         strip.scene(inFront: inFront)
     }
@@ -540,6 +604,7 @@ public final class AccountModel: Identifiable {
         if case .signedOut = state.phase { signingOut = false }
         login.show(state)
         if entered { onSignedIn() }
+        askForCut()
         onShow()
     }
 

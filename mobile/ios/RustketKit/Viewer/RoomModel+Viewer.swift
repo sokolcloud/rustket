@@ -9,7 +9,7 @@ final class RoomCover {
 /// The files and the viewer of a room.
 extension RoomModel {
     /// A page, a sheet or a question lies over the messages.
-    public var isCovered: Bool { over != nil || viewer != nil || files.handed != nil }
+    public var isCovered: Bool { over != nil || viewer != nil || files.handed != nil || sheet.isOpen }
 
     /// Opens the viewer at a picture of a drawn row, also at one in a quote, which is shown alone. False: it is not there,
     /// or has no whole file. In place of what lay over the messages.
@@ -67,7 +67,7 @@ extension RoomModel {
     }
 
     func coverChanged() {
-        cover.isOver = viewer != nil || files.handed != nil
+        cover.isOver = viewer != nil || files.handed != nil || sheet.isOpen
         reading.refresh()
         // A message that has failed under it is told now.
         writing.refresh()

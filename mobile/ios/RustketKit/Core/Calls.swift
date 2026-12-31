@@ -79,6 +79,10 @@ protocol AccountCalls: AnyObject, Sendable {
     /// The messages that the core has taken and not sent yet, once it has read what it keeps. Empty also when the session
     /// has ended: `state()` says that by then. `AccountSnapshot.keptRevision` tells when to ask again.
     func keptMessages() async throws -> [CoreMessage]
+    /// The files that the end of an earlier process cut off, each named once.
+    func takeCutUploads() async throws -> [CutUpload]
+    /// Of all rooms.
+    func uploadsSummary() -> UploadsSummary
     /// For `RoomCalls.send`, which makes one message of two calls with the same id.
     func newMessageId() -> String
 }
@@ -153,8 +157,8 @@ protocol RoomCalls: AnyObject, Sendable {
     /// For the pasteboard alone: it names the server and the room.
     func messageLink(_ messageId: String) async throws -> String
     /// A change of a message is about to be asked for, by the task that is made next: a `detach()` from now on waits for
-    /// its `endChange()`. Only `MessageChanges` calls these two and the changes themselves, and `PersonCalls` for the three
-    /// after them.
+    /// its `endChange()`. Only `MessageChanges` calls these two and the changes themselves, `PersonCalls` for the three
+    /// after them, and `UploadHandle` these two.
     func beginChange()
     func endChange()
     /// `reaction`: a key of the message's reactions, or an emoji. This and those below return once the server took it
@@ -182,6 +186,18 @@ protocol RoomCalls: AnyObject, Sendable {
     func memberAction(_ userId: String, username: String, _ action: MemberAction) async throws
     func reportMessage(_ messageId: String, _ description: String) async throws
     func reportAuthor(ofMessage messageId: String, _ description: String) async throws
+    /// The id of the row, which is in `uploads()` before this returns. A refusal leaves no row. The core reads the file by
+    /// its path until its row has gone, also when this handle has. Only `UploadCall` calls it.
+    func sendFile(_ file: FileToSend, _ options: FileOptions) async throws -> String
+    /// The files of the room or of the thread that are on their way or have failed, in their order, as last published;
+    /// empty before the first `onUploads`.
+    func uploads() -> [UploadRow]
+    /// These three only for `UploadStrip`. One that is on its way can still arrive.
+    func cancelUpload(_ id: String) async throws
+    /// One that may have arrived is looked for first.
+    func retryUpload(_ id: String) async throws
+    /// Of one that has failed.
+    func discardUpload(_ id: String)
     /// No callback begins afterwards. While a change is under way it is done with the end of that.
     func detach()
 }

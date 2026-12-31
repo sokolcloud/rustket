@@ -13,8 +13,8 @@ final class FacadeCore: CoreCalls {
     }
 
     /// What the core saves of the unsent. The drafts are ours (`TextStore`), and iOS ends an app that touches a file
-    /// while it is suspended.
-    static let keeps = KeepUnsent(messages: true, drafts: false, uploads: false, whileSuspended: false)
+    /// while it is suspended. Of the files only which ones were cut off: none goes on in the next process.
+    static let keeps = KeepUnsent(messages: true, drafts: false, uploads: true, whileSuspended: false)
 
     func beginSuspended() { rustket.beginSuspended() }
 
@@ -186,6 +186,10 @@ final class FacadeAccount: AccountCalls {
         }
     }
 
+    func takeCutUploads() async throws -> [CutUpload] { try await account.takeCutUploads() }
+
+    func uploadsSummary() -> UploadsSummary { account.uploadsSummary() }
+
     func newMessageId() -> String { RustketCore.newMessageId() }
 }
 
@@ -299,6 +303,18 @@ final class FacadeRoom: RoomCalls {
     func reportAuthor(ofMessage messageId: String, _ description: String) async throws {
         try await room.reportAuthor(messageId: messageId, description: description)
     }
+
+    func sendFile(_ file: FileToSend, _ options: FileOptions) async throws -> String {
+        try await room.sendFile(file: file, options: options)
+    }
+
+    func uploads() -> [UploadRow] { room.uploads() }
+
+    func cancelUpload(_ id: String) async throws { try await room.cancelUpload(id: id) }
+
+    func retryUpload(_ id: String) async throws { try await room.retryUpload(id: id) }
+
+    func discardUpload(_ id: String) { room.discardUpload(id: id) }
 
     func detach() { if held.detach() { room.detach() } }
 }

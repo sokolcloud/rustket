@@ -184,6 +184,7 @@ struct AccountFiles {
     let disk: any FileDisk
     /// The app's.
     let sounds: SoundModel
+    let outgoing: OutgoingFiles
 }
 
 extension AccountFiles {
@@ -196,6 +197,7 @@ extension AccountFiles {
         let disk = NoDisk()
         return AccountFiles(
             downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
-            copies: SharedCopies(disk), disk: disk, sounds: SoundModel(nil))
+            copies: SharedCopies(disk), disk: disk, sounds: SoundModel(nil),
+            outgoing: OutgoingFiles(tracker: tracker, clock: clock, log: log))
     }
 }

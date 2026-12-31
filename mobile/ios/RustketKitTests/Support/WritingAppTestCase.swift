@@ -19,6 +19,9 @@ class WritingAppTestCase: XCTestCase {
     /// The loaded files, and the copies of them.
     let loadedFiles = FakeDisk()
     let sound = FakeSound()
+    /// For the files that are to be sent; without one nothing can be chosen.
+    var outgoing: any OutgoingDisk = NoOutgoing()
+    var cleaner: FileCleaner?
     /// Before the app of a new process has asked the first workspace anything.
     var prepares: (FakeAccount) -> Void = { _ in }
 
@@ -36,7 +39,7 @@ class WritingAppTestCase: XCTestCase {
         core = FakeCore([a, b])
         app = AppModel(
             core: core, messagePictures: rowPictures, clock: clock.model, sendingTime: time, texts: files,
-            disk: loadedFiles, sound: sound,
+            disk: loadedFiles, outgoing: outgoing, cleaner: cleaner, sound: sound,
             log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)

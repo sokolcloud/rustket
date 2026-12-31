@@ -104,6 +104,13 @@ public final class RoomModel {
     }
     /// What a tap on a file does, and a file that lies over the messages.
     public let files: RoomFiles
+    /// The files that are chosen here and not sent yet. It outlives this model.
+    public let sheet: SendSheet
+    /// Those that are on their way or have failed.
+    public let uploads: UploadStrip
+    /// The button beside the field that offers to choose files.
+    public var mayAttach: Bool { AttachRules.mayAttach(header, isEditing: writing.edit.isOpen) }
+    @ObservationIgnored private var sending: UploadHandle?
     @ObservationIgnored let cover: RoomCover
     /// Whatever of this room lies over it.
     @ObservationIgnored let isAppInFront: @MainActor () -> Bool
@@ -208,6 +215,8 @@ public final class RoomModel {
         reading = ReadingModel(thread: chat.thread, around: around, tracker: tracker, log: log)
         writing = RoomWriting(
             desk ?? Composers(log: log).desk(chat), around: around, tracker: tracker, log: log)
+        sheet = files.account.outgoing.sheet(chat)
+        uploads = UploadStrip(around: around, tracker: tracker, log: log)
         connect()
         open()
     }
@@ -240,10 +249,25 @@ public final class RoomModel {
         reading = ReadingModel(thread: chat.thread, around: around, tracker: tracker, log: log)
         writing = RoomWriting(
             desk ?? Composers(log: log).desk(chat), around: around, tracker: tracker, log: log)
+        sheet = files.account.outgoing.sheet(chat)
+        uploads = UploadStrip(around: around, tracker: tracker, log: log)
         connect()
         reading.begin(opened.calls)
         writing.begin(opened.calls, opened.exit)
+        joinFiles(opened.calls, opened.feed)
         listen(to: opened.feed)
+    }
+
+    private func joinFiles(_ calls: any RoomCalls, _ feed: RoomFeed) {
+        sending = files.account.outgoing.join(calls, feed.uploads, uploads)
+        sheet.opened = { [weak self] in self?.coverChanged() }
+        if sheet.isOpen { coverChanged() }
+    }
+
+    /// Before the handle is detached.
+    private func leaveFiles() {
+        if let sending { files.account.outgoing.leave(sending) }
+        sending = nil
     }
 
     private func connect() {
@@ -358,6 +382,7 @@ public final class RoomModel {
     func close() {
         reading.end()
         writing.end()
+        leaveFiles()
         calls?.detach()
         end()
     }
@@ -367,6 +392,7 @@ public final class RoomModel {
         guard let calls, let feed else { return nil }
         reading.end()
         let exit = writing.handOver()
+        leaveFiles()
         feed.pause()
         self.feed = nil
         end()
@@ -410,6 +436,7 @@ public final class RoomModel {
                 phase = .open
                 reading.begin(room)
                 writing.begin(room)
+                joinFiles(room, feed)
                 listen(to: feed)
             } catch {
                 self?.failed(error, number)
@@ -481,6 +508,8 @@ public final class RoomModel {
 
     private func take(_ snapshot: TimelineSnapshot) {
         writing.take(snapshot)
+        sheet.saw(snapshot.header)
+        uploads.saw(snapshot.header)
         isHeld = newest.map { ResetRules.keeps($0, over: snapshot) } ?? false
         guard !isHeld else {
             reading.hold()

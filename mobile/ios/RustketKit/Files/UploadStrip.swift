@@ -1,0 +1,180 @@
+import Observation
+import RustketCore
+
+/// One file on its way, or that did not get there.
+public struct UploadLine: Identifiable, Equatable, Sendable, Unprinted {
+    public enum Shows: Hashable, Sendable { case waiting, progress, failed }
+
+    let row: UploadRow
+    /// The room's largest file now.
+    let limit: UInt64?
+    /// "Cancel", "Retry" or "Discard" was tapped, and the core has not answered yet: a ring stands in their place.
+    public let isBusy: Bool
+
+    public var id: String { row.id }
+    public var name: String { row.name }
+
+    public var shows: Shows {
+        switch row.state {
+        case .waiting: .waiting
+        case .uploading: .progress
+        case .failed: .failed
+        }
+    }
+
+    /// Of `progress`, 0 to 100; nil: it is not known.
+    public var percent: Int? { UploadWords.percent(row) }
+
+    /// It waits for the question at the end of the room (`ComposerLine.question`), whose yes starts it again: there is no
+    /// "Retry", only "Discard".
+    public var asks: Bool { shows == .failed && row.asks }
+
+    /// Under the name.
+    public func text(in context: RowContext) -> LocalizedText? {
+        switch row.state {
+        case .waiting: L10n.mobile_uploads_waiting
+        case .uploading: percent.map { L10n.mobile_uploads_progress(percent: "\($0)") }
+        case .failed(let error):
+            UploadWords.failure(error, asks: row.asks, limit: limit) { AttachmentRules.size($0, context) }
+        }
+    }
+
+    /// Under that: it may have arrived all the same.
+    public var behind: LocalizedText? { row.maybeSent ? L10n.room_composer_upload_maybe_there : nil }
+
+    public func size(in context: RowContext) -> String? { AttachmentRules.size(row.size, context) }
+}
+
+/// What is told by ear of the files of a page, each once.
+public struct UploadSaid: Equatable, Sendable, Unprinted {
+    public enum What: Hashable, Sendable {
+        /// It has left the list: it is sent, or went with the room.
+        case ended
+        case notSent
+    }
+
+    /// Another one each time.
+    public let number: Int
+    public let what: What
+    public let count: Int
+
+    /// Nil: there is no sentence for it yet.
+    public var text: LocalizedText? {
+        guard what == .notSent else { return nil }
+        return count == 1 ? L10n.mobile_notice_upload_failed : L10n.mobile_uploads_not_sent(count: Int64(count))
+    }
+}
+
+/// The files of an open room or thread that are on their way or have failed, in the core's order.
+@MainActor
+@Observable
+public final class UploadStrip {
+    public private(set) var lines: [UploadLine] = []
+    public private(set) var said: UploadSaid?
+
+    @ObservationIgnored private var rows: [UploadRow] = []
+    @ObservationIgnored private var busy: Set<String> = []
+    /// Those that the person has cancelled or thrown away.
+    @ObservationIgnored private var dropped: Set<String> = []
+    @ObservationIgnored private var limit: UInt64?
+    @ObservationIgnored private var handle: UploadHandle?
+    @ObservationIgnored private let around: RoomSurroundings
+    @ObservationIgnored private let tracker: CallTracker
+    @ObservationIgnored private let log: @Sendable (String) -> Void
+
+    init(around: RoomSurroundings, tracker: CallTracker, log: @escaping @Sendable (String) -> Void) {
+        (self.around, self.tracker, self.log) = (around, tracker, log)
+    }
+
+    /// Of one on its way or that waits. It can arrive all the same.
+    public func cancel(_ id: String) {
+        guard let row = free(id), !row.isFailed else { return }
+        ask(id, "cancel") { try await $0.cancelUpload(id) }
+    }
+
+    /// Asks nothing, also of one that may have arrived: the core looks for that first.
+    public func retry(_ id: String) {
+        guard let row = free(id), row.isFailed, !row.asks else { return }
+        ask(id, "retry") { try await $0.retryUpload(id) }
+    }
+
+    /// Of one that has failed.
+    public func discard(_ id: String) {
+        guard let row = free(id), row.isFailed, let calls = handle?.calls else { return }
+        around.goesOn()
+        dropped.insert(id)
+        busy.insert(id)
+        draw()
+        calls.discardUpload(id)
+    }
+
+    /// Nil: it is gone, or something is asked for it already.
+    private func free(_ id: String) -> UploadRow? { busy.contains(id) ? nil : rows.first { $0.id == id } }
+
+    private func ask(_ id: String, _ name: String, _ call: @escaping @Sendable (any RoomCalls) async throws -> Void) {
+        guard let handle, let calls = handle.calls else { return }
+        around.goesOn()
+        busy.insert(id)
+        if name == "cancel" { dropped.insert(id) } else { handle.retry(.begun, id) }
+        draw()
+        handle.begins()
+        Task {
+            do {
+                try await tracker.run { try await call(calls) }
+                handle.retry(.taken, id)
+            } catch {
+                // The row says what holds now.
+                log("\(name) of a file refused: \(ErrorName.of(error))")
+                dropped.remove(id)
+                handle.retry(.refused, id)
+            }
+            busy.remove(id)
+            handle.ends()
+            draw()
+        }
+    }
+
+    // From the page
+
+    func begin(_ handle: UploadHandle) { self.handle = handle }
+
+    /// What it showed last stays, for a page that slides away.
+    func end() { handle = nil }
+
+    func saw(_ header: RoomHeader) {
+        guard limit != header.uploadMaxBytes else { return }
+        limit = header.uploadMaxBytes
+        draw()
+    }
+
+    /// `failed`: so many have failed since the last time.
+    func show(_ rows: [UploadRow], failed: Int) {
+        let there = Set(rows.map(\.id))
+        let ended = self.rows.filter { !there.contains($0.id) && !dropped.contains($0.id) && !$0.isFailed }.count
+        dropped.formIntersection(there)
+        self.rows = rows
+        // A row that is gone takes its ring along.
+        busy.formIntersection(there)
+        draw()
+        if failed > 0 { say(.notSent, failed) } else if ended > 0 { say(.ended, ended) }
+    }
+
+    private func say(_ what: UploadSaid.What, _ count: Int) {
+        guard around.isInFront() else { return }
+        said = UploadSaid(number: (said?.number ?? 0) + 1, what: what, count: count)
+    }
+
+    private func draw() {
+        let next = rows.map { UploadLine(row: $0, limit: limit, isBusy: busy.contains($0.id)) }
+        if next != lines { lines = next }
+    }
+}
+
+extension UploadStrip: CustomReflectable {
+    /// `dump` would print names.
+    public nonisolated var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
+extension UploadRow {
+    var isFailed: Bool { if case .failed = state { true } else { false } }
+}

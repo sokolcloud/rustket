@@ -224,6 +224,13 @@ enum CopyName {
         return fit(name + ".\(ending)")
     }
 
+    /// Of a file that was made anew in another form.
+    static func with(ending: String, _ name: String) -> String {
+        let ending = ending.lowercased()
+        guard isEnding(ending) else { return name }
+        return fit(split(name).stem + ".\(ending)")
+    }
+
     /// For a disk that refuses `name`: that of its kind, with the same ending.
     static func plain(_ name: String, type: String?) -> String {
         kind(FileTypes.clean(type)) + split(name).ending

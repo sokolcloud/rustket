@@ -114,6 +114,12 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var givenDrafts: [String] = []
     private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
+    private var rows: [UploadRow] = []
+    private var givenFiles: [(file: FileToSend, options: FileOptions)] = []
+    private var fileAnswer: (@Sendable (_ file: FileToSend) async throws -> Void)?
+    private var fileSentAnswer: (@Sendable () async -> Void)?
+    private var uploadAnswer: (@Sendable (_ call: String) async throws -> Void)?
+    private var isRetryLost = false
 
     init(
         _ rid: String, thread: String? = nil, outbox: FakeOutbox = FakeOutbox(), observer: any RoomObserver
@@ -129,6 +135,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     /// "older", "visible", "hidden", "renewed", "shown <id>", "markRead", "locate <id>", "gone <thread>", "reveal <id>",
     /// "quote <id>", "send", "retry <id>", "discard <id>", "agree", "actions <id>", "who <id>", "link <id>",
     /// "react <key> <id>", "unreact <key> <id>", "pin <id>", "unpin <id>", "star <id>", "unstar <id>", "delete <id>",
+    /// "sendFile <name>", "cancelUpload <id>", "retryUpload <id>", "discardUpload <id>",
     /// "unread <id>", "follow <id>", "unfollow <id>", "source <id>", "edit <id>", "recover <thread>", "detach", in order. What the core
     /// would drop is "late <id>".
     var calls: [String] { lock.withLock { made } }
@@ -556,6 +563,97 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     func deleteMessage(_ messageId: String) async throws { try await change("delete \(messageId)") }
 
     func markUnread(_ messageId: String) async throws { try await change("unread \(messageId)") }
+
+    // Files
+
+    /// What was asked to be sent, also what was refused.
+    var files: [(file: FileToSend, options: FileOptions)] { lock.withLock { givenFiles } }
+
+    /// Runs with each file before the fake looks at it, and can throw in its place.
+    func onFile(_ answer: @escaping @Sendable (_ file: FileToSend) async throws -> Void) {
+        lock.withLock { fileAnswer = answer }
+    }
+
+    /// Runs once a file has its row, before the call returns.
+    func onFileSent(_ answer: @escaping @Sendable () async -> Void) { lock.withLock { fileSentAnswer = answer } }
+
+    /// Runs with "cancelUpload <id>" and "retryUpload <id>" before anything is done, and can throw in its place.
+    func onUpload(_ answer: @escaping @Sendable (_ call: String) async throws -> Void) {
+        lock.withLock { uploadAnswer = answer }
+    }
+
+    /// A file that is tried again has failed once more before anybody sees it on its way.
+    func retriesFail() { lock.withLock { isRetryLost = true } }
+
+    /// The core has this list now, and tells of it.
+    func publish(uploads: [UploadRow]) throws {
+        lock.withLock { rows = uploads }
+        if count("detach") == 0 { try observer.onUploads(uploads: uploads) }
+    }
+
+    /// One row is another way; nil: it is gone.
+    func upload(_ id: String, _ state: UploadState?, sent: UInt64 = 0, asks: Bool = false, maybe: Bool = false) throws {
+        let next = lock.withLock {
+            rows = rows.compactMap { row -> UploadRow? in
+                guard row.id == id else { return row }
+                return state.map {
+                    UploadRow(
+                        id: id, name: row.name, size: row.size, sent: sent, state: $0, asks: asks, maybeSent: maybe)
+                }
+            }
+            return rows
+        }
+        if count("detach") == 0 { try observer.onUploads(uploads: next) }
+    }
+
+    func uploads() -> [UploadRow] { lock.withLock { rows } }
+
+    /// Refuses what the core refuses of the words, and then leaves no row.
+    func sendFile(_ file: FileToSend, _ options: FileOptions) async throws -> String {
+        let answer = lock.withLock {
+            made.append("sendFile \(file.name)")
+            givenFiles.append((file, options))
+            return fileAnswer
+        }
+        try await answer?(file)
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        if let text = options.text {
+            if text.hasPrefix("/") { throw FfiError.Refused(refusal: .commandNotSent) }
+            let most = lock.withLock { self.most }
+            guard text.utf16.count <= most else { throw FfiError.MessageTooLong(max: UInt32(most)) }
+        }
+        let id = "upload-\(files.count)"
+        let row = UploadRow(
+            id: id, name: file.name, size: 1000, sent: 0, state: .waiting, asks: false, maybeSent: false)
+        try publish(uploads: uploads() + [row])
+        await lock.withLock { fileSentAnswer }?()
+        return id
+    }
+
+    func cancelUpload(_ id: String) async throws {
+        try await uploadCall("cancelUpload \(id)")
+        try upload(id, nil)
+    }
+
+    func retryUpload(_ id: String) async throws {
+        try await uploadCall("retryUpload \(id)")
+        guard let row = uploads().first(where: { $0.id == id }), row.isFailed else { return }
+        try upload(id, lock.withLock { isRetryLost } ? row.state : .waiting)
+    }
+
+    private func uploadCall(_ call: String) async throws {
+        guard count("detach") == 0 else { throw FfiError.UnknownRoom }
+        let answer = lock.withLock {
+            made.append(call)
+            return uploadAnswer
+        }
+        try await answer?(call)
+    }
+
+    func discardUpload(_ id: String) {
+        lock.withLock { made.append("discardUpload \(id)") }
+        try? upload(id, nil)
+    }
 
     func editSource(_ messageId: String) async throws -> String {
         guard count("detach") == 0 else { throw FfiError.UnknownRoom }

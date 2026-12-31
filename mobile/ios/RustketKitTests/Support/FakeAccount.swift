@@ -73,6 +73,8 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var hasAnswered = false
     private var takenCount = 0
     private var newIds = 0
+    private var cutAnswer: (@Sendable () async throws -> [CutUpload])?
+    private var summary = UploadsSummary(active: 0, sent: 0, total: 0, failures: 0, lastFailure: nil)
 
     init(_ id: String = "a", state: AccountSnapshot? = nil) {
         self.id = id
@@ -376,6 +378,29 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
         lock.withLock { openedRooms.append(room) }
         return room
     }
+
+    /// Without an answer none was cut off.
+    func onCut(_ answer: @escaping @Sendable () async throws -> [CutUpload]) { lock.withLock { cutAnswer = answer } }
+
+    func takeCutUploads() async throws -> [CutUpload] {
+        let answer = lock.withLock {
+            madeCalls.append("cut")
+            return cutAnswer
+        }
+        return try await answer?() ?? []
+    }
+
+    /// The next revision of the state, with so many files on their way.
+    func set(uploads active: UInt32) {
+        lock.withLock {
+            summary = UploadsSummary(active: active, sent: 0, total: 0, failures: 0, lastFailure: nil)
+            shownState = Records.state(
+                shownState.revision + 1, id: id, phase: shownState.phase, connection: shownState.connection,
+                user: shownState.me?.userId, uploads: active)
+        }
+    }
+
+    func uploadsSummary() -> UploadsSummary { lock.withLock { summary } }
 
     func linkTarget(_ url: String) async -> LinkTarget? {
         let answer = lock.withLock {

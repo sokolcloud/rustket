@@ -57,6 +57,8 @@ public final class AppModel {
     @ObservationIgnored var answered = 0
     /// The newest one that has led somewhere.
     @ObservationIgnored var led = 0
+    /// Of those who wait for the end of the uploads.
+    @ObservationIgnored var uploadWaits: [First<Void>] = []
     /// Of the workspaces with something that the disk has refused: the message that says so.
     @ObservationIgnored private var unsavedTold: [String: Int] = [:]
     /// The ids of the servers being removed.
@@ -76,6 +78,8 @@ public final class AppModel {
     @ObservationIgnored private let disk: any FileDisk
     /// Of all rooms.
     @ObservationIgnored let sounds: SoundModel
+    @ObservationIgnored private let outgoing: any OutgoingDisk
+    @ObservationIgnored private let cleaner: FileCleaner?
     @ObservationIgnored private let log: @Sendable (String) -> Void
     @ObservationIgnored private var scenes = SceneTracker()
     @ObservationIgnored private var lastSettings: AppSettings
@@ -108,25 +112,28 @@ public final class AppModel {
     /// closes them. `texts`: a folder for what was typed and not sent, which only this model writes to; without one
     /// it goes with the process. `push` and `pushName` (`PushEnvironment`): without one of them there are no
     /// notifications. `shared`: a folder for the copies of files that are given to other apps, `shared` in the caches
-    /// unless it is named; what is in it goes at each start. `sound`: without one nothing is played.
+    /// unless it is named; what is in it goes at each start. `outgoing`: the same for the files that are to be sent,
+    /// `outgoing` in the caches; what is older than a day goes at a start. `cleaner`: without one no picture and no film
+    /// can be sent, but from "Files". `sound`: without one nothing is played.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
         messagePictures: PictureLoader<Picture>, sendingTime: (any SendingTime)? = nil, texts: URL? = nil,
-        shared: URL? = nil, sound: (any SoundDriver)? = nil, push: (any PushPlatform)? = nil,
-        pushName: String? = nil, makeCore: () throws -> Rustket
+        shared: URL? = nil, outgoing: URL? = nil, cleaner: FileCleaner? = nil, sound: (any SoundDriver)? = nil,
+        push: (any PushPlatform)? = nil, pushName: String? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(
             core: FacadeCore(try makeCore()), window: window, pictures: pictures, messagePictures: messagePictures,
             sendingTime: sendingTime, texts: texts.map { TextFolder($0) },
-            disk: (shared ?? Self.sharedFolder).map { SharedFolder($0) } ?? NoDisk(), sound: sound, push: push,
-            pushName: pushName, log: log)
+            disk: (shared ?? Self.caches("shared")).map { SharedFolder($0) } ?? NoDisk(),
+            outgoing: (outgoing ?? Self.caches("outgoing")).map { OutgoingFolder($0) } ?? NoOutgoing(),
+            cleaner: cleaner, sound: sound, push: push, pushName: pushName, log: log)
     }
 
     /// Only where the caches are the app's own.
-    private static var sharedFolder: URL? {
+    private static func caches(_ name: String) -> URL? {
         #if os(iOS)
             FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-                .appendingPathComponent("shared", isDirectory: true)
+                .appendingPathComponent(name, isDirectory: true)
         #else
             nil
         #endif
@@ -137,8 +144,8 @@ public final class AppModel {
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
         messagePictures: (any AccountPictures)? = nil, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
-        sound: (any SoundDriver)? = nil, push: (any PushPlatform)? = nil, pushName: String? = nil,
-        log: @escaping @Sendable (String) -> Void
+        outgoing: any OutgoingDisk = NoOutgoing(), cleaner: FileCleaner? = nil, sound: (any SoundDriver)? = nil,
+        push: (any PushPlatform)? = nil, pushName: String? = nil, log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
@@ -149,6 +156,7 @@ public final class AppModel {
         self.texts = texts
         self.disk = disk
         sounds = SoundModel(sound)
+        (self.outgoing, self.cleaner) = (outgoing, cleaner)
         self.log = log
         avatars = pictures
         self.pictures = [pictures, messagePictures].compactMap { $0 }
@@ -244,7 +252,7 @@ public final class AppModel {
     }
 
     /// A room's name, with its workspace where there are several: many servers have a "general".
-    private func named(_ room: String, of id: String) -> String {
+    func named(_ room: String, of id: String) -> String {
         guard accounts.count > 1, let account = account(id) else { return room }
         return "\(room) (\(label(account)))"
     }
@@ -369,6 +377,7 @@ public final class AppModel {
             core = nil
         }
         closing = end
+        for wait in uploadWaits { wait.come(()) }
         await end.value
     }
 
@@ -404,10 +413,13 @@ public final class AppModel {
     /// picture.
     public func memoryIsShort() { openRooms.memoryIsShort() }
 
-    /// Of a process that ended while a file was shared.
+    /// Of a process that ended while a file was shared or was to be sent.
     private func sweepCopies() {
-        Task { [log, disk] in
+        Task { [log, disk, outgoing] in
             do { try await disk.sweep() } catch { log("copies not swept: \(ErrorName.of(error))") }
+            do { try await outgoing.sweep(now: Date()) } catch {
+                log("outgoing files not swept: \(ErrorName.of(error))")
+            }
         }
     }
 
@@ -487,7 +499,7 @@ public final class AppModel {
         let id = calls.serverId()
         let account = AccountModel(
             calls: calls, tracker: tracker, browser: browser, clock: clock, sendingTime: sendingTime,
-            texts: texts, disk: disk, sounds: sounds,
+            texts: texts, disk: disk, sounds: sounds, outgoing: outgoing, cleaner: cleaner,
             openPages: { [weak self] in
                 guard let self, let path = navigator.path, path.server == id else { return [] }
                 return path.chats(of: $0).compactMap(openRooms.model).filter { $0.phase == .open }
@@ -525,6 +537,7 @@ public final class AppModel {
             // What a workspace says while it is being removed is of no use any more.
             tell: { [weak self] in if self?.removing.contains(id) == false { self?.messages.post($0) } },
             onUnsaved: { [weak self] in self?.unsaved($0, in: id) },
+            onUploadFailed: { [weak self] in self?.uploadFailed($0, of: id) },
             onUnseen: { [weak self] in
                 guard let self else { return }
                 push.sees(roomSeen)

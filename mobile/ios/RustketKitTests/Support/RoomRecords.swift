@@ -9,16 +9,18 @@ extension Records {
         _ name: String = "Lounge", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
         join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off, marked: Bool = false,
         canReact: Bool = true, threads: Bool = true, unreadThreads: [String] = [], mark: Indicator? = nil,
-        search: SearchBlock? = nil, kind: RoomKind = .channel
+        search: SearchBlock? = nil, upload: UploadAvailability = .allowed, maxBytes: UInt64? = nil,
+        filesEncrypted: Bool = false, kind: RoomKind = .channel
     ) -> RoomHeader {
         RoomHeader(
             name: name, kind: kind, avatarUrl: "", topic: nil, send: send, canReact: canReact, dmStatus: nil,
-            threads: threads, threadsUnread: mark, unreadThreads: unreadThreads, upload: .allowed, uploadMaxBytes: nil,
+            threads: threads, threadsUnread: mark, unreadThreads: unreadThreads, upload: upload,
+            uploadMaxBytes: maxBytes,
             join: join, detailsDigest: 0,
             encryption: RoomEncryption(
                 encrypted: encrypted || body != nil, key: .off, body: body, sending: sending, canToggle: false,
                 canResetKey: false,
-                filesEncrypted: false, marked: marked, search: search),
+                filesEncrypted: filesEncrypted, marked: marked, search: search),
             videoCall: nil)
     }
 

@@ -63,7 +63,8 @@ enum Records {
     static func state(
         _ revision: UInt64 = 1, id: String = "a", phase: AccountPhase = .signedOut(reason: nil),
         connection: Connection = .offline, sync: SyncStatus = .idle, user: String? = nil, saved: SavedData? = nil,
-        login: LoginScreen? = Records.login(), push: PushStatus = .noToken
+        login: LoginScreen? = Records.login(), push: PushStatus = .noToken,
+        uploads: UInt32 = 0
     ) -> AccountSnapshot {
         let shown: LoginScreen?
         switch phase {
@@ -76,7 +77,8 @@ enum Records {
             abilities: Abilities(
                 createChannel: false, createPrivate: false, createDirect: false, directoryRooms: false,
                 directoryPeople: false),
-            savedData: saved, encryption: .off, push: PushState(status: push, officialGateway: nil))
+            savedData: saved, encryption: .off, push: PushState(status: push, officialGateway: nil),
+            uploadsActive: uploads)
     }
 
     /// The next one, with this number of the core's messages.
@@ -84,7 +86,7 @@ enum Records {
         AccountSnapshot(
             revision: now.revision + 1, serverId: now.serverId, phase: now.phase, connection: now.connection,
             sync: now.sync, me: now.me, login: now.login, abilities: now.abilities, savedData: now.savedData,
-            encryption: now.encryption, push: now.push, keptRevision: kept)
+            encryption: now.encryption, push: now.push, uploadsActive: now.uploadsActive, keptRevision: kept)
     }
 
     static func me(_ id: String, status: PresenceStatus = .online) -> Me {

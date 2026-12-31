@@ -32,6 +32,8 @@ final class Phone {
     var passingLog: Set<String> = ["messages of the core not looked up: storage"]
     /// The copies of files for other apps.
     var shared: URL { dirs.root.appendingPathComponent("shared", isDirectory: true) }
+    /// The files that are to be sent.
+    var outgoing: URL { dirs.root.appendingPathComponent("outgoing", isDirectory: true) }
     /// The files with what was typed, of the running app.
     private(set) var texts: HeldFiles
     /// Before the next app that starts touches them.
@@ -60,7 +62,7 @@ final class Phone {
         preparesTexts(texts)
         app = AppModel(
             core: core, window: window, pictures: pictures, messagePictures: messagePictures, sendingTime: sendingTime,
-            texts: texts, disk: SharedFolder(shared), push: push,
+            texts: texts, disk: SharedFolder(shared), outgoing: OutgoingFolder(outgoing), push: push,
             pushName: PushEnvironment.name(bundle: "io.github.sokolcloud.rustket", word: "development"),
             log: { [log] in log.write($0) })
         app.launch()

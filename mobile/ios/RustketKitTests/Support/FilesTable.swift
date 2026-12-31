@@ -2,13 +2,19 @@ import Foundation
 
 @testable import RustketKit
 
-/// `mobile/rules/files.json`, read as strictly as the room list's: the lists that hold for pictures.
+/// `mobile/rules/files.json`, read as strictly as the room list's.
 struct FilesTable: Decodable {
     let place: [PlaceCase]
     let picture: [PictureCase]
     let tap: [TapCase]
     let types: [TypeCase]
     let names: [NameCase]
+    let button: [ButtonCase]
+    let route: [RouteCase]
+    let yes: [YesCase]
+    let sheet: [SheetCase]
+    let strip: [StripCase]
+    let cut: [CutCase]
 
     static func read() throws -> FilesTable {
         // <repo>/mobile/ios/RustketKitTests/Support/FilesTable.swift
@@ -21,7 +27,6 @@ struct FilesTable: Decodable {
 
     private enum Member: String, CodingKey, CaseIterable {
         case place, picture, tap, types, names
-        // Not read yet: of files that are sent.
         case button, route, yes, sheet, strip, cut
     }
 
@@ -32,6 +37,12 @@ struct FilesTable: Decodable {
         tap = try members.decode([TapCase].self, forKey: .tap)
         types = try members.decode([TypeCase].self, forKey: .types)
         names = try members.decode([NameCase].self, forKey: .names)
+        button = try members.decode([ButtonCase].self, forKey: .button)
+        route = try members.decode([RouteCase].self, forKey: .route)
+        yes = try members.decode([YesCase].self, forKey: .yes)
+        sheet = try members.decode([SheetCase].self, forKey: .sheet)
+        strip = try members.decode([StripCase].self, forKey: .strip)
+        cut = try members.decode([CutCase].self, forKey: .cut)
     }
 
     struct TapCase: Decodable {
@@ -74,14 +85,25 @@ struct FilesTable: Decodable {
     struct TypeCase: Decodable {
         let name: String
         let given, sent: String?
+        let kind: FileSymbol
+        let small: Bool
 
         private enum Member: String, CodingKey, CaseIterable { case name, given, sent, kind, small }
+        private enum Kind: String, Decodable { case image, video, audio, other }
 
         init(from decoder: Decoder) throws {
             let members = try decoder.members(Member.self)
             name = try members.decode(String.self, forKey: .name)
             given = try members.decode(String?.self, forKey: .given)
             sent = try members.decode(String?.self, forKey: .sent)
+            kind =
+                switch try members.decode(Kind.self, forKey: .kind) {
+                case .image: .picture
+                case .video: .video
+                case .audio: .audio
+                case .other: .other
+                }
+            small = try members.decode(Bool.self, forKey: .small)
         }
     }
 
