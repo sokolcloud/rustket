@@ -81,10 +81,21 @@ final class FilePageTests: FileTestCase {
         }
     }
 
+    /// What the system says of a page that did not go.
+    private func state(_ page: UIViewController) -> String {
+        var words = ["\(type(of: page))"]
+        if page.isBeingPresented { words.append("comes") }
+        if page.isBeingDismissed { words.append("goes") }
+        if page.viewIfLoaded?.window == nil { words.append("not on screen") }
+        if page.transitionCoordinator != nil { words.append("moves") }
+        if page.presentingViewController == nil { words.append("over nothing") }
+        return words.joined(separator: ", ")
+    }
+
     /// No page over the room, nor one that comes after all.
     private func gone(_ what: String, for time: TimeInterval = 0.6) async throws {
         var since = Date()
-        try await waitUntil("\(what): \(presented.map { "\(type(of: $0))" }) ") {
+        try await waitUntil("\(what): \(presented.map(state))") {
             if !self.presented.isEmpty { since = Date() }
             return Date().timeIntervalSince(since) > time
         }
@@ -148,6 +159,45 @@ final class FilePageTests: FileTestCase {
             try await stage.close()
             stage = nil
         }
+    }
+
+    /// Later than anybody waits, as on a busy phone, and one that does not hear the first word.
+    func testAPageThatComesLateGoesInTheEnd() async throws {
+        for (time, unheard) in [(900, 3), (7000, 0)] {
+            let what = "after \(time) ms, unheard \(unheard)"
+            try await openPlan()
+            let late = LatePages(QLPreviewController.self, by: .milliseconds(time))
+            defer { late.end() }
+            let deaf = DeafPages(QLPreviewController.self, for: unheard)
+            defer { deaf.end() }
+            acts.tapFile(at("f"))
+            try await waitUntil("\(what): asked for") { late.count == 1 }
+            model.closeOver()
+            try await waitUntil("\(what): it comes") { !self.presented.isEmpty }
+            try await gone(what, for: 1)
+            XCTAssertEqual(deaf.count, unheard, what)
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// Nobody asks any more.
+    func testAPageThatIsNotWantedGoesByItself() async throws {
+        try await openPlan()
+        acts.tapFile(at("f"))
+        try await waitUntil("opened") { self.handed != nil }
+        let handed = try XCTUnwrap(handed)
+        let page = try await page(QLPreviewController.self)
+        page.dismiss(animated: true)
+        try await gone("the room's own")
+        let deaf = DeafPages(QLPreviewController.self, for: 2)
+        defer { deaf.end() }
+        let made = FilePages.made(
+            handed, of: model.files, try XCTUnwrap(stage.page?.timeline?.drawing), isWanted: { false }, closed: {},
+            open: { _ in }, share: {})
+        try XCTUnwrap(stage.page).present(made.page, animated: true)
+        try await waitUntil("it comes") { !self.presented.isEmpty }
+        try await gone("not wanted", for: 1)
     }
 
     /// By the system's own time.

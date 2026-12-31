@@ -21,8 +21,9 @@ enum PersonAsk: Unprinted {
 final class RoomOver {
     /// So long one is waited for that is on its way while the room goes.
     private static let mostWait = Duration.seconds(2)
-    /// Or one that the system prepares first: it reads a document before it shows its page.
-    private static let mostWay = Duration.seconds(6)
+    /// Or one that the system prepares first: it reads a document before it shows its page. In looks and not in seconds,
+    /// since the main thread can stand still for long while it does.
+    private static let mostLooks = 300
     private static let pause = Duration.milliseconds(100)
 
     private enum Kind { case over, viewer, file }
@@ -373,21 +374,31 @@ final class RoomOver {
         question = nil
     }
 
-    /// `keepsAsking`: also one that comes only later.
+    /// `keepsAsking`: until it has gone, also one that comes only later. Nobody else asks it then.
     static func leave(_ page: UIViewController, keepsAsking: Bool = false) {
         if let page = page as? SheetPage { return page.goes() }
-        // On its way it takes no word to go.
-        if page.presentingViewController != nil, !page.isBeingPresented {
-            if !page.isBeingDismissed { page.presentingViewController?.dismiss(animated: true) }
-        } else if keepsAsking {
-            Task {
-                let end = ContinuousClock.now + mostWay
-                while page.presentingViewController == nil || page.isBeingPresented, .now < end {
-                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        ask(page)
+        guard keepsAsking else { return }
+        Task {
+            var (hasCome, looks) = (page.presentingViewController != nil, mostLooks)
+            while looks > 0 {
+                do { try await Task.sleep(for: pause) } catch { return }
+                if page.presentingViewController != nil {
+                    hasCome = true
+                    ask(page)
+                } else if hasCome {
+                    return
+                } else {
+                    looks -= 1
                 }
-                leave(page)
             }
         }
+    }
+
+    /// On its way it takes no word to go.
+    private static func ask(_ page: UIViewController) {
+        guard !page.isBeingPresented, !page.isBeingDismissed else { return }
+        page.presentingViewController?.dismiss(animated: true)
     }
 
     private func made(_ over: OverRoom, _ model: RoomModel, _ drawing: TimelineDrawing) -> UIViewController {

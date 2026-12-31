@@ -102,9 +102,11 @@ class FileTestCase: ViewerTestCase {
         return CGRect(x: 60, y: frame.minY, width: frame.width - 72, height: frame.height)
     }
 
-    func tap(_ id: String, at part: CGFloat = 0.5) async throws {
+    /// So long the finger was down.
+    @discardableResult
+    func tap(_ id: String, at part: CGFloat = 0.5) async throws -> Duration {
         let line = try line(id)
-        try await TestFinger.tap(
+        return try await TestFinger.tap(
             CGPoint(x: line.minX + line.width * part, y: line.maxY - 28), in: stage.window)
     }
 
@@ -169,6 +171,36 @@ final class LatePages {
             }
         }
         method_setImplementation(method, imp_implementationWithBlock(late))
+    }
+
+    func end() { method_setImplementation(method, old) }
+}
+
+/// The system does not hear the first words to go of a page of this kind.
+@MainActor
+final class DeafPages {
+    /// So many it has not heard.
+    private(set) var count = 0
+    private let method: Method
+    private let old: IMP
+
+    init(_ kind: UIViewController.Type, for most: Int) {
+        let selector = #selector(UIViewController.dismiss(animated:completion:))
+        method = class_getInstanceMethod(UIViewController.self, selector)!
+        old = method_getImplementation(method)
+        typealias Dismiss = @convention(c) (UIViewController, Selector, Bool, (() -> Void)?) -> Void
+        let dismiss = unsafeBitCast(old, to: Dismiss.self)
+        let deaf: @convention(block) (UIViewController, Bool, (() -> Void)?) -> Void = {
+            [weak self] page, animated, done in
+            MainActor.assumeIsolated {
+                if let self, self.count < most, page.presentedViewController?.isKind(of: kind) == true {
+                    self.count += 1
+                } else {
+                    dismiss(page, selector, animated, done)
+                }
+            }
+        }
+        method_setImplementation(method, imp_implementationWithBlock(deaf))
     }
 
     func end() { method_setImplementation(method, old) }

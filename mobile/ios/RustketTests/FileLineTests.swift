@@ -76,8 +76,8 @@ final class FileLineTests: FileTestCase {
         for part in [0.02, 0.5, 0.97] as [CGFloat] {
             files.set("/a.pdf", .held(done: 1, total: 10))
             let old = stage.account.downloads.count
-            try await tap("f", at: part)
-            try await waitUntil("asked at \(part)") { self.stage.account.downloads.count == old + 1 }
+            let held = try await tap("f", at: part)
+            try await waitUntil("asked at \(part), held for \(held)") { self.stage.account.downloads.count == old + 1 }
             // And stops by the next one.
             try await tap("f", at: part)
             try await waitUntil("stopped") { (try? self.value("f")) == "" }

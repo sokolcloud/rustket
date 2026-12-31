@@ -269,7 +269,10 @@ final class SendSheetTests: SendFilesStageCase {
         try await waitUntil("no sheet over it") { self.stage.page?.isPresentedOver == false }
         XCTAssertTrue(model.sheet.isOpen)
         let pages = try XCTUnwrap(page.navigationController)
-        try await waitUntil("the thread stands still") { pages.transitionCoordinator == nil }
+        // It is pushed only once the sheet has gone.
+        try await waitUntil("the thread stands still") {
+            pages.viewControllers.count == 3 && pages.transitionCoordinator == nil
+        }
         pages.popViewController(animated: true)
         try await waitUntil("the room") { self.stage.model === model }
         try await sheetIsThere()

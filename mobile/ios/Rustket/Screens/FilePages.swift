@@ -18,7 +18,9 @@ enum FilePages {
     ) -> (page: UIViewController, ends: () -> Void) {
         switch handed.how {
         case .system(let copy), .share(let copy):
-            return (SystemPage(copy, title: handed.title, closed: closed, open: open), {})
+            return (
+                SystemPage(copy, title: handed.title, isWanted: isWanted, closed: closed, open: open), {}
+            )
         case .video(let file):
             let film = Film(file) { [weak files] in files?.fails(handed.number) }
             return (film.page, { film.ends() })
@@ -68,11 +70,15 @@ private final class SystemPage: QLPreviewController, QLPreviewControllerDataSour
     }
 
     private let item: Item
+    private let isWanted: () -> Bool
     private let closed: () -> Void
     private let open: (URL) -> Void
 
-    init(_ copy: URL, title: String, closed: @escaping () -> Void, open: @escaping (URL) -> Void) {
-        (item, self.closed, self.open) = (Item(copy, title), closed, open)
+    init(
+        _ copy: URL, title: String, isWanted: @escaping () -> Bool, closed: @escaping () -> Void,
+        open: @escaping (URL) -> Void
+    ) {
+        (item, self.isWanted, self.closed, self.open) = (Item(copy, title), isWanted, closed, open)
         super.init(nibName: nil, bundle: nil)
         dataSource = self
         delegate = self
@@ -85,6 +91,12 @@ private final class SystemPage: QLPreviewController, QLPreviewControllerDataSour
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = FilePages.id
+    }
+
+    /// However late the system has shown it.
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !isWanted() { RoomOver.leave(self, keepsAsking: true) }
     }
 
     func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
