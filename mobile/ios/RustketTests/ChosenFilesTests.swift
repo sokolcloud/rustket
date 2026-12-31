@@ -33,6 +33,31 @@ final class ChosenFilesTests: SendFilesStageCase {
         XCTAssertEqual(sheet.files.compactMap(\.name), ["a.jpg", "b.jpg"], "their order")
     }
 
+    /// The clipboard's file has a random word for its name.
+    func testAPictureOfTheClipboardIsCalledByItsKind() async throws {
+        try await open()
+        let bytes = try XCTUnwrap(Self.picture(40, 30, .systemTeal).pngData())
+        let file = try source("0f-629eee904244.png", bytes)
+        let nameless = provider(UTType.png.identifier) { $0(file, false, nil) }
+        ChosenFiles.take([nameless, try photo("garden.jpg")], from: .clipboard, into: sheet)
+        try await ended("ready", "ready")
+        // How the cleaner ends a picture's name is its own.
+        let names = sheet.files.map { ($0.name.map { $0 as NSString })?.deletingPathExtension }
+        XCTAssertEqual(names, ["image", "garden"])
+    }
+
+    func testAPhotoThatDoesNotComeKeepsItsName() async throws {
+        try await open()
+        let none = provider(UTType.jpeg.identifier) { $0(nil, false, CocoaError(.fileReadUnknown)) }
+        none.suggestedName = "IMG_0001"
+        ChosenFiles.take([none], from: .photos, into: sheet)
+        try await ended("failed")
+        XCTAssertEqual(sheet.files.first?.name, "IMG_0001")
+        try await sheetIsThere()
+        let row = try XCTUnwrap(part("send.file.1"))
+        XCTAssertTrue(row.label.contains("IMG_0001"), "it is not said")
+    }
+
     func testWhatIsNeitherPictureNorFilmFails() async throws {
         try await open()
         let other = provider(UTType.vCard.identifier) { $0(nil, false, nil) }

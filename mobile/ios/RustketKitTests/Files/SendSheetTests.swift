@@ -93,6 +93,21 @@ final class SendSheetTests: SendFilesTestCase {
         XCTAssertFalse(model.sheet.isOpen)
     }
 
+    /// Whoever chose several has to see which of them it is.
+    func testAFileThatIsNotTakenKeepsItsName() async throws {
+        let (model, _) = try await open()
+        let seats = model.sheet.expect(4, from: .files)
+        XCTAssertEqual(seats.count, 4)
+        seats[0].take(try source("plan.pdf", ""), type: "application/pdf")
+        seats[1].take(Data(), name: "list", type: "text/plain")
+        seats[2].fail(name: "IMG_0001")
+        seats[3].fail()
+        try await waitUntil("all have failed") { model.sheet.files.allSatisfy { $0.state == .failed } }
+        XCTAssertEqual(model.sheet.files.map(\.name), ["plan.pdf", "list.txt", "IMG_0001", nil])
+        XCTAssertNil(model.sheet.files[0].size, "nothing is known of it but its name")
+        XCTAssertEqual(folders.count, 0)
+    }
+
     func testTenAtMost() async throws {
         let (model, _) = try await open()
         let sheet = model.sheet
@@ -517,9 +532,13 @@ final class SendSheetTests: SendFilesTestCase {
         tap(model.sheet)
         try await sent(model.sheet)
         let file = try XCTUnwrap(model.sheet.files.first)
-        let seat = try XCTUnwrap(model.sheet.expect(1, from: .files).first)
+        let seats = model.sheet.expect(2, from: .files)
+        XCTAssertEqual(seats.count, 2)
+        seats[1].fail(name: "secret-late")
+        try await waitUntil("it has failed") { model.sheet.files.last?.name == "secret-late" }
+        let (seat, late) = (seats[0], try XCTUnwrap(model.sheet.files.last))
         var printed = log.lines.joined()
-        for value in [model, model.sheet, file, seat, model.sheet.button, model.files.account.outgoing] as [Any] {
+        for value in [model, model.sheet, file, late, seat, model.sheet.button, model.files.account.outgoing] as [Any] {
             printed += "\(value)" + String(reflecting: value)
             dump(value, to: &printed)
         }

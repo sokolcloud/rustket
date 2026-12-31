@@ -13,8 +13,8 @@ public struct SheetFile: Identifiable, Equatable, Sendable, Unprinted {
     }
 
     public let id: Int
-    /// As it goes to the server; nil: not known yet.
-    public var name: String? { staged?.name }
+    /// As it goes to the server, or would have gone; nil: not known.
+    public var name: String? { staged?.name ?? given }
     /// Of a file whose type is not known yet by where it comes from.
     public var symbol: FileSymbol {
         staged.map { FileTypes.symbol($0.type) } ?? (source == .photos || source == .camera ? .picture : .other)
@@ -33,6 +33,8 @@ public struct SheetFile: Identifiable, Equatable, Sendable, Unprinted {
 
     let source: FileSource
     fileprivate(set) var staged: StagedFile?
+    /// Of a file that was not taken.
+    fileprivate var given: String?
     fileprivate(set) var problem: FileProblem?
     /// Why the core did not take it; it can be sent again.
     fileprivate(set) var refusal: ErrorInfo?
@@ -140,9 +142,9 @@ public final class SendSheet {
             let (disk, session) = (owner.disk, session)
             let seat = FileSeat(
                 disk, limit: limit,
-                came: { [weak self] result in
+                came: { [weak self] result, name in
                     Task { @MainActor in
-                        if let self { return self.came(result, for: id, in: session) }
+                        if let self { return self.came(result, name, for: id, in: session) }
                         if case .success(let file) = result { await disk.remove(file.folder) }
                     }
                 },
@@ -155,14 +157,16 @@ public final class SendSheet {
         return seats
     }
 
-    private func came(_ result: Result<StagedFile, FileProblem>, for id: Int, in session: Int) {
+    private func came(_ result: Result<StagedFile, FileProblem>, _ name: String?, for id: Int, in session: Int) {
         seats[id] = nil
         guard session == self.session, let index = index(id) else {
             if case .success(let file) = result { owner.remove(file.folder) }
             return
         }
         switch result {
-        case .failure(let problem): fails(id, problem)
+        case .failure(let problem):
+            files[index].given = name
+            fails(id, problem)
         case .success(let file):
             files[index].staged = file
             if files[index].source.isCleaned { clean(file, id) } else { files[index].state = .ready }

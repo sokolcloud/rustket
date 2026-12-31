@@ -95,18 +95,21 @@ enum ChosenFiles {
     @MainActor
     static func take(_ providers: [NSItemProvider], from source: FileSource, into sheet: SendSheet) {
         for (seat, provider) in zip(sheet.expect(providers.count, from: source), providers) {
-            fill(seat, from: provider)
+            fill(seat, from: provider, source)
         }
     }
 
-    private static func fill(_ seat: FileSeat, from provider: NSItemProvider) {
-        guard let type = type(of: provider.registeredTypeIdentifiers) else { return seat.fail() }
+    private static func fill(_ seat: FileSeat, from provider: NSItemProvider, _ source: FileSource) {
+        let given = provider.suggestedName
+        // The clipboard's file is called by a random word: one that nobody named is called by its kind.
+        let name = source == .clipboard ? given ?? "" : nil
+        guard let type = type(of: provider.registeredTypeIdentifiers) else { return seat.fail(name: given) }
         let watch = Watch()
         let progress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { file, _ in
             watch.end()
             // The system takes its file away as soon as this returns.
-            guard let file else { return seat.fail() }
-            seat.take(file, type: type.preferredMIMEType)
+            guard let file else { return seat.fail(name: given) }
+            seat.take(file, name: name, type: type.preferredMIMEType)
         }
         watch.follow(progress) { seat.progress($0) }
         seat.onStop { progress.cancel() }

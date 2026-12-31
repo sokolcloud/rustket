@@ -5,7 +5,8 @@ import RustketCore
 /// calls `take` itself, on whatever thread it runs: the file is gone soon after it returns. One of `take` and `fail`
 /// counts, the first.
 public final class FileSeat: Sendable, CustomReflectable {
-    typealias Came = @Sendable (Result<StagedFile, FileProblem>) -> Void
+    /// With the file's name, where one is known.
+    typealias Came = @Sendable (Result<StagedFile, FileProblem>, String?) -> Void
 
     private let disk: any OutgoingDisk
     private let limit: UInt64
@@ -56,8 +57,10 @@ public final class FileSeat: Sendable, CustomReflectable {
 
     public func take(_ data: Data, name: String? = nil, type: String?) { take(.data(data), name, type) }
 
-    /// The system could not bring it.
-    public func fail() { if state.takes() { came(.failure(.unreadable)) } }
+    /// The system could not bring it. `name`: how it calls the file, if it says so.
+    public func fail(name: String? = nil) {
+        if state.takes() { came(.failure(.unreadable), name.map { CopyName.of($0, type: nil) }) }
+    }
 
     /// How much of it the system has brought, 0 to 1.
     public func progress(_ share: Double) { if !state.stopped { moved(share) } }
@@ -69,11 +72,12 @@ public final class FileSeat: Sendable, CustomReflectable {
 
     private func take(_ origin: FileOrigin, _ name: String?, _ type: String?) {
         guard state.takes() else { return }
-        guard !state.stopped else { return came(.failure(.unreadable)) }
+        guard !state.stopped else { return came(.failure(.unreadable), nil) }
         do {
-            came(.success(try disk.take(origin, name: name, type: type, limit: limit)))
+            let file = try disk.take(origin, name: name, type: type, limit: limit)
+            came(.success(file), file.name)
         } catch {
-            came(.failure(error as? FileProblem ?? .unreadable))
+            came(.failure(error as? FileProblem ?? .unreadable), CopyName.of(name ?? origin.name, type: type))
         }
     }
 

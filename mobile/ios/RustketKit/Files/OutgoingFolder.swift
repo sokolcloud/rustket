@@ -84,6 +84,9 @@ struct StagedFile: Equatable, Sendable, Unprinted {
 enum FileOrigin: Sendable, Unprinted {
     case file(URL)
     case data(Data)
+
+    /// A file's own.
+    var name: String? { if case .file(let url) = self { url.lastPathComponent } else { nil } }
 }
 
 /// The folder of the files that are to be sent.
@@ -147,16 +150,12 @@ final class OutgoingFolder: OutgoingDisk, @unchecked Sendable {
 
     private func taken(_ origin: FileOrigin, _ given: String?, _ type: String?, _ limit: UInt64) throws -> StagedFile {
         let type = FileTypes.clean(type)
-        var size: UInt64
-        var name: String
-        switch origin {
-        case .file(let url):
-            size = try Self.size(of: url)
-            name = CopyName.of(given ?? url.lastPathComponent, type: type)
-        case .data(let data):
-            size = UInt64(data.count)
-            name = CopyName.of(given, type: type)
-        }
+        var name = CopyName.of(given ?? origin.name, type: type)
+        var size =
+            switch origin {
+            case .file(let url): try Self.size(of: url)
+            case .data(let data): UInt64(data.count)
+            }
         try Self.check(size, limit)
         try makeRoot()
         guard hasRoom(for: size) else { throw FileProblem.noRoom }
