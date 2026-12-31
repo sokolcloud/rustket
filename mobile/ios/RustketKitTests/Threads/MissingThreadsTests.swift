@@ -183,6 +183,8 @@ final class MissingThreadsTests: ThreadTestCase {
         try await nothingMoves(in: room, asked: 0)
         a.set(Records.state(50, phase: .signedIn, connection: .offline, user: "alice"))
         try a.publish()
+        let account = try XCTUnwrap(app.account("a"))
+        try await waitUntil("offline") { account.state.connection == .offline }
         app.scene(.active)
         try await waitUntil("back") { app.lifecycle.isResumed }
         try await nothingMoves(in: room, asked: 0)
