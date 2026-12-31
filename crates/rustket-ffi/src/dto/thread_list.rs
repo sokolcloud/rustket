@@ -305,6 +305,20 @@ mod tests {
         assert_eq!(text_of(&row.preview), "hello");
     }
 
+    /// A first message that the server keeps as removed: the words of the
+    /// thread's title.
+    #[test]
+    fn a_removed_parent_is_named_as_in_its_title() {
+        let ws = Workspace::new();
+        let m = parent(json!({"t": "rm", "msg": ""}));
+        let row = list_row(&ws, &url(), &m, false, &Shown::new());
+        assert_eq!(row.preview.text.key, "sidebar.thread_removed");
+        assert_eq!(
+            row.preview.text.key,
+            super::super::timeline::thread_title(Some(&m), &Shown::new()).key
+        );
+    }
+
     /// A follow patched into a row without its parent: idempotent, a new
     /// face only while there were fewer than two, `Unknown` kept after an
     /// unfollow of a cut list.

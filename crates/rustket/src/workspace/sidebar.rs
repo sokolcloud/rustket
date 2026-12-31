@@ -4797,6 +4797,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unwrap_used)]
     fn previews() {
         rust_i18n::set_locale("en");
         let p = Preview {
@@ -4829,6 +4830,14 @@ mod tests {
             ts: None,
         };
         assert_eq!(preview_text(&p), "System message");
+        // The room's last message, which the server keeps as removed.
+        let m: rocketchat::models::Message = serde_json::from_value(serde_json::json!({
+            "_id": "m", "rid": "r", "msg": "", "t": "rm", "u": {"_id": "b", "username": "bob"}
+        }))
+        .unwrap();
+        let ws = Workspace::new();
+        let p = room_list::preview(&ws, &m, rocketchat::models::RoomType::Channel, false, false);
+        assert_eq!(preview_text(&p), "bob: Message removed");
     }
 }
 

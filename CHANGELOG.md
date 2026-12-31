@@ -67,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spoke of a channel there.
 - Android app: after "Retry" on a thread's first message that did not load, the page
   shows that it is loading. Its place was empty until the answer came.
+- Desktop and Android apps: a deleted first message that still has replies says "Message
+  removed" in the list of threads, as in the room. It said "System message" there.
 
 ## [0.7.0] - 2026-12-30
 

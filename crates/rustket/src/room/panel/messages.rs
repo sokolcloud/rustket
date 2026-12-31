@@ -1165,6 +1165,13 @@ mod tests {
             system_text(&ws, &m, false),
             t!("preview.system.generic").into_owned()
         );
+        let m: RcMessage = serde_json::from_value(serde_json::json!({
+            "_id": "m", "rid": "r", "msg": "", "t": "rm",
+            "u": {"_id": "a", "username": "admin"}
+        }))
+        .unwrap();
+        assert_eq!(system_text(&ws, &m, false), "Message removed");
+        assert_eq!(thread_preview(&ws, &m, false, true), "Message removed");
     }
 
     fn root(v: serde_json::Value) -> RcMessage {

@@ -931,6 +931,8 @@ mod tests {
             (CorePreview::Attachment, "preview.attachment".into()),
             (CorePreview::Encrypted, "preview.encrypted".into()),
             (CorePreview::System, core::SYSTEM_PREVIEW_GENERIC.into()),
+            // A removed message's.
+            (CorePreview::System, "sidebar.thread_removed".into()),
         ];
         previews.extend(
             core::SYSTEM_PREVIEW_TYPES

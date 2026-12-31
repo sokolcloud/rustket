@@ -47,8 +47,15 @@ pub const SYSTEM_PREVIEW_TYPES: &[&str] = &[
     "videoconf",
 ];
 
+/// i18n key of a deleted message the server kept (`t: "rm"`): in a preview
+/// and as a thread's title.
+const REMOVED_KEY: &str = "sidebar.thread_removed";
+
 /// The preview i18n key of system message type `t`.
 fn system_preview_key(t: &str) -> String {
+    if t == "rm" {
+        return REMOVED_KEY.to_owned();
+    }
     match SYSTEM_PREVIEW_TYPES.iter().find(|known| **known == t) {
         Some(known) => format!("preview.system.{known}"),
         None => SYSTEM_PREVIEW_GENERIC.to_owned(),
@@ -361,7 +368,7 @@ impl ThreadTitle {
         match self {
             Self::Text(_) => None,
             Self::Encrypted => Some("preview.encrypted"),
-            Self::Removed => Some("sidebar.thread_removed"),
+            Self::Removed => Some(REMOVED_KEY),
             Self::Loading => Some("sidebar.thread_loading"),
             Self::Unavailable => Some("sidebar.thread_unavailable"),
         }
@@ -2040,6 +2047,13 @@ mod tests {
             let p = preview(&ws, &s, RoomType::Channel, false, false);
             assert_eq!(p.i18n_key, format!("preview.system.{t}"));
         }
+        // A message the server keeps as removed: the title's words.
+        let mut rm = msg("rm", "r", 1, "bob");
+        rm.t = Some("rm".into());
+        rm.msg = String::new();
+        let p = preview(&ws, &rm, RoomType::Channel, false, false);
+        assert_eq!(p.kind, PreviewKind::System);
+        assert_eq!(Some(p.i18n_key.as_str()), thread_title(&rm).i18n_key());
 
         let mut e = msg("e", "r", 1, "bob");
         e.t = Some("e2e".into());
