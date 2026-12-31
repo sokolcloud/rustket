@@ -1519,7 +1519,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..31|33..35|37|38> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..38> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1590,13 +1590,13 @@ last is `stuck-<test>`.
 | `29-edit-light-en` | light, English: the edit of a message (below): over a draft with a quote, which is back afterwards; in the middle of the messages, where no line moves; a blank text and its question; words typed while it is saved; the sentence of each failure, without a network and while the app catches up; the message changed elsewhere meanwhile; given up unchanged and changed, by the cross and for "Quote" and "Edit" of another one; a room left with it, over a new start; two quick taps on "Save" and on the cross, and fingers that come down as "Send" becomes "Save" and the other way round |
 | `30-edit-largest-ru` | dark, Russian, the largest text: the edit's bar with the keyboard and without, of a long message too; changed elsewhere, under way and an answer that was lost; both questions; all also on a turned phone |
 | `31-thread-light-en` | light, English: threads (below): the ways into one (the line under a message and the one over a reply, the menu, a link, a quote) and back to where the room stood; 120 replies from the newest up; what is read; answering, with the box and without, refused, the first reply of a thread; its text and the room's over a new start; the bell; a thread that is deleted while a refused reply and a text stand in it, open and left; the list: filters, search, both pages, into a thread and back, its bells, held, failed, encrypted, threads switched off, what waits in a thread stands first |
+| `32-people-light-en` | light, English: the card of a person and reports (below): by an author's picture and name, an `@name`, who has reacted and the title of a direct message, and nothing by what lies near them; the cards of three people; one that is held, refused and tried again; each thing that can be done, counted at the mock; the question refused; an action refused, held and half done; "Message" with a direct message and without; a report of a message, its author and a person, sent, refused and held; a link and the background |
 | `33-pictures-light-en` | light, English, each test on a server of its own: the pictures of messages (below): from the newest to the oldest and back, each asked for once and only near the screen; a tap on the one in a quote; places that stand before their pictures come; one that failed, by an error and by a broken connection, and a tap that brings it; what is no picture; the home screen and the way back, a server that goes away and comes back; on iOS 27 "Retry" for VoiceOver |
 | `34-pictures-largest-ru` | dark, Russian (the longest words), the largest text: the same room from end to end; on a turned phone a picture that is there, one that is on its way, one that failed and one that can never be shown |
 | `35-thread-largest-ru` | dark, Russian, the largest text: the lines that lead into a thread, a thread, its bell, its box with the keyboard, its first message on its way, refused, there and deleted; the list with every kind of row, held, failed, empty and encrypted; nearly all also on a turned phone |
+| `36-people-largest-ru` | dark, Russian, the largest text: the cards from end to end, a card that is read and that failed, the question, an action under way, done and half done, a report empty, near its limit, on its way and without an answer; also on a turned phone |
 | `37-viewer-light-en` | light, English, each test on a server of its own: the picture viewer (below): the ways into it (a picture there, on its way, one of two, in a thread, after "Show message") and what does not open it (a link beside it, a quote, a long press, a covered message); along the row to both ends, a new and a deleted message, an older page that fails, is asked for again and comes; two taps, two fingers, a finger over an enlarged one, a finger down; too large, missing, failed and tried again, no picture, a moving one; "Share": given up, drawn away, two quick taps, a file that is waited for; a turned phone, the home screen, a link from outside, signed out by the server |
 | `38-viewer-largest-ru` | dark, Russian, the largest text: the bars over a white, a black, a very wide and a very high picture, and these without the bars; too large, failed, on its way, "Share" that waits, two failures at once, no picture, deleted; all also on a turned phone |
-
-32 and 36 are kept for walks that are not here yet.
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1797,9 +1797,11 @@ instead. Nine more have a likely cause, not a proven one:
   | 29 | 56 |
   | 30 | 9 |
   | 31 | 18 |
+  | 32 | 20 |
   | 33 | 9 |
   | 34 | 9 |
   | 35 | 9 |
+  | 36 | 9 |
   | 37 | 9 |
   | 38 | 9 |
 
@@ -1813,6 +1815,8 @@ instead. Nine more have a likely cause, not a proven one:
 - Clipped text in the display's sheet, in every language. It is whole in the pictures, and each picture of the
   sheet holds the rows to the height of their words (`expectWholeChoices`). A header there that is said to
   ignore the text size at half height grows as well: at the largest text the audit has nothing to say of it.
+- Clipped text in the card of a person and in a report. Over half the screen it is nearly every text there, and each is
+  whole in the pictures. That no text has a limit of lines is held by `ViewSourcesTests`.
 - Clipped text in the sheets over a message (its menu, the emoji, who reacted): an emoji, a name, the title of a group,
   not the same ones in each run. Each is whole in the pictures. That no text has a limit of lines is held by
   `ViewSourcesTests`.
@@ -1853,6 +1857,12 @@ simulator's accessibility, or it hangs before it has answered to Xcode. When no 
 these reasons, `walks.sh` boots the simulator afresh and starts the pass once more, with a line `a second start` in its
 output and in `audit.txt`. The unit tests get none: the app itself is their program. A run that a signal cut off, as at
 a step's time limit on GitHub, may leave its programs at work in the simulator: the next run boots it afresh too.
+
+**Passes 32 and 36** count what is done to a person, and each report, at the mock (`Persons.swift`: `expectDeeds`,
+`expectReports`): one for each tap. A tap on a person or on "Report" that seems lost is made again only after the mock was
+asked, with a line `lost tap`. A card opens over half the screen, and the walk draws it up before it looks for what lies
+further down. No walk holds a person whom the server does not know any more, since the mock cannot say so, nor a
+notification's tap over a card; the hosted tests do.
 
 Never reached by a walk: saving the acceptance and its failure, the start and a failed start, a
 server being added, a refused "Add", a workspace being restored, removed, waiting for the keychain or

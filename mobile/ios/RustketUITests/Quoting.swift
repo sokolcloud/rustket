@@ -21,6 +21,8 @@ extension Walk {
         case unread = "room_timeline.act_mark_unread"
         case follow = "room_timeline.act_follow"
         case unfollow = "room_timeline.act_unfollow"
+        case report = "room_timeline.act_report"
+        case reportUser = "moderation.act_report_user"
         case delete = "room_timeline.act_delete"
         /// The core has not answered in time.
         case more = "room_timeline.more"

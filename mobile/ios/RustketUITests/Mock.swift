@@ -31,8 +31,10 @@ struct Mock {
         /// The replies of a thread, and a room's list of threads.
         case thread, threads
         case change, react, edit, delete, pin, star, unread, follow
+        /// What a card reads; `member`: all of those behind it.
+        case people, member, role, mute, remove, ignore, block, report
     }
-    /// `lost` and `refused`: of a send or a change alone. `limit`: of the next request alone.
+    /// `lost` and `refused`: of a send, a change, a card or a report alone. `limit`: of the next request alone.
     enum How: String { case ok, hold, cut, error, lost, refused, limit }
 
     /// The site name of the scene `demo` and of those of the sign-in, and the name of their user.

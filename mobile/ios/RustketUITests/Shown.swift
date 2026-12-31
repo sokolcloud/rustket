@@ -53,6 +53,8 @@ struct Shown {
     private(set) var textLinks: [Part] = []
     /// The menu of a message as a sheet, its emoji or who reacted.
     private(set) var hasMessageSheet = false
+    /// The card of a person or a report is open.
+    private(set) var hasPersonSheet = false
     /// An alert is open: the system draws it and holds the rest back.
     private(set) var hasAlert = false
     /// The list of the rooms shows.
@@ -155,6 +157,7 @@ struct Shown {
         if part.type == .alert { hasAlert = true }
         if part.id == "composer.field" { hasField = true }
         if ["sheet.menu", "sheet.picker", "sheet.reacted"].contains(part.id) { hasMessageSheet = true }
+        if ["card.sheet", "report.sheet"].contains(part.id) { hasPersonSheet = true }
         if part.id.hasPrefix("strip.") { strip.append(part.frame) }
         if Self.idsOfLines.contains(part.id) { lines.append(part.frame) }
         if part.id == Self.idOfSuggestions { suggestions.append(part.frame) }

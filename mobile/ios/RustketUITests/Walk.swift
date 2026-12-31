@@ -246,6 +246,12 @@ final class Walk {
         return CACurrentMediaTime() + written.timeIntervalSinceNow - held / 1000
     }
 
+    /// The last finger was not lifted, but taken from the app.
+    var wasTakenAway: Bool { touchLines.last.map { $0.hasPrefix("cancelled ") || $0.hasPrefix("lost ") } ?? false }
+
+    /// No finger is on the screen.
+    var hasLifted: Bool { touchLines.last.map(Self.isEnd) ?? true }
+
     private static func isEnd(_ line: String) -> Bool {
         ["up ", "cancelled ", "lost "].contains(where: line.hasPrefix)
     }

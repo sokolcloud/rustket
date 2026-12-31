@@ -148,7 +148,8 @@ final class ChangeWalk: WalkCase {
         func now(_ pin: Walk.Choice, _ star: Walk.Choice, then choice: Walk.Choice) async throws {
             try await walk.openMenu(line)
             try await walk.expectMenu(
-                first + [.edit, pin, star, .unread, .follow, .delete], reacts: true, "before \(choice)")
+                first + [.edit, pin, star, .unread, .follow, .report, .reportUser, .delete], reacts: true,
+                "before \(choice)")
             try await walk.choose(choice)
         }
         try await now(.pin, .star, then: .pin)
@@ -315,7 +316,7 @@ final class ChangeWalk: WalkCase {
 
     /// Every message of the six rooms: the menu has what the room allows and nothing that it forbids. By the letters:
     /// h reply in thread, q quote, w who reacted, c copy text, t select text, l link, e edit, p and P pin, s and S star,
-    /// u unread, f and F follow, d delete; r: the reactions over them.
+    /// u unread, f and F follow, o and O report the message and its author, d delete; r: the reactions over them.
     @MainActor
     func testRights() async throws {
         let walk = try Walk(self)
@@ -325,33 +326,34 @@ final class ChangeWalk: WalkCase {
             (
                 .workshop,
                 [
-                    ("leo", "r hqwctlepsufd"), ("own", "r hqctlepsfd"), ("quote", "r hqctlepsfd"),
-                    ("pinned", "r hqctlePsufd"),
-                    ("starred", "r hqctlepSufd"), ("file", "r hqlepsfd"), ("sam", "r hqctlepsufd"),
+                    ("leo", "r hqwctlepsufoOd"), ("own", "r hqctlepsfd"), ("quote", "r hqctlepsfd"),
+                    ("pinned", "r hqctlePsufoOd"),
+                    ("starred", "r hqctlepSufoOd"), ("file", "r hqlepsfd"), ("sam", "r hqctlepsufoOd"),
                 ]
             ),
             (
                 .kitchen,
                 [
-                    ("leo", "r hqwctlsuf"), ("own", "r hqwctlesfd"), ("parent", "r hqctlesFd"), ("priya", "r hqctlsuf"),
-                    ("own-last", "r hqctlesfd"),
+                    ("leo", "r hqwctlsufoO"), ("own", "r hqwctlesfd"), ("parent", "r hqctlesFd"),
+                    ("priya", "r hqctlsufoO"), ("own-last", "r hqctlesfd"),
                 ]
             ),
             (
                 .cellar,
                 [
-                    ("own-older", "r hqctlsf"), ("leo-old", "r hqctlsuf"), ("own-old", "r hqctlsf"),
-                    ("priya", "r hqctlsuf"),
+                    ("own-older", "r hqctlsf"), ("leo-old", "r hqctlsufoO"), ("own-old", "r hqctlsf"),
+                    ("priya", "r hqctlsufoO"),
                     ("own", "r hqctlesfd"),
                 ]
             ),
-            (.bulletin, [("leo", "r wctlsuf"), ("own", "r ctlsfd"), ("priya", "r ctlsuf")]),
-            (.rules, [("leo", "wctlsuf"), ("own", "ctlsfd"), ("priya", "ctlsuf")]),
-            (.leo, [("leo", "r hqctlsuf"), ("own", "r hqwctlesfd"), ("leo-last", "r hqctlsuf")]),
+            (.bulletin, [("leo", "r wctlsufoO"), ("own", "r ctlsfd"), ("priya", "r ctlsufoO")]),
+            (.rules, [("leo", "wctlsufoO"), ("own", "ctlsfd"), ("priya", "ctlsufoO")]),
+            (.leo, [("leo", "r hqctlsufoO"), ("own", "r hqwctlesfd"), ("leo-last", "r hqctlsufoO")]),
         ]
         let letters: [Character: Walk.Choice] = [
             "q": .quote, "w": .reactions, "c": .copy, "t": .select, "l": .link, "e": .edit, "p": .pin, "P": .unpin,
-            "s": .star, "S": .unstar, "u": .unread, "h": .thread, "f": .follow, "F": .unfollow, "d": .delete,
+            "s": .star, "S": .unstar, "u": .unread, "h": .thread, "f": .follow, "F": .unfollow,
+            "o": .report, "O": .reportUser, "d": .delete,
         ]
         for (room, messages) in rooms {
             try await walk.enter(room)

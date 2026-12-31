@@ -188,6 +188,9 @@ extension Walk {
             } else if issue.type == .textClipped, shown.hasMessageSheet {
                 // Whole in the pictures, as in the display's sheet: names, an emoji, the titles of the groups.
                 try note(name, type, issue.words, "\(place) (a message's sheet, whole in the picture)")
+            } else if issue.type == .textClipped, shown.hasPersonSheet {
+                // Whole in the pictures, as in a message's sheet: over half the screen nearly every text there.
+                try note(name, type, issue.words, "\(place) (a person's sheet, whole in the picture)")
             } else if issue.type == .textClipped, language == "th", let part = issue.place, isWholeInThai(part) {
                 // Whole in the pictures. Likely the audit breaks Thai lines elsewhere than the system does.
                 try note(name, type, issue.words, "\(place) (Thai, whole in the picture)")
@@ -282,9 +285,11 @@ extension Walk {
         "29": 56,
         "30": 9,
         "31": 18,
+        "32": 20,
         "33": 9,
         "34": 9,
         "35": 9,
+        "36": 9,
         "37": 9,
         "38": 9,
     ]

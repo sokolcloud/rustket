@@ -23,6 +23,11 @@ extension Walk {
         static let blocks = Place(rid: "demo-blocks", name: "formatting")
         /// Of `threads`: with a thread of every kind.
         static let roadmap = Place(rid: "demo-threads", name: "roadmap")
+
+        // Of the scene `people`: she owns the first.
+        static let desk = Place(rid: "demo-people", name: "front-desk")
+        static let crew = Place(rid: "demo-crew", name: "Crew")
+        static let priya = Place(rid: "demo-dm-priya", name: "Priya Raman")
     }
 
     /// In a room of a new server, at its lower end. The app draws its animations: the frames are those that a person sees.

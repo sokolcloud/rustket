@@ -41,7 +41,7 @@ final class QuoteWalk: WalkCase {
 
     /// The menu of a message of somebody else there.
     private static let ofOthers: [Walk.Choice] = [
-        .thread, .quote, .copy, .select, .link, .star, .unread, .follow,
+        .thread, .quote, .copy, .select, .link, .star, .unread, .follow, .report, .reportUser,
     ]
 
     private static func id(_ number: Int) -> String { "demo-long-h\(number)" }
@@ -213,7 +213,10 @@ final class QuoteWalk: WalkCase {
         try await walk.bring("m:\(spoiler)", to: 40...400)
         let row = walk.element("row.\(spoiler)")
         // To copy the text would tell what is covered.
-        try await press(walk, server, "m:\(spoiler)", "a spoiler", [.thread, .quote, .link, .star, .unread, .follow]) {
+        try await press(
+            walk, server, "m:\(spoiler)", "a spoiler",
+            [.thread, .quote, .link, .star, .unread, .follow, .report, .reportUser]
+        ) {
             CGPoint(x: row.frame.maxX - 8, y: row.frame.maxY - 6)
         }
         XCTAssertTrue(row.label.contains(covered), "a long press uncovers a spoiler")
