@@ -24,7 +24,7 @@ use support::account::*;
 use support::find::Scripted;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
 use support::rooms::*;
-use support::saved::{complete_cache, copy_dir, saved_dir, wait_look};
+use support::saved::{complete_cache, copy_dir, saved_dir, wait_look, writes_ended};
 use support::{block_on_foreign, dirs};
 
 const SEND: &str = "/api/v1/chat.sendMessage";
@@ -146,6 +146,7 @@ impl World {
     /// writes nothing more there.
     fn killed(&mut self) {
         let to = dirs("unsent-killed");
+        writes_ended(&self.dirs, &self.sid);
         copy_dir(Path::new(&self.dirs.config_dir), Path::new(&to.config_dir));
         copy_dir(Path::new(&self.dirs.data_dir), Path::new(&to.data_dir));
         self.dirs = to;
@@ -1200,6 +1201,18 @@ fn a_cut_upload_is_told_once() {
     assert_eq!(told[0].file.as_deref(), Some("report.pdf"));
     assert!(told[0].room_name.as_ref().is_some_and(|n| !n.is_empty()));
     assert!(cut_uploads(&r).is_empty(), "told twice");
+    // The next one opens the same database.
+    wait_look(&w.dirs, &w.sid, |dir| {
+        let kept = complete_cache(dir, UID)?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'interrupted_uploads' AND value LIKE '%report.pdf%')",
+            [],
+            |r| r.get(0),
+        );
+        match kept.map_err(|e| e.to_string())? {
+            false => Ok(()),
+            true => Err("still kept".to_owned()),
+        }
+    });
     drop(r);
     let r = w.run();
     assert!(cut_uploads(&r).is_empty(), "told again by the next process");

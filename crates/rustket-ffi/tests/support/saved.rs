@@ -1,7 +1,8 @@
 //! Looks at an account's saved data (the offline cache) from outside the
 //! facade, and waits for what a test needs of it. Every look opens the
-//! database anew, read-only, and closes it, so that nothing here holds the
-//! file across a facade call (Windows would refuse its deletion).
+//! database anew, read-only (but [`writes_ended`]), and closes it, so that nothing
+//! here holds the file across a facade call (Windows would refuse its
+//! deletion).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -18,6 +19,26 @@ pub fn saved_dir(dirs: &HostDirs, sid: &str) -> PathBuf {
         &Path::new(&dirs.data_dir).join("offline"),
         &ServerId(sid.to_owned()),
     )
+}
+
+/// Waits (at most [`WAIT`]) until no write to the saved data of `sid` is under
+/// way. A text can stand in the database's log before the write that brings it
+/// has ended: a copy made then opens without it. Asks for the write lock, and
+/// writes nothing.
+pub fn writes_ended(dirs: &HostDirs, sid: &str) {
+    use rusqlite::OpenFlags;
+
+    let path = saved_dir(dirs, sid).join(FILE_NAME);
+    if !path.exists() {
+        return;
+    }
+    let conn = rusqlite::Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .unwrap();
+    conn.busy_timeout(WAIT).unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
 }
 
 /// Copies `from` into `to`, an empty directory of the test's own, as another
