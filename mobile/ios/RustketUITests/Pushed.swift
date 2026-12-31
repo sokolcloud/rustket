@@ -145,8 +145,12 @@ extension Walk {
     }
 
     func closeCenter() async throws {
-        pushUp()
-        try await need("Notification Center stays") { icon.isHittable }
+        for _ in 1...3 {
+            pushUp()
+            if try await wait(5, { icon.isHittable }) { return }
+            try note("Notification Center", "lost drag", "it still stands there")
+        }
+        try await need("Notification Center stays", timeout: 0) { false }
     }
 
     /// Notification Center over the home screen has some of ours, or none; it is closed again.
