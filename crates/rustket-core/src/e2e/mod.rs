@@ -122,6 +122,8 @@ struct Account {
     state: AccountE2eState,
     /// The kind of the failure while `state` is `Error`.
     failure: Option<E2eFailureKind>,
+    /// [`E2eManager::keys_failed`].
+    failed: bool,
     public_key: Option<UserPublicKey>,
     private_key: Option<Arc<UserPrivateKey>>,
     /// `users.e2e.private_key` while waiting for the passphrase.
@@ -135,6 +137,7 @@ impl Default for Account {
         Self {
             state: AccountE2eState::Disabled,
             failure: None,
+            failed: false,
             public_key: None,
             private_key: None,
             server_envelope: None,
@@ -302,6 +305,12 @@ impl<A: E2eApi> E2eManager<A> {
         (acc.state.clone(), acc.failure)
     }
 
+    /// Whether the last load of the account's keys that ended had failed: true
+    /// also while they are tried again ([`AccountE2eState::LoadingKeys`]).
+    pub fn keys_failed(&self) -> bool {
+        lock(&self.inner.account).failed
+    }
+
     /// The generated passphrase the user still has to save (state `SavePassword`).
     pub fn pending_passphrase(&self) -> Option<Zeroizing<String>> {
         lock(&self.inner.account).pending_passphrase.clone()
@@ -350,6 +359,11 @@ impl<A: E2eApi> E2eManager<A> {
             let changed = acc.state != state;
             acc.state = state.clone();
             acc.failure = failure;
+            acc.failed = match state {
+                AccountE2eState::Error(_) => true,
+                AccountE2eState::LoadingKeys => acc.failed,
+                _ => false,
+            };
             changed
         };
         if changed {

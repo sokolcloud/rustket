@@ -452,6 +452,13 @@ impl Workspace {
         self.set_seal(id, seal);
     }
 
+    /// The person had pending message `id` sent again and it was accepted for
+    /// encryption: from now on it goes out encrypted or not at all
+    /// ([`Self::is_sealed`]).
+    pub fn seal_encrypted(&mut self, id: &str) {
+        self.set_seal(id, Seal::Encrypted);
+    }
+
     pub(super) fn set_seal(&mut self, id: &str, seal: Seal) {
         let kept = match self.seals.get(id) {
             Some(Seal::Encrypted) => true,

@@ -283,6 +283,8 @@ impl<A: E2eApi> E2eManager<A> {
         if !self.alive(t) {
             return;
         }
+        // Before the account counts as ready.
+        self.handshakes_due();
         self.set_account_state(if save_password {
             AccountE2eState::SavePassword
         } else {

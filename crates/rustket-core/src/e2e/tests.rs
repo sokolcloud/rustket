@@ -81,6 +81,7 @@ struct MockState {
     provided: Vec<HashMap<String, Vec<SuggestedKey>>>,
     resets: Vec<(String, String, String)>,
     fail_update_group_key: bool,
+    fail_set_room_key_id: bool,
     waiting_calls: usize,
     /// `fetch_my_keys` waits for this before answering.
     fetch_gate: Option<Arc<tokio::sync::Notify>>,
@@ -147,6 +148,9 @@ impl E2eApi for MockApi {
     ) -> rocketchat::Result<SetKeyIdOutcome> {
         let mut s = self.st();
         s.calls.push("set_room_key_id".into());
+        if s.fail_set_room_key_id {
+            return Err(Error::Timeout("mock"));
+        }
         if s.room_key_ids.contains_key(rid) {
             return Ok(SetKeyIdOutcome::AlreadyExists);
         }
@@ -747,6 +751,63 @@ async fn suggested_keys_accept_and_reject() {
     assert_eq!(text(&m.decrypt_message(&early)), "early");
 }
 
+/// The states of the room, and the account's `Ready`, in order.
+fn told(events: &mut tokio::sync::broadcast::Receiver<E2eEvent>) -> Vec<RoomE2eState> {
+    let mut out = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            E2eEvent::RoomState { state, .. } => out.push(state),
+            E2eEvent::AccountState(AccountE2eState::Ready) => out.push(RoomE2eState::NotStarted),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A member has given the key: the room does not wait for one any more while
+/// the offer is accepted, and waits again when that failed.
+#[tokio::test]
+async fn an_offer_being_accepted_waits_for_nobody() {
+    use RoomE2eState as S;
+    let (m, api, _) = ready_manager().await;
+    let key = RoomKey::generate();
+    let offer = sub(None, Some(key.wrap_for(&my_public()).unwrap()));
+    m.update_room(&room(Some(&key.kid))).await;
+    assert_eq!(m.room_state(RID), S::WaitingKeys);
+    let mut events = m.subscribe();
+    api.st().accept_error = Some("error-not-allowed".into());
+    m.update_subscription(&offer).await;
+    assert_eq!(told(&mut events), [S::Establishing, S::WaitingKeys]);
+    api.st().accept_error = None;
+    m.update_subscription(&offer).await;
+    assert_eq!(
+        told(&mut events),
+        [S::Establishing, S::KeysReceived, S::Ready]
+    );
+}
+
+/// A room whose key was reset while the account was locked is looked at anew
+/// once it is unlocked: it says that it waits for a member only after that.
+#[tokio::test]
+async fn an_unlocked_account_looks_at_every_room_anew() {
+    use RoomE2eState as S;
+    let k = keys();
+    let api = MockApi::default();
+    api.st().my_keys = MyKeys {
+        public_key: Some(k.my_public.clone()),
+        private_key: Some(k.my_envelope.clone()),
+    };
+    let m = manager(&api, &Arc::new(MemoryStore::new()));
+    m.load(&[room(Some("before"))], &[sub(None, None)]).await;
+    m.start().await.unwrap();
+    m.update_room(&room(Some("after"))).await;
+    assert_eq!(m.room_state(RID), S::WaitingKeys);
+    let mut events = m.subscribe();
+    m.submit_password(&k.my_passphrase).await.unwrap();
+    assert_eq!(told(&mut events), [S::NotStarted, S::WaitingKeys]);
+    assert_eq!(m.room_state(RID), S::WaitingKeys);
+}
+
 #[tokio::test]
 async fn accept_uses_suggested_old_keys_when_none_exist() {
     let (m, _, _) = ready_manager().await;
@@ -1249,6 +1310,66 @@ async fn own_key_without_prefix_gets_a_kid() {
         m.encrypt_outgoing(RID, "x").unwrap().content["kid"],
         "legacy-kid"
     );
+}
+
+/// A room whose key cannot be made says so once, not anew with every update of
+/// the room, each of which tries again.
+#[tokio::test]
+async fn a_key_that_cannot_be_made_fails_once() {
+    use RoomE2eState as S;
+    let (m, api, _) = ready_manager().await;
+    let mut events = m.subscribe();
+    api.st().fail_set_room_key_id = true;
+    m.update_room(&room(None)).await;
+    let first = told(&mut events);
+    assert!(
+        matches!(first[..], [S::CreatingKeys, S::Error(_)]),
+        "{first:?}"
+    );
+    api.st().calls.clear();
+    for _ in 0..3 {
+        m.update_room(&room(None)).await;
+    }
+    let tries = |api: &MockApi| {
+        let calls = &api.st().calls;
+        calls.iter().filter(|c| *c == "set_room_key_id").count()
+    };
+    assert_eq!(tries(&api), 3);
+    assert_eq!(told(&mut events), []);
+    api.st().fail_set_room_key_id = false;
+    m.update_room(&room(None)).await;
+    assert_eq!(told(&mut events), [S::Ready]);
+    assert!(m.can_encrypt(RID));
+}
+
+/// While keys that failed are loaded again the failure is remembered, until
+/// they are there.
+#[tokio::test]
+async fn failed_keys_stay_failed_while_they_are_tried_again() {
+    let (m, api, _) = manager_with_my_keys();
+    assert!(!m.keys_failed());
+    api.st().fail_fetch = true;
+    m.start().await.unwrap_err();
+    assert!(m.keys_failed());
+
+    let gate = Arc::new(tokio::sync::Notify::new());
+    api.st().fetch_gate = Some(gate.clone());
+    api.st().fail_fetch = false;
+    let mut events = m.subscribe();
+    let again = tokio::spawn({
+        let m = m.clone();
+        async move { m.start().await }
+    });
+    let loading = events.recv().await.unwrap();
+    assert!(matches!(
+        loading,
+        E2eEvent::AccountState(AccountE2eState::LoadingKeys)
+    ));
+    assert!(m.keys_failed());
+    gate.notify_one();
+    again.await.unwrap().unwrap();
+    assert_eq!(m.account_state(), AccountE2eState::Ready);
+    assert!(!m.keys_failed());
 }
 
 #[tokio::test]

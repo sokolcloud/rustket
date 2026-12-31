@@ -771,7 +771,8 @@ Handshake (`WEB:rocketchat.e2e.room.ts:312`):
    `return`s); if wrapping for myself fails, neither call is made but the room still goes `READY`.
    Rustket: if wrapping for myself or `updateGroupKey` fails, the room goes `ERROR` and nothing
    is encrypted or provided (a key held only in RAM makes every message unreadable after a
-   restart); the store is retried on the next room/subscription update.
+   restart); the store, or the claim of the kid when that failed, is retried on the next
+   room/subscription update, and the room stays `ERROR` until a try worked.
 4. Else → `WAITING_KEYS` (web also publishes the dead `e2ekeyRequest`, §6). When
    `E2E_Allow_Unencrypted_Messages` is false, the UI shows "Check back later — {room} encryption
    keys need to be updated to give you access. Another room member needs to be online for this to

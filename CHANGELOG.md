@@ -93,6 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loaded, and "Retry" makes them. A new password is also no longer lost when the connection
   breaks off while the keys are on their way to the server. Where Rustket keeps secrets only
   in memory, save the new password before you close the app, as before.
+- Desktop and Android apps: an encrypted room no longer says that it waits for another
+  member while its key is still being set up on this device.
 
 ## [0.7.0] - 2026-12-30
 

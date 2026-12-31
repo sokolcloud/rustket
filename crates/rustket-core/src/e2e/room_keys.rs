@@ -181,6 +181,17 @@ impl<A: E2eApi> E2eManager<A> {
         self.handshake(&sub.rid, &mut rc).await;
     }
 
+    /// The rooms whose handshake ended without a key (while the account was
+    /// locked, read-only or had failed) go through a new one: until it ends
+    /// they wait for nobody.
+    pub(super) fn handshakes_due(&self) {
+        for s in write(&self.inner.summaries).values_mut() {
+            if matches!(s.state, RoomE2eState::WaitingKeys | RoomE2eState::Error(_)) {
+                s.state = RoomE2eState::NotStarted;
+            }
+        }
+    }
+
     pub(super) async fn handshake_all(&self) {
         let rids: Vec<String> = lock(&self.inner.rooms).keys().cloned().collect();
         for rid in rids {
@@ -544,32 +555,40 @@ impl<A: E2eApi> E2eManager<A> {
                 rc.equal_suggested = Some(suggested);
                 self.keep_offered_old(rc, private).await;
             }
-            Offer::Accept(key) => match self.inner.api.accept_suggested_group_key(rid).await {
-                Ok(()) => {
-                    tracing::debug!(%rid, kid = %key.kid, "accepted suggested room key");
-                    if let Some(before) = rc.current.take()
-                        && !before.is(&key)
-                    {
-                        rc.push_local_old(before);
+            Offer::Accept(key) => {
+                // No member has to do anything any more.
+                if rc.state == RoomE2eState::WaitingKeys {
+                    self.set_room_state(rid, rc, RoomE2eState::Establishing);
+                }
+                match self.inner.api.accept_suggested_group_key(rid).await {
+                    Ok(()) => {
+                        tracing::debug!(%rid, kid = %key.kid, "accepted suggested room key");
+                        if let Some(before) = rc.current.take()
+                            && !before.is(&key)
+                        {
+                            rc.push_local_old(before);
+                        }
+                        rc.current = Some(key);
+                        rc.current_source = Some(suggested.clone());
+                        rc.info.sub_e2e_key = Some(suggested);
+                        rc.info.sub_suggested = None;
+                        rc.stale_e2e_key = None;
+                        if rc.info.old_room_keys.is_none() && rc.info.suggested_old.is_some() {
+                            rc.info.old_room_keys = rc.info.suggested_old.take();
+                            self.refresh_old_keys(rid, rc, private).await;
+                        }
+                        if rc.state == RoomE2eState::Establishing {
+                            self.set_room_state(rid, rc, RoomE2eState::KeysReceived);
+                        }
                     }
-                    rc.current = Some(key);
-                    rc.current_source = Some(suggested.clone());
-                    rc.info.sub_e2e_key = Some(suggested);
-                    rc.info.sub_suggested = None;
-                    rc.stale_e2e_key = None;
-                    if rc.info.old_room_keys.is_none() && rc.info.suggested_old.is_some() {
-                        rc.info.old_room_keys = rc.info.suggested_old.take();
-                        self.refresh_old_keys(rid, rc, private).await;
+                    Err(e) if e.api_error_code() == Some("error-no-suggested-key-available") => {
+                        rc.info.sub_suggested = None;
                     }
-                    if rc.state == RoomE2eState::WaitingKeys {
-                        self.set_room_state(rid, rc, RoomE2eState::KeysReceived);
+                    Err(e) => {
+                        tracing::debug!(%rid, error = %e, "accepting the suggested key failed")
                     }
                 }
-                Err(e) if e.api_error_code() == Some("error-no-suggested-key-available") => {
-                    rc.info.sub_suggested = None;
-                }
-                Err(e) => tracing::debug!(%rid, error = %e, "accepting the suggested key failed"),
-            },
+            }
             Offer::Refuse => {
                 rc.rejected_suggested = Some(suggested);
                 rc.info.sub_suggested = None;
@@ -581,12 +600,17 @@ impl<A: E2eApi> E2eManager<A> {
         }
     }
 
-    /// First room key (§7.3): claim the kid, then publish wrapped keys.
+    /// First room key (§7.3): claim the kid, then publish wrapped keys. Tried
+    /// again after a failure, the room stays in `Error` until this one worked:
+    /// every update of the room tries, and what it says must not change each
+    /// time.
     async fn create_room_key(&self, rid: &str, rc: &mut RoomCrypto) {
         let Some(public) = self.public_key() else {
             return;
         };
-        self.set_room_state(rid, rc, RoomE2eState::CreatingKeys);
+        if !matches!(rc.state, RoomE2eState::Error(_)) {
+            self.set_room_state(rid, rc, RoomE2eState::CreatingKeys);
+        }
         let key = RoomKey::generate();
         let wrapped = match key.wrap_for(&public) {
             Ok(w) => w,
