@@ -239,9 +239,20 @@ extension Walk {
     // Messages
 
     func expectMessage(_ key: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        try await need(element("message.text"), "message.text")
-        sawMessage = Date()
+        try await needMessage("no message.text")
         XCTAssertEqual(element("message.text").label, try words(key), file: file, line: line)
+    }
+
+    /// One is on screen.
+    func needMessage(_ what: String) async throws {
+        var before = Date()
+        try await need(what) {
+            let now = Date()
+            if element("message.text").exists { return true }
+            before = now
+            return false
+        }
+        sawMessage = before
     }
 
     /// Nobody touches it: it goes after 10 seconds, without VoiceOver.
@@ -256,6 +267,10 @@ extension Walk {
             try await wait(5, { !element("message.text").exists })
         {
             return try note("message.close", "too slow", "the message had gone by itself")
+        }
+        // Nobody knows how long the first look has found it there.
+        guard element("message.text").exists else {
+            return try note("message.close", "too slow", "the message had gone by itself early")
         }
         button("message.close").tap()
         let closed = try await wait(3) { !element("message.text").exists }

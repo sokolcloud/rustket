@@ -188,19 +188,28 @@ final class ReactionTests: RoomReadingTestCase {
             func row(_ stubs: [ReactionStub], _ revision: UInt64) -> MessageRow {
                 R.row(R.plain("some words"), reactions: stubs).named("20", revision: revision, atMs: 20_000)
             }
-            try await openRoom([row(before, 7)])
-            let place = CGPoint(x: 80, y: try frame("20").maxY - 24)
-            try await TestFinger.tap(place, in: stage.window) {
-                let next = Records.timeline(self.rows(0..<20) + [row(after, 8)], version: 9)
-                try self.room.publish(next)
-                // Not as long as a long press.
-                try await Task.sleep(for: .milliseconds(120))
+            for attempt in 1...3 {
+                try await openRoom([row(before, 7)])
+                let place = CGPoint(x: 80, y: try frame("20").maxY - 24)
+                let held = try await TestFinger.tap(place, in: stage.window) {
+                    let next = Records.timeline(self.rows(0..<20) + [row(after, 8)], version: 9)
+                    try self.room.publish(next)
+                    // Not as long as a long press.
+                    try await Task.sleep(for: .milliseconds(120))
+                }
+                try await stage.frames(20)
+                let (drawn, sent) = (try reactionsDrawn("20"), room.calls.filter { $0.contains("react ") })
+                try await stage.close()
+                stage = nil
+                // A slow Mac has made it one, which sends nothing.
+                if held > .milliseconds(400), attempt < 3 {
+                    print("\(what): held for \(held), once more")
+                    continue
+                }
+                XCTAssertEqual(drawn, after.count, "\(what): not drawn")
+                XCTAssertEqual(sent, asked, "\(what), held for \(held)")
+                break
             }
-            try await stage.frames(20)
-            XCTAssertEqual(try reactionsDrawn("20"), after.count, "\(what): not drawn")
-            XCTAssertEqual(room.calls.filter { $0.contains("react ") }, asked, what)
-            try await stage.close()
-            stage = nil
         }
     }
 

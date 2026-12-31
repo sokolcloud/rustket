@@ -5,17 +5,21 @@ import XCTest
 /// are the system's private ones, for the tests alone.
 @MainActor
 enum TestFinger {
-    /// `between`: while it is down.
+    /// `between`: while it is down. How long that was: on a slow Mac it can be a long press.
+    @discardableResult
     static func tap(
         _ place: CGPoint, in window: UIWindow, between: (() async throws -> Void)? = nil
-    ) async throws {
+    ) async throws -> Duration {
         let touch = try begin(place, in: window)
+        let start = ContinuousClock.now
         try await go(touch, .began, place)
         try await Task.sleep(for: .milliseconds(30))
         try await between?()
         try await go(touch, .ended, place)
+        let held = start.duration(to: .now)
         // A list holds a finger back until it knows that it does not scroll.
         try await Task.sleep(for: .milliseconds(50))
+        return held
     }
 
     /// Along these places, one in each frame or so. `onWay`: at each of them.

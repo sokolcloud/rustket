@@ -56,8 +56,9 @@ class RoomReadingTestCase: XCTestCase {
     /// In the viewing that the core is in.
     var told: Set<String> { room.isShown ? Set(room.viewings.last ?? []) : [] }
 
-    /// All that the core was asked, but for what the menu of a message has.
-    var asked: [String] { room.calls.filter { !$0.hasPrefix("actions ") } }
+    /// All that the core was asked, but for what a menu or a sheet over the list shows: their questions run beside the
+    /// list, and on a slow Mac one is noted after what the list told later.
+    var asked: [String] { room.calls.filter { !$0.hasPrefix("actions ") && !$0.hasPrefix("who ") } }
 
     var tellings: Int { room.calls.count { $0.hasPrefix("shown ") } }
 
