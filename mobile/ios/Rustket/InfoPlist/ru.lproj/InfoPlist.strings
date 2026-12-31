@@ -1,3 +1,4 @@
 /* The first is that of packaging/macos/InfoPlist. */
 "NSLocalNetworkUsageDescription" = "Rustket подключается к добавленным вами серверам рабочих пространств, в том числе в вашей локальной сети.";
+"NSCameraUsageDescription" = "Rustket использует камеру, когда вы делаете снимок для отправки.";
 "NSPhotoLibraryAddUsageDescription" = "Rustket добавляет изображение в вашу медиатеку, когда вы решаете его сохранить.";

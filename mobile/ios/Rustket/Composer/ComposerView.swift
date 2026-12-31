@@ -2,7 +2,7 @@ import RustketCore
 import RustketKit
 import UIKit
 
-/// All that rides on the keyboard, from top to bottom: a hairline, who is typing, `composer.line` with the bars of the
+/// All that rides on the keyboard, from top to bottom: a hairline, the files on their way, who is typing, `composer.line` with the bars of the
 /// quotes, the box "Also send to channel", and the row of field and buttons, or in their place a question: what was
 /// typed, its words and its button. It decides itself how high each part is; its owner gives it the room.
 final class ComposerView: UIView {
@@ -15,6 +15,8 @@ final class ComposerView: UIView {
         let list: CGFloat
         /// What lies over the list goes before the list does.
         var isTopOptional = false
+        /// Of the page. The files on their way take a third of it at most.
+        var page = CGFloat.greatestFiniteMagnitude
     }
 
     let field = MessageField()
@@ -22,6 +24,11 @@ final class ComposerView: UIView {
     /// There while the keyboard is on screen: with a list of no height nobody could drag the keyboard down. Its place
     /// is always kept, so that the field does not shift.
     let hideButton = UIButton(type: .system)
+    /// Beside the field, or under it at the largest sizes.
+    let attachButton = UIButton(type: .system)
+    /// A finger has opened its menu, and one of the ways was chosen there.
+    var attachOpened: () -> Void = {}
+    var attaches: (FileWay) -> Void = { _ in }
     /// Its owner lets it go as far as the screen does.
     let hairline = UIView()
 
@@ -33,6 +40,12 @@ final class ComposerView: UIView {
     private(set) var topFits = true
 
     private let typing = HostedView()
+    /// The files on their way. They scroll where not all of them have room.
+    let uploads = HostedView()
+    var uploadActs = UploadActs()
+    /// When a line there came, went or became another: its buttons, and those of the next one, may stand under a finger
+    /// that came for something else.
+    private var uploadsChangedAt: ContinuousClock.Instant?
     /// The line over the field and the bars of the quotes.
     let line = HostedLine()
     /// A question without the note behind it, never seen: how high its own words are.
@@ -82,6 +95,7 @@ final class ComposerView: UIView {
     private var heights = Heights()
 
     private struct Heights: Equatable {
+        var uploads: CGFloat = 0
         var typing: CGFloat = 0
         /// The line and the bars, as far as they are in sight.
         var line: CGFloat = 0
@@ -107,7 +121,10 @@ final class ComposerView: UIView {
     init() {
         super.init(frame: .zero)
         height.isActive = true
-        for part in [typing, line, ownWords, answer, also, field, prompt, hideButton, sendButton, hairline] {
+        for part in [
+            uploads, typing, line, ownWords, answer, also, field, prompt, hideButton, attachButton, sendButton,
+            hairline,
+        ] {
             addSubview(part)
         }
         ownWords.isHidden = true
@@ -123,6 +140,10 @@ final class ComposerView: UIView {
                 self?.hides()
                 self?.field.resignFirstResponder()
             }, for: .primaryActionTriggered)
+        attachButton.accessibilityIdentifier = "room.attach"
+        attachButton.isHidden = true
+        attachButton.showsMenuAsPrimaryAction = true
+        attachButton.addAction(UIAction { [weak self] _ in self?.attachOpened() }, for: .menuActionTriggered)
         field.layer.cornerRadius = Self.button / 2
         prompt.font = .preferredFont(forTextStyle: .body)
         prompt.adjustsFontForContentSizeCategory = true
@@ -167,6 +188,8 @@ final class ComposerView: UIView {
             typing.show(TypingWords(words: new.typing))
             typing.accessibilityElementsHidden = new.typing == nil
         }
+        if new.uploads != old.uploads { showUploads(from: old.uploads) }
+        if new.attach != old.attach { showAttach() }
         if new.line != old.line {
             line.show(new.line)
             if var own = new.line, own.more != nil {
@@ -190,6 +213,39 @@ final class ComposerView: UIView {
             showRow()
         }
         if (new.hasField, new.keepsPlace) != (old.hasField, old.keepsPlace) { look() }
+    }
+
+    private func showUploads(from old: [ComposerValue.Upload]) {
+        uploadsChangedAt = now()
+        var acts = uploadActs
+        acts.act = { [weak self] act, id in
+            guard let self else { return }
+            if let uploadsChangedAt, now() - uploadsChangedAt < QuestionGate.delay { return }
+            uploadActs.act(act, id)
+        }
+        uploads.show(UploadArea(rows: value.uploads, acts: acts), as: UploadRows(rows: value.uploads, acts: acts))
+    }
+
+    private func showAttach() {
+        setNeedsLayout()
+        guard let attach = value.attach else {
+            attachButton.menu = nil
+            return
+        }
+        attachButton.accessibilityLabel = attach.name
+        func entry(_ title: String, _ symbol: String, _ id: String, _ way: FileWay) -> UIAction {
+            let action = UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
+                self?.attaches(way)
+            }
+            action.accessibilityIdentifier = id
+            return action
+        }
+        attachButton.menu = UIMenu(
+            children: [
+                entry(attach.photos, "photo.on.rectangle", "attach.photos", .photos),
+                attach.camera.map { entry($0, "camera", "attach.camera", .camera) },
+                entry(attach.files, "folder", "attach.files", .files),
+            ].compactMap { $0 })
     }
 
     private func setAlso(_ on: Bool) {
@@ -328,6 +384,8 @@ final class ComposerView: UIView {
         sendButton.setImage(value.send == .waits ? nil : symbol, for: .normal)
         hideButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
         hideButton.setPreferredSymbolConfiguration(size(20, 26), forImageIn: .normal)
+        attachButton.setImage(UIImage(systemName: "plus.circle"), for: .normal)
+        attachButton.setPreferredSymbolConfiguration(size(24, 32), forImageIn: .normal)
         let scale = (arrow?.size.height ?? 0) / max(1, ring.intrinsicContentSize.height)
         ring.transform = CGAffineTransform(scaleX: scale, y: scale)
         setNeedsLayout()
@@ -355,8 +413,13 @@ final class ComposerView: UIView {
     }
 
     private func fieldWidth(_ isStacked: Bool) -> CGFloat {
-        let buttons = isField && !isStacked ? 2 * (Self.button + Self.gap) : 0
+        let buttons = isField && !isStacked ? before(isStacked) + Self.button + Self.gap : 0
         return max(0, bounds.width - 2 * fieldSide - buttons)
+    }
+
+    /// What the buttons before the field take of its width. Under it they take none.
+    private func before(_ isStacked: Bool) -> CGFloat {
+        isField && !isStacked ? (value.attach == nil ? 1 : 2) * (Self.button + Self.gap) : 0
     }
 
     /// Of the row, beside the field itself.
@@ -377,8 +440,7 @@ final class ComposerView: UIView {
     }
 
     /// The row goes first, then the box over it, which says where the text goes, then the line and 44 points of the
-    /// first bar, then what lies over the list, then the list,
-    /// then the rest of that bar, which can be scrolled to, then a field of more lines, then more bars, then a line that
+    /// first bar, then what lies over the list, then the list, then the files on their way, then the rest of that bar, which can be scrolled to, then a field of more lines, then more bars, then a line that
     /// gives way, then who is typing. All of it is decided by `least`: a field of more lines, too, leaves the list the
     /// row that it has beside one line. True: something has another height than before.
     func fit(_ room: Room) -> Bool {
@@ -422,11 +484,18 @@ final class ComposerView: UIView {
         // It must not hang on an optional top: the bar over the list comes and goes with the list.
         leavesList = room.height - (topFits && !room.isTopOptional ? room.top : 0) - least >= room.list
         if room.isTopOptional, topFits, room.height - room.top - least < room.list { topFits = !leavesList }
+        if !value.uploads.isEmpty {
+            let whole = uploads.size(width: bounds.width).height.rounded(.up)
+            let free = room.height - (topFits ? room.top : 0) - least - (leavesList ? room.list : 0)
+            let given = min(whole, room.page / 3, free).rounded(.down)
+            // Less than a button is of no use.
+            if given >= min(whole, Self.button) { new.uploads = given }
+        }
         if new.line > 0, first > 0 {
-            let most = room.height - bare - (topFits ? room.top : 0) - (leavesList ? room.list : 0)
+            let most = room.height - bare - (topFits ? room.top : 0) - (leavesList ? room.list : 0) - new.uploads
             new.line = max(new.line, min(whole, most.rounded(.down)))
         }
-        var left = room.height - (topFits ? room.top : 0) - new.line - new.answer - new.also
+        var left = room.height - (topFits ? room.top : 0) - new.line - new.answer - new.also - new.uploads
         if isRowShown {
             new.field = max(Self.button, field.height(width: fieldWidth(new.isStacked), room: left))
             if leavesList {
@@ -459,7 +528,8 @@ final class ComposerView: UIView {
             waitsForAlso = false
         }
         heights = new
-        height.constant = new.typing + new.line + new.answer + new.also + (new.field > 0 ? new.field + rest : 0)
+        height.constant =
+            new.uploads + new.typing + new.line + new.answer + new.also + (new.field > 0 ? new.field + rest : 0)
         setNeedsLayout()
         return true
     }
@@ -467,27 +537,34 @@ final class ComposerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let (width, size) = (bounds.width, Self.button)
-        typing.frame = CGRect(x: 0, y: 0, width: width, height: heights.typing)
+        uploads.frame = CGRect(x: 0, y: 0, width: width, height: heights.uploads)
+        uploads.isHidden = heights.uploads == 0
+        typing.frame = CGRect(x: 0, y: heights.uploads, width: width, height: heights.typing)
         (typing.isHidden, line.isHidden) = (heights.typing == 0, heights.line == 0)
         line.isLineShown = heights.hasLine
         answer.isHidden = heights.answer == 0
         // Under a question's typed text, over a field.
         let under = value.question != nil && heights.field > 0 ? heights.field + rest(false) : 0
-        line.frame = CGRect(x: 0, y: heights.typing + under, width: width, height: heights.line)
+        line.frame = CGRect(x: 0, y: typing.frame.maxY + under, width: width, height: heights.line)
         answer.frame = CGRect(x: 0, y: line.frame.maxY, width: width, height: heights.answer)
         also.isHidden = heights.also == 0
         also.frame = CGRect(x: 0, y: line.frame.maxY, width: width, height: heights.also)
         let isGone = heights.field == 0 || value.keepsPlace && field.isBlank
         (field.isHidden, sendButton.isHidden) = (isGone, isGone || !value.hasField)
         hideButton.isHidden = !(isKeyboardUp && value.hasField)
+        attachButton.isHidden = isGone || !value.hasField || value.attach == nil
         guard !isGone else { return }
-        let top = heights.typing + (value.question == nil ? heights.line : 0) + heights.also + Self.gap
-        let beside = isField && !heights.isStacked ? size + Self.gap : 0
+        let top = typing.frame.maxY + (value.question == nil ? heights.line : 0) + heights.also + Self.gap
+        let isStacked = heights.isStacked
         field.frame = CGRect(
-            x: fieldSide + beside, y: top, width: fieldWidth(heights.isStacked), height: heights.field)
+            x: fieldSide + before(isStacked), y: top, width: fieldWidth(isStacked), height: heights.field)
         // Beside its last line, or under it.
         let end = top + heights.field + (heights.isStacked ? Self.gap + size : 0)
-        hideButton.frame = CGRect(x: Self.side, y: end - size, width: size, height: size)
+        // The kept place of the one that is not always there is at the edge, or behind the other one under the field.
+        let places = [Self.side, Self.side + size + Self.gap]
+        let isFirst = !isStacked || value.attach == nil
+        hideButton.frame = CGRect(x: places[isFirst ? 0 : 1], y: end - size, width: size, height: size)
+        attachButton.frame = CGRect(x: places[isFirst ? 1 : 0], y: end - size, width: size, height: size)
         sendButton.frame = CGRect(x: width - Self.side - size, y: end - size, width: size, height: size)
         ring.center = CGPoint(x: size / 2, y: size / 2)
         let edges = field.textContainerInset
@@ -502,8 +579,8 @@ final class ComposerView: UIView {
     /// In the order in which they are read; what is not there is left out.
     override var accessibilityElements: [Any]? {
         get {
-            let parts = value.question == nil ? [typing, line, also, field] : [typing, field, line, answer]
-            return (parts + [hideButton, sendButton]).filter { !$0.isHidden }
+            let parts = value.question == nil ? [line, also, field] : [field, line, answer]
+            return ([uploads, typing] + parts + [hideButton, attachButton, sendButton]).filter { !$0.isHidden }
         }
         set {}
     }

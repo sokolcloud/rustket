@@ -57,6 +57,12 @@ enum Pictures {
         }
     }
 
+    /// The same for a small picture, in its turn.
+    @Sendable
+    static func small(_ file: URL, pixels: Int) async -> UIImage? {
+        await made(.row) { large(of: file.path, pixels: pixels) }
+    }
+
     private static func large(of path: String, pixels: Int) -> UIImage? {
         guard let file = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
             return nil

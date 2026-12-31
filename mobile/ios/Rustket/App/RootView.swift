@@ -92,6 +92,7 @@ struct ScreenView: View {
             pictures.empty()
         }
         .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp || app.isRoomCovered))
+        .environment(\.showsMessage) { [weak app] in app?.show($0) }
         .modifier(LeaveDialogs(app: app))
         .modifier(LinkWarningDialog(app: app))
     }

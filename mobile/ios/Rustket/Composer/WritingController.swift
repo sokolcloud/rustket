@@ -421,7 +421,8 @@ final class WritingController: UIViewController {
         let isOther = composer.fit(
             ComposerView.Room(
                 height: keyboardTop - view.safeAreaInsets.top, top: top,
-                list: leastList + (isTopOptional ? bottom : 0), isTopOptional: isTopOptional))
+                list: leastList + (isTopOptional ? bottom : 0), isTopOptional: isTopOptional,
+                page: view.bounds.height))
         return fitNewest() || isOther || moves
     }
 

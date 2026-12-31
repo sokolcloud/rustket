@@ -44,6 +44,34 @@ struct ComposerValue: Equatable, Unprinted {
         let isOn: Bool
     }
 
+    /// The names of the button that offers to choose files, and of its ways.
+    struct Attach: Equatable, Unprinted {
+        let name, photos, files: String
+        /// Nil: the phone has none.
+        let camera: String?
+    }
+
+    /// A file on its way, or one that did not get there; how much of it has gone is `UploadShare`'s.
+    struct Upload: Equatable, Identifiable, Unprinted {
+        let id: String
+        let name: String
+        let shows: UploadLine.Shows
+        /// In grey, or why it failed.
+        let text: String?
+        /// Under that.
+        var behind: String?
+        /// Nil: there is no such button. The words, and what they are by ear.
+        var retry: Button?
+        /// "Cancel" or "Discard".
+        let end: Button
+        /// By ear: a ring stands in the buttons' place.
+        var busy: String?
+
+        struct Button: Equatable, Unprinted {
+            let text, spoken: String
+        }
+    }
+
     enum Sending {
         /// As far as the text is not blank.
         case on
@@ -95,6 +123,10 @@ struct ComposerValue: Equatable, Unprinted {
     var chosen: ComposerModel.Chosen?
     /// Over the field of a thread; nil: there is none.
     var also: Also?
+    /// Beside the field; nil: nothing can be sent with a message here.
+    var attach: Attach?
+    /// Over all else, with a field or without.
+    var uploads: [Upload] = []
     /// The person has come to write: the field gets the keyboard.
     var wantsField = false
     /// Without it nothing can be written. A text that stands there can still be read, chosen and copied.

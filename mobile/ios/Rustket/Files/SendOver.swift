@@ -1,0 +1,191 @@
+import RustketKit
+import SwiftUI
+import UIKit
+
+/// Shows the system's pages on which files are chosen, and the sheet with the chosen ones while the model has it open,
+/// with the room's page as their owner: one at a time, and nothing while the room is not the page on top. `RoomOver`
+/// does the same for what belongs to a message; the model lets only one of the two have something.
+@MainActor
+final class SendOver {
+    private static let pause = Duration.milliseconds(100)
+    /// So long the menu of the button may take to go.
+    private static let mostWait = Duration.seconds(3)
+
+    private weak var page: WritingController?
+    private weak var model: RoomModel?
+    /// Nothing of a message lies over the page.
+    private let isFree: () -> Bool
+    private var chooser: FileChooser?
+    /// A way was chosen, and its page is not there yet.
+    private var opening: Task<Void, Never>?
+    /// The question about the camera's permission.
+    private var blocked: UIViewController?
+    private var shown: HostedPage?
+    private var watch: Task<Void, Never>?
+    /// The field had the keyboard before the button was touched. It gets it back at the end of all that follows.
+    private var hadKeyboard = false
+    /// Something was shown or asked for, and its end has not been seen to yet.
+    private var isBegun = false
+    /// The person has come from the button: VoiceOver goes back there.
+    private var isFromButton = false
+
+    var drawing: TimelineDrawing?
+    /// How a size is written.
+    var sizes: RowContext?
+    var openSettings: @MainActor () -> Void = {}
+
+    init(_ page: WritingController, _ model: RoomModel, isFree: @escaping () -> Bool) {
+        (self.page, self.model, self.isFree) = (page, model, isFree)
+    }
+
+    /// Nothing is there, nor on its way.
+    var isIdle: Bool { !isBusy && model?.sheet.isOpen != true }
+    private var isBusy: Bool { chooser != nil || opening != nil || blocked != nil || shown != nil }
+
+    /// The button's menu comes, before the system may take the keyboard away for it.
+    func touched() { if !isBusy { hadKeyboard = page?.field.isFirstResponder == true } }
+
+    func choose(_ way: FileWay) {
+        guard !isBusy, let model, model.mayAttach, !model.isCovered else { return }
+        (isBegun, isFromButton) = (true, true)
+        page?.keepCovered()
+        opening = Task { [weak self] in
+            // The menu is still there: the system would show nothing over it.
+            let end = ContinuousClock.now + Self.mostWait
+            while self?.page?.isPresentedOver == true, .now < end, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            let mayOpen = way == .camera ? await Self.mayUseCamera() : true
+            guard let self, !Task.isCancelled else { return }
+            opening = nil
+            open(way, mayOpen: mayOpen)
+        }
+    }
+
+    private static func mayUseCamera() async -> Bool {
+        if let isAllowed = FileChooser.camera.isAllowed { return isAllowed }
+        return await FileChooser.camera.ask()
+    }
+
+    private func open(_ way: FileWay, mayOpen: Bool) {
+        guard let page, let model, !isAway, model.mayAttach, !model.isCovered, !page.isPresentedOver,
+            page.view.window != nil
+        else { return ends() }
+        page.field.closeKeyboard()
+        if mayOpen {
+            let chooser = FileChooser(way, for: model.sheet)
+            self.chooser = chooser
+            page.present(chooser.page, animated: true)
+        } else if let texts = drawing?.texts {
+            let alert = UIAlertController(
+                title: nil, message: texts.resolve(L10n.mobile_attach_camera_blocked), preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: texts.resolve(L10n.app_close), style: .cancel))
+            alert.addAction(
+                UIAlertAction(title: texts.resolve(L10n.mobile_push_open_system), style: .default) { [weak self] _ in
+                    self?.openSettings()
+                })
+            blocked = alert
+            page.present(alert, animated: true)
+        }
+        look()
+    }
+
+    /// Pictures were pasted into the field.
+    func paste(_ pictures: [NSItemProvider]) {
+        guard !isBusy, let model, model.mayAttach, !model.isCovered else { return }
+        hadKeyboard = page?.field.isFirstResponder == true
+        isFromButton = false
+        ChosenFiles.take(pictures, from: .clipboard, into: model.sheet)
+        follow()
+    }
+
+    /// The room is not the page on top any more, or goes.
+    private var isAway: Bool { model.map { $0.isUnderPage || $0.isLeft || $0.isEnded } ?? true }
+
+    /// Brings what is on screen in line with the model. Asked at each change of the page, and while something is there or
+    /// waits: of the end of a page the system tells in more ways than one, and of some not at all.
+    func follow() {
+        guard let page else { return }
+        if let other = chooser?.page ?? blocked {
+            if other.presentingViewController == nil {
+                (chooser, blocked) = (nil, nil)
+            } else {
+                if isAway { RoomOver.leave(other) }
+                return look()
+            }
+        }
+        let isWanted = model?.sheet.isOpen == true && !isAway
+        if let shown {
+            if shown.isShown {
+                if !isWanted { shown.goes() }
+                return look()
+            }
+            self.shown = nil
+        }
+        guard isWanted, let model else {
+            if isBegun, !isBusy { ends() }
+            return
+        }
+        // What of a message was there has to go first, and so has a menu.
+        if let texts = drawing?.texts, page.view.window != nil, isFree(), !page.isPresentedOver {
+            page.keepCovered()
+            page.field.closeKeyboard()
+            let next = made(model, texts)
+            (shown, isBegun) = (next, true)
+            next.show(over: page)
+        }
+        look()
+    }
+
+    private final class PageBox {
+        weak var page: SendPage?
+    }
+
+    private func made(_ model: RoomModel, _ texts: Texts) -> HostedPage {
+        let sheet = model.sheet
+        let box = PageBox()
+        let next = SendPage(
+            SendSheetView(sheet: sheet, sizes: sizes) { box.page?.isModalInPresentation = $0 }
+                .environment(\.texts, texts),
+            id: "send.sheet", isWhole: true,
+            isWanted: { [weak self] in box.page != nil && self?.shown === box.page },
+            closed: {})
+        next.pulledDown = { [weak sheet] in sheet?.close() }
+        box.page = next
+        return next
+    }
+
+    /// All has gone, and the person is on the page again.
+    private func ends() {
+        defer { (isBegun, hadKeyboard, isFromButton) = (false, false, false) }
+        guard let page, !isAway else { return }
+        if hadKeyboard {
+            page.bringKeyboardBack()
+        } else if isFromButton, !page.composer.attachButton.isHidden {
+            Say.changed(page.composer.attachButton)
+        }
+    }
+
+    private func look() {
+        guard watch == nil else { return }
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: Self.pause) } catch { return }
+                guard let self else { return }
+                follow()
+                // A sheet that waits under another page is asked for when that has gone.
+                guard isBusy || model?.sheet.isOpen == true && !isAway else { break }
+            }
+            self?.watch = nil
+        }
+    }
+
+    /// The room's page goes for good. What is in the sheet is the model's.
+    func goes() {
+        watch?.cancel()
+        opening?.cancel()
+        let pages = [shown, chooser?.page, blocked].compactMap { $0 }
+        (shown, chooser, blocked, opening) = (nil, nil, nil, nil)
+        for page in pages { RoomOver.leave(page, keepsAsking: true) }
+    }
+}

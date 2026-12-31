@@ -37,6 +37,7 @@ final class RoomStage {
                 }
             }
             .modifier(MessageBar(messages: app.messages, covered: false))
+            .environment(\.showsMessage) { app.show($0) }
             .environment(\.texts, shown.texts)
             .environment(\.notices, notices)
             .environment(\.scenePhase, shown.phase)
@@ -63,13 +64,13 @@ final class RoomStage {
     private let start = Date()
 
     /// `pictures`: with the app's own root around the rooms, which gives them these. `notices`: never the bundle's.
-    /// `disk`: for the files of messages.
+    /// `disk`: for the files of messages; `outgoing`, `cleaner`: for those that are sent.
     init(
         _ language: TextLanguage = .en, rooms: [RoomRow] = [Records.row(RoomStage.rid), Records.row("random")],
         size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light, hasOther: Bool = false,
         clock: ModelClock = .system, texts: (any TextFiles)? = nil, push: (any PushPlatform)? = nil,
         pictures: PictureLoaders? = nil, notices: NoticesFile? = nil, disk: any FileDisk = NoDisk(),
-        sound: (any SoundDriver)? = nil
+        outgoing: any OutgoingDisk = NoOutgoing(), cleaner: FileCleaner? = nil, sound: (any SoundDriver)? = nil
     ) async throws {
         for (id, account) in [("a", account), ("b", other)] {
             account.set(Records.info(id, username: "maya"))
@@ -84,7 +85,8 @@ final class RoomStage {
         core = FakeCore(hasOther ? [account, other] : [account])
         app = AppModel(
             core: core, pictures: pictures?.avatars, messagePictures: pictures?.messages, clock: clock, texts: texts,
-            disk: disk, sound: sound, push: push, pushName: "app", log: { _ in })
+            disk: disk, outgoing: outgoing, cleaner: cleaner, sound: sound, push: push, pushName: "app",
+            log: { _ in })
         shown = Shown(language)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
@@ -134,6 +136,11 @@ final class RoomStage {
     var model: RoomModel? {
         guard case .chat(let chat)? = app.places.last else { return nil }
         return app.room(chat)
+    }
+
+    /// The newest one with another header.
+    func lastTimeline(header: RoomHeader) throws -> TimelineSnapshot {
+        try XCTUnwrap(model?.newest).with(header: header)
     }
 
     func publish(_ timeline: TimelineSnapshot, in room: FakeRoom) async throws {

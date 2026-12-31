@@ -7,9 +7,7 @@ import UIKit
 final class SystemTime: SendingTime {
     /// The two calls of the system.
     struct Calls {
-        var start: @MainActor (_ isOver: @escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier = {
-            UIApplication.shared.beginBackgroundTask(withName: "send", expirationHandler: $0)
-        }
+        var start: @MainActor (_ isOver: @escaping @MainActor @Sendable () -> Void) -> UIBackgroundTaskIdentifier
         var end: @MainActor (UIBackgroundTaskIdentifier) -> Void = { UIApplication.shared.endBackgroundTask($0) }
     }
 
@@ -17,7 +15,7 @@ final class SystemTime: SendingTime {
     private var number = 0
     private var running: [Int: UIBackgroundTaskIdentifier] = [:]
 
-    init(_ calls: Calls = Calls()) { self.calls = calls }
+    init(_ calls: Calls = Calls(name: "send")) { self.calls = calls }
 
     func start(_ isOver: @escaping @MainActor () -> Void) -> Int {
         number += 1
@@ -34,5 +32,12 @@ final class SystemTime: SendingTime {
     func end(_ number: Int) {
         guard let task = running.removeValue(forKey: number) else { return }
         calls.end(task)
+    }
+}
+
+extension SystemTime.Calls {
+    /// Those of the system, under this name.
+    init(name: String) {
+        self.init(start: { UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: $0) })
     }
 }

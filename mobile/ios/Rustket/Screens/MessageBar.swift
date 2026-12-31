@@ -53,6 +53,7 @@ struct MessageBar: ViewModifier {
     @Environment(\.texts) private var texts
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.scenePhase) private var phase
+    @Environment(\.showsMessage) private var show
     @State private var height = CGFloat.infinity
     @State private var lowerBars = LowerBars()
     /// The newest message that was announced.
@@ -110,13 +111,30 @@ struct MessageBar: ViewModifier {
 
     private func card(_ message: ShownMessage) -> some View {
         AtMost(height: height / 2) {
-            MessageCard(text: message.text) { messages.close(message.id) }
+            MessageCard(message: message) {
+                show(message)
+            } close: {
+                messages.close(message.id)
+            }
         }
     }
 }
 
+extension EnvironmentValues {
+    /// Goes where the button of a short message leads.
+    var showsMessage: @MainActor (ShownMessage) -> Void {
+        get { self[ShowsMessageKey.self] }
+        set { self[ShowsMessageKey.self] = newValue }
+    }
+}
+
+private struct ShowsMessageKey: EnvironmentKey {
+    static let defaultValue: @MainActor (ShownMessage) -> Void = { _ in }
+}
+
 private struct MessageCard: View {
-    let text: LocalizedText
+    let message: ShownMessage
+    let show: () -> Void
     let close: () -> Void
 
     @Environment(\.texts) private var texts
@@ -143,22 +161,26 @@ private struct MessageCard: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
-            Text(verbatim: texts.resolve(text))
+            Text(verbatim: texts.resolve(message.text))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 8)
                 // Before "Close", whichever stands higher.
                 .accessibilitySortPriority(1)
                 .accessibilityIdentifier("message.text")
-            Button(action: close) {
-                Text(verbatim: texts.resolve(L10n.app_close))
-                    .fontWeight(.semibold)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(.rect)
-            }
-            .accessibilityIdentifier("message.close")
+            if let words = message.button { button(words, act: show).accessibilityIdentifier("message.show") }
+            button(L10n.app_close, act: close).accessibilityIdentifier("message.close")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 4)
+    }
+
+    private func button(_ words: LocalizedText, act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(verbatim: texts.resolve(words))
+                .fontWeight(.semibold)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(.rect)
+        }
     }
 }
 

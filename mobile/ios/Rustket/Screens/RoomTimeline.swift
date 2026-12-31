@@ -25,8 +25,11 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let value: ComposerValue
     /// The line over the field when not all of what was put in had room.
     let tooLong: String
-    /// Of what lies over the messages, of the viewer and of a file. Another answer brings the page up to date.
+    /// Of what lies over the messages, of the viewer and of a file, and whether there are chosen files. Another answer
+    /// brings the page up to date.
     let over: [Int?]
+    /// How the size of a file is written.
+    let sizes: RowContext?
     /// What lies over the page's upper end and over the composer.
     let top: CGFloat
     let bottom: CGFloat
@@ -41,6 +44,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let comesBack: @MainActor () -> Void
     /// Opens a card or a report; `back`: brings VoiceOver to where it was.
     let person: @MainActor (_ ask: PersonAsk, _ message: String?, _ back: @escaping @MainActor () -> Void) -> Void
+    /// To the app's page in the system's settings.
+    let openSettings: @MainActor () -> Void
 
     /// For what is said of files.
     fileprivate var context: RowContext? {
@@ -111,6 +116,8 @@ final class RoomKeeper {
     private var unput: Unput?
     /// What lies over the messages.
     let over: RoomOver
+    /// The files that are chosen, and their sheet.
+    let files: SendOver
     /// The choice of a quote whose bar has come.
     private var chosen: ComposerModel.Chosen?
     /// Of the edits that the person has chosen the last one for which the field was given the keyboard.
@@ -137,7 +144,8 @@ final class RoomKeeper {
     init(_ model: RoomModel) {
         self.model = model
         begun = model.writing.edit.begun
-        over = RoomOver(page, model)
+        let over = RoomOver(page, model)
+        (self.over, files) = (over, SendOver(page, model) { [weak over] in over?.isIdle ?? true })
         page.loadViewIfNeeded()
         page.isTopOptional = true
         let field = page.field
@@ -162,14 +170,32 @@ final class RoomKeeper {
             linesMove()
             model?.reading.goToNewest()
         }
-        page.isFree = { [weak self] in self.map { $0.over.isIdle && $0.model?.isUnderPerson != true } ?? true }
+        page.isFree = { [weak self] in self.map { $0.over.isIdle && $0.files.isIdle && $0.model?.isUnderPerson != true } ?? true }
+        page.composer.attachOpened = { [weak self] in self?.files.touched() }
+        page.composer.attaches = { [weak self] in self?.files.choose($0) }
+        field.pastedPictures = { [weak self] in self?.files.paste($0) }
+        page.composer.uploadActs = UploadActs { [weak model] in
+            model?.uploads.share(of: $0)
+        } percent: { [weak self] in
+            self?.texts?.resolve(L10n.mobile_uploads_progress(percent: "\($0)")) ?? String()
+        } act: { [weak self, weak model] act, id in
+            self?.linesMove()
+            switch act {
+            case .cancel: model?.uploads.cancel(id)
+            case .retry: model?.uploads.retry(id)
+            case .discard: model?.uploads.discard(id)
+            }
+        }
         page.composer.hides = { [weak self] in
             self?.page.leaveField()
             self?.linesMove()
         }
         page.composer.setsAlso = { [weak model] in model?.sendAlsoToRoom($0) }
         page.fieldCame = { [weak model] in model?.writing.fieldHasFocus() }
-        page.comesBack = { [weak self] in self?.comesBack() }
+        page.comesBack = { [weak self] in
+            self?.comesBack()
+            self?.files.follow()
+        }
         page.composer.removes = { [weak self, weak model] in
             self?.linesMove()
             model?.writing.composer.removeQuote($0)
@@ -220,13 +246,16 @@ final class RoomKeeper {
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
         show()
+        (files.drawing, files.sizes, files.openSettings) = (new.drawing, new.sizes, new.openSettings)
         over.follow()
+        files.follow()
     }
 
     /// The page goes for good. What stands in its field is the model's.
     func goes() {
         page.timeline?.goes()
         over.goes()
+        files.goes()
         link?.ends()
         link = nil
     }
@@ -300,10 +329,12 @@ final class RoomKeeper {
         // So do those that come or go by themselves: a tap that was meant for "Cancel" may find a message.
         if old.line?.cancel != nil && value.line?.cancel == nil
             || Set(old.bars.map(\.id)) != Set(value.bars.map(\.id)) || (old.also == nil) != (value.also == nil)
+            || old.uploads.map(\.id) != value.uploads.map(\.id)
         {
             linesMove()
         }
         if let line = old.edit?.id, value.edit?.id != line, page.composer.isEditHeard { left = line }
+        page.field.takesPictures = value.attach != nil
         page.show(value)
         if let stop = page.composer.stop() { Say.changed(stop) }
         followEdit()

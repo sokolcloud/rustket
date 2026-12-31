@@ -524,7 +524,7 @@ there are and what stays in place, the views only draw.
     its top is not given to it (`SoundBoxes`, which reads the headers alone: the time grows with the square of their
     number). Each other one is read on a thread of its own and given up after 10 s. At most two are read at once, whether
     or not somebody still waits; the next one waits for its turn within its own 10 s.
-- **Files that are sent** (`RustketKit/Files`; no view yet). `SendRules` has the rules of `mobile/rules/files.json`. An
+- **Files that are sent** (`RustketKit/Files`, `Rustket/Files`). `SendRules` has the rules of `mobile/rules/files.json`. An
   encrypted room has no button, since it has no field; a sheet that is open when a room becomes one goes by the tables.
   - The system gives a file only until its handler returns. `SendSheet.expect` makes a `FileSeat` for each chosen file,
     before the system has it; `FileSeat.take` runs on the handler's own thread and has the file when it returns. The
@@ -553,7 +553,21 @@ there are and what stays in place, the views only draw.
   - A failure elsewhere is a message with "Show" (`ShownMessage.button`, `AppModel.show`). What the end of a process cut
     off is named once, in front; nothing of it goes out by itself.
   - `AppModel.hasUploads` and `uploadsAreOver()` are for the time that the system gives in the background. When it
-    ends, nothing has failed: the core goes on at the return.
+    ends, nothing has failed: the core goes on at the return. `UploadTime` holds that background task, one for each way
+    out: it ends when the files are over, the system takes it back, or the app is in front again.
+  - The button "+" (`room.attach`) stands beside the field while `RoomModel.mayAttach`, in rooms and threads; at the
+    largest sizes under it, where it takes nothing from the text. Its menu leads to `FileChooser`: the system's pages for
+    photos and films and for files, neither of which needs a permission, and the camera, which does. `ChosenFiles`
+    fills the places: each `FileSeat` ends in `take`, within the system's handler, or in `fail`. Of a Live Photo the
+    picture goes. A pasted picture comes the same way (`MessageField.pastedPictures`); a text beside it stays a text,
+    and only the text is pasted.
+  - `SendOver` shows these pages and the sheet over the room's page, one at a time, and brings the keyboard back at the
+    end of all of it if the field had it before. While the room is not the page on top nothing of it is there; the
+    sheet is back with its page while `SendSheet.isOpen`. A pull closes it only when neither files nor words would be
+    lost.
+  - The strip is the uppermost part of `ComposerView`, with a field or without, a third of the page's height at most.
+    It gives way to the field, its line and one row of the list. `UploadShare` alone moves with a word of progress, so
+    that only that line is drawn anew. Its buttons rest after each change of the lines.
 - **The viewer** (`RustketKit/Viewer`, `Rustket/Viewer`). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
   `isCovered` says that something lies there. It goes through the pictures that the drawn rows show, oldest first;
   one in a quote is shown alone. The place is the message and the number of its attachment (`FilePlace`): the
@@ -852,6 +866,11 @@ What the walks find on the pages by its identifier:
 | `room.bottom` | why nothing can be written, in place of the field; at accessibility sizes a line at the list's end |
 | `room.note` | at accessibility sizes the note beside what was typed, below `room.bottom` |
 | `composer.field`, `composer.send`, `composer.keyboard` | the row; the last one hides the keyboard and is there with it |
+| `room.attach`, `attach.photos`, `attach.camera`, `attach.files` | the button beside the field, and its menu; no camera on a simulator |
+| `send.sheet`, `send.file.<number>`, `send.file.<number>.remove` | the sheet with the chosen files, from 1 |
+| `send.words`, `send.note`, `send.warning`, `send.cancel`, `send.go` | its field, "only the first", that they go unencrypted, and its two buttons |
+| `message.show` | the button of a short message that leads to a room; beside `message.close` |
+| `uploads`, `upload.<number>` with `.cancel`, `.retry`, `.discard` | the files on their way, from 1; how much has gone is the line's value |
 | `composer.line` | an error, a wait or a note over the field |
 | `composer.also` | the box "Also send to channel" over the field of a thread, a switch by ear |
 | `edit.bar`, `edit.words`, `edit.cancel` | the bar of the message that is edited, in place of the quotes: its words and its cross. "Save" is `composer.send` |
@@ -1391,7 +1410,8 @@ In `RustketKit/People/`, opened through `AppModel+People.swift`. What the rules 
 
 `PhotoPlace.clean(_:into:progress:)` in `RustketKit/Files/` takes the place out of a photo or a film that a person chose
 from the photos, took or pasted, and gives a `CleanFile`: a new file with a name of its own, its type and ending, its
-sides as it is shown. The caller decides what goes through it: a file from "Files" does not. Nothing calls it yet.
+sides as it is shown. The caller decides what goes through it: a file from "Files" does not. `PlaceCleaner`
+gives it to the app's model; a film that the system stopped behind another app is tried once more in front.
 
 - The bytes say what a file is, never its name or a given type. The chosen file is not changed; the new one lies in the
   folder whole or not at all, and is called `<id>.new.<ending>` until then. Who is cancelled hears of it at once; what is

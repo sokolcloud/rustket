@@ -50,6 +50,26 @@ final class UploadStripTests: SendFilesTestCase {
         XCTAssertEqual(model.uploads.lines, [])
     }
 
+    /// A word of progress changes the share of its file, and nothing that others are drawn from.
+    func testAShareMovesByItself() async throws {
+        let (model, room) = try await waiting("a", "b")
+        let strip = model.uploads
+        try room.upload("upload-1", .uploading, sent: 100)
+        try await shows(model, "upload-1", .progress)
+        let (still, first, second) = (strip.still, strip.share(of: "upload-1"), strip.share(of: "upload-2"))
+        XCTAssertEqual(still.map(\.id), ["upload-1", "upload-2"])
+        XCTAssertEqual(first?.percent, 10)
+        try room.upload("upload-1", .uploading, sent: 400)
+        try await waitUntil("more of it") { first?.percent == 40 }
+        XCTAssertEqual(strip.lines.first?.percent, 40)
+        XCTAssertEqual(strip.still, still)
+        XCTAssertTrue(strip.share(of: "upload-1") === first)
+        XCTAssertNil(second?.percent)
+        try room.upload("upload-1", nil)
+        try await waitUntil("one is left") { strip.still.map(\.id) == ["upload-2"] }
+        XCTAssertNil(strip.share(of: "upload-1"))
+    }
+
     /// The core was done with it before its call returned.
     func testASmallFileIsThereAtOnce() async throws {
         let (model, room) = try await open()

@@ -43,6 +43,13 @@ public struct UploadLine: Identifiable, Equatable, Sendable, Unprinted {
     public var behind: LocalizedText? { row.maybeSent ? L10n.room_composer_upload_maybe_there : nil }
 
     public func size(in context: RowContext) -> String? { AttachmentRules.size(row.size, context) }
+
+    fileprivate var still: UploadLine {
+        UploadLine(
+            row: UploadRow(
+                id: row.id, name: row.name, size: row.size, sent: 0, state: row.state, asks: row.asks,
+                maybeSent: row.maybeSent), limit: limit, isBusy: isBusy)
+    }
 }
 
 /// What is told by ear of the files of a page, each once.
@@ -65,14 +72,25 @@ public struct UploadSaid: Equatable, Sendable, Unprinted {
     }
 }
 
+/// How much of one file has gone, by itself: a view that shows this alone is drawn anew for this alone.
+@MainActor
+@Observable
+public final class UploadShare {
+    /// `UploadLine.percent`.
+    public fileprivate(set) var percent: Int?
+}
+
 /// The files of an open room or thread that are on their way or have failed, in the core's order.
 @MainActor
 @Observable
 public final class UploadStrip {
     public private(set) var lines: [UploadLine] = []
+    /// The same without how much has gone (`share(of:)`): others only when a line comes, goes or becomes another.
+    public private(set) var still: [UploadLine] = []
     public private(set) var said: UploadSaid?
 
     @ObservationIgnored private var rows: [UploadRow] = []
+    @ObservationIgnored private var shares: [String: UploadShare] = [:]
     @ObservationIgnored private var busy: Set<String> = []
     /// Those that the person has cancelled or thrown away.
     @ObservationIgnored private var dropped: Set<String> = []
@@ -85,6 +103,9 @@ public final class UploadStrip {
     init(around: RoomSurroundings, tracker: CallTracker, log: @escaping @Sendable (String) -> Void) {
         (self.around, self.tracker, self.log) = (around, tracker, log)
     }
+
+    /// Of a line; the same one for as long as it is there.
+    public func share(of id: String) -> UploadShare? { shares[id] }
 
     /// Of one on its way or that waits. It can arrive all the same.
     public func cancel(_ id: String) {
@@ -166,7 +187,17 @@ public final class UploadStrip {
 
     private func draw() {
         let next = rows.map { UploadLine(row: $0, limit: limit, isBusy: busy.contains($0.id)) }
-        if next != lines { lines = next }
+        guard next != lines else { return }
+        let ids = Set(next.map(\.id))
+        shares = shares.filter { ids.contains($0.key) }
+        for line in next {
+            let share = shares[line.id] ?? UploadShare()
+            shares[line.id] = share
+            if share.percent != line.percent { share.percent = line.percent }
+        }
+        let still = next.map(\.still)
+        if still != self.still { self.still = still }
+        lines = next
     }
 }
 

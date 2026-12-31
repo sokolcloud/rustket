@@ -16,7 +16,8 @@ enum CoreFactory {
         return try AppModel(
             log: log, window: BrowserSession(), pictures: pictures.avatars, messagePictures: pictures.messages,
             sendingTime: SystemTime(),
-            texts: HostFolders.texts(dirs), sound: PhoneSound(), push: push, pushName: pushName
+            texts: HostFolders.texts(dirs), cleaner: PlaceCleaner.cleaner, sound: PhoneSound(), push: push,
+            pushName: pushName
         ) {
             let rustket = try Rustket.withAppleKeychain(dirs: dirs, accessGroup: nil)
             if ownsKeychain { rustket.cleanFirstStart() }

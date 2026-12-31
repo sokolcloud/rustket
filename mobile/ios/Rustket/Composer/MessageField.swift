@@ -18,6 +18,13 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     var pasteFailed: (() -> Void)?
     /// The parts of what is pasted that are still loaded, and whether one of the others was all right.
     private var parts = (loading: 0, isFine: false)
+    /// Told of the pictures that somebody has pasted, when there was no text beside them.
+    var pastedPictures: (([NSItemProvider]) -> Void)?
+    private var pictures: [NSItemProvider] = []
+    /// Else "Paste" is not offered for a picture alone.
+    var takesPictures = false {
+        didSet { if takesPictures != oldValue { pasteConfiguration = accepted } }
+    }
     /// Something in the field is another than before, whoever has changed it.
     var changed: (() -> Void)?
     /// Its text has other lines now.
@@ -62,9 +69,6 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
             supportsAdaptiveImageGlyph = false
         }
         allowsEditingTextAttributes = false
-        // No page of the web alone: it is read by a browser's engine, which loads what the page names.
-        let accepted = UIPasteConfiguration(forAccepting: NSString.self)
-        accepted.addAcceptableTypeIdentifiers([UTType.rtf.identifier])
         pasteConfiguration = accepted
         accessibilityIdentifier = "composer.field"
         delegate = self
@@ -73,6 +77,14 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    /// No page of the web alone: it is read by a browser's engine, which loads what the page names.
+    private var accepted: UIPasteConfiguration {
+        let accepted = UIPasteConfiguration(forAccepting: NSString.self)
+        accepted.addAcceptableTypeIdentifiers(
+            [UTType.rtf.identifier] + (takesPictures ? [UTType.image.identifier] : []))
+        return accepted
+    }
 
     var isBlank: Bool { FieldRules.isBlank(text) }
 
@@ -284,6 +296,10 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
                 // Without the signs that stand for pictures.
                 put(words?.string.replacingOccurrences(of: "\u{FFFC}", with: ""), error)
             }
+        } else if takesPictures, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            pictures.append(provider)
+            item.setNoResult()
+            Task { [weak self] in self?.partEnded(isFine: false) }
         } else {
             put(nil, nil)
         }
@@ -292,7 +308,10 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     private func partEnded(isFine: Bool) {
         parts = (parts.loading - 1, parts.isFine || isFine)
         guard parts.loading == 0 else { return }
-        if !parts.isFine { pasteFailed?() }
+        // A text with pictures beside it, as of a web page, stays a text.
+        let pictures = pictures
+        self.pictures = []
+        if !parts.isFine { pictures.isEmpty ? pasteFailed?() : pastedPictures?(pictures) }
         parts.isFine = false
     }
 

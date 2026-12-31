@@ -92,8 +92,8 @@ class SheetPage: UIViewController, UIAdaptivePresentationControllerDelegate {
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { closed() }
 }
 
-/// A sheet of SwiftUI: half the screen or all of it.
-final class HostedPage: SheetPage {
+/// A sheet of SwiftUI: half the screen or all of it, or always all.
+class HostedPage: SheetPage {
     private let host: UIHostingController<AnyView>
     /// Never half the screen: the keyboard would leave nothing of it.
     private let isWhole: Bool
@@ -126,9 +126,9 @@ final class HostedPage: SheetPage {
     /// Half a screen of the largest text has hardly one whole line.
     private func fit() {
         guard let sheet = sheetPresentationController else { return }
-        let isLarge = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        sheet.detents = isLarge || isWhole ? [.large()] : [.medium(), .large()]
-        sheet.prefersGrabberVisible = true
+        let isLarge = isWhole || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        sheet.detents = isLarge ? [.large()] : [.medium(), .large()]
+        sheet.prefersGrabberVisible = !isWhole
     }
 }
 

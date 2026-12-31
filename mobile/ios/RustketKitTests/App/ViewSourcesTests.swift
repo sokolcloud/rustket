@@ -617,6 +617,7 @@ final class ViewSourcesTests: XCTestCase {
         XCTAssertEqual(code.ranges(of: "MessageBar(").count, 1)
         XCTAssertTrue(
             code.contains(".modifier(MessageBar(messages:app.messages,covered:app.browser.isUp||app.isRoomCovered))"))
+        XCTAssertTrue(code.contains(".environment(\\.showsMessage){[weakapp]inapp?.show($0)}"))
     }
 
     // The rules themselves, on invented sources

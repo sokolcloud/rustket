@@ -1,3 +1,4 @@
 /* The first is that of packaging/macos/InfoPlist. */
 "NSLocalNetworkUsageDescription" = "Rustket 会连接你添加的工作区服务器，包括本地网络中的服务器。";
+"NSCameraUsageDescription" = "Rustket 仅在你拍照发送时使用相机。";
 "NSPhotoLibraryAddUsageDescription" = "当你选择保存图片时，Rustket 会将其添加到你的照片中。";

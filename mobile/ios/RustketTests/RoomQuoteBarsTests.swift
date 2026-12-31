@@ -579,7 +579,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
             ids,
             [
                 "composer.line", "composer.cancel", "composer.quote.1", "composer.quote.1.remove", "composer.field",
-                "composer.send",
+                "room.attach", "composer.send",
             ])
         try await waitUntil("said") { !said.isEmpty }
         try await settle()

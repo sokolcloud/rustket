@@ -167,6 +167,9 @@ struct RoomPage: View, Unprinted {
         .onChange(of: model.reading.said) { _, said in
             if let said { Say.sentence(said.text, in: texts) }
         }
+        .onChange(of: model.uploads.said) { _, said in
+            if let text = said?.text { Say.sentence(text, in: texts) }
+        }
         .onOtherDates { changes += 1 }
     }
 
@@ -300,13 +303,21 @@ struct RoomPage: View, Unprinted {
             place == .list
             ? RoomTimeline.List(view: model.view, end: end, target: model.reading.target, lit: model.reading.lit)
             : nil
+        let me = account.state.me?.username ?? account.info.username
+        let sizes = model.header.map {
+            RowContext($0, formats: formats.rows, texts: texts, me: me, now: RowClock.now)
+        }
         return RoomTimeline(
             model: model, list: list,
             drawing: TimelineDrawing(
                 texts: texts, formats: formats, avatars: avatars, pictures: pictures, acts: acts),
-            value: ComposerValue(model, isLarge: isLarge, hasList: list != nil, in: texts),
+            value: ComposerValue(model, isLarge: isLarge, hasList: list != nil, in: texts, sizes: sizes),
             tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long),
-            over: [model.over?.number, model.viewer?.number, model.files.handed?.number],
+            over: [
+                model.over?.number, model.viewer?.number, model.files.handed?.number, model.sheet.isOpen ? 1 : nil,
+                model.isUnderPage ? 1 : nil,
+            ],
+            sizes: sizes,
             top: top, bottom: bottom
         ) { [place = $composer] in
             place.wrappedValue = $0
@@ -344,6 +355,8 @@ struct RoomPage: View, Unprinted {
             case .reportUser: if let message { app.report(authorOf: message, in: model) }
             }
             if model.isUnderPerson { stop?.back = back }
+        } openSettings: { [openURL] in
+            if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
         }
     }
 

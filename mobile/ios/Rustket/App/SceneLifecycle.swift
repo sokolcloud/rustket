@@ -9,11 +9,14 @@ struct SceneLifecycle: ViewModifier {
     let app: AppModel
 
     @Environment(\.scenePhase) private var phase
+    @State private var uploads = UploadTime()
 
     func body(content: Content) -> some View {
         content.onChange(of: phase, initial: true) { _, phase in
             switch phase {
-            case .active: app.scene(.active)
+            case .active:
+                uploads.back()
+                app.scene(.active)
             case .inactive: app.scene(.inactive)
             case .background: toBackground()
             @unknown default: break
@@ -23,6 +26,7 @@ struct SceneLifecycle: ViewModifier {
 
     /// iOS stops the process soon after this returns; the background task has to stand before that.
     private func toBackground() {
+        uploads.away(app)
         let time = BackgroundTime()
         guard let suspended = app.scene(.background) else { return time.end() }
         Task {
