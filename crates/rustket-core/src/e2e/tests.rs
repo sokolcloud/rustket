@@ -1550,6 +1550,128 @@ async fn new_keys_wait_until_their_passphrase_is_stored() {
     assert_eq!(next.pending_passphrase(), Some(shown));
 }
 
+/// The answer of an upload is lost and the upload itself reaches the server only
+/// after the next start has asked for the keys: the passphrase of the first one
+/// opens the backup, so it is neither replaced nor deleted.
+#[tokio::test]
+async fn an_upload_that_arrives_late_keeps_its_passphrase() {
+    let server = ServerId("srv".into());
+    for key_kept in [true, false] {
+        let api = MockApi::default();
+        let store = Arc::new(MemoryStore::new());
+        let first = manager(&api, &store);
+        first.start().await.unwrap();
+        let words = first.pending_passphrase().unwrap();
+        first.stop();
+        if !key_kept {
+            store.delete(&private_key_secret(&server, ME)).unwrap();
+        }
+
+        // The mock still says "no keys"; the first upload arrives now.
+        let gate = Arc::new(tokio::sync::Notify::new());
+        api.st().upload_gate = Some(gate.clone());
+        let next = manager(&api, &store);
+        let task = tokio::spawn({
+            let next = next.clone();
+            async move { next.start().await }
+        });
+        while !api.called("set_user_keys:held") {
+            tokio::task::yield_now().await;
+        }
+        {
+            let mut st = api.st();
+            let (public, envelope, _) = st.uploaded[0].clone();
+            st.my_keys = MyKeys {
+                public_key: Some(public),
+                private_key: Some(envelope),
+            };
+            st.keys_already_set = true;
+        }
+        gate.notify_one();
+        task.await.unwrap().unwrap();
+        assert_eq!(next.account_state(), AccountE2eState::SavePassword);
+        assert_eq!(next.pending_passphrase(), Some(words.clone()));
+        let stored = store.get(&pending_passphrase_secret(&server, ME)).unwrap();
+        assert_eq!(stored, Some(words.to_string()), "key kept: {key_kept}");
+        assert!(
+            store
+                .get(&private_key_secret(&server, ME))
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+/// A store in which writing a private key waits for a word on `go`.
+struct SlowStore {
+    mem: MemoryStore,
+    writing: std::sync::mpsc::Sender<()>,
+    go: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl SecretStore for SlowStore {
+    fn get(&self, key: &str) -> crate::secrets::Result<Option<String>> {
+        self.mem.get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> crate::secrets::Result<()> {
+        if key.ends_with("private_key") {
+            self.writing.send(()).unwrap();
+            self.go.lock().unwrap().recv().unwrap();
+        }
+        self.mem.set(key, value)
+    }
+    fn delete(&self, key: &str) -> crate::secrets::Result<()> {
+        self.mem.delete(key)
+    }
+}
+
+/// The key is being written when a logout comes: afterwards it is gone, and the
+/// passphrase only after a logout the user chose.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forced_logout_during_a_key_write_keeps_the_passphrase() {
+    let server = ServerId("srv".into());
+    let k = keys();
+    for forced in [true, false] {
+        let api = MockApi::default();
+        api.st().my_keys = MyKeys {
+            public_key: Some(k.my_public.clone()),
+            private_key: Some(k.my_envelope.clone()),
+        };
+        let (writing, held) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel();
+        let store = Arc::new(SlowStore {
+            mem: MemoryStore::new(),
+            writing,
+            go: Mutex::new(wait),
+        });
+        let pending = pending_passphrase_secret(&server, ME);
+        store.mem.set(&pending, &k.my_passphrase).unwrap();
+        let m = E2eManager::new(api, store.clone(), &server, ME, enabled(), config());
+        let task = tokio::spawn({
+            let m = m.clone();
+            async move { m.start().await }
+        });
+        tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(60)))
+            .await
+            .unwrap()
+            .unwrap();
+        if forced {
+            m.forced_logout().await;
+        } else {
+            m.logout().await;
+        }
+        go.send(()).unwrap();
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(E2eManagerError::Cancelled)
+        ));
+        let key = store.mem.get(&private_key_secret(&server, ME)).unwrap();
+        assert!(key.is_none(), "forced: {forced}");
+        let kept = store.mem.get(&pending).unwrap();
+        assert_eq!(kept.is_some(), forced);
+    }
+}
+
 #[tokio::test]
 async fn disabled_start_with_cached_key_is_read_only() {
     let k = keys();

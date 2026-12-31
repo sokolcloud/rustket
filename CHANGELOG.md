@@ -89,8 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop and Android apps: the first sign-in with end-to-end encryption no longer makes
   keys whose password it cannot keep. When the device's secret store refused the new
   password, the keys went to the server all the same, and after a restart the app asked for
-  a password that you may never have seen. Now it says that the secret store could not be
-  used, and "Retry" makes the keys.
+  a password that you may never have seen. Now it says that the encryption keys could not be
+  loaded, and "Retry" makes them. A new password is also no longer lost when the connection
+  breaks off while the keys are on their way to the server. Where Rustket keeps secrets only
+  in memory, save the new password before you close the app, as before.
 
 ## [0.7.0] - 2026-12-30
 

@@ -162,6 +162,8 @@ struct Inner<A: E2eApi> {
     /// Incremented by [`E2eManager::logout`]: secrets written by an operation
     /// that raced a logout are deleted again.
     logouts: AtomicU64,
+    /// Those the user did not choose ([`E2eManager::forced_logout`]), apart.
+    forced_logouts: AtomicU64,
     next_cell: AtomicU64,
     rooms: Mutex<HashMap<String, (u64, RoomCell)>>,
     /// Last `e2e.keyRequest` handled per room (debounce).
@@ -223,6 +225,7 @@ const KEY_REQUEST_DEBOUNCE: Duration = Duration::from_secs(3);
 struct Token {
     stops: u64,
     logouts: u64,
+    forced_logouts: u64,
 }
 
 /// A random `u64` (std's per-process random hasher keys mixed with a counter).
@@ -258,6 +261,7 @@ impl<A: E2eApi> E2eManager<A> {
                 account_op: tokio::sync::Mutex::new(()),
                 stops: AtomicU64::new(0),
                 logouts: AtomicU64::new(0),
+                forced_logouts: AtomicU64::new(0),
                 next_cell: AtomicU64::new(0),
                 rooms: Mutex::new(HashMap::new()),
                 key_requests: Mutex::new(HashMap::new()),
@@ -358,6 +362,7 @@ impl<A: E2eApi> E2eManager<A> {
         Token {
             stops: self.inner.stops.load(Ordering::SeqCst),
             logouts: self.inner.logouts.load(Ordering::SeqCst),
+            forced_logouts: self.inner.forced_logouts.load(Ordering::SeqCst),
         }
     }
 
@@ -373,11 +378,17 @@ impl<A: E2eApi> E2eManager<A> {
         }
     }
 
-    /// After writing secrets: if a logout happened meanwhile, delete them again.
+    /// After writing secrets: if a logout happened meanwhile, delete them again,
+    /// but the passphrase only after one the user chose, as the logout itself.
     async fn check_after_secret_write(&self, t: Token) -> Result<()> {
-        if self.inner.logouts.load(Ordering::SeqCst) != t.logouts
-            && let Err(e) = self.inner.secrets.clear().await
-        {
+        let deleted = if self.inner.logouts.load(Ordering::SeqCst) != t.logouts {
+            self.inner.secrets.clear().await
+        } else if self.inner.forced_logouts.load(Ordering::SeqCst) != t.forced_logouts {
+            self.inner.secrets.delete_private_key().await
+        } else {
+            Ok(())
+        };
+        if let Err(e) = deleted {
             tracing::warn!(error = %e, "cannot delete E2E secrets after logout");
         }
         self.check(t)

@@ -134,27 +134,12 @@ impl<A: E2eApi> E2eManager<A> {
             }
             // No usable cached key. A generated passphrase the user has not
             // saved yet survives a forced logout: it unlocks the backup again.
-            if let Some(pw) = pending.clone() {
-                let restored = self
-                    .unlock_envelope(&envelope, server_public.as_ref(), &pw)
-                    .await?;
-                self.check(t)?;
-                if let Some((key, jwk)) = restored {
-                    if let Err(e) = self.inner.secrets.set_private_key(&jwk).await {
-                        tracing::warn!(error = %e, "cannot cache the E2E key");
-                    }
-                    self.check_after_secret_write(t).await?;
-                    {
-                        let mut acc = lock(&self.inner.account);
-                        acc.public_key = Some(key.public_key());
-                        acc.private_key = Some(Arc::new(key));
-                        acc.server_public = Some(server_pub);
-                        acc.server_envelope = Some(envelope);
-                        acc.pending_passphrase = Some(pw);
-                    }
-                    self.became_ready(t, true).await;
-                    return Ok(());
-                }
+            if let Some(pw) = &pending
+                && self
+                    .restore(t, Some(server_pub.clone()), envelope.clone(), pw)
+                    .await?
+            {
+                return Ok(());
             }
             // Keys were created or reset elsewhere: drop the stale local
             // secrets (only what was read and found not to match).
@@ -180,14 +165,16 @@ impl<A: E2eApi> E2eManager<A> {
         }
 
         // No keys on the server: reuse a cached pair or create one, upload it
-        // with a fresh generated passphrase.
+        // with a generated passphrase.
         let pair = match cached_key {
             Some(k) => UserKeyPair::from_private(k),
             None => blocking(UserKeyPair::generate).await??,
         };
         let private_jwk = pair.private.to_jwk_string()?;
         let public_jwk = pair.public.to_jwk_string();
-        let passphrase = generate_passphrase();
+        // One that still waits here may belong to an upload whose answer was lost
+        // and that reaches the server only now: another would replace the only copy.
+        let passphrase = pending.unwrap_or_else(generate_passphrase);
         let envelope = {
             let (jwk, pw, uid) = (
                 private_jwk.clone(),
@@ -219,8 +206,17 @@ impl<A: E2eApi> E2eManager<A> {
             Ok(()) => {}
             Err(e) if e.api_error_code() == Some("error-keys-already-set") => {
                 // Another device uploaded keys meanwhile: unlock those instead.
-                let _ = self.inner.secrets.clear().await;
+                // Or it was an earlier upload of ours: its passphrase is kept here.
                 let theirs = self.inner.api.fetch_my_keys().await?;
+                self.check(t)?;
+                if let Some(envelope) = theirs.private_key.clone()
+                    && self
+                        .restore(t, theirs.public_key.clone(), envelope, &passphrase)
+                        .await?
+                {
+                    return Ok(());
+                }
+                let _ = self.inner.secrets.clear().await;
                 self.check(t)?;
                 {
                     let mut acc = lock(&self.inner.account);
@@ -248,6 +244,39 @@ impl<A: E2eApi> E2eManager<A> {
         }
         self.became_ready(t, true).await;
         Ok(())
+    }
+
+    /// Opens the server's backup with the generated passphrase kept here, which
+    /// the user has not saved yet. `false`: it does not open it, nothing changed.
+    async fn restore(
+        &self,
+        t: Token,
+        server_pub: Option<String>,
+        envelope: String,
+        passphrase: &Zeroizing<String>,
+    ) -> Result<bool> {
+        let public = (server_pub.as_deref()).and_then(|p| UserPublicKey::from_jwk_str(p).ok());
+        let restored = self
+            .unlock_envelope(&envelope, public.as_ref(), passphrase)
+            .await?;
+        self.check(t)?;
+        let Some((key, jwk)) = restored else {
+            return Ok(false);
+        };
+        if let Err(e) = self.inner.secrets.set_private_key(&jwk).await {
+            tracing::warn!(error = %e, "cannot cache the E2E key");
+        }
+        self.check_after_secret_write(t).await?;
+        {
+            let mut acc = lock(&self.inner.account);
+            acc.public_key = Some(key.public_key());
+            acc.private_key = Some(Arc::new(key));
+            acc.server_public = server_pub;
+            acc.server_envelope = Some(envelope);
+            acc.pending_passphrase = Some(passphrase.clone());
+        }
+        self.became_ready(t, true).await;
+        Ok(true)
     }
 
     async fn became_ready(&self, t: Token, save_password: bool) {
@@ -455,7 +484,7 @@ impl<A: E2eApi> E2eManager<A> {
     /// asks the user to save it again (web: the stored `e2e.randomPassword`
     /// survives logout).
     pub async fn forced_logout(&self) {
-        self.inner.logouts.fetch_add(1, Ordering::SeqCst);
+        self.inner.forced_logouts.fetch_add(1, Ordering::SeqCst);
         self.stop();
         if let Err(e) = self.inner.secrets.delete_private_key().await {
             tracing::warn!(error = %e, "cannot delete the cached E2E key");

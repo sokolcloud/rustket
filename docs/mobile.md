@@ -4825,7 +4825,9 @@ host's secret store, never in a file. New keys are uploaded only once the
 passphrase made for them is stored: the manager that made it is gone with the
 next suspension, and nobody could open the backup afterwards. A store that
 refuses it leaves the account `Failed { Storage }`, the server without keys,
-until `encryption_retry`. A sign-out the person chooses and the
+until `encryption_retry` or the next session (a resume, a start of the app).
+A store in memory (`MemoryForced`) takes it, and it goes with the process. A
+sign-out the person chooses and the
 removal of the server delete both, with the token (the same pending
 deletion and retry as the token's); a sign-out the server ended deletes the
 key and keeps the passphrase, the only copy, for the next sign-in, and so

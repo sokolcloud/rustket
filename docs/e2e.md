@@ -709,7 +709,11 @@ Rustket mapping:
   New keys are uploaded only once the passphrase generated for them is stored: nobody has seen it
   yet, and lost it would leave a backup that nobody can open. When the store refuses it the start
   fails as for a read error below; a store that refuses only the private key stops nothing, since
-  the stored passphrase opens the backup at the next start.
+  the stored passphrase opens the backup at the next start. A store that lives only in memory (the
+  memory-only policy, no usable keyring) takes it: the user has to save it before the app ends.
+  A passphrase that still waits is used again for the next upload and never replaced: an upload whose
+  answer was lost may reach the server after the next start has found no keys there. So when the
+  server says `error-keys-already-set`, the waiting passphrase is tried on its backup first.
   A secret store read error is never treated as "no cached key" (nothing is deleted; the start
   fails; it is retried only by the user's Retry, since each attempt may show the system unlock
   prompt, while a failed `e2e.fetchMyKeys` is retried with backoff and on resync). The public key
