@@ -59,6 +59,9 @@ final class TextStore {
     private var moving: Set<Int> = []
     /// Those about which the core was asked in this session, whether it has answered or not.
     private var answered: Set<Int> = []
+    /// Those that were read from the file before the core's first answer. It was asked without them, and yet its answer
+    /// counts for them: each is older than the question.
+    private var early: Set<Int> = []
     private(set) var coreWord: CoreWord
     /// It has said that it cannot read what it has, and has not answered yet.
     private(set) var isCoreUnread = false
@@ -310,6 +313,7 @@ final class TextStore {
         for reply in replies where states[reply.number] != nil {
             if let id = reply.id { known.remove(id) }
             answered.remove(reply.number)
+            early.remove(reply.number)
             states[reply.number] = .left
         }
         unwatched()
@@ -438,7 +442,8 @@ final class TextStore {
     /// False: nothing of it is new.
     private func covers(_ asked: Set<Int>) -> Bool {
         let before = answered.count
-        answered.formUnion(asked.intersection(numbered))
+        answered.formUnion(asked.union(early).intersection(numbered))
+        early = []
         return answered.count > before
     }
 
@@ -742,7 +747,7 @@ final class TextStore {
     }
 
     private func forgetCore() {
-        (known, named, lost, answered) = ([], [:], [], [])
+        (known, named, lost, answered, early) = ([], [:], [], [], [])
         (coreWord, isCoreUnread) = (asksCore ? .waits : .known, false)
     }
 
@@ -997,8 +1002,9 @@ final class TextStore {
                 states[numbers] = .left
             }
             messages = before + messages
-            // They are older than the core's answer, which has named all that it had.
-            if coreWord == .known { _ = covers(Set(before.map(\.number))) }
+            // They are older than the core's answer, which has named all that it had, or will.
+            early = Set(before.map(\.number))
+            if coreWord == .known { _ = covers([]) }
             let read = KeptTexts(user: texts.user, drafts: texts.drafts, messages: before, edits: texts.edits)
             onDisk = read
             stays.hold(read)

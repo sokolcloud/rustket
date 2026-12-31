@@ -606,6 +606,39 @@ final class ThreadGoneTests: ThreadTestCase {
         try await nothingIsLeft(in: next, "Almonds\nWalnuts\nZucchini!")
     }
 
+    /// The core has thrown the reply away, and the process ends before we know. The next one asks the core before it has
+    /// read our file: whichever of the two comes first, the reply comes back.
+    private func startsAnew(isAnswerFirst: Bool) async throws {
+        _ = try await leavesAll()
+        let answers = Gate()
+        prepares = {
+            $0.answerKept {
+                await answers.pass()
+                return []
+            }
+        }
+        var reads: Gate?
+        try await restart { reads = disk.hold(.read) }
+        try await waitUntil("asked") { a.askedForKept == 1 }
+        if isAnswerFirst {
+            answers.open()
+            try await waitUntil("its answer") { a.takenKept == 1 }
+            try XCTUnwrap(reads).open()
+            try await waitUntil("read") { isMarked() }
+        } else {
+            try XCTUnwrap(reads).open()
+            try await waitUntil("read") { isMarked() }
+            answers.open()
+            try await waitUntil("its answer") { a.takenKept == 1 }
+        }
+        let room = try await comesBack()
+        try await nothingIsLeft(in: room, "Almonds\nWalnuts\nZucchini")
+    }
+
+    func testTheCoreAnswersBeforeOurFileIsRead() async throws { try await startsAnew(isAnswerFirst: true) }
+
+    func testOurFileIsReadBeforeTheCoreAnswers() async throws { try await startsAnew(isAnswerFirst: false) }
+
     /// The composer outlives the page, and the next page asks for nothing.
     func testAnAnswerThatComesAfterTheRoomWasLeft() async throws {
         let (room, thread, id) = try await leavesAll()
