@@ -260,8 +260,14 @@ extension Walk {
 extension Walk {
     /// The place of the picture is where nothing covers it; one that is higher than that begins there.
     func reachPicture(_ id: String, _ number: Int = 0) async throws {
-        let place = placeOfPicture(id, number)
+        try await reachPlace(placeOfPicture(id, number), "the picture in \(id)")
+    }
+
+    /// The same of any part of a row.
+    func reachPlace(_ place: XCUIElement, _ what: String) async throws {
         var (last, isOlder, ends) = ([FrameLog.Frame.Line](), true, 0)
+        // A list that swings past the place and back again is led ever more gently.
+        var (before, part) = (CGFloat(0), CGFloat(1))
         for _ in 0..<60 {
             try await needRest()
             let free = free
@@ -269,8 +275,11 @@ extension Walk {
                 let frame = place.frame
                 if free.contains(frame) || frame.height > free.height && abs(frame.minY - free.minY) <= 40 { return }
                 let way = frame.height > free.height ? free.minY + 20 - frame.minY : free.midY - frame.midY
-                let distance = min(max(abs(way), 24), free.height * 0.6)
-                drag(by: way < 0 ? -distance : distance, in: free, velocity: distance < 100 ? .slow : .default)
+                if way * before < 0 { part = max(part / 2, 0.25) }
+                before = way
+                let distance = min(max(abs(way) * part, 24), free.height * 0.6)
+                let isGentle = distance < 100 || part < 1
+                drag(by: way < 0 ? -distance : distance, in: free, velocity: isGentle ? .slow : .default)
                 continue
             }
             let lines = try frame.lines ?? []
@@ -282,7 +291,7 @@ extension Walk {
             last = lines
             scroll(older: isOlder)
         }
-        throw Stuck(what: "the picture in \(id) cannot be brought to where nothing covers it")
+        throw stuck("\(what) cannot be brought to where nothing covers it")
     }
 
     func doubleTap(at point: CGPoint) async throws {

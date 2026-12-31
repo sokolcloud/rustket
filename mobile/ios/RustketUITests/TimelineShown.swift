@@ -90,7 +90,9 @@ struct TimelineShown {
         if lines.contains(where: { $0.id == id }) { faults.append("\(id) is there twice") }
         if id != "timeline.top", !Self.ofThread.contains(id) {
             if line.label.isEmpty { faults.append("\(id) has no words") }
-            if Self.named(cell).count > 1 { faults.append("\(id) is more than one element") }
+            // The player of a sound is one more for VoiceOver, with a value that it changes.
+            let parts = Self.named(cell).filter { !$0.identifier.hasSuffix(".player") }
+            if parts.count > 1 { faults.append("\(id) is more than one element") }
         }
         lines.append(Line(id: id, label: line.label, frame: line.frame))
     }

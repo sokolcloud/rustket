@@ -328,7 +328,7 @@ final class ChangeWalk: WalkCase {
                 [
                     ("leo", "r hqwctlepsufoOd"), ("own", "r hqctlepsfd"), ("quote", "r hqctlepsfd"),
                     ("pinned", "r hqctlePsufoOd"),
-                    ("starred", "r hqctlepSufoOd"), ("file", "r hqlepsfd"), ("sam", "r hqctlepsufoOd"),
+                    ("starred", "r hqctlepSufoOd"), ("file", "r hqlgepsfd"), ("sam", "r hqctlepsufoOd"),
                 ]
             ),
             (
@@ -353,7 +353,7 @@ final class ChangeWalk: WalkCase {
         let letters: [Character: Walk.Choice] = [
             "q": .quote, "w": .reactions, "c": .copy, "t": .select, "l": .link, "e": .edit, "p": .pin, "P": .unpin,
             "s": .star, "S": .unstar, "u": .unread, "h": .thread, "f": .follow, "F": .unfollow,
-            "o": .report, "O": .reportUser, "d": .delete,
+            "o": .report, "O": .reportUser, "d": .delete, "g": .share,
         ]
         for (room, messages) in rooms {
             try await walk.enter(room)

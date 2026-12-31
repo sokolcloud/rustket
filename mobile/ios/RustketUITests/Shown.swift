@@ -55,6 +55,8 @@ struct Shown {
     private(set) var hasMessageSheet = false
     /// The card of a person or a report is open.
     private(set) var hasPersonSheet = false
+    /// The page of a file that cannot be shown or the files to send are open.
+    private(set) var hasFileSheet = false
     /// An alert is open: the system draws it and holds the rest back.
     private(set) var hasAlert = false
     /// The list of the rooms shows.
@@ -71,7 +73,7 @@ struct Shown {
     static let idOfSuggestions = "SystemInputAssistantView"
     /// What was copied last, in that bar.
     private static let idOfPaste = "RecentPaste"
-    static let idsOfClose = ["display.close", "text.close", "sheet.close"]
+    static let idsOfClose = ["display.close", "text.close", "sheet.close", "file.close", "send.cancel"]
     private static let idsOfLines = ["composer.line", "composer.agree", "bar.jump", "bar.words"]
 
     init(_ snapshot: any XCUIElementSnapshot) {
@@ -158,6 +160,7 @@ struct Shown {
         if part.id == "composer.field" { hasField = true }
         if ["sheet.menu", "sheet.picker", "sheet.reacted"].contains(part.id) { hasMessageSheet = true }
         if ["card.sheet", "report.sheet"].contains(part.id) { hasPersonSheet = true }
+        if ["file.close", "send.sheet"].contains(part.id) { hasFileSheet = true }
         if part.id.hasPrefix("strip.") { strip.append(part.frame) }
         if Self.idsOfLines.contains(part.id) { lines.append(part.frame) }
         if part.id == Self.idOfSuggestions { suggestions.append(part.frame) }
@@ -177,9 +180,10 @@ struct Shown {
         }
     }
 
-    /// The system drops the identifiers in a menu.
+    /// The system's menu keeps no identifier but those of the files to share.
     private static func holdsChoices(_ element: any XCUIElementSnapshot) -> Bool {
         ["display.", "menu.", "quick."].contains(where: element.identifier.hasPrefix)
+            && !element.identifier.hasPrefix("menu.shareFile.")
             || element.children.contains(where: holdsChoices)
     }
 

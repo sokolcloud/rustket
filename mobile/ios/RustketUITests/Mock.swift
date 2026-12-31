@@ -28,6 +28,8 @@ struct Mock {
     /// `change`: all of those behind it.
     enum Asked: String {
         case options, login, rooms, avatars, history, read, sync, message, send, file
+        /// The two steps of a file that is sent.
+        case media, confirm
         /// The replies of a thread, and a room's list of threads.
         case thread, threads
         case change, react, edit, delete, pin, star, unread, follow

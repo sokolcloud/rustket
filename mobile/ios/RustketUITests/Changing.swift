@@ -61,16 +61,19 @@ extension Walk {
         fileprivate(set) var quick: [Bool] = []
         /// "Add reaction" behind them.
         fileprivate(set) var hasPicker = false
+        /// Entries that share one file of several, by its name.
+        fileprivate(set) var named = 0
         /// Entries that no text of the app has.
         fileprivate(set) var others = 0
 
-        var isOpen: Bool { !choices.isEmpty || !quick.isEmpty || others > 0 }
+        var isOpen: Bool { !choices.isEmpty || !quick.isEmpty || named + others > 0 }
     }
 
     func menu() throws -> Menu {
         var menu = Menu()
         let choices = try Dictionary(uniqueKeysWithValues: Choice.allCases.map { (try words($0.rawValue), $0) })
         let picker = try words("room_timeline.act_react")
+        let share = try beginning("mobile.files.share_named")
         let (react, given) = (
             try beginning("mobile.room.quick_reaction"), try beginning("mobile.room.quick_reaction_given")
         )
@@ -83,6 +86,8 @@ extension Walk {
                 menu.quick.append(true)
             } else if label.hasPrefix(react) {
                 menu.quick.append(false)
+            } else if label.hasPrefix(share) {
+                menu.named += 1
             } else {
                 menu.others += 1
             }
@@ -100,6 +105,7 @@ extension Walk {
         XCTAssertEqual(menu.quick.count, reacts ? 6 : 0, "\(what): the quick reactions", file: file, line: line)
         XCTAssertEqual(menu.quick.count { $0 }, given, "\(what): one's own among them", file: file, line: line)
         XCTAssertEqual(menu.hasPicker, reacts, "\(what): \"Add reaction\"", file: file, line: line)
+        XCTAssertEqual(menu.named, 0, "\(what): one of several files", file: file, line: line)
         XCTAssertEqual(menu.others, 0, "\(what): entries without a text of the app", file: file, line: line)
     }
 

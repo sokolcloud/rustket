@@ -191,6 +191,13 @@ extension Walk {
             } else if issue.type == .textClipped, shown.hasPersonSheet {
                 // Whole in the pictures, as in a message's sheet: over half the screen nearly every text there.
                 try note(name, type, issue.words, "\(place) (a person's sheet, whole in the picture)")
+            } else if issue.type == .textClipped, shown.hasFileSheet {
+                // Whole in the pictures, as in a person's sheet.
+                try note(name, type, issue.words, "\(place) (a sheet with files, whole in the picture)")
+            } else if issue.type == .sufficientElementDescription, shown.hasFileSheet, let part = issue.place,
+                part.type == .staticText, part.label.contains(".")
+            {
+                try note(name, type, issue.words, "\(place) (the name of a file)")
             } else if issue.type == .textClipped, language == "th", let part = issue.place, isWholeInThai(part) {
                 // Whole in the pictures. Likely the audit breaks Thai lines elsewhere than the system does.
                 try note(name, type, issue.words, "\(place) (Thai, whole in the picture)")
@@ -292,6 +299,9 @@ extension Walk {
         "36": 9,
         "37": 9,
         "38": 9,
+        "39": 71,
+        "40": 9,
+        "41": 9,
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
@@ -333,7 +343,7 @@ extension Walk {
     private static func keepsItsSize(_ part: Shown.Part) -> Bool {
         [
             "rooms.title", "room.title", "thread.bar", "thread.bell", "room.threads", "workspaces.menu",
-            "rooms.display", "rooms.account", "display.close", "sheet.close",
+            "rooms.display", "rooms.account", "display.close", "sheet.close", "file.close", "send.cancel",
         ].contains(part.id)
             || part.id.isEmpty && part.type == .staticText && part.label.count == 1
                 && part.label.allSatisfy(\.isLetter)
@@ -399,7 +409,12 @@ extension Walk {
         for item in shown.controls where item.id == "thread.bell" && isSmall(item) {
             try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the bar's button)")
         }
-        for control in shown.controls where control.id != "thread.bell" && isSmall(control) {
+        // The tree has its text alone. `writeWithFiles` taps beside that, in what is drawn as the field.
+        for item in shown.controls where item.id == "send.words" && isSmall(item) {
+            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the text in its field)")
+        }
+        let known = ["thread.bell", "send.words"]
+        for control in shown.controls where !known.contains(control.id) && isSmall(control) {
             let size = control.frame.size
             XCTFail("\(name): \(control.name) is only \(size.width) x \(size.height)", file: file, line: line)
         }

@@ -205,8 +205,13 @@ final class Walk {
         try? note(
             "stuck-\(method)", what,
             "fingers so far: \(came.count), the last at \(came.last ?? "no place")\(end)")
+        throw stuck(what)
+    }
+
+    /// The end of the walk, with a picture of what it saw last.
+    func stuck(_ what: String) -> Stuck {
         try? save("stuck-\(method)", picture: picture(), tree: tree())
-        throw Stuck(what: what)
+        return Stuck(what: what)
     }
 
     func need(_ element: XCUIElement, _ id: String) async throws {

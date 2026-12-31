@@ -16,6 +16,38 @@ extension Mock {
     }
 }
 
+/// What the app has sent.
+extension Mock {
+    /// A file that came in whole.
+    struct Upload: Decodable {
+        let rid: String
+        /// Nil: the server did not take it.
+        let file: String?
+        let tmid: String?
+        let size: Int
+        /// In characters, as those of the words with it.
+        let nameLength: Int
+        let textLength: Int
+        let captionLength: Int
+        let confirms: Int
+        let confirmed: Bool
+    }
+
+    private struct AllUploads: Decodable { let uploads: [Upload] }
+
+    /// In the order in which they came.
+    func uploads(_ server: Server) async throws -> [Upload] {
+        try JSONDecoder().decode(AllUploads.self, from: try await ask("GET", "uploads?id=\(server.id)")).uploads
+    }
+
+    /// The bytes that the server has of a file.
+    func file(_ server: Server, _ id: String) async throws -> Data {
+        try await Self.ask(
+            "GET", "/file-upload/\(id)/file", at: server.address,
+            headers: ["X-User-Id: \(server.user)", "X-Auth-Token: \(server.token)"])
+    }
+}
+
 /// What the user puts into a room from another device, past the app.
 extension Mock {
     private struct Uploaded: Decodable {
@@ -40,24 +72,26 @@ extension Mock {
             body: body)
     }
 
-    /// A PNG in the two steps of an upload; gives the message's id. `thread`: as a reply to this message.
+    /// A PNG, or a file of another type, in the two steps of an upload; gives the message's id. `thread`: as a reply to
+    /// this message.
     @discardableResult
     func upload(
-        _ server: Server, _ png: Data, as name: String, to rid: String, thread: String? = nil
+        _ server: Server, _ file: Data, as name: String, type: String = "image/png", to rid: String,
+        thread: String? = nil
     ) async throws -> String {
         let boundary = "the-end-of-a-part"
         let head =
             "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\n"
-            + "Content-Type: image/png\r\n\r\n"
-        let file = try JSONDecoder().decode(
+            + "Content-Type: \(type)\r\n\r\n"
+        let taken = try JSONDecoder().decode(
             Uploaded.self,
             from: try await asUser(
-                server, "rooms.media/\(rid)", Data(head.utf8) + png + Data("\r\n--\(boundary)--\r\n".utf8),
+                server, "rooms.media/\(rid)", Data(head.utf8) + file + Data("\r\n--\(boundary)--\r\n".utf8),
                 type: "multipart/form-data; boundary=\(boundary)")
         ).file
         var body: [String: Any] = ["msg": "", "description": ""]
         if let thread { body["tmid"] = thread }
-        let answer = try await asUser(server, "rooms.mediaConfirm/\(rid)/\(file.id)", try Self.json(body))
+        let answer = try await asUser(server, "rooms.mediaConfirm/\(rid)/\(taken.id)", try Self.json(body))
         return try JSONDecoder().decode(Posted.self, from: answer).message.id
     }
 

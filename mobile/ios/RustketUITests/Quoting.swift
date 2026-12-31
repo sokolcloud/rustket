@@ -12,6 +12,8 @@ extension Walk {
         case reactions = "room_timeline.act_reactions"
         case copy = "room_timeline.act_copy_text"
         case select = "mobile.room.select_text"
+        /// Of a message with one file.
+        case share = "mobile.files.share_file"
         case link = "room_timeline.act_copy_link"
         case edit = "room_timeline.act_edit"
         case pin = "room_timeline.act_pin"

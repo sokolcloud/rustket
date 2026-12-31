@@ -1693,7 +1693,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..38> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..41> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1774,6 +1774,9 @@ last is `stuck-<test>`.
 | `36-people-largest-ru` | dark, Russian, the largest text: the cards from end to end, a card that is read and that failed, the question, an action under way, done and half done, a report empty, near its limit, on its way and without an answer; also on a turned phone |
 | `37-viewer-light-en` | light, English, each test on a server of its own: the picture viewer (below): the ways into it (a picture there, on its way, one of two, in a thread, after "Show message") and what does not open it (a link beside it, a quote, a long press, a covered message); along the row to both ends, a new and a deleted message, an older page that fails, is asked for again and comes; two taps, two fingers, a finger over an enlarged one, a finger down; too large, missing, failed and tried again, no picture, a moving one; "Share": given up, drawn away, two quick taps, a file that is waited for; a turned phone, the home screen, a link from outside, signed out by the server |
 | `38-viewer-largest-ru` | dark, Russian, the largest text: the bars over a white, a black, a very wide and a very high picture, and these without the bars; too large, failed, on its way, "Share" that waits, two failures at once, no picture, deleted; all also on a turned phone |
+| `39-files-light-en` | light, English, each test on a server of its own: the files of messages: a PDF, a text, a table, one with a long name and a film on the system's pages, a sound in its row, others in the sheet for sharing, an empty one, one that is not there; stopped, failed and asked for again, two at once, how often each was asked for; a sound played, paused, moved, ended by another one, a film and the way out; "Share file" of one and of two; in a thread; a turned phone, a link from outside, a deleted message, signed out by the server |
+| `40-send-light-en` | light, English, each test on a server of its own: files chosen on the system's pages and sent: two photos with words, no place in what arrived; "Cancel" and a finger down on both pages; one that is too large, one of a type that is not taken, one that fails, goes again and is thrown away; a failure told in another room, the question before signing out; the sheet under another room and a thread; in a thread, a pasted picture, a room that takes none; the app put away meanwhile |
+| `41-files-largest-ru` | dark, Russian, the largest text: files in their rows, failed and on their way, a sound that waits, the page of one that cannot be shown, the sheet with one that cannot go, the strip with one on its way and one that has failed; all also on a turned phone |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1889,6 +1892,18 @@ there. A finger that stops the list is not walked: XCTest waits until the
 app is at rest before each touch, also one of the home screen's. The system's sheet follows only a slow finger on its
 head, and no walk goes further than the sheet: nothing is saved, no permission asked.
 
+The walks through files (passes 39 to 41; `Filing.swift`, `Sending.swift`, `PhoneFiles.swift`) go into pages of the
+system: QuickLook, the player of films, the sheet for sharing, the photos, "Files". Their buttons are found by the bars'
+identifiers and by their place in a bar, which iOS 26.5 and 27.3 both have, and no finger on them is in the app's record:
+a tap counts by what comes of it, and a lost one is made again with a line in `audit.txt`. The photos are those that every
+simulator has, and what arrived is read from the mock and searched for a place; that the phone's own ones have one is
+asserted beside it. The files are put into "On My iPhone" by the test, through the folders of the simulator on the Mac, and
+taken away at its end. `PassingWatch` looks into the app's `tmp` while a file is taken: the system's copy lies in
+`<bundle id>-Inbox`, which `ChosenFiles.sweep` names. The pasted picture is put on the simulator's own pasteboard: with
+Simulator.app open and its "Automatically Sync Pasteboard" on it would be the Mac's too. Nothing is saved, and no
+permission asked. Not walked: the camera, which a simulator does not have, a file that is still being prepared, which ends
+by itself, and what the system does with a file that was shared.
+
 The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18, 21 and 22, and wherever
 something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
 stored, in their order, and the person's messages in the room as `rooms.history` gives them, by id, each once. `needSent`
@@ -1981,6 +1996,9 @@ instead. Nine more have a likely cause, not a proven one:
   | 36 | 9 |
   | 37 | 9 |
   | 38 | 9 |
+  | 39 | 71 |
+  | 40 | 9 |
+  | 41 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
