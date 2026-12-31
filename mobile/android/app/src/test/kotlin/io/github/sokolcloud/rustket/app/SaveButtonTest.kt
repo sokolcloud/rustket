@@ -133,7 +133,9 @@ class SaveButtonTest {
     private val edits: List<String> get() = room.calls.filter { it.startsWith("edit:") }
 
     private fun edit(s: RoomSession, id: String, words: String): ComposerState = runBlocking {
-        waitUntil("editing $id") { s.actions.beginEdit(id); composer.state.value.editing?.id == id }
+        // Asked for once: a second one still under way could begin the edit again after its save.
+        s.actions.beginEdit(id)
+        composer.state.await("editing $id") { it.editing?.id == id }
         now.addAndGet(ButtonRules.REST_MS)
         composer.type(words)
         composer.state.value
