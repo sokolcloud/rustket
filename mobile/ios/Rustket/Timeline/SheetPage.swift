@@ -12,6 +12,8 @@ class SheetPage: UIViewController, UIAdaptivePresentationControllerDelegate {
     private let closed: () -> Void
     /// All of it is on screen.
     var hasCome: () -> Void = {}
+    /// Whether the person may close it.
+    var mayClose: () -> Bool = { true }
     /// It is not on screen any more.
     var gone: () -> Void = {}
     /// It is to go once nobody pulls at it.
@@ -75,17 +77,25 @@ class SheetPage: UIViewController, UIAdaptivePresentationControllerDelegate {
         }
     }
 
+    func presentationControllerShouldDismiss(
+        _ presentationController: UIPresentationController
+    ) -> Bool { mayClose() }
+
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { closed() }
 }
 
 /// A sheet of SwiftUI: half the screen or all of it.
 final class HostedPage: SheetPage {
     private let host: UIHostingController<AnyView>
+    /// Never half the screen: the keyboard would leave nothing of it.
+    private let isWhole: Bool
 
     init(
-        _ content: some View, id: String, isWanted: @escaping () -> Bool, closed: @escaping () -> Void
+        _ content: some View, id: String, isWhole: Bool = false, isWanted: @escaping () -> Bool,
+        closed: @escaping () -> Void
     ) {
         host = UIHostingController(rootView: AnyView(content))
+        self.isWhole = isWhole
         super.init(isWanted: isWanted, closed: closed)
         view.accessibilityIdentifier = id
     }
@@ -109,7 +119,7 @@ final class HostedPage: SheetPage {
     private func fit() {
         guard let sheet = sheetPresentationController else { return }
         let isLarge = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        sheet.detents = isLarge ? [.large()] : [.medium(), .large()]
+        sheet.detents = isLarge || isWhole ? [.large()] : [.medium(), .large()]
         sheet.prefersGrabberVisible = true
     }
 }
@@ -121,7 +131,11 @@ extension HostedPage: CustomReflectable {
 
 /// The bar of such a sheet.
 struct SheetFrame<Content: View>: View {
-    let title: LocalizedText
+    /// Nil: it stands in the content.
+    var title: LocalizedText?
+    var closeName = L10n.app_close
+    /// The person may close it.
+    var closes = true
     let close: () -> Void
     @ViewBuilder let content: Content
 
@@ -136,14 +150,29 @@ struct SheetFrame<Content: View>: View {
                 // Through a sheet of half height the messages below would shine: grey and red words could hardly be read.
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background { Color(.systemBackground).ignoresSafeArea() }
-                .navigationTitle(Text(verbatim: texts.resolve(title)))
+                .navigationTitle(Text(verbatim: title.map(texts.resolve) ?? String()))
                 .navigationBarTitleDisplayMode(.inline)
+                .modifier(BarEdge(isHard: title == nil))
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(action: close) { Text(verbatim: texts.resolve(L10n.app_close)) }
+                        Button(action: close) { Text(verbatim: texts.resolve(closeName)) }
+                            .disabled(!closes)
                             .accessibilityIdentifier("sheet.close")
                     }
                 }
+        }
+    }
+}
+
+/// Without a title the system gives the bar no edge, and words would pass under its button.
+private struct BarEdge: ViewModifier {
+    let isHard: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectStyle(isHard ? .hard : nil, for: .top)
+        } else {
+            content
         }
     }
 }

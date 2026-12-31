@@ -40,6 +40,9 @@ public struct RichRun: Equatable, Sendable, Unprinted {
     /// It is covered until the spoilers of the row are shown.
     let isSpoiler: Bool
 
+    /// What a tap opens: `link`, or the card of `person` by `PersonLink`.
+    public var tap: URL? { link ?? person.flatMap(PersonLink.to) }
+
     init(
         _ text: String, style: RunStyle = [], role: RunRole = .plain, link: URL? = nil, person: String? = nil,
         isSpoiler: Bool = false
@@ -97,6 +100,23 @@ public struct RichBlock: Equatable, Sendable, Unprinted {
         self.kind = kind
         self.quoteDepth = quoteDepth
         self.runs = runs
+    }
+}
+
+/// A mention's way to a card, as a link of its text. It never leaves the app, and no message can hold one: of its
+/// addresses only those that `LinkRules` opens become links.
+public enum PersonLink {
+    private static let start = "rustket-person:"
+
+    static func to(_ username: String) -> URL? {
+        username.addingPercentEncoding(withAllowedCharacters: .alphanumerics).flatMap { URL(string: start + $0) }
+    }
+
+    /// The user name; nil: it is another link.
+    public static func person(_ link: URL) -> String? {
+        let address = link.absoluteString
+        guard address.hasPrefix(start) else { return nil }
+        return String(address.dropFirst(start.count)).removingPercentEncoding
     }
 }
 

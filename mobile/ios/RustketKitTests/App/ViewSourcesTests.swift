@@ -30,6 +30,8 @@ private enum ViewSourceRules {
     static let clipboard = "Rustket/App/Clipboard.swift"
     /// The only other file with a text view of UIKit: one in which nobody types.
     static let textPage = "Rustket/Timeline/TextPage.swift"
+    /// The only other field: that of a report. It never opens the keyboard by itself.
+    static let reportField = "Rustket/People/ReportField.swift"
     /// The only file with a font that does not grow: an avatar's letter fills a picture of a fixed size.
     static let avatar = "Rustket/Screens/Avatar.swift"
 
@@ -135,10 +137,11 @@ private enum ViewSourceRules {
                 "a room's reading told outside TimelineWitness.swift")
         }
         if file != field, !file.hasPrefix("Rustket/Debug/") {
-            let isReadOnly =
-                file == textPage && code.contains("isEditable = false") && !code.contains("isEditable = true")
+            let hasView =
+                file == reportField
+                || file == textPage && code.contains("isEditable = false") && !code.contains("isEditable = true")
             forbid(
-                isReadOnly ? #/\bUITextField\b/# : #/\bUITextView\b|\bUITextField\b/#,
+                hasView ? #/\bUITextField\b/# : #/\bUITextView\b|\bUITextField\b/#,
                 "a field outside MessageField.swift")
             forbid(#/\bbecomeFirstResponder\b/#, "the keyboard opened without a tap")
         }
@@ -680,6 +683,11 @@ final class ViewSourcesTests: XCTestCase {
             XCTAssertEqual(lines(source, file: page).count, 1, source)
         }
         XCTAssertEqual(lines("\(text)\na.becomeFirstResponder()", file: page).count, 1)
+        let report = "Rustket/People/ReportField.swift"
+        XCTAssertEqual(lines("final class A: UITextView {}", file: report), [])
+        for source in ["let field = UITextField()", "a.field.becomeFirstResponder()"] {
+            XCTAssertEqual(lines(source, file: report).count, 1, source)
+        }
         let old = "field.layoutManager.glyphRange(for: a)"
         XCTAssertEqual(lines(old, file: "Rustket/Composer/MessageField.swift").count, 1)
         XCTAssertEqual(lines("field.resignFirstResponder()\nfield.textLayoutManager?.usageBounds"), [])

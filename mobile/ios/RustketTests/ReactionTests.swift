@@ -44,6 +44,8 @@ final class ReactionTests: RoomReadingTestCase {
         var last: String?
         acts.chip = { last = "\($1) \($0.emoji.name(9))" }
         acts.showWho = { last = "who \($0)" }
+        // The next row begins with its author's name.
+        acts.person = { _, _ in }
         let row = try frame(id)
         var y = -below
         while y < height {
@@ -74,6 +76,7 @@ final class ReactionTests: RoomReadingTestCase {
         try await openRoom([reacted("20"), reacted("21")])
         var taps = 0
         acts.chip = { _, _ in taps += 1 }
+        acts.person = { _, _ in }
         let end = try frame("20").maxY - ReactionsView.reach - 2
         try await TestFinger.tap(CGPoint(x: 80, y: end + 8.5), in: stage.window)
         XCTAssertEqual(taps, 0)

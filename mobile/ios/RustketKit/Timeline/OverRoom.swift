@@ -37,6 +37,12 @@ extension RoomModel {
     /// nothing else does.
     public var over: OverRoom? { laid ?? (viewer == nil && files.handed == nil ? asked : nil) }
 
+    /// The line of a message in the list.
+    public static func line(ofMessage id: String) -> String { TimelineLines.id(ofMessage: id) }
+
+    /// A person's card or a report lies over the page, or is about to.
+    public var isUnderPerson: Bool { around.isUnderPerson() }
+
     /// Not on the page that slides away from under another one of this room.
     private var asked: OverRoom? {
         let edit = writing.edit

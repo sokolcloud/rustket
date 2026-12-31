@@ -89,6 +89,24 @@ final class CardRulesTests: XCTestCase {
         XCTAssertTrue(runs(MentionRef(kind: .user, target: "leo"), spoiler: true).map(\.person) == [nil], "covered")
     }
 
+    func testAMentionIsALinkThatOnlyItsRowKnows() throws {
+        for name in ["leo", "l.e-o_1", "лео", "a/b?c#d%41 e", "@", "👍🏽"] {
+            let run = RichRun("@x", person: name)
+            XCTAssertTrue(run.tap.flatMap(PersonLink.person) == name)
+        }
+        XCTAssertNil(RichRun("x").tap)
+        let link = try XCTUnwrap(URL(string: "https://example.org/rustket-person:leo"))
+        XCTAssertTrue(RichRun("x", link: link, person: "leo").tap == link)
+        XCTAssertNil(PersonLink.person(link))
+        // A message that names one has no link there.
+        let row = R.row(R.rich(R.block(.paragraph, R.span("x", link: "rustket-person:leo"))))
+        let runs = RowValue(row, in: R.context()).face(startsGroup: true).parts.flatMap { part -> [RichRun] in
+            if case .text(let text) = part { text.blocks.flatMap(\.runs) } else { [] }
+        }
+        XCTAssertFalse(runs.isEmpty)
+        XCTAssertTrue(runs.allSatisfy { $0.tap == nil })
+    }
+
     /// Also of a row that is in one group with the one above, and whose picture is not drawn.
     func testEachMessageOffersItsAuthorsCardByEar() {
         let value = RowValue(R.row(), in: R.context())

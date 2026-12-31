@@ -39,6 +39,10 @@ final class TimelineActs {
     /// A tap on one of its reactions, and on "+3" behind them.
     var chip: (ReactionChip, String) -> Void = { _, _ in }
     var showWho: (String) -> Void = { _ in }
+    /// The card of somebody whom a message names, from its row.
+    var person: (PersonAsk, String) -> Void = { _, _ in }
+    /// The card of the other one of a direct message, and how VoiceOver comes back.
+    var partner: (@escaping @MainActor () -> Void) -> Void = { _ in }
     /// The same two of a message whose line has gone: whether it was deleted, or is only not loaded any more.
     var isDeleted: (String, Int64) -> Bool = { _, _ in true }
     /// Whether a ring stands in place of its buttons. Asked while a failed row is drawn, which is drawn anew with the

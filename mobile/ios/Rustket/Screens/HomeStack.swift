@@ -11,6 +11,7 @@ struct HomeStack: View {
     @Environment(\.texts) private var texts
     @AccessibilityFocusState private var onTitle: Bool
     @State private var hasLanded = false
+    @State private var stop = PersonStop()
 
     var body: some View {
         let connection = account.said.key(account.state)
@@ -29,7 +30,9 @@ struct HomeStack: View {
             }
             .wayLine(app, of: account, at: place)
         }
+        .environment(stop)
         .background { WayVoice(app: app, account: account) }
+        .background { PersonOverPage(app: app, account: account, stop: stop) }
         // On screen it is seen where it was done, by ear nowhere: also when the room has gone meanwhile.
         .onChange(of: account.lastDone?.number) { heard, _ in
             let new = account.lastDones.filter { $0.number > heard ?? 0 }

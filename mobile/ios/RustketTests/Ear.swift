@@ -16,8 +16,11 @@ enum Ear {
         /// Not their names alone: these can be done.
         var actions: [UIAccessibilityCustomAction] { object.accessibilityCustomActions ?? [] }
 
-        /// What the row does by itself, without what its menu offers.
-        var own: [UIAccessibilityCustomAction] { actions.filter { !Ear.menu.contains($0.name) } }
+        /// What the row does by itself, without what its menu offers and its author's card.
+        var own: [UIAccessibilityCustomAction] {
+            actions.filter { !Ear.menu.contains($0.name) && !Ear.isCard($0) }
+        }
+        var card: UIAccessibilityCustomAction? { actions.first(where: Ear.isCard) }
 
         /// The double tap.
         @discardableResult
@@ -26,13 +29,22 @@ enum Ear {
 
     /// The names in the menu of a message, in every language.
     static let menu = Set(
-        TextLanguage.allCases.flatMap { language in
-            let texts = Texts(directory: KitFiles.strings, language: language) { _ in }
-            return [
+        texts.flatMap {
+            [
                 L10n.room_timeline_act_quote, L10n.room_timeline_act_copy_text, L10n.mobile_room_select_text,
                 L10n.room_timeline_more,
-            ].map(texts.resolve)
+            ].map($0.resolve)
         })
+
+    /// "Leo: User info".
+    private static let card = texts.map { $0.resolve(L10n.room_panel_user_info) }
+    private static let texts = TextLanguage.allCases.map { language in
+        Texts(directory: KitFiles.strings, language: language) { _ in }
+    }
+
+    private static func isCard(_ action: UIAccessibilityCustomAction) -> Bool {
+        card.contains(where: action.name.hasSuffix)
+    }
 
     /// To be called before the view is made.
     static func listen() throws {

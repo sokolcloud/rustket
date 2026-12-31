@@ -129,6 +129,7 @@ public struct PersonCard: Equatable, Sendable, Unprinted {
     public var name: String { core.name.isEmpty ? core.username : core.name }
     /// Without the "@".
     public var username: String { core.username }
+    public var handle: String { "@" + core.username }
     public var avatarUrl: String { core.avatarUrl }
     public var letter: String? { AvatarRules.letter(name) }
     public var ground: UInt32 { AvatarRules.ground(name) }

@@ -3,6 +3,18 @@ import RustketKit
 import SwiftUI
 import UIKit
 
+/// Whose card, or what report, is asked for in a room.
+enum PersonAsk: Unprinted {
+    /// By `RowAuthor.id`.
+    case author(String)
+    /// By a user name.
+    case named(String)
+    /// The other one of a direct message.
+    case partner
+    case report
+    case reportUser
+}
+
 /// Shows what the model says lies over the messages of its room, with the room's page as its owner: one at a time, the
 /// next one once the last has left the screen.
 @MainActor
@@ -32,14 +44,15 @@ final class RoomOver {
     /// What was chosen in a sheet, for when that has gone.
     private var chosen: (() -> Void)?
     private var watch: Task<Void, Never>?
-    /// Of the question that is there.
-    private var gate: QuestionGate?
+    private var question: QuestionAlert?
     /// Of the page. A question about an edit can come where there is no list.
     var drawing: TimelineDrawing?
     /// "Mark unread" ends the page, which is the app's matter.
     var markUnread: @MainActor (String) -> Void = { _ in }
     /// "Reply in thread", which is the app's matter too.
     var replyInThread: @MainActor (String, Int64) -> Void = { _, _ in }
+    /// The app opens it, and knows when it has gone.
+    var opensPerson: @MainActor (PersonAsk, String?, @escaping @MainActor () -> Void) -> Void = { _, _, _ in }
 
     init(_ page: WritingController, _ model: RoomModel) { (self.page, self.model) = (page, model) }
 
@@ -85,10 +98,32 @@ final class RoomOver {
         case .follow: model.follow(true, threadOf: id, atMs: atMs)
         case .unfollow: model.follow(false, threadOf: id, atMs: atMs)
         case .delete: open { $0.askDelete(id, atMs: atMs) }
-        // The views of the people come next.
-        case .report, .reportUser: break
+        case .report: person(.report, id)
+        case .reportUser: person(.reportUser, id)
         case .quote, .copyText, .selectText: break
         }
+    }
+
+    // About a person
+
+    /// Opens the card or the report. `message`: where it was asked for.
+    func person(_ ask: PersonAsk, _ message: String) {
+        showPerson(ask, message) { [weak self] in self?.brings(to: RoomModel.line(ofMessage: message)) }
+    }
+
+    /// `back`: brings VoiceOver to where it was once nothing lies over the page any more. The first tap counts.
+    func showPerson(_ ask: PersonAsk, _ message: String?, back: @escaping @MainActor () -> Void) {
+        guard let model, !model.isUnderPerson else { return }
+        // By ear no menu has done so.
+        page?.keepCovered()
+        opensPerson(ask, message, back)
+    }
+
+    private func brings(to line: String) {
+        guard let page, page.viewIfLoaded?.window != nil, model?.isCovered == false, !page.isFieldAwaited,
+            let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: line))
+        else { return }
+        Say.changed(cell)
     }
 
     // What is there
@@ -162,8 +197,8 @@ final class RoomOver {
 
     private func hasGone(_ old: Shown, _ page: WritingController) {
         shown = nil
-        gate?.asks(false)
-        gate = nil
+        question?.goes()
+        question = nil
         if old.isViewer { model?.closeViewer(old.number) } else { model?.closeOver(old.number) }
         let chosen = chosen
         self.chosen = nil
@@ -171,7 +206,8 @@ final class RoomOver {
         guard !page.isPresentedOver else { return }
         chosen?()
         // One that was chosen brings VoiceOver to the field.
-        guard model?.isCovered == false, !page.isFieldAwaited, model?.isUnderPage != true else { return }
+        guard model?.isCovered == false, model?.isUnderPerson != true, !page.isFieldAwaited, model?.isUnderPage != true
+        else { return }
         if old.hadKeyboard { page.bringKeyboardBack() }
         if old.isOfEdit, model?.writing.edit.isOpen == true {
             if let stop = page.composer.editStop { Say.changed(stop) }
@@ -202,10 +238,11 @@ final class RoomOver {
         model?.closeOver()
         if let shown { Self.leave(shown.page, keepsAsking: true) }
         shown = nil
-        gate = nil
+        question?.goes()
+        question = nil
     }
 
-    private static func leave(_ page: UIViewController, keepsAsking: Bool = false) {
+    static func leave(_ page: UIViewController, keepsAsking: Bool = false) {
         if let page = page as? SheetPage { return page.goes() }
         // On its way it takes no word to go.
         if page.presentingViewController != nil, !page.isBeingPresented {
@@ -264,6 +301,8 @@ final class RoomOver {
                 model?.canReact == true
             } tap: { [weak model] in
                 model?.tap($0, of: id)
+            } card: { [weak self] in
+                self?.person(.named($0), id)
             } close: { [weak self] in
                 self?.close(number)
             }
@@ -271,7 +310,7 @@ final class RoomOver {
             next.hasCome = { [weak who] in who?.seen(tell) }
             return next
         case .delete:
-            let words = Asked(
+            let words = QuestionAlert.Words(
                 title: L10n.room_timeline_delete_title, text: L10n.room_timeline_delete_body,
                 yes: L10n.room_timeline_delete_confirm, no: L10n.room_timeline_cancel)
             return question(over, words, drawing) { [weak model] in
@@ -279,7 +318,7 @@ final class RoomOver {
                 model?.confirmDelete(number)
             }
         case .edit(let asked):
-            let words = Asked(title: asked.title, text: asked.text, yes: asked.yes, no: asked.no)
+            let words = QuestionAlert.Words(title: asked.title, text: asked.text, yes: asked.yes, no: asked.no)
             return question(over, words, drawing) { [weak model] in
                 if asked.kind == .delete { drawing.acts.deletes(id) }
                 model?.answer(asked.id, yes: true)
@@ -306,42 +345,17 @@ final class RoomOver {
 
     private func choose(_ number: Int, _ act: @escaping () -> Void) { close(number) { chosen = act } }
 
-    private struct Asked: Unprinted {
-        let title, text, yes, no: LocalizedText
-    }
-
-    /// Its yes works once it was before the person's eyes for a while: a second tap on "Delete" is not the yes.
     private func question(
-        _ over: OverRoom, _ words: Asked, _ drawing: TimelineDrawing, agreed: @escaping () -> Void
+        _ over: OverRoom, _ words: QuestionAlert.Words, _ drawing: TimelineDrawing, agreed: @escaping () -> Void
     ) -> UIAlertController {
-        let (number, texts) = (over.number, drawing.texts)
-        let alert = UIAlertController(
-            title: texts.resolve(words.title), message: texts.resolve(words.text), preferredStyle: .alert)
-        let gate = QuestionGate { [weak alert] in
-            guard let alert, let window = alert.viewIfLoaded?.window else { return false }
-            return !alert.isBeingPresented && !alert.isBeingDismissed && alert.presentedViewController == nil
-                && window.windowScene?.activationState == .foregroundActive
-        }
-        let yes = UIAlertAction(title: texts.resolve(words.yes), style: .destructive) {
-            [weak self] _ in
+        let number = over.number
+        let question = QuestionAlert(words, in: drawing.texts) { [weak self] in
             if self?.model?.over?.number == number { agreed() }
-        }
-        yes.isEnabled = false
-        let no = UIAlertAction(title: texts.resolve(words.no), style: .cancel) { [weak self] _ in
+        } no: { [weak self] in
             self?.model?.closeOver(number)
         }
-        alert.addAction(no)
-        alert.addAction(yes)
-        gate.asks(true)
-        self.gate = gate
-        Task { [weak gate, weak yes] in
-            while let gate, let yes {
-                let accepts = gate.accepts()
-                if yes.isEnabled != accepts { yes.isEnabled = accepts }
-                do { try await Task.sleep(for: Self.pause) } catch { return }
-            }
-        }
-        return alert
+        self.question = question
+        return question.page
     }
 }
 

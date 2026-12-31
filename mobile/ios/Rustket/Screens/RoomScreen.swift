@@ -38,6 +38,7 @@ struct RoomPage: View, Unprinted {
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
     @Environment(LowerBars.self) private var lowerBars: LowerBars?
+    @Environment(PersonStop.self) private var stop: PersonStop?
     @ScaledMetric(relativeTo: .body) private var row = LayoutRules.row
     @State private var acts = TimelineActs()
     @State private var opener = LinkOpener()
@@ -126,7 +127,7 @@ struct RoomPage: View, Unprinted {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 if model.chat.thread == nil {
-                    NoWider(than: titleRoom) { RoomTitle(account: account, model: model) }
+                    NoWider(than: titleRoom) { RoomTitle(account: account, model: model, acts: acts) }
                 } else if let thread = model.thread {
                     ThreadTitle(thread: thread)
                 }
@@ -333,6 +334,16 @@ struct RoomPage: View, Unprinted {
             guard left.wrappedValue else { return }
             left.wrappedValue = false
             Say.go(to: focus, named: ThreadListButton.id)
+        } person: { [app, stop, weak model] ask, message, back in
+            guard let model else { return }
+            switch ask {
+            case .author(let id): app.openCard(ofAuthor: id, in: model)
+            case .named(let name): app.openCard(named: name, in: model)
+            case .partner: app.openPartner(of: model)
+            case .report: if let message { app.report(message: message, in: model) }
+            case .reportUser: if let message { app.report(authorOf: message, in: model) }
+            }
+            if model.isUnderPerson { stop?.back = back }
         }
     }
 
@@ -455,34 +466,23 @@ struct RoomFacts: Unprinted {
 private struct RoomTitle: View {
     let account: AccountModel
     let model: RoomModel
+    let acts: TimelineActs
 
     @Environment(\.texts) private var texts
+    @AccessibilityFocusState private var isStop: Bool
 
     var body: some View {
+        // The other one of a direct message has a card, a room has none.
+        let hasCard = model.partner != nil
         if let facts = RoomFacts(account, model) {
             let words =
                 [RowRules.kindText(facts.kind)] + facts.marks.map(RowRules.markText)
                 + [facts.presence.map(RowRules.presenceText)].compactMap { $0 }
-            VStack(spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Image(systemName: facts.kind.symbol)
-                        .imageScale(.small)
-                    Text(verbatim: facts.name)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                    ForEach(facts.marks, id: \.self) { mark in
-                        Image(systemName: mark.symbol)
-                            .imageScale(.small)
-                            .foregroundStyle(Color(.secondaryText))
-                    }
-                }
-                .font(.headline)
-                if let presence = facts.presence {
-                    Text(verbatim: texts.resolve(RowRules.presenceText(presence)))
-                        .font(.caption)
-                        .foregroundStyle(Color(.secondaryText))
-                        .whole()
-                        .layoutPriority(1)
+            Group {
+                if hasCard {
+                    Button(action: open) { drawn(facts, isButton: true) }.buttonStyle(.plain)
+                } else {
+                    drawn(facts, isButton: false)
                 }
             }
             // The bar does not grow: a long name gives way to the line below it.
@@ -491,8 +491,41 @@ private struct RoomTitle: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: facts.name))
             .accessibilityValue(Text(verbatim: words.map(texts.resolve).joined(separator: ", ")))
-            .accessibilityAddTraits(.isHeader)
+            .accessibilityAddTraits(hasCard ? [.isHeader, .isButton] : .isHeader)
+            .accessibilityHint(Text(verbatim: hasCard ? texts.resolve(L10n.room_panel_user_info) : String()))
+            .accessibilityAction { open() }
+            .accessibilityFocused($isStop)
             .accessibilityIdentifier("room.title")
         }
     }
+
+    private func drawn(_ facts: RoomFacts, isButton: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Image(systemName: facts.kind.symbol)
+                    .imageScale(.small)
+                Text(verbatim: facts.name)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                ForEach(facts.marks, id: \.self) { mark in
+                    Image(systemName: mark.symbol)
+                        .imageScale(.small)
+                        .foregroundStyle(Color(.secondaryText))
+                }
+            }
+            .font(.headline)
+            if let presence = facts.presence {
+                Text(verbatim: texts.resolve(RowRules.presenceText(presence)))
+                    .font(.caption)
+                    .foregroundStyle(Color(.secondaryText))
+                    .whole()
+                    .layoutPriority(1)
+            }
+        }
+        // As much as a finger needs.
+        .frame(minWidth: isButton ? 44 : nil, minHeight: isButton ? 44 : nil)
+        .contentShape(.rect)
+    }
+
+    private func open() { if model.partner != nil { acts.partner { isStop = true } } }
 }

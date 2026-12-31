@@ -18,6 +18,7 @@ struct RowView: View, Unprinted {
     /// Between two rows of a group there are two of it, one of each: what the marks above and below the letters of
     /// some scripts need.
     @ScaledMetric(relativeTo: .body) private var air: CGFloat = 2
+    @State private var author = AuthorPlaces()
 
     #if DEBUG
         /// For a test: which message is drawn, or its reactions.
@@ -91,11 +92,32 @@ struct RowView: View, Unprinted {
         .environment(
             \.openURL,
             OpenURLAction { link in
-                acts.open(link)
+                if let name = PersonLink.person(link) {
+                    acts.person(.named(name), row.id)
+                } else {
+                    acts.open(link)
+                }
                 return .handled
             }
         )
     }
+
+    private var header: RowHeader? {
+        face.parts.lazy.compactMap { if case .header(let header) = $0 { header } else { nil } }.first
+    }
+
+    /// Of the author where picture and name stand; nil: a tap there opens nothing.
+    private var card: String? { header?.author.id }
+
+    private func tapped(_ place: CGPoint) {
+        if card != nil, author.has(place) {
+            asksForAuthor()
+        } else if isCovered {
+            acts.uncover(row.id)
+        }
+    }
+
+    private func asksForAuthor() { if let card { acts.person(.author(card), row.id) } }
 
     /// It has a spoiler that nobody has opened.
     private var isCovered: Bool { face.spoken.actions.contains { $0.kind == .uncover } }
@@ -117,18 +139,15 @@ struct RowView: View, Unprinted {
         case .copy: acts.choose(.copyText, row.id, atMs: row.atMs)
         case .selectText: acts.choose(.selectText, row.id, atMs: row.atMs)
         case .more: acts.more(row.id, row.atMs, nil)
-        // The views of the people come next.
-        case .author: break
+        case .author(let id): acts.person(.author(id), row.id)
         }
     }
 
     @ViewBuilder private var message: some View {
-        let header = face.parts.lazy.compactMap { part -> RowHeader? in
-            if case .header(let header) = part { return header } else { return nil }
-        }.first
+        let header = header
         if textSize.isAccessibilitySize {
             // Beside the avatar large words would have no room: only the name stands there.
-            VStack(alignment: .leading, spacing: 4) { parts(face.parts[...], avatar: true) }
+            lines(avatar: true)
                 // Without a name nothing is free but the margin.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topTrailing) {
@@ -137,15 +156,50 @@ struct RowView: View, Unprinted {
         } else {
             HStack(alignment: .top, spacing: 12) {
                 if let header {
-                    avatar(header.author).comesAtOnce()
+                    let more = AuthorPlaces.more(around: AuthorAvatar.side)
+                    avatar(header.author)
+                        .padding(more)
+                        .contentShape(.rect)
+                        .gesture(TapGesture().onEnded(asksForAuthor), including: card != nil ? .all : .subviews)
+                        .padding(-more)
+                        .comesAtOnce()
                 } else {
                     Color.clear.frame(width: AuthorAvatar.side, height: 1)
                         .overlay(alignment: .top) { ring(side: 16, isFramed: false).offset(y: 3) }
                         .comesAtOnce()
                 }
-                VStack(alignment: .leading, spacing: 4) { parts(face.parts[...]) }.whole()
+                lines().whole()
             }
         }
+    }
+
+    /// The author's gesture ends above the lines whose buttons reach over what is drawn of them.
+    private func lines(avatar: Bool = false) -> some View {
+        let all = face.parts
+        let end = all.firstIndex(where: \.isBelow) ?? all.endIndex
+        return VStack(alignment: .leading, spacing: 4) {
+            if end > all.startIndex {
+                takesAuthor(VStack(alignment: .leading, spacing: 4) { parts(all[..<end], avatar: avatar) })
+            }
+            parts(all[end...])
+        }
+    }
+
+    /// A finger needs more height than the author's name has, and finds it over the first words of the text, where a
+    /// link comes first.
+    private func takesAuthor(_ view: some View) -> some View {
+        let (side, top) = (AuthorPlaces.beside, startsGroup ? 8 + air : air)
+        return
+            view
+            .padding(.horizontal, side)
+            .padding(.top, top)
+            .contentShape(.rect)
+            .gesture(
+                SpatialTapGesture().onEnded { tapped($0.location) }, including: card != nil ? .all : .subviews
+            )
+            .coordinateSpace(.named(AuthorPlaces.space))
+            .padding(.horizontal, -side)
+            .padding(.top, -top)
     }
 
     /// With the ring over its corner, clear of the letter.
@@ -163,14 +217,14 @@ struct RowView: View, Unprinted {
         ForEach(parts.indices, id: \.self) { index in
             if avatar, case .header(let header) = parts[index] {
                 HStack(alignment: .top, spacing: 12) {
-                    self.avatar(header.author)
+                    self.avatar(header.author).place { [places = author] in places.picture = $0 }
                     part(parts[index]).whole()
                 }
             } else if case .reactions(let reactions) = parts[index] {
                 // Room for the finger: at the row's ends all of it, else what the parts' distance leaves.
                 self.reactions(reactions)
-                    .padding(.top, index == parts.startIndex ? ReactionsView.reach : 0)
-                    .padding(.bottom, index == parts.endIndex - 1 ? ReactionsView.reach : ReactionsView.reach - 4)
+                    .padding(.top, index == face.parts.startIndex ? ReactionsView.reach : 0)
+                    .padding(.bottom, index == face.parts.endIndex - 1 ? ReactionsView.reach : ReactionsView.reach - 4)
             } else {
                 part(parts[index])
             }
@@ -202,6 +256,8 @@ struct RowView: View, Unprinted {
 
     @ViewBuilder private func part(_ part: RowPart) -> some View {
         switch part {
+        case .header(let header):
+            HeaderParts(header: header, id: row.id, places: author)
         case .failed(let line):
             FailedParts(line: line, id: row.id, isRetrying: isRetrying) { acts.act($0, on: row) }
         case .inThread(let text):
@@ -210,6 +266,54 @@ struct RowView: View, Unprinted {
             wayToThread("thread") { ThreadParts(line: line) }
         default:
             PartView(part: part, show: { acts.show(row.id) })
+        }
+    }
+}
+
+extension RowPart {
+    /// Its buttons reach over what is drawn of them, and it stands under the words.
+    fileprivate var isBelow: Bool {
+        switch self {
+        case .reactions, .thread, .failed: true
+        default: false
+        }
+    }
+}
+
+/// Where the author's name stands among the lines of the row, and the picture where it is beside the name alone. No
+/// view reads it: nothing is drawn anew with it.
+@MainActor
+final class AuthorPlaces {
+    nonisolated static let space = "row"
+    /// As high and as wide as a finger needs.
+    private static let finger: CGFloat = 44
+    /// Half of what is between the two.
+    static let beside: CGFloat = 6
+
+    var picture: CGRect?
+    var name: CGRect?
+
+    static func more(around side: CGFloat) -> CGFloat { max(0, (finger - side) / 2) }
+
+    /// The row begins at 0: nothing reaches into the one above.
+    func has(_ place: CGPoint) -> Bool {
+        [picture, name].contains { one in
+            guard let one else { return false }
+            let area = one.insetBy(dx: -Self.beside, dy: min(0, (one.height - Self.finger) / 2))
+            let top = max(0, area.minY)
+            return (area.minX...area.minX + max(Self.finger, area.width)).contains(place.x)
+                && (top...top + area.height).contains(place.y)
+        }
+    }
+}
+
+extension View {
+    /// Tells where it stands in its row.
+    func place(_ told: @escaping (CGRect) -> Void) -> some View {
+        onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .named(AuthorPlaces.space))
+        } action: {
+            told($0)
         }
     }
 }

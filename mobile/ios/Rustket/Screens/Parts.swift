@@ -235,7 +235,12 @@ struct SecondaryButton: View {
         } label: {
             let text = WideLabel(text: busy ? busyLabel ?? label : label, busy: busy)
             // The system's red is too pale for words on its own tint.
-            if role == .destructive { text.foregroundStyle(Color(.errorText)) } else { text }
+            if role == .destructive {
+                // The system dims only words in a colour of its own.
+                text.foregroundStyle(Color(.errorText)).opacity(enabled || busy ? 1 : 0.4)
+            } else {
+                text
+            }
         }
         .buttonStyle(.bordered)
         .wideButton()

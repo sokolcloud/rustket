@@ -39,6 +39,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let openThread: @MainActor (_ message: String, _ atMs: Int64, _ toWrite: Bool) -> Void
     /// What lay over the page has gone, and it was no thread of one of its lines.
     let comesBack: @MainActor () -> Void
+    /// Opens a card or a report; `back`: brings VoiceOver to where it was.
+    let person: @MainActor (_ ask: PersonAsk, _ message: String?, _ back: @escaping @MainActor () -> Void) -> Void
 
     func makeCoordinator() -> RoomKeeper { RoomKeeper(model) }
 
@@ -60,6 +62,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.more = { [weak over] in over?.entries($0, $1, $2) }
         acts.chip = { [weak over] in over?.tap($0, $1) }
         acts.showWho = { [weak over] in over?.who($0) }
+        acts.person = { [weak over] in over?.person($0, $1) }
+        acts.partner = { [weak over] in over?.showPerson(.partner, nil, back: $0) }
         acts.offers = { [weak model] in model?.openMenu($0) }
         acts.state = { [weak model] in model?.state(of: $0) }
         acts.isDeleted = { [weak model] in model?.isDeleted($0, atMs: $1) ?? true }
@@ -146,7 +150,7 @@ final class RoomKeeper {
             linesMove()
             model?.reading.goToNewest()
         }
-        page.isFree = { [weak self] in self?.over.isIdle ?? true }
+        page.isFree = { [weak self] in self.map { $0.over.isIdle && $0.model?.isUnderPerson != true } ?? true }
         page.composer.hides = { [weak self] in
             self?.page.leaveField()
             self?.linesMove()
@@ -188,6 +192,7 @@ final class RoomKeeper {
         (value, tooLong, say, texts) = (new.value, new.tooLong, new.say, new.drawing.texts)
         page.stands = new.stands
         over.markUnread = new.markUnread
+        over.opensPerson = new.person
         over.drawing = new.drawing
         (openThread, isBack) = (new.openThread, new.comesBack)
         over.replyInThread = { [weak self] in self?.opensThread($0, $1, toWrite: true) }

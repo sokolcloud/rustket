@@ -105,6 +105,8 @@ struct ReactedSheet: View, Unprinted {
     /// Nobody can react in the room, or not to this message: a head is no button.
     let canReact: () -> Bool
     let tap: (ReactionChip) -> Void
+    /// Opens the card of a person, by their user name.
+    let card: (String) -> Void
     let close: () -> Void
 
     @Environment(\.texts) private var texts
@@ -163,7 +165,20 @@ struct ReactedSheet: View, Unprinted {
                 ForEach(lines) { line in
                     switch line {
                     case .head(let index, let group): head(group, index)
-                    case .person(let person, _): row(person)
+                    case .person(let person, _):
+                        if person.username.isEmpty {
+                            row(person)
+                        } else {
+                            Button {
+                                card(person.username)
+                            } label: {
+                                row(person)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint(Text(verbatim: texts.resolve(L10n.room_panel_user_info)))
+                        }
                     case .more(let count, _):
                         grey(texts.resolve(L10n.mobile_room_more_reactions(count: String(count))))
                             .frame(minHeight: finger)

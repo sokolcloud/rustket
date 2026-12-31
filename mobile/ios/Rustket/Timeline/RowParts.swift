@@ -9,8 +9,6 @@ struct PartView: View, Unprinted {
 
     var body: some View {
         switch part {
-        case .header(let header):
-            HeaderParts(header: header)
         case .collapsed(let line):
             VStack(alignment: .leading, spacing: 0) {
                 QuietLine(symbol: "eye.slash", text: line.text, isItalic: true)
@@ -55,8 +53,8 @@ struct PartView: View, Unprinted {
             FlowLayout { MarksView(marks: marks) }
         case .attachments(let nodes):
             AttachmentsView(nodes: nodes)
-        // `RowView` draws them with their buttons.
-        case .reactions, .failed, .inThread, .thread: EmptyView()
+        // `RowView` draws them with what can be tapped in them.
+        case .header, .reactions, .failed, .inThread, .thread: EmptyView()
         }
     }
 }
@@ -146,8 +144,11 @@ struct InThreadParts: View, Unprinted {
     var body: some View { QuietLine(symbol: "arrow.turn.down.right", text: text) }
 }
 
-private struct HeaderParts: View, Unprinted {
+struct HeaderParts: View, Unprinted {
     let header: RowHeader
+    /// The message's.
+    let id: String
+    let places: AuthorPlaces
 
     var body: some View {
         FlowLayout(spacing: 6, rowSpacing: 0) {
@@ -155,6 +156,8 @@ private struct HeaderParts: View, Unprinted {
                 Text(verbatim: header.author.name.name())
                     .font(.subheadline.bold())
                     .multilineTextAlignment(.leading)
+                    .place { [places] in places.name = $0 }
+                    .accessibilityIdentifier("row.\(id).author")
                     .comesAtOnce()
             }
             Text(verbatim: header.time)

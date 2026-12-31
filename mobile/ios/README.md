@@ -752,7 +752,7 @@ What the walks find on the pages by its identifier:
 | `room.<rid>`, `section.<id>`, `rooms.secrets` | the lines of the rooms |
 | `rooms.searching`, `rooms.loading`, `rooms.empty`, `rooms.none` | in place of the rooms |
 | `strip.<number>`, `strip.retry` | the strip, over the rooms and over a room |
-| `room.title` | a room's name in the bar; its value: the kind, the marks, the presence |
+| `room.title` | a room's name in the bar; its value: the kind, the marks, the presence. In a direct message it is a button to the card |
 | `room.opening` | the ring before the first messages |
 | `timeline.state` | the sentence in place of the messages, or the note on encryption above them |
 | `timeline.retry` | "Retry": of a page of older messages, or of a room that was not opened |
@@ -765,12 +765,21 @@ What the walks find on the pages by its identifier:
 | `viewer.page`, `viewer.picture` | the viewer; its picture, one element whose value tells place, state and zoom |
 | `viewer.close`, `viewer.title`, `viewer.position`, `viewer.share`, `viewer.play` | its bars, not there while they are hidden; the button of a moving picture is named by what it does next |
 | `viewer.said`, `viewer.retry`, `viewer.older`, `viewer.older.retry` | what is said of the picture, and of a page of older messages, each with its button |
+| `row.<message id>.author` | the author's name in the head of its row; the row is one element, so a UI test may find it only by its place |
 | `row.<message id>.busy` | the ring of a change that takes long, within its row |
 | `sheet.menu`, `sheet.picker`, `sheet.reacted` | what lies over the messages: the menu of a message, the emoji, who reacted; each with `sheet.close` |
 | `menu.<entry>` | an entry of the sheet, by its name in `MenuEntry` |
 | `quick.<n>`, `quick.more` | the quick reactions in it, from 0, and the way to all emoji |
 | `emoji.<group>.<n>` | an emoji to react with, both from 0 |
 | `reacted.<n>`, `reacted.retry` | the head of a reaction in "who reacted", from 0, and "Retry" |
+| `card.sheet` | the card of a person, with `sheet.close` |
+| `card.ring`, `card.failure`, `card.retry` | while it is read; why it was not; "Retry" |
+| `card.time`, `card.bio`, `card.message` | the local time, the text about oneself, "Message" |
+| `card.said` | how the last thing that was done to the person has ended |
+| `card.action.<action>` | what can be done, by its name in `mobile/rules/people.json`: `setOwner`, `mute`, `block`…; its value while it is under way: "Working…" |
+| `card.report` | "Report user" |
+| `report.sheet` | the sheet of a report; its "Cancel" is `sheet.close` |
+| `report.field`, `report.left`, `report.said`, `report.send` | its field, how many characters are left (from 100 on), why it was not sent, "Report" |
 | `bar.unread` | the bar over unread messages, its words `bar.jump`, or `bar.words` where nothing can be jumped to, and its ticks `bar.read` |
 | `way` | the thin line while a link or a quote is followed, or a room is waited for under the page |
 | `readrule.seen`, `readrule.open` | the two choices of "Mark rooms as read" in "My account" |
@@ -1232,6 +1241,21 @@ In `RustketKit/People/`, opened through `AppModel+People.swift`. What the rules 
   (`AccountCalls.openPerson`), not a case of `AskedRoom`, so that no link can do it.
 - The text of a report stands in `ReportModel` and in the call that sends it. It goes with the sheet, also while the report
   is on its way: then the end is told once.
+- `PersonOverPage` (`Rustket/People`) shows `People.over` over the whole stack of the workspace, by UIKit as `RoomOver`
+  does: a sheet that SwiftUI is asked for while another one leaves would get lost. So the menu, "who reacted" and the card
+  under "Report user" are gone before the next one comes. A report that the system takes away while it is on its way
+  comes again with its text. Afterwards VoiceOver goes to where the first of them was opened (`PersonStop.back`).
+- **The ways to a card**: the picture and the name take the finger 44 points high (`AuthorPlaces`); a link or a button that
+  lies there comes first, and a long press is the message's. An `@name` is a link of the text by `PersonLink`, which is
+  made here, opens nothing outside the row and is no address that a message can hold. "Who reacted" knows no ids, so its
+  people are asked for by their user names, and one without a name has no button.
+- A button on a card rests for `QuestionGate.delay` once anything has come, gone or changed there, and "Report" after a
+  report that failed: a second tap would do something else, or the same again.
+- `ReportField` hands its text to `ReportModel.edit` only while no word is being composed; "Report" ends the word first,
+  and sends nothing if its end had no room. Like every field it does not open the keyboard by itself.
+- The question of a card is `QuestionAlert`, as that before a message is deleted.
+- The bar does not grow with the text and would cut a long title, so the report has its title in the text, and the card
+  has none at the accessibility sizes. A sheet without a title gets a hard edge at its bar (`SheetFrame`).
 
 ### An edit
 
@@ -1502,6 +1526,8 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   appearance and text size back.
 - `RustketTests`: `FacadeTests` (bindings, ping, the secret stores, `serverInfo`), `AccountTests` (a
   workspace without servers, and an account of a REST stub that runs inside the test), `HostFoldersTests`,
+  people (`PersonWaysTests`: the ways to a card; `CardSheetTests`, `ReportSheetTests`; `PersonOverTests`: what lies below
+  and what takes them away; `PersonPicturesTests`, only with the folder of the pictures),
   the list of the rooms (`RoomCollectionTests`: changes; `RoomScrollTests`: touches, scrolls, a pulled list;
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
   a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to

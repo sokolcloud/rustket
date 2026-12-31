@@ -148,7 +148,7 @@ enum RunDrawing {
     }
 
     private static func attributes(_ run: RichRun) -> AttributeContainer {
-        var attributes = run.link.map(attributes(to:)) ?? AttributeContainer()
+        var attributes = run.tap.map(attributes(to:)) ?? AttributeContainer()
         let intents: [(RunStyle, InlinePresentationIntent)] = [
             (.bold, .stronglyEmphasized), (.italic, .emphasized), (.strike, .strikethrough), (.code, .code),
         ]
