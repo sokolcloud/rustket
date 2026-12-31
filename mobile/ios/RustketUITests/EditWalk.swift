@@ -419,7 +419,7 @@ final class EditWalk: WalkCase {
         let (own, draft, soon, tries) = (room.id("own-last"), "I bring the bread.", 0.6, 5)
         try await walk.openField()
         try await walk.write(draft)
-        var (text, asked) = (Self.last, [Asked]())
+        var (text, asked, times) = (Self.last, [Asked](), [Double?]())
         var place = walk.save.coordinate(withNormalizedOffset: .zero)
         for number in 1...tries {
             try await walk.edit(room.line("own-last"), holds: text)
@@ -435,11 +435,9 @@ final class EditWalk: WalkCase {
             try walk.note("button", "try \(number)", "the first finger after it changed \(Int(late * 1000)) ms later")
             try await walk.needDraftBack(draft)
             if late <= soon { break }
+            times.append(late)
             // A tap that came later may have been meant for "Send".
-            guard number < tries else {
-                throw Walk.Stuck(
-                    what: "this machine is too slow: \(tries) times no finger within \(soon) s of the change")
-            }
+            guard number < tries else { throw Walk.noFinger("finger after the change", soon: soon, late: times) }
         }
         // What the tap does would come by now.
         try await walk.expectChanges(server, asked)
@@ -485,6 +483,7 @@ final class EditWalk: WalkCase {
         let server = try await walk.enterReading("changes")
         try await walk.enter(room)
         let (soon, tries) = (0.6, 5)
+        var times: [Double?] = []
         for number in 1...tries {
             try await walk.quote(room.line("priya"))
             try await walk.edit(room.line("own-last"), holds: Self.last)
@@ -503,10 +502,9 @@ final class EditWalk: WalkCase {
                 "button", "try \(number)",
                 "the second finger on the cross \(late.map { "\(Int($0 * 1000)) ms later" } ?? "is not known")")
             if let late, late > 0, late <= soon { break }
+            times.append(late)
             // One that came later may have been meant for the quote's.
-            guard number < tries else {
-                throw Walk.Stuck(what: "\(tries) times no second finger within \(soon) s")
-            }
+            guard number < tries else { throw Walk.noFinger("second finger", soon: soon, late: times) }
             if walk.bars > 0 { try await walk.removeQuote(1) }
         }
         let went = try await walk.wait(2) { walk.bars == 0 }
@@ -529,6 +527,7 @@ final class EditWalk: WalkCase {
         let place = walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: button.midX, dy: button.midY))
         let (own, soon, tries) = (room.id("own-last"), 0.6, 5)
+        var times: [Double?] = []
         for number in 1...tries {
             try await walk.openMenu(room.line("own-last"))
             let (entry, mark) = (try walk.entry(.edit), walk.frames?.mark ?? 0)
@@ -544,9 +543,8 @@ final class EditWalk: WalkCase {
                 "button", "try \(number)",
                 "the finger after it changed \(late.map { "\(Int($0 * 1000)) ms later" } ?? "is not known")")
             if let late, (0...soon).contains(late) { break }
-            guard number < tries else {
-                throw Walk.Stuck(what: "\(tries) times no finger within \(soon) s of the change")
-            }
+            times.append(late)
+            guard number < tries else { throw Walk.noFinger("finger after the change", soon: soon, late: times) }
             // One that came later may have been meant for "Save".
             try await walk.needPageRest()
             if walk.isEditing {

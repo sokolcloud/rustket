@@ -58,7 +58,7 @@ final class WriteClosedWalk: WalkCase {
         let place = walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: send.midX, dy: send.midY))
         let (soon, tries) = (0.6, 5)
-        var isAgreed: () -> Bool = { false }
+        var (isAgreed, times): (() -> Bool, [Double?]) = ({ false }, [])
         for number in 1...tries {
             let late: Double
             // The taps come at a pace of their own: each try has the question at another point of it.
@@ -66,10 +66,8 @@ final class WriteClosedWalk: WalkCase {
             (late, isAgreed) = try await tapUntilAsked(walk, server, place, pause: pause)
             try walk.note("question", "try \(number)", "the first finger after it \(Int(late * 1000)) ms later")
             if late <= soon { break }
-            guard number < tries else {
-                throw Walk.Stuck(
-                    what: "this machine is too slow: \(tries) times no finger within \(soon) s of the question")
-            }
+            times.append(late)
+            guard number < tries else { throw Walk.noFinger("finger after the question", soon: soon, late: times) }
         }
         // Of the frames: whether the question is there is what this is about.
         let went = try await walk.wait(3, isAgreed)

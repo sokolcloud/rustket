@@ -12,6 +12,16 @@ final class Walk {
         var description: String { "the walk is stuck: \(what)" }
     }
 
+    /// What ends a test in which no finger came down within `soon` seconds after the change that it was meant for. Where
+    /// each was late the machine is too slow, and the test has proved nothing: it is skipped, not failed, for
+    /// `EditButtonTests`, `RoomEditTests` and `RoomComposerTests` hold the same rule by a clock of their own.
+    static func noFinger(_ what: String, soon: Double, late: [Double?]) -> any Error {
+        let times = late.map { $0.map { "\(Int($0 * 1000)) ms" } ?? "unknown" }.joined(separator: ", ")
+        let words = "\(late.count) times no \(what) within \(soon) s: \(times)"
+        guard late.allSatisfy({ $0.map { $0 > soon } == true }) else { return Stuck(what: words) }
+        return XCTSkip("this machine is too slow: \(words)")
+    }
+
     struct Missing: Error, CustomStringConvertible {
         let what: String
         var description: String { "\(what): run the walks with mobile/ios/walks.sh" }

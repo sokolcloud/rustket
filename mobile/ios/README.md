@@ -1585,13 +1585,14 @@ than 0.6 seconds proves nothing, since the button works after 0.8, and the walk 
 `button` in pass 29 says the same of the button between "Send" and "Save". A line `held | too slow` in pass 17 says that
 the finger on Notification Center was lifted before the last look at the server: another message comes under a finger
 that stays longer, three times at most, and numbers that were other than they should be stand in the line. After the
-last try both end as "this machine is too slow". A line `message.close | too slow` says that a message had gone by
-itself, after its 10 seconds, before the walk came to close it: "Close" was not tried there. `Control Center | lost
-drag` and `Notification Center | lost drag` say that it still lay over the app after the push that closes it, as one does
-that is still loading, and was pushed once more: three times at most, and only while the app says that it is covered. The
-app forgets who types after 15 seconds: while a picture or an audit of that line is made, the mock goes on saying it
-(`whileTyping`), and where the line only says that everything told before has come, it goes before the picture
-(`needToldBefore`).
+last try all say "this machine is too slow": pass 17 fails, passes 18 and 29 skip the test, with the times of all
+fingers in the reason, for `EditButtonTests`, `RoomEditTests` and `RoomComposerTests` hold the rest by a clock of their
+own. A line `message.close | too slow` says that a message had gone by itself, after its 10 seconds, before the walk
+came to close it: "Close" was not tried there. `Control Center | lost drag` and `Notification Center | lost drag` say
+that it still lay over the app after the push that closes it, as one does that is still loading, and was pushed once
+more: three times at most, and only while the app says that it is covered. The app forgets who types after 15 seconds:
+while a picture or an audit of that line is made, the mock goes on saying it (`whileTyping`), and where the line only
+says that everything told before has come, it goes before the picture (`needToldBefore`).
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 
