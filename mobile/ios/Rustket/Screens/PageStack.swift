@@ -24,7 +24,7 @@ struct PageStack<Place: Hashable & Sendable, Root: View, Page: View>: View {
         NavigationStack(
             path: Binding(
                 get: { pages.told(path) },
-                set: { if pages.isWay(from: path) { path = $0 } })
+                set: { if pages.isWay(from: path, to: $0) { path = $0 } })
         ) {
             root.background { finder(of: nil) }
                 .navigationDestination(for: Place.self) { place in
@@ -84,10 +84,13 @@ private final class Pages<Place: Hashable & Sendable> {
 
     /// Whether what SwiftUI tells is a way that a person has gone, and not the old pages while the new ones have not
     /// come: it tells them when they are asked for here, and when UIKit refuses a page of a stack that has just begun.
-    func isWay(from path: [Place]) -> Bool {
+    func isWay(from path: [Place], to told: [Place]) -> Bool {
         guard old == nil else { return false }
         guard shown != path, let stack else { return true }
-        return stack.viewControllers.count == path.count + 1
+        let count = stack.viewControllers.count
+        if count == path.count + 1 { return true }
+        // One in the place of another asks nothing of UIKit, so nothing was refused: a page has gone since.
+        return heard == path && before == shown && shown.count == path.count && count == told.count + 1
     }
 
     /// On iOS 26 by the rule of UIKit, for an alert and for the search field, not for a sheet; and under a finger. On
