@@ -208,7 +208,7 @@ struct Mock {
 
     /// `headers`: whole lines.
     static func ask(
-        _ method: String, _ path: String, at address: String, headers: [String] = []
+        _ method: String, _ path: String, at address: String, headers: [String] = [], body: Data = Data()
     ) async throws -> Data {
         guard let parts = URLComponents(string: address), let host = parts.host,
             let port = parts.port.flatMap(UInt16.init(exactly:)).flatMap(NWEndpoint.Port.init(rawValue:))
@@ -225,9 +225,9 @@ struct Mock {
         }
         try await Self.open(connection)
         let head =
-            "\(method) \(path) HTTP/1.1\r\nHost: \(host):\(port)\r\nContent-Length: 0\r\n"
+            "\(method) \(path) HTTP/1.1\r\nHost: \(host):\(port)\r\nContent-Length: \(body.count)\r\n"
             + headers.map { "\($0)\r\n" }.joined() + "Connection: close\r\n\r\n"
-        try await Self.send(Data(head.utf8), on: connection)
+        try await Self.send(Data(head.utf8) + body, on: connection)
         var answer = Data()
         var isWhole = false
         while !isWhole {

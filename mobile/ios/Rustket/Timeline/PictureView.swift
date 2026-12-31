@@ -74,6 +74,8 @@ struct PictureParts: View, Unprinted {
                 .background(Color(.secondarySystemBackground))
                 .clipShape(.rect(cornerRadius: 10))
                 // For a walk alone: to VoiceOver the row is one element.
+                // The place itself has the name, and the symbol in it keeps its own.
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier(open.map { "row.\($0.message).picture.\(picture.number)" } ?? "")
         }
         // With the line it is large enough for a finger, whatever the picture's place is.

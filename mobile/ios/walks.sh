@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# thirty-four passes, each with its own look, text size and language, that leave pictures, accessibility
+# thirty-six passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests [writing|others]|pass <1..31|33..35>|all]
+# usage: mobile/ios/walks.sh [build|tests [writing|others]|pass <1..31|33..35|37|38>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones; `writing`: the hosted ones about writing in a room, `others`: all but
 #             these (one Mac of ios.yml has too little time for both)
@@ -13,10 +13,11 @@
 #             17 what marks a room as read, 18 to 20 writing in a room, 21 what was typed and is not sent,
 #             22 quotes and the menu of a message, 23 to 25 notifications,
 #             26 to 28 what can be done with a message (27: when its room is left meanwhile), 29 and 30 its edit,
-#             31 and 35 threads, 33 and 34 the pictures of messages (32 is taken and not here);
-#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21, 22, 23, 26, 29, 31 and 33: light, English; 2, 5, 9, 13, 19, 24
-#             and 27: dark, Russian; 3, 6, 10, 14, 16, 20 and 25: light, Thai, the largest text; 28, 30, 34 and
-#             35: dark, Russian, the largest text
+#             31 and 35 threads, 33 and 34 the pictures of messages, 37 and 38 the picture viewer (32 and 36 are
+#             taken and not here);
+#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21, 22, 23, 26, 29, 31, 33 and 37: light, English; 2, 5, 9, 13, 19, 24
+#             and 27: dark, Russian; 3, 6, 10, 14, 16, 20 and 25: light, Thai, the largest text; 28, 30, 34,
+#             35 and 38: dark, Russian, the largest text
 #   all       (default) build, tests and every pass, also after one of them failed
 #
 # env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
@@ -59,8 +60,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    [1-9] | [12][0-9] | 3[01345]) ;;
-    *) die "pass needs a number from 1 to 31 or 33 to 35" ;;
+    [1-9] | [12][0-9] | 3[0134578]) ;;
+    *) die "pass needs a number from 1 to 31, 33 to 35, 37 or 38" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -639,6 +640,11 @@ pass() {
         name=35-thread-largest-ru look=dark size=accessibility-extra-extra-extra-large
         walk=ThreadGalleryWalk language=ru
         ;;
+    37) name=37-viewer-light-en look=light size=large walk=ViewerWalk language=en ;;
+    38)
+        name=38-viewer-largest-ru look=dark size=accessibility-extra-extra-extra-large
+        walk=ViewerGalleryWalk language=ru
+        ;;
     esac
     folder="$shots/$name"
     if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
@@ -734,7 +740,7 @@ all)
     prepare
     failures=
     unit_tests "" || failures="tests"
-    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 33 34 35; do
+    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 33 34 35 37 38; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"

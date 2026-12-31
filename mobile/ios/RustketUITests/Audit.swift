@@ -158,6 +158,12 @@ extension Walk {
                 // Two workspaces of one name are told apart by their addresses, in the title, on the way back to
                 // it and in the menu.
                 try note(name, type, issue.words, "\(place) (a workspace called by its address)")
+            } else if issue.type == .sufficientElementDescription, issue.place?.id == "viewer.title" {
+                try note(name, type, issue.words, "\(place) (the name of a file)")
+            } else if issue.type == .textClipped, let part = issue.place, Self.scrollsInViewer.contains(part.id) {
+                // Its words get no more than their part of the page, and scroll there. At the usual size they are whole in
+                // the pictures, and `ViewerPageTests` holds their places at every size.
+                try note(name, type, issue.words, "\(place) (the viewer's words, which scroll)")
             } else if issue.type == .textClipped, let part = issue.place, RoomsShown.isRoom(part.id) {
                 // A long name or preview ends after its lines: what a list of rooms means.
                 try note(name, type, issue.words, "\(place) (cut after its lines)")
@@ -279,6 +285,8 @@ extension Walk {
         "33": 9,
         "34": 9,
         "35": 9,
+        "37": 9,
+        "38": 9,
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
@@ -297,6 +305,8 @@ extension Walk {
                 "\(name): more of \(kind) without an element than this pass may have", file: file, line: line)
         }
     }
+
+    private static let scrollsInViewer = ["viewer.title", "viewer.position", "viewer.said", "viewer.older"]
 
     /// The two lines whose pictures were looked at. The audit names the text inside, which has no identifier.
     private func isWholeInThai(_ part: Shown.Part) -> Bool {

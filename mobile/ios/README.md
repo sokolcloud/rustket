@@ -1466,7 +1466,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..31|33..35> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..31|33..35|37|38> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1538,8 +1538,10 @@ last is `stuck-<test>`.
 | `33-pictures-light-en` | light, English, each test on a server of its own: the pictures of messages (below): from the newest to the oldest and back, each asked for once and only near the screen; a tap on the one in a quote; places that stand before their pictures come; one that failed, by an error and by a broken connection, and a tap that brings it; what is no picture; the home screen and the way back, a server that goes away and comes back; on iOS 27 "Retry" for VoiceOver |
 | `34-pictures-largest-ru` | dark, Russian (the longest words), the largest text: the same room from end to end; on a turned phone a picture that is there, one that is on its way, one that failed and one that can never be shown |
 | `35-thread-largest-ru` | dark, Russian, the largest text: the lines that lead into a thread, a thread, its bell, its box with the keyboard, its first message on its way, refused, there and deleted; the list with every kind of row, held, failed, empty and encrypted; nearly all also on a turned phone |
+| `37-viewer-light-en` | light, English, each test on a server of its own: the picture viewer (below): the ways into it (a picture there, on its way, one of two, in a thread, after "Show message") and what does not open it (a link beside it, a quote, a long press, a covered message); along the row to both ends, a new and a deleted message, an older page that fails, is asked for again and comes; two taps, two fingers, a finger over an enlarged one, a finger down; too large, missing, failed and tried again, no picture, a moving one; "Share": given up, drawn away, two quick taps, a file that is waited for; a turned phone, the home screen, a link from outside, signed out by the server |
+| `38-viewer-largest-ru` | dark, Russian, the largest text: the bars over a white, a black, a very wide and a very high picture, and these without the bars; too large, failed, on its way, "Share" that waits, two failures at once, no picture, deleted; all also on a turned phone |
 
-32 is kept for a walk that is not here yet.
+32 and 36 are kept for walks that are not here yet.
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1646,6 +1648,15 @@ Which files are asked for with nothing of their message on screen depends on how
 that is further away than the list is high. XCTest does no action of VoiceOver: the walk holds that "Retry" is the row's
 first one, `RowPictureTests` that it asks again.
 
+The walks through the viewer (passes 37 and 38; `Viewing.swift`) know a picture by the viewer's own words: its name, its
+place among all, its zoom; that the whole picture is drawn, and not an enlarged or a moved one, by its colours at the
+places where the small one has them. The mock gives an older page, a picture in a thread, one of a user who is ignored,
+one that is too large and one beside a link past the app (`MockFiles.swift`). A state that ends by itself is held at the
+server. XCTest finds the buttons of the bars also while these are hidden, and calls none of them hittable when they are
+there: the walk looks for their signs in the picture. A finger that stops the list is not walked: XCTest waits until the
+app is at rest before each touch, also one of the home screen's. The system's sheet follows only a slow finger on its
+head, and no walk goes further than the sheet: nothing is saved, no permission asked.
+
 The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18, 21 and 22, and wherever
 something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
 stored, in their order, and the person's messages in the room as `rooms.history` gives them, by id, each once. `needSent`
@@ -1734,6 +1745,8 @@ instead. Nine more have a likely cause, not a proven one:
   | 33 | 9 |
   | 34 | 9 |
   | 35 | 9 |
+  | 37 | 9 |
+  | 38 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
