@@ -20,7 +20,7 @@ use support::account::*;
 use support::block_on_foreign;
 use support::mock_rc::{Gate, MockRc, Reply, UID, WAIT};
 use support::rooms::*;
-use support::saved::{complete_cache, wait_look};
+use support::saved::{complete_cache, copy_dir, wait_look};
 
 const SEND: &str = "/api/v1/chat.sendMessage";
 const LOOK: &str = "/api/v1/chat.getMessage";
@@ -103,7 +103,7 @@ impl World {
             (&self.dirs.config_dir, &next.config_dir),
             (&self.dirs.data_dir, &next.data_dir),
         ] {
-            copy(Path::new(from), Path::new(to));
+            copy_dir(Path::new(from), Path::new(to));
         }
         next
     }
@@ -575,7 +575,7 @@ fn a_text_for_a_room_the_device_does_not_know_waits_for_it() {
     });
     w.suspend();
     let next = support::dirs("quick-new-room-next");
-    copy(Path::new(&w.dirs.config_dir), Path::new(&next.config_dir));
+    copy_dir(Path::new(&w.dirs.config_dir), Path::new(&next.config_dir));
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
     *store.get_gate.lock().unwrap() = Some((entered_tx, release_rx));
@@ -1034,24 +1034,6 @@ fn no_word_of_a_reply_in_a_log() {
         );
         assert!(!lines.iter().any(|l| l.contains("persimmon")));
     });
-}
-
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
-        let to = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &to);
-        } else {
-            // Windows copies no file another program has locked a part of.
-            let copied = || match std::fs::copy(e.path(), &to) {
-                Ok(_) => true,
-                Err(err) if cfg!(windows) && err.raw_os_error() == Some(33) => false,
-                Err(err) => panic!("{}: {err}", e.path().display()),
-            };
-            wait_until("a copy of the saved data", copied);
-        }
-    }
 }
 
 /// The process ends with a kept reply: the next one still looks for what it

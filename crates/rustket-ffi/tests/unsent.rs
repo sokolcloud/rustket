@@ -24,7 +24,7 @@ use support::account::*;
 use support::find::Scripted;
 use support::mock_rc::{Gate, MockRc, Reply, UID};
 use support::rooms::*;
-use support::saved::{complete_cache, saved_dir, wait_look};
+use support::saved::{complete_cache, copy_dir, saved_dir, wait_look};
 use support::{block_on_foreign, dirs};
 
 const SEND: &str = "/api/v1/chat.sendMessage";
@@ -146,8 +146,8 @@ impl World {
     /// writes nothing more there.
     fn killed(&mut self) {
         let to = dirs("unsent-killed");
-        copy(&self.dirs.config_dir, &to.config_dir);
-        copy(&self.dirs.data_dir, &to.data_dir);
+        copy_dir(Path::new(&self.dirs.config_dir), Path::new(&to.config_dir));
+        copy_dir(Path::new(&self.dirs.data_dir), Path::new(&to.data_dir));
         self.dirs = to;
     }
 
@@ -186,25 +186,6 @@ impl World {
             let bytes = std::fs::read(f.path()).unwrap_or_default();
             bytes.windows(text.len()).any(|w| w == text.as_bytes())
         })
-    }
-}
-
-fn copy(from: &str, to: &str) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().flatten() {
-        let to = Path::new(to).join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(e.path().to_str().unwrap(), to.to_str().unwrap());
-        } else {
-            // The process that still runs locks parts of its database at
-            // times, and Windows copies no such file (ERROR_LOCK_VIOLATION).
-            let copied = || match std::fs::copy(e.path(), &to) {
-                Ok(_) => true,
-                Err(err) if cfg!(windows) && err.raw_os_error() == Some(33) => false,
-                Err(err) => panic!("{}: {err}", e.path().display()),
-            };
-            wait_until("a copy of the saved data", copied);
-        }
     }
 }
 

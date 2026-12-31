@@ -1375,19 +1375,29 @@ async fn enter_twice_discards_one_failed_upload() {
     assert_eq!(failed_names(&l), ["b.txt"], "{first:?}, then {second:?}");
 }
 
-/// Enter twice on "Retry" sends that file alone.
+/// Enter twice on "Retry" sends that file alone. The upload is given up here
+/// before its answer, and on a slow machine its file stands among the failed
+/// ones again, under a new id: what counts is that the other one never left.
 #[tokio::test(flavor = "multi_thread")]
 async fn enter_twice_retries_one_failed_upload() {
     let mut l = Live::new(&[]).await;
     let hold = [Answer::Late, Answer::Late];
     l.chat.lock().unwrap().files.extend(hold);
     assert_eq!(two_failed(&l), ["a.txt", "b.txt"]);
+    let failed_ids = |l: &Live| {
+        let all = upload::failed(l.e.sid.as_str(), "a", None);
+        all.into_iter().map(|f| f.id).collect::<Vec<_>>()
+    };
+    let ids = failed_ids(&l);
     let mut window = Window::new();
     window.focus(&l, "Retry(");
     let first = window.enter(&mut l);
-    assert_eq!(failed_names(&l), ["b.txt"], "{first:?}");
+    let left = failed_ids(&l);
+    assert!(!left.contains(&ids[0]), "{first:?}: {left:?} of {ids:?}");
+    assert!(left.contains(&ids[1]), "{first:?}: {left:?} of {ids:?}");
     let second = window.enter(&mut l);
-    assert_eq!(failed_names(&l), ["b.txt"], "{first:?}, then {second:?}");
+    let left = failed_ids(&l);
+    assert!(left.contains(&ids[1]), "{first:?}, then {second:?}");
 }
 
 /// Enter twice on the cross of a quote takes that one away alone.

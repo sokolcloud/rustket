@@ -20,6 +20,44 @@ pub fn saved_dir(dirs: &HostDirs, sid: &str) -> PathBuf {
     )
 }
 
+/// Copies `from` into `to`, an empty directory of the test's own, as another
+/// process would find it. The process that still runs may lock a part of its
+/// database, which Windows then copies not at all, and may put the log into the
+/// database and delete it: then what was copied before belongs to another
+/// state, and all of it is copied again.
+pub fn copy_dir(from: &Path, to: &Path) {
+    let deadline = Instant::now() + WAIT;
+    while let Err((path, err)) = try_copy(from, to) {
+        let passing = err.kind() == std::io::ErrorKind::NotFound
+            || cfg!(windows) && err.raw_os_error() == Some(33);
+        assert!(
+            passing && Instant::now() < deadline,
+            "{}: {err}",
+            path.display()
+        );
+        std::fs::remove_dir_all(to).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn try_copy(from: &Path, to: &Path) -> Result<(), (PathBuf, std::io::Error)> {
+    let at = |path: &Path| {
+        let path = path.to_owned();
+        move |err| (path, err)
+    };
+    std::fs::create_dir_all(to).map_err(at(to))?;
+    for e in std::fs::read_dir(from).map_err(at(from))? {
+        let e = e.map_err(at(from))?;
+        let (path, to) = (e.path(), to.join(e.file_name()));
+        if e.file_type().map_err(at(&path))?.is_dir() {
+            try_copy(&path, &to)?;
+        } else {
+            std::fs::copy(&path, &to).map_err(at(&path))?;
+        }
+    }
+    Ok(())
+}
+
 /// A read-only connection to the saved data in `dir`, once it is a complete
 /// cache of user `uid`: the schema at the core's version and the user's
 /// marker, the last thing the core's open writes (`CacheDb::try_open`).
