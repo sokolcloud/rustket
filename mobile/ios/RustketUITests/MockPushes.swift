@@ -4,7 +4,7 @@ import Foundation
 extension Mock {
     enum PushServer: String { case on, off, official, broken }
 
-    enum Push: String { case message, encrypted, idOnly, test }
+    enum Push: String { case message, thread, encrypted, idOnly, test }
 
     /// A phone that the server knows.
     struct PushRecord: Decodable {
@@ -25,12 +25,14 @@ extension Mock {
     }
 
     /// Something happens in a room, and this is the notification that the phone gets of it, as Apple is given it.
+    /// `thread`: the one that a reply goes to.
     func push(
         _ server: Server, _ kind: Push, in rid: String? = nil, from user: String? = nil, _ text: String? = nil,
-        byGateway: Bool = false
+        thread: String? = nil, byGateway: Bool = false
     ) async throws -> Data {
         let query = Self.query([
-            "kind": kind.rawValue, "room": rid, "from": user, "text": text, "by": byGateway ? "gateway" : nil,
+            "kind": kind.rawValue, "room": rid, "from": user, "text": text, "tmid": thread,
+            "by": byGateway ? "gateway" : nil,
         ])
         return try await ask("POST", "push?id=\(server.id)\(query)")
     }

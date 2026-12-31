@@ -3,7 +3,8 @@ import XCTest
 /// The page of a room in one snapshot of the app.
 @MainActor
 struct TimelineShown {
-    /// As VoiceOver has it. `id`: "row." and the message's id, "day." and the day, "divider" or "timeline.top".
+    /// As VoiceOver has it. `id`: "row." and the message's id, "day." and the day, "divider", "timeline.top"
+    /// or what a thread has in its place.
     struct Line: Equatable {
         let id: String
         let label: String
@@ -53,13 +54,15 @@ struct TimelineShown {
     private static func span(_ frame: CGRect) -> String { "(\(frame.minY) to \(frame.maxY))" }
 
     private static let lone = ["timeline.top", "divider"]
+    /// Of a thread: how many replies there are, with what the page above them says, and what stands for its first message.
+    private static let ofThread = ["thread.replies", "thread.parent.loading", "thread.parent.retry"]
     private static let above = [
         "timeline.state", "room.typing", "room.bottom", "room.note", "bar.unread", "button.newest",
-        "composer.line", "composer.field", "composer.kept", "composer.question", "composer.agree",
+        "composer.line", "composer.also", "composer.field", "composer.kept", "composer.question", "composer.agree",
     ]
 
     private static func isLine(_ id: String) -> Bool {
-        id.hasPrefix("row.") || id.hasPrefix("day.") || lone.contains(id)
+        id.hasPrefix("row.") || id.hasPrefix("day.") || lone.contains(id) || ofThread.contains(id)
     }
 
     private mutating func add(_ element: any XCUIElementSnapshot, inList: Bool) {
@@ -85,7 +88,7 @@ struct TimelineShown {
         }
         let id = line.identifier
         if lines.contains(where: { $0.id == id }) { faults.append("\(id) is there twice") }
-        if id != "timeline.top" {
+        if id != "timeline.top", !Self.ofThread.contains(id) {
             if line.label.isEmpty { faults.append("\(id) has no words") }
             if Self.named(cell).count > 1 { faults.append("\(id) is more than one element") }
         }

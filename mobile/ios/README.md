@@ -837,7 +837,7 @@ the room of its notification. In the background the system shows what comes with
 - No line of the log holds anything of a notification (`PushTapFlowTests`).
 - `RUSTKET_UI_PUSH_TOKEN` and `RUSTKET_UI_PUSH_FAIL` (The walks) stand for Apple's answer. A walk without them has no
   notifications at all, and "My account" says what it says on a phone. Passes 23 to 25 have them. No walk shows what
-  goes through Apple, a locked phone, a thread's notification, a tap on one of a room that comes late or never, a
+  goes through Apple, a locked phone, a tap on one of a room that comes late or never, a
   permission that is changed in the settings, or two workspaces that share the number; the Kit's tests have the last
   four.
 - `check-push.sh`, the app's last build step, compares the entitlement and that word in a build for a phone: both
@@ -1082,7 +1082,8 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   at a time for a thread.
 - **The page** (`Screens/ThreadBar.swift`, `TimelineLineView`) is that of a room with another bar. The first message
   stands over `TimelineItem.replies`, one line with the count and, under it, what the page of older replies says. While
-  "Retry" is on its way the line keeps its height. What the person opened the thread from is remembered by the room's
+  "Retry" is on its way the line keeps its height; the core says neither an error nor a message then, as of a message
+  that the room hides, and `ThreadParent` tells the two apart. What the person opened the thread from is remembered by the room's
   page (`RoomKeeper.opensThread`), and VoiceOver is sent there when the page is back; a sheet that goes under a thread
   sends it nowhere.
 - **Marks.** A text that waits in a thread marks its room in the list and the thread's line under its first message
@@ -1388,7 +1389,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..30|33|34> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..31|33..35> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1445,7 +1446,7 @@ last is `stuck-<test>`.
 | `20-write-largest-th` | light, Thai, the largest text: the same, and landscape |
 | `21-drafts-light-en` | light, English: what was typed and is not sent: a draft and its mark over a new start; the app ended while a message is on its way, and after a lost one, which waits over a new start and goes out by itself after the next; "Send" and at once back; the questions before a sign-out and a removal, with and without an encryption password nobody has seen; signed in again, with nothing left |
 | `22-quote-light-en` | light, English: the menu of a message and quotes: one with the keyboard open in the middle of the messages, no line moves; several, removed by one tap and by two quick ones, one whose message is deleted; a quote over a new start whose message has to be loaded, with "Cancel"; a long press on a link, a quote's card, a spoiler and "Discard", which opens the menu and does nothing else; "Copy text", the page of "Select text…" and a word chosen there; the menu goes with its room; a talk of two with a quote in it |
-| `23-push-light-en` | light, English: notifications, from the system's question to the sign-out (below) |
+| `23-push-light-en` | light, English: notifications, from the system's question to the sign-out, and of a reply, which opens its thread (below) |
 | `24-push-dark-ru` | dark, Russian: every state of "Notifications" in "My account" (below) |
 | `25-push-largest-th` | light, Thai, the largest text: the same |
 | `26-change-light-en` | light, English: what can be done with a message (below): reactions by the menu, a chip and the picker, two quick taps on a chip, a finger beside one; who reacted, also where one may not react and with "+N"; pin, star, the link, "Delete" with its question; three changes under way with their rings; the sentence of each failure; the menu of every message of six rooms with different rights; on iOS 27 a row's actions for VoiceOver |
@@ -1453,10 +1454,12 @@ last is `stuck-<test>`.
 | `28-change-largest-ru` | dark, Russian (the longest words), the largest text: the menu from end to end, the question, the picker, who reacted, a ring, the sentence of a failure; all but the ring also on a turned phone |
 | `29-edit-light-en` | light, English: the edit of a message (below): over a draft with a quote, which is back afterwards; in the middle of the messages, where no line moves; a blank text and its question; words typed while it is saved; the sentence of each failure, without a network and while the app catches up; the message changed elsewhere meanwhile; given up unchanged and changed, by the cross and for "Quote" and "Edit" of another one; a room left with it, over a new start; two quick taps on "Save" and on the cross, and fingers that come down as "Send" becomes "Save" and the other way round |
 | `30-edit-largest-ru` | dark, Russian, the largest text: the edit's bar with the keyboard and without, of a long message too; changed elsewhere, under way and an answer that was lost; both questions; all also on a turned phone |
+| `31-thread-light-en` | light, English: threads (below): the ways into one (the line under a message and the one over a reply, the menu, a link, a quote) and back to where the room stood; 120 replies from the newest up; what is read; answering, with the box and without, refused, the first reply of a thread; its text and the room's over a new start; the bell; a thread that is deleted while a refused reply and a text stand in it, open and left; the list: filters, search, both pages, into a thread and back, its bells, held, failed, encrypted, threads switched off, what waits in a thread stands first |
 | `33-pictures-light-en` | light, English, each test on a server of its own: the pictures of messages (below): from the newest to the oldest and back, each asked for once and only near the screen; a tap on the one in a quote; places that stand before their pictures come; one that failed, by an error and by a broken connection, and a tap that brings it; what is no picture; the home screen and the way back, a server that goes away and comes back; on iOS 27 "Retry" for VoiceOver |
 | `34-pictures-largest-ru` | dark, Russian (the longest words), the largest text: the same room from end to end; on a turned phone a picture that is there, one that is on its way, one that failed and one that can never be shown |
+| `35-thread-largest-ru` | dark, Russian, the largest text: the lines that lead into a thread, a thread, its bell, its box with the keyboard, its first message on its way, refused, there and deleted; the list with every kind of row, held, failed, empty and encrypted; nearly all also on a turned phone |
 
-31 and 32 are kept for walks that are not here yet.
+32 is kept for a walk that is not here yet.
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1537,6 +1540,13 @@ that the action is there, the hosted `MessageMenuTests` hold the sheet, and befo
 reacted comes without the server: no walk sees that sheet wait or fail. VoiceOver is off again after the test, and a
 walk that finds it on from a run that was cut off turns it off, with a line `voice`; until then it is on for everybody
 else in that simulator.
+
+The walks of threads (`Threading.swift`, `MockThreads.swift`) use the mock's room `roadmap`, scene `threads`, a server for
+each test. Replies are compared as they came to the server: the thread, whether the room shows it too, whether it was
+stored (`expectSent`); what was read by thread and room, in order (`expectReads`, which waits past the app's own delay,
+so that one too many is seen). A tap on the bell is counted there as well: a second one that hides a lost first would
+be two requests. The rows of the list are found by their ids, never by their words. Back in the room, or in the list, the
+lines stand where they stood, by one point. The pass 23 holds a notification of a reply, since it needs the permission.
 
 The mock tells an edit's text by its length and its digest, which the walks of passes 29 and 30 (`Editing.swift`)
 compare with those of what they typed. The button between "Send" and "Save" rests for 0.8 seconds after each change of
@@ -1640,8 +1650,10 @@ instead. Nine more have a likely cause, not a proven one:
   | 28 | 9 |
   | 29 | 56 |
   | 30 | 9 |
+  | 31 | 18 |
   | 33 | 9 |
   | 34 | 9 |
+  | 35 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that

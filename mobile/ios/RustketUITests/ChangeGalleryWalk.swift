@@ -31,7 +31,9 @@ final class ChangeGalleryWalk: WalkCase {
     @MainActor
     func testMenu() async throws {
         let (walk, server) = try await Walk.inTalk(self, room)
-        let all: [Walk.Choice] = [.quote, .reactions, .copy, .select, .link, .edit, .pin, .star, .unread, .delete]
+        let all: [Walk.Choice] = [
+            .thread, .quote, .reactions, .copy, .select, .link, .edit, .pin, .star, .unread, .follow, .delete,
+        ]
         try await both(walk) { turned in
             try await see("leo", walk)
             try await walk.openMenu(room.line("leo"))

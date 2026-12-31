@@ -593,7 +593,9 @@ final class Walk {
         let shown = Shown(try app.snapshot())
         try checkSizes(name, shown, file: file, line: line)
         if hasSheet { expectWholeChoices(name, file: file, line: line) }
-        if shown.hasRooms || hasStrip && !element("room.title").exists { try checkRooms(name, file: file, line: line) }
+        let isElsewhere = ["room.title", "thread.bar", "threads.list"].contains { element($0).exists }
+        if shown.hasRooms || hasStrip && !isElsewhere { try checkRooms(name, file: file, line: line) }
+        if shown.hasThreads { try checkThreads(name, file: file, line: line) }
         if shown.hasTimeline { try await checkTimeline(name, file: file, line: line) }
         if shown.hasRooms {
             try checkBadges(name, picture: picture, above: min(message, messageTop), file: file, line: line)

@@ -165,7 +165,7 @@ extension Walk {
                 // It grows with the bar as far as that goes, and a long name ends after its lines.
                 try note(name, type, issue.words, "\(place) (the title of a room in the bar)")
             } else if [.textClipped, .dynamicType].contains(issue.type), issue.place == nil,
-                shown.hasRooms || shown.hasTimeline
+                shown.hasRooms || shown.hasTimeline || shown.hasThreads
             {
                 // Likely, not proven: the audit changes the text size, the list gives its cells to other lines
                 // meanwhile, and the element that it noted is gone. A hosted test stands in for it: at each text
@@ -275,8 +275,10 @@ extension Walk {
         "28": 9,
         "29": 56,
         "30": 9,
+        "31": 18,
         "33": 9,
         "34": 9,
+        "35": 9,
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
@@ -315,8 +317,8 @@ extension Walk {
     /// The letter of an avatar fills a picture of a fixed size.
     private static func keepsItsSize(_ part: Shown.Part) -> Bool {
         [
-            "rooms.title", "room.title", "workspaces.menu", "rooms.display", "rooms.account", "display.close",
-            "sheet.close",
+            "rooms.title", "room.title", "thread.bar", "thread.bell", "room.threads", "workspaces.menu",
+            "rooms.display", "rooms.account", "display.close", "sheet.close",
         ].contains(part.id)
             || part.id.isEmpty && part.type == .staticText && part.label.count == 1
                 && part.label.allSatisfy(\.isLetter)
@@ -325,8 +327,8 @@ extension Walk {
     /// The bar draws what it was given once more: the audit names the copy and the texts in it, which have no
     /// identifier. By their place, since a message can have the same words.
     private func isInRoomTitle(_ part: Shown.Part) -> Bool {
-        let title = element("room.title")
-        guard ["", "room.title"].contains(part.id), part.type == .staticText, let bar, title.exists
+        let title = ["room.title", "thread.bar"].map(element).first(where: \.exists)
+        guard ["", "room.title", "thread.bar"].contains(part.id), part.type == .staticText, let bar, let title
         else { return false }
         // With a status under it the name begins a little above the bar.
         return bar.insetBy(dx: 0, dy: -6).contains(part.frame)
@@ -378,7 +380,11 @@ extension Walk {
             // `FindWalk` taps the edges of "Close".
             try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the sheet's bar)")
         }
-        for control in shown.controls where isSmall(control) {
+        // The tree has the symbol, and the round button around it is the system's: `ThreadWalk` taps its edges.
+        for item in shown.controls where item.id == "thread.bell" && isSmall(item) {
+            try note(name, "size", "\(item.frame.width) x \(item.frame.height)", "\(item.name) (the bar's button)")
+        }
+        for control in shown.controls where control.id != "thread.bell" && isSmall(control) {
             let size = control.frame.size
             XCTFail("\(name): \(control.name) is only \(size.width) x \(size.height)", file: file, line: line)
         }

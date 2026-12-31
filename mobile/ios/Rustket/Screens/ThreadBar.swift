@@ -42,7 +42,9 @@ struct ThreadBellButton: View, Unprinted {
 
     var body: some View {
         if let bell = model.bell {
-            BellChoices(bell: bell) { model.ring($0) }
+            // The bar of iOS 26 gives a button 36 points of height, and to a finger only what its label has: the bell
+            // is narrower than that. With more it would draw no circle.
+            BellChoices(bell: bell, side: 36) { model.ring($0) }
                 .disabled(bell.isBusy)
                 .accessibilityLabel(Text(verbatim: texts.resolve(L10n.mobile_thread_follow_bell)))
                 .accessibilityValue(Text(verbatim: bell.spoken(texts)))

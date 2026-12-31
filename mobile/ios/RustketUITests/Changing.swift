@@ -3,7 +3,7 @@ import XCTest
 /// The steps around the changes of a message: its menu, the sheets over the room, the ring, the sentence of a change that
 /// failed. The rooms and the messages are the mock's invented ones: a failure names them by id and holds no word of them.
 extension Walk {
-    /// A room of the mock's scene `changes`.
+    /// A room of the mock's scenes `changes` and `threads`.
     struct Place {
         let rid: String
         let name: String
@@ -21,13 +21,17 @@ extension Walk {
         static let leo = Place(rid: "demo-dm-leo", name: "Leo Fischer")
         static let long = Place(rid: "demo-long", name: "release-planning")
         static let blocks = Place(rid: "demo-blocks", name: "formatting")
+        /// Of `threads`: with a thread of every kind.
+        static let roadmap = Place(rid: "demo-threads", name: "roadmap")
     }
 
     /// In a room of a new server, at its lower end. The app draws its animations: the frames are those that a person sees.
-    static func inTalk(_ test: XCTestCase, _ place: Place) async throws -> (Walk, Mock.Server) {
+    static func inTalk(
+        _ test: XCTestCase, _ place: Place, scene: String = "changes", state: String? = nil
+    ) async throws -> (Walk, Mock.Server) {
         let walk = try Walk(test)
         walk.isAnimated = true
-        let server = try await walk.enterReading("changes")
+        let server = try await walk.enterReading(scene, state: state)
         try await walk.enter(place)
         return (walk, server)
     }

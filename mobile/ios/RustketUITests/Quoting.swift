@@ -7,6 +7,7 @@ extension Walk {
 
     /// An entry of it, by the key of its words: the system drops identifiers in a menu.
     enum Choice: String, CaseIterable {
+        case thread = "room_timeline.act_reply_thread"
         case quote = "room_timeline.act_quote"
         case reactions = "room_timeline.act_reactions"
         case copy = "room_timeline.act_copy_text"
@@ -18,6 +19,8 @@ extension Walk {
         case star = "room_timeline.act_star"
         case unstar = "room_timeline.act_unstar"
         case unread = "room_timeline.act_mark_unread"
+        case follow = "room_timeline.act_follow"
+        case unfollow = "room_timeline.act_unfollow"
         case delete = "room_timeline.act_delete"
         /// The core has not answered in time.
         case more = "room_timeline.more"

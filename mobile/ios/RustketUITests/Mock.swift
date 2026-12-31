@@ -28,7 +28,9 @@ struct Mock {
     /// `change`: all of those behind it.
     enum Asked: String {
         case options, login, rooms, avatars, history, read, sync, message, send, file
-        case change, react, edit, delete, pin, star, unread
+        /// The replies of a thread, and a room's list of threads.
+        case thread, threads
+        case change, react, edit, delete, pin, star, unread, follow
     }
     /// `lost` and `refused`: of a send or a change alone. `limit`: of the next request alone.
     enum How: String { case ok, hold, cut, error, lost, refused, limit }
@@ -92,6 +94,8 @@ struct Mock {
     /// The app told the server that a room is read.
     struct Read: Decodable {
         let rid: String
+        /// The thread that is read, and not its room.
+        let tmid: String?
         let readThreads: Bool
         /// When it came, by the Mac's clock, in milliseconds.
         let atMs: Double

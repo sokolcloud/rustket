@@ -15,16 +15,18 @@ final class PushWalk: WalkCase {
     /// The rooms, live, with the permission; the app's own number is on the icon.
     @MainActor
     private func enter(
-        asked: (Walk) async throws -> Void = { _ in }
+        _ scene: String = "rooms", asked: (Walk) async throws -> Void = { _ in }
     ) async throws -> (Walk, Mock.Server, Pushes) {
         let walk = try Walk(self)
         let pushes = try await walk.beginPushes()
-        let server = try await walk.enterRooms("rooms", state: Walk.freshState())
+        let server = try await walk.enterRooms(scene, state: Walk.freshState())
         try await walk.needPushQuestion()
         try await asked(walk)
         try await walk.answerPushQuestion(allow: true)
         try await walk.needLiveRooms()
-        try await walk.need("no number for the icon") { pushes.badge == Self.unread }
+        try await walk.need("no number for the icon") {
+            scene == "rooms" ? pushes.badge == Self.unread : pushes.badge != nil
+        }
         return (walk, server, pushes)
     }
 
@@ -95,6 +97,42 @@ final class PushWalk: WalkCase {
         XCTAssertFalse(again, "the room opens again by itself")
         XCTAssertEqual(pushes.count("tapped"), 1, "the taps that the app was told of")
         try await walk.expectOnlyRead(server, [Self.leo.rid])
+    }
+
+    /// Of a reply: its thread opens, over its room, with the app closed and with it in another room. Read is the thread.
+    @MainActor
+    func testAReply() async throws {
+        let (walk, server, pushes) = try await enter("threads")
+        let (room, one, followed) = (Walk.Place.roadmap, Walk.Thread.one, Walk.Thread.followed)
+        try await walk.keepEnvironment()
+        try await walk.endInBackground(server)
+        let first = try await walk.mock.push(
+            server, .thread, in: room.rid, from: "leo", "Dry since noon", thread: one.id)
+        try await pushes.send(first)
+        XCTAssertEqual(walk.app.state, .notRunning, "the notification started the app")
+        try await walk.needNotification("a reply for an ended app", ["#\(room.name)", Self.leo.name, "Dry since noon"])
+        try await walk.shootSystem("reply-01-banner")
+        try await walk.openBanner("a reply for an ended app", ["Dry since noon"])
+        try await walk.needThread(one, replies: 2)
+        XCTAssertTrue(walk.row("Dry since noon").exists, "the thread does not show the reply")
+        try await walk.expectReads(server, [one.id], "the thread of the notification")
+        try await walk.shoot("reply-02-thread")
+        try await walk.leaveThread()
+        try await walk.goBack()
+
+        try await walk.needLiveRooms()
+        let kitchen = Walk.Place.kitchen
+        try await walk.tapRow("room.\(kitchen.rid)")
+        try await walk.needPlace(kitchen.name)
+        try await walk.goHome()
+        let second = try await walk.mock.push(
+            server, .thread, in: room.rid, from: "leo", "It fell down", thread: followed.id)
+        try await pushes.send(second)
+        try await walk.openBanner("a reply over another room", ["It fell down"])
+        try await walk.needThread(followed, replies: 2)
+        XCTAssertTrue(walk.row("It fell down").exists, "the thread does not show the second reply")
+        try await walk.leaveThread()
+        XCTAssertEqual(pushes.count("tapped"), 2, "the taps that the app was told of")
     }
 
     /// The rooms themselves show what is new; the administrator's test names no room and is shown.

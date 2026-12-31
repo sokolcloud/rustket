@@ -9,6 +9,9 @@ extension Mock {
         let text: String
         /// It put the message into the room.
         let stored: Bool
+        /// Of a reply: its thread, and whether the room shows it too.
+        let tmid: String?
+        let tshow: Bool?
     }
 
     /// When the sockets hear of a message the user sent.

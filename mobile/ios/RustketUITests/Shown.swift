@@ -59,6 +59,8 @@ struct Shown {
     private(set) var hasRooms = false
     /// The messages of a room show.
     private(set) var hasTimeline = false
+    /// The list of a room's threads shows.
+    private(set) var hasThreads = false
     /// The field for a message shows.
     private var hasField = false
     private var keyboard: [Part] = []
@@ -136,10 +138,14 @@ struct Shown {
             inKeyboard || part.type == .keyboard || part.id == "inputView"
             || (part.type == .window && Self.holds(.keyboard, element) && !Self.holds(.textField, element)
                 && !Self.holds(.textView, element))
-        // The app's own collection views hold the rooms, a room's messages, the display's choices and the entries of a
+        // The app's own collection views hold the rooms, a room's messages, its threads, the display's choices and the entries of a
         // message's sheet, an open menu is one of the system's.
-        let isOurs = part.type == .collectionView && ["rooms.list", "timeline"].contains(part.id)
-        if isOurs, part.id == "timeline" { hasTimeline = true } else if isOurs { hasRooms = true }
+        let isOurs = part.type == .collectionView && ["rooms.list", "timeline", "threads.list"].contains(part.id)
+        if isOurs {
+            if part.id == "timeline" { hasTimeline = true }
+            if part.id == "rooms.list" { hasRooms = true }
+            if part.id == "threads.list" { hasThreads = true }
+        }
         let isMenu = !inMenu && part.type == .collectionView && !isOurs && !Self.holdsChoices(element)
         if isMenu { menuPlace = part.frame.intersection(box) }
         let inMenu = inMenu || isMenu

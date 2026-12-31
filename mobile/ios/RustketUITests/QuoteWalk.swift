@@ -40,7 +40,9 @@ final class QuoteWalk: WalkCase {
     }
 
     /// The menu of a message of somebody else there.
-    private static let ofOthers: [Walk.Choice] = [.quote, .copy, .select, .link, .star, .unread]
+    private static let ofOthers: [Walk.Choice] = [
+        .thread, .quote, .copy, .select, .link, .star, .unread, .follow,
+    ]
 
     private static func id(_ number: Int) -> String { "demo-long-h\(number)" }
 
@@ -211,7 +213,7 @@ final class QuoteWalk: WalkCase {
         try await walk.bring("m:\(spoiler)", to: 40...400)
         let row = walk.element("row.\(spoiler)")
         // To copy the text would tell what is covered.
-        try await press(walk, server, "m:\(spoiler)", "a spoiler", [.quote, .link, .star, .unread]) {
+        try await press(walk, server, "m:\(spoiler)", "a spoiler", [.thread, .quote, .link, .star, .unread, .follow]) {
             CGPoint(x: row.frame.maxX - 8, y: row.frame.maxY - 6)
         }
         XCTAssertTrue(row.label.contains(covered), "a long press uncovers a spoiler")
@@ -234,7 +236,9 @@ final class QuoteWalk: WalkCase {
         }
         // One's own, too old to delete.
         try await press(
-            walk, server, "m:\(reply)", "the card of a quote", [.quote, .copy, .select, .link, .edit, .star], at: card)
+            walk, server, "m:\(reply)", "the card of a quote",
+            [.thread, .quote, .copy, .select, .link, .edit, .star, .follow],
+            at: card)
         try await leads(walk, to: Walk.message(280), at: card)
         try await walk.expectServer(server, Self.blocks, [("Who has the list?", false)])
     }

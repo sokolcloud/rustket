@@ -276,7 +276,8 @@ final class WriteGalleryWalk: WalkCase {
             // The audit changes the text size, and the menu may go with that.
             if try walk.choices().isEmpty { try await walk.openMenu(line) }
             // An old message of one's own: neither unread nor to be deleted any more.
-            try await walk.expectMenu([.quote, .copy, .select, .link, .edit, .star], reacts: true, name)
+            try await walk.expectMenu(
+                [.thread, .quote, .copy, .select, .link, .edit, .star, .follow], reacts: true, name)
             try await walk.closeMenu()
             try await walk.needPageRest()
         }
