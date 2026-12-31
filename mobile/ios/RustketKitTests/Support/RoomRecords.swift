@@ -71,16 +71,17 @@ extension Records {
         ThreadSummary(replies: replies, lastReplyMs: 0, participants: [], following: following, unread: nil)
     }
 
-    /// Of a thread's page. Its first message is there unless `error` says why it is not, or it is still `waiting`.
+    /// Of a thread's page. Its first message is there unless `error` says why it is not, it is still `waiting`, or the
+    /// room `hides` it.
     static func thread(
-        _ id: String, parent: MessageRow? = nil, waiting: Bool = false, error: ErrorInfo? = nil,
+        _ id: String, parent: MessageRow? = nil, waiting: Bool = false, hides: Bool = false, error: ErrorInfo? = nil,
         title: String? = "The plan", replies: UInt64 = 1, following: FollowState? = .notFollowing,
         also: Bool? = false
     ) -> ThreadInfo {
         ThreadInfo(
-            tmid: id, parent: waiting || error != nil ? nil : parent ?? message(id), parentError: error,
+            tmid: id, parent: waiting || hides || error != nil ? nil : parent ?? message(id), parentError: error,
             title: title.map { L10n.mobile_text(text: $0) } ?? L10n.room_panel_thread, replies: replies,
-            following: following, alsoSendDefault: also)
+            following: following, alsoSendDefault: also, parentLoading: waiting)
     }
 
     static func numbered(

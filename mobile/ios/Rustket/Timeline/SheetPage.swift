@@ -128,7 +128,7 @@ struct SheetFrame<Content: View>: View {
     @Environment(\.texts) private var texts
 
     /// What is 44 points on screen: iOS 26 draws a sheet of half height a little smaller than it is.
-    static var finger: CGFloat { 46 }
+    nonisolated static var finger: CGFloat { 46 }
 
     var body: some View {
         NavigationStack {

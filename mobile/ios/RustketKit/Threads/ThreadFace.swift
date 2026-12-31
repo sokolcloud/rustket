@@ -23,17 +23,11 @@ public enum ThreadParent: Equatable, Sendable, Unprinted {
 
     var isFailed: Bool { if case .failed = self { true } else { false } }
 
-    /// Nil: the message itself is there, or it is one that the room hides, for which the core gives none and no error.
+    /// Nil: the message itself is there, or it is one that the room hides, or nothing asks for it without a connection.
     static func of(_ timeline: TimelineSnapshot) -> ThreadParent? {
         guard let thread = timeline.thread, thread.parent == nil else { return nil }
         if let error = thread.parentError { return .failed(Sentences.inRoom(error)) }
-        return timeline.firstPageLoaded && isKnown(thread, in: timeline.header) ? nil : .loading
-    }
-
-    /// The core has the message and does not show it. While it is asked for, also once more after a failure, there is no
-    /// error either, but nobody knows whether the person follows it; of one that is removed the title says so.
-    private static func isKnown(_ thread: ThreadInfo, in header: RoomHeader) -> Bool {
-        thread.following != nil || !header.threads || thread.title != L10n.room_panel_thread
+        return thread.parentLoading ? .loading : nil
     }
 }
 

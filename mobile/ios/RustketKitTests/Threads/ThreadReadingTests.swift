@@ -118,10 +118,10 @@ final class ThreadReadingTests: ThreadTestCase {
     func testAParentThatIsNotThere() async throws {
         let room = try await enterRoom()
         let thread = try await enterThread(from: room)
-        let waiting = Records.thread("p", waiting: true)
-        try await publish([first, second], in: thread, thread: waiting)
+        // Without a connection nothing asks for it.
+        try await publish([first, second], in: thread, thread: Records.thread("p", hides: true))
         XCTAssertNil(thread.model.parent)
-        // Of a page that is not there yet it is still to come.
+        let waiting = Records.thread("p", waiting: true)
         let early = Records.timeline([first], loaded: false, version: 6000, thread: waiting)
         try thread.room.publish(early)
         try await waitUntil("taken") { thread.model.newest?.version == 6000 }
@@ -169,10 +169,11 @@ final class ThreadReadingTests: ThreadTestCase {
         let removed = ThreadInfo(
             tmid: "p", parent: nil, parentError: nil, title: L10n.sidebar_thread_removed, replies: 2, following: nil,
             alsoSendDefault: false)
-        let unknown = Records.thread("p", waiting: true, title: nil, following: nil)
+        let asked = Records.thread("p", waiting: true, title: nil, following: nil)
+        let hidden = Records.thread("p", hides: true, title: nil, following: nil)
         let table: [(ThreadInfo, RoomHeader?, ThreadParent?)] = [
-            (unknown, nil, .loading), (Records.thread("p", waiting: true, title: nil), nil, nil),
-            (unknown, nil, .loading), (removed, nil, nil), (unknown, nil, .loading), (unknown, quiet, nil),
+            (asked, nil, .loading), (hidden, nil, nil), (asked, nil, .loading), (removed, nil, nil),
+            (asked, quiet, .loading), (hidden, quiet, nil),
         ]
         for (index, (info, header, parent)) in table.enumerated() {
             let version = 7000 + UInt64(index) * 2
