@@ -183,10 +183,10 @@ final class UploadsAwayTests: SendFilesTestCase {
     }
 
     func testNobodyWaitsForUploadsForEver() async throws {
+        let app = app!
         b.set(uploads: 1)
         try b.publish()
         try await waitUntil("known") { app.hasUploads }
-        let app = app!
         let stopped = Task { await app.uploadsAreOver() }
         let closed = Task { await app.uploadsAreOver() }
         try await waitUntil("both wait") { app.uploadWaits.count == 2 }

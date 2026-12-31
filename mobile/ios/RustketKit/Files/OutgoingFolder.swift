@@ -129,7 +129,7 @@ final class OutgoingFolder: OutgoingDisk, @unchecked Sendable {
     private var own: Set<String> = []
 
     /// `free`: the bytes that are left on the disk of this folder; nil: not known.
-    init(_ folder: URL, free: @escaping @Sendable (URL) -> UInt64? = OutgoingFolder.free) {
+    init(_ folder: URL, free: @escaping @Sendable (URL) -> UInt64? = { free(at: $0) }) {
         (self.folder, self.free) = (folder, free)
     }
 
