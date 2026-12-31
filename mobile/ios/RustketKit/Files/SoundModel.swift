@@ -68,7 +68,7 @@ public final class SoundModel {
     }
 
     /// Of one that has failed.
-    public nonisolated static let words = L10n.room_timeline_unsupported_media
+    public nonisolated static let words = L10n.mobile_audio_unplayable
 
     /// More than this is no length of a sound.
     nonisolated static let longest: Double = 7 * 24 * 3600

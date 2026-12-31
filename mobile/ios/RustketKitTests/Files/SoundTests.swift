@@ -215,7 +215,7 @@ final class SoundTests: WritingAppTestCase {
         model.files.says = { said.append($0) }
         model.files.tap(first)
         try await waitUntil("failed") { model.files.sound(at: first) == .failed }
-        XCTAssertEqual(said, [.sentence(L10n.room_timeline_unsupported_media)])
+        XCTAssertEqual(said, [.sentence(L10n.mobile_audio_unplayable)])
         sound.length = 80
         try await plays(first, in: model)
         sound.told(.broken)

@@ -139,7 +139,7 @@ final class SoundRowTests: FileTestCase {
         Say.said = { said.append($0) }
         acts.tapFile(at("s"))
         try await waitUntil("failed, now \(String(describing: phase))") { self.phase == .failed }
-        XCTAssertEqual(said, [L10n.room_timeline_unsupported_media])
+        XCTAssertEqual(said, [L10n.mobile_audio_unplayable])
         XCTAssertEqual(try value("s"), "This file type can't be played here; save it instead")
         XCTAssertFalse(PhoneAudio.isTaken)
     }
