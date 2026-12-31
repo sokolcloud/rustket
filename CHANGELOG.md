@@ -63,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android and desktop app: a direct chat or a mention that you open from a notification,
   read and leave within a few seconds is now marked as read. It could stay unread when
   the server's count came after the message was already on the screen.
+- Android app: in a thread of a direct chat the box says "Also send to the chat". It
+  spoke of a channel there.
 
 ## [0.7.0] - 2026-12-30
 

@@ -8,6 +8,7 @@ import io.github.sokolcloud.rustket.ffi.FollowState
 import io.github.sokolcloud.rustket.ffi.Indicator
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.RoomClosedReason
+import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.TextValue
 import io.github.sokolcloud.rustket.ffi.ThreadFilter
 import io.github.sokolcloud.rustket.ffi.ThreadInfo
@@ -22,7 +23,7 @@ import org.junit.Test
  * iPhone app (docs/mobile.md, "Rule tables").
  */
 class ThreadsTableTest {
-    private val table by lazy { RuleTable("threads.json", "opening", "follow", "bell", "alsoSend", "button", "filters", "list", "closed") }
+    private val table by lazy { RuleTable("threads.json", "opening", "follow", "bell", "alsoSend", "alsoSendTo", "button", "filters", "list", "closed") }
 
     /** The object [name] read by [read] to its end; null for `null`. */
     private fun <T> JsonMembers.objectOrNull(name: String, read: JsonMembers.() -> T): T? {
@@ -87,6 +88,17 @@ class ThreadsTableTest {
             box.checked.value
         }
         case.list("checked").map { (it as? Json.Bool ?: RuleTable.unknown("checked", it)).value } to given
+    }
+
+    @Test
+    fun theWordsOfAlsoSend() {
+        val named = HashSet<RoomKind?>()
+        table.run("alsoSendTo") { case ->
+            val kind = case.textOrNull("kind")?.let(RuleTable::roomKind)
+            named += kind
+            case.text("key") to ThreadRules.alsoSend(kind).key
+        }
+        assertEquals("every kind, and none", 8, named.size)
     }
 
     @Test

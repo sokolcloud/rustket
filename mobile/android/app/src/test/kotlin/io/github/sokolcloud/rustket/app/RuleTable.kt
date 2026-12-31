@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.app
 
+import io.github.sokolcloud.rustket.ffi.RoomKind
 import java.io.File
 import java.time.OffsetDateTime
 import org.junit.Assert.assertEquals
@@ -58,6 +59,18 @@ class RuleTable(file: String, vararg lists: String) {
         /** The entry of an enum that the tables write as [word]. */
         inline fun <reified E : Enum<E>> entry(word: String): E =
             enumValues<E>().firstOrNull { word(it.name) == word } ?: unknown(E::class.java.simpleName, word)
+
+        /** The kind of a room. */
+        fun roomKind(word: String): RoomKind = when (word) {
+            "channel" -> RoomKind.Channel
+            "private" -> RoomKind.Private
+            "direct" -> RoomKind.Direct
+            "groupDirect" -> RoomKind.GroupDirect
+            "discussion" -> RoomKind.Discussion
+            "team" -> RoomKind.Team(private = false)
+            "omnichannel" -> RoomKind.Omnichannel
+            else -> unknown("kind", word)
+        }
 
         /** An object with one member: the member's name and its value. */
         fun tagged(json: Json, what: String): Pair<String, Json> =

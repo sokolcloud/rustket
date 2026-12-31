@@ -52,6 +52,12 @@ final class ThreadsTableTests: XCTestCase {
         }
     }
 
+    func testTheWordsOfAlsoSend() throws {
+        let cases = try ThreadsTable.read().alsoSendTo
+        XCTAssertEqual(Set(cases.map(\.kind)), Set(RoomKindWord.allCases.map(Optional.some) + [nil]))
+        for one in cases { XCTAssertEqual(ThreadRules.alsoSend(one.kind?.kind).key, one.key, one.name) }
+    }
+
     func testTheButtonOfTheRoom() throws {
         let cases = try ThreadsTable.read().button
         XCTAssertFalse(cases.isEmpty)
@@ -112,6 +118,7 @@ final class ThreadsTableTests: XCTestCase {
             "follow": [{"name": "follow", "key": "k"}],
             "bell": [{"name": "n", "following": null, "busy": [], "shows": null}],
             "alsoSend": [{"name": "n", "steps": [{"says": null}], "checked": [false]}],
+            "alsoSendTo": [{"name": "n", "kind": "direct", "key": "k"}],
             "button": [{"name": "n", "threads": true, "unread": 1,
             "indicator": {"count": 1, "variant": "mention", "dot": false},
             "shows": {"badge": {"count": 1, "tone": "thread"}, "dot": null, "opens": "unread"}}],
@@ -134,6 +141,7 @@ final class ThreadsTableTests: XCTestCase {
             ("\"delivery\": \"sent\"", "\"delivery\": \"lost\""), ("\"tmid\": null", "\"tmid\": null, \"x\": 1"),
             ("\"thread\": \"p\"", "\"thread\": \"p\", \"x\": 1"), ("\"name\": \"follow\"", "\"name\": \"ring\""),
             ("\"following\": null", "\"following\": \"maybe\""), ("\"says\"", "\"hears\""), ("[false]", "[]"),
+            ("\"kind\": \"direct\"", "\"kind\": \"crowd\""), ("\"kind\": \"direct\"", "\"kind\": \"direct\", \"x\": 1"),
             ("{\"says\": null}", "{\"set\": null}"), ("\"name\": \"gone\"", "\"name\": \"lost\""),
             ("\"room\": true", "\"room\": true, \"x\": 1"),
         ] {

@@ -34,6 +34,23 @@ struct RoomListTable: Decodable {
     }
 }
 
+/// The kind of a room, as every table writes it.
+enum RoomKindWord: String, Decodable, CaseIterable {
+    case channel, `private`, direct, groupDirect, discussion, team, omnichannel
+
+    var kind: RoomKind {
+        switch self {
+        case .channel: .channel
+        case .private: .private
+        case .direct: .direct
+        case .groupDirect: .groupDirect
+        case .discussion: .discussion
+        case .team: .team(private: false)
+        case .omnichannel: .omnichannel
+        }
+    }
+}
+
 struct ContentCase: Decodable {
     let name: String
     let filter: String
@@ -214,22 +231,11 @@ struct LinkCase: Decodable {
         let roomName, name: String
 
         private enum Member: String, CodingKey, CaseIterable { case rid, kind, roomName, name }
-        private enum Kind: String, Decodable {
-            case channel, `private`, direct, groupDirect, discussion, team, omnichannel
-        }
 
         init(from decoder: Decoder) throws {
             let members = try decoder.members(Member.self)
             rid = try members.decode(String.self, forKey: .rid)
-            switch try members.decode(Kind.self, forKey: .kind) {
-            case .channel: kind = .channel
-            case .private: kind = .private
-            case .direct: kind = .direct
-            case .groupDirect: kind = .groupDirect
-            case .discussion: kind = .discussion
-            case .team: kind = .team(private: false)
-            case .omnichannel: kind = .omnichannel
-            }
+            kind = try members.decode(RoomKindWord.self, forKey: .kind).kind
             roomName = try members.decode(String.self, forKey: .roomName)
             name = try members.decode(String.self, forKey: .name)
         }

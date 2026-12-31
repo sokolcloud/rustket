@@ -9,6 +9,7 @@ struct ThreadsTable: Decodable {
     let follow: [NamedKey]
     let bell: [BellCase]
     let alsoSend: [AlsoSendCase]
+    let alsoSendTo: [AlsoSendToCase]
     let button: [ButtonCase]
     let filters: [FilterCase]
     let list: [ListCase]
@@ -25,7 +26,7 @@ struct ThreadsTable: Decodable {
     static func read(_ data: Data) throws -> ThreadsTable { try JSONDecoder().decode(ThreadsTable.self, from: data) }
 
     private enum Member: String, CodingKey, CaseIterable {
-        case opening, follow, bell, alsoSend, button, filters, list, closed
+        case opening, follow, bell, alsoSend, alsoSendTo, button, filters, list, closed
     }
 
     init(from decoder: Decoder) throws {
@@ -34,6 +35,7 @@ struct ThreadsTable: Decodable {
         follow = try members.decode([NamedKey].self, forKey: .follow)
         bell = try members.decode([BellCase].self, forKey: .bell)
         alsoSend = try members.decode([AlsoSendCase].self, forKey: .alsoSend)
+        alsoSendTo = try members.decode([AlsoSendToCase].self, forKey: .alsoSendTo)
         button = try members.decode([ButtonCase].self, forKey: .button)
         filters = try members.decode([FilterCase].self, forKey: .filters)
         list = try members.decode([ListCase].self, forKey: .list)
@@ -176,6 +178,21 @@ struct AlsoSendCase: Decodable {
         steps = try members.decode([Step].self, forKey: .steps)
         checked = try members.decode([Bool].self, forKey: .checked)
         guard steps.count == checked.count else { throw Unknown(what: "number of steps") }
+    }
+}
+
+struct AlsoSendToCase: Decodable {
+    let name: String
+    let kind: RoomKindWord?
+    let key: String
+
+    private enum Member: String, CodingKey, CaseIterable { case name, kind, key }
+
+    init(from decoder: Decoder) throws {
+        let members = try decoder.members(Member.self)
+        name = try members.decode(String.self, forKey: .name)
+        kind = try members.decode(RoomKindWord?.self, forKey: .kind)
+        key = try members.decode(String.self, forKey: .key)
     }
 }
 

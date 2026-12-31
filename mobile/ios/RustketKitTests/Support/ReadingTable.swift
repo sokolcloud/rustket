@@ -77,22 +77,6 @@ struct BarCase: Decodable {
         }
     }
 
-    private enum Kind: String, Decodable {
-        case channel, `private`, direct, groupDirect, discussion, team, omnichannel
-
-        var value: RoomKind {
-            switch self {
-            case .channel: .channel
-            case .private: .private
-            case .direct: .direct
-            case .groupDirect: .groupDirect
-            case .discussion: .discussion
-            case .team: .team(private: false)
-            case .omnichannel: .omnichannel
-            }
-        }
-    }
-
     private enum Member: String, CodingKey, CaseIterable {
         case name, kind, count, reading, hasFirst, visible, loadingBefore, firstPageLoaded, savedRows, firstBelow
         case firstShown, waitedLong, shows
@@ -102,7 +86,7 @@ struct BarCase: Decodable {
         let members = try decoder.members(Member.self)
         func flag(_ member: Member) throws -> Bool { try members.decode(Bool.self, forKey: member) }
         name = try members.decode(String.self, forKey: .name)
-        kind = try members.decode(Kind?.self, forKey: .kind)?.value
+        kind = try members.decode(RoomKindWord?.self, forKey: .kind)?.kind
         count = try members.decode(UInt64.self, forKey: .count)
         facts = UnreadBarRules.Facts(
             reading: try members.decode(ReadingWord.self, forKey: .reading).value, hasFirst: try flag(.hasFirst),

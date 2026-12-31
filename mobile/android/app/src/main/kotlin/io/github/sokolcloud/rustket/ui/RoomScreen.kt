@@ -1222,6 +1222,7 @@ private fun ComposerArea(
     // takes the field's place.
     val alsoSend = session.thread != null && editing == null
     val alsoInline = alsoSend && ThreadRules.alsoSendInline(windowDp, keyboard = window.keyboard)
+    val alsoText = tr(ThreadRules.alsoSend(header.kind))
     // The suggestions follow the field as it is on screen: its text, its cursor, its focus.
     val suggester = session.suggester
     var focused by remember { mutableStateOf(false) }
@@ -1268,7 +1269,7 @@ private fun ComposerArea(
             // The suggestions' anchor (no height): under the uploads, over the bars, as before.
             SuggestPopup(suggestions, session.key.serverId, clock, chosen, pick)
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                if (alsoSend && !alsoInline) AlsoSendLine(session)
+                if (alsoSend && !alsoInline) AlsoSendLine(session, alsoText)
                 state.error?.let { Box(Modifier.padding(horizontal = 16.dp)) { ErrorLine(tr(it)) } }
                 if (mark != null && !mark.encrypted) SendingLine(tr(mark.text))
                 if (state.lookingUp) {
@@ -1298,7 +1299,7 @@ private fun ComposerArea(
             }
         }
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(start = 8.dp, end = 4.dp, bottom = 4.dp)) {
-            if (alsoInline) AlsoSendToggle(session)
+            if (alsoInline) AlsoSendToggle(session, alsoText)
             if (AttachRules.shown(header.upload, send, editing = editing != null)) {
                 Box(Modifier.padding(bottom = 4.dp)) { AttachButton(onAttach) }
             }
@@ -1382,9 +1383,9 @@ private fun SendingLock(description: String) {
     Icon(AppIcons.Locked, contentDescription = description, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
 }
 
-/** A thread's "Also send to channel" box (a 48 dp row, the whole row toggles it). */
+/** A thread's "Also send to channel" box, named by [label] (a 48 dp row, the whole row toggles it). */
 @Composable
-private fun AlsoSendLine(session: RoomSession) {
+private fun AlsoSendLine(session: RoomSession, label: String) {
     val checked by session.alsoSend.checked.collectAsStateWithLifecycle()
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -1396,7 +1397,7 @@ private fun AlsoSendLine(session: RoomSession) {
     ) {
         Checkbox(checked = checked, onCheckedChange = null)
         Spacer(Modifier.width(8.dp))
-        Text(str(R.string.room_panel_thread_also_send), style = MaterialTheme.typography.bodyMedium)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -1405,9 +1406,8 @@ private fun AlsoSendLine(session: RoomSession) {
  * label on one line, cut, at most about a third of the row.
  */
 @Composable
-private fun AlsoSendToggle(session: RoomSession) {
+private fun AlsoSendToggle(session: RoomSession, label: String) {
     val checked by session.alsoSend.checked.collectAsStateWithLifecycle()
-    val label = str(R.string.room_panel_thread_also_send)
     val third = LocalWindowLayout.current.widthDp.dp / 3
     Row(
         verticalAlignment = Alignment.CenterVertically,

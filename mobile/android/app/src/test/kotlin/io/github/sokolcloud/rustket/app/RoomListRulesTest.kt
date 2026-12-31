@@ -10,7 +10,6 @@ import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.PushState
 import io.github.sokolcloud.rustket.ffi.PushStatus
-import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.TextValue
 import io.github.sokolcloud.rustket.ffi.UnsentMark
@@ -198,24 +197,13 @@ class RoomListRulesTest {
         }
     }
 
-    private fun kind(word: String): RoomKind = when (word) {
-        "channel" -> RoomKind.Channel
-        "private" -> RoomKind.Private
-        "direct" -> RoomKind.Direct
-        "groupDirect" -> RoomKind.GroupDirect
-        "discussion" -> RoomKind.Discussion
-        "team" -> RoomKind.Team(false)
-        "omnichannel" -> RoomKind.Omnichannel
-        else -> RuleTable.unknown("kind", word)
-    }
-
     private fun word(shown: LocalizedText): String =
         if (shown.key == "mobile.text") (shown.args.single().value as TextValue.Text).value else shown.key.removePrefix("app.")
 
     @Test
     fun whatALinkToARoomDoes() = run("link") { case ->
         val rows = case.list("rows").mapIndexed { i, json ->
-            JsonMembers(json, "rows[$i]").run { row(text("rid"), name = text("name"), roomName = text("roomName"), kind = kind(text("kind"))).also { end() } }
+            JsonMembers(json, "rows[$i]").run { row(text("rid"), name = text("name"), roomName = text("roomName"), kind = RuleTable.roomKind(text("kind"))).also { end() } }
         }
         val request = RoomRequest("s1", case.textOrNull("rid"), case.textOrNull("path"))
         val list = snapshot(1u, case.text("filter"), section("channels", *rows.toTypedArray()), loaded = case.bool("loaded"))

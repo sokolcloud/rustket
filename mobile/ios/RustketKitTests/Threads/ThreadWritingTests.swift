@@ -140,15 +140,6 @@ final class ThreadWritingTests: ThreadTestCase {
         XCTAssertFalse(thread.model.writing.wantsField)
     }
 
-    func testTheBoxNamesAChatThatIsNoChannel() async throws {
-        for kind in [RoomKind.direct, .groupDirect] {
-            XCTAssertEqual(ThreadRules.alsoSend(kind), L10n.mobile_thread_also_send_direct)
-        }
-        for kind in [RoomKind.channel, .private, .discussion, .team(private: true), .omnichannel, nil] {
-            XCTAssertEqual(ThreadRules.alsoSend(kind), L10n.room_panel_thread_also_send)
-        }
-    }
-
     // The marks
 
     func testATextInAThreadMarksItsRoomAndTheThreadsLine() async throws {

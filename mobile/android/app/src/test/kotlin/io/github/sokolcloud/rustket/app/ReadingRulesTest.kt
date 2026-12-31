@@ -4,7 +4,6 @@ import io.github.sokolcloud.rustket.ffi.Delivery
 import io.github.sokolcloud.rustket.ffi.ErrorInfo
 import io.github.sokolcloud.rustket.ffi.ErrorKind
 import io.github.sokolcloud.rustket.ffi.Indicator
-import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.RoomReading
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
@@ -45,17 +44,6 @@ class ReadingRulesTest {
         }
     }
 
-    private fun kind(word: String): RoomKind = when (word) {
-        "channel" -> RoomKind.Channel
-        "private" -> RoomKind.Private
-        "direct" -> RoomKind.Direct
-        "groupDirect" -> RoomKind.GroupDirect
-        "discussion" -> RoomKind.Discussion
-        "team" -> RoomKind.Team(private = false)
-        "omnichannel" -> RoomKind.Omnichannel
-        else -> RuleTable.unknown("kind", word)
-    }
-
     private fun reading(word: String): RoomReading = when (word) {
         "notWaiting" -> RoomReading.NOT_WAITING
         "firstUnread" -> RoomReading.FIRST_UNREAD
@@ -69,7 +57,7 @@ class ReadingRulesTest {
     fun whenTheUnreadBarShowsAndWhatItSays() = run("bar") { case ->
         val count = case.long("count")
         val indicator = Indicator(count.toULong(), null, dot = false, highlighted = true, marked = true)
-        val row = case.textOrNull("kind")?.let { row("R", kind = kind(it), indicator = indicator) }
+        val row = case.textOrNull("kind")?.let { row("R", kind = RuleTable.roomKind(it), indicator = indicator) }
         if (row == null && count != 0L) RuleTable.unknown("count without a row", count)
         val snapshot = timeline(
             message("a", 1), message("b", 2),

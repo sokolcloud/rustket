@@ -42,6 +42,16 @@
     {"name": "a send: another value meanwhile", "steps": [{"says": true}, {"sent": false}], "checked": [true, false]},
     {"name": "a send before the value is known: the next word applies", "steps": [{"set": true}, {"sent": null}, {"says": false}], "checked": [true, true, false]}
   ],
+  "alsoSendTo": [
+    {"name": "no header yet", "kind": null, "key": "room_panel.thread_also_send"},
+    {"name": "a channel", "kind": "channel", "key": "room_panel.thread_also_send"},
+    {"name": "a private channel", "kind": "private", "key": "room_panel.thread_also_send"},
+    {"name": "a direct chat is no channel", "kind": "direct", "key": "mobile.thread.also_send_direct"},
+    {"name": "nor is one of several people", "kind": "groupDirect", "key": "mobile.thread.also_send_direct"},
+    {"name": "a discussion", "kind": "discussion", "key": "room_panel.thread_also_send"},
+    {"name": "a team's main room", "kind": "team", "key": "room_panel.thread_also_send"},
+    {"name": "an omnichannel room", "kind": "omnichannel", "key": "room_panel.thread_also_send"}
+  ],
   "button": [
     {"name": "threads are off", "threads": false, "unread": 1, "indicator": null,
      "shows": null},

@@ -9507,6 +9507,8 @@ entry of it, `filters` in its order.
   one member: `says`, the thread's `also_send_default` (null, true or false) in a
   snapshot; `set`, the person ticks or clears the box; `sent`, a send returned,
   with the value of that moment. `checked`: the box after each step.
+- `alsoSendTo`, the words of that box (`ThreadRules.alsoSend`): their `key` by the
+  room's `kind` as in `room-list.json` (null: its header is not there yet).
 - `button`, the room's button of its threads (`ThreadListRules.button` and
   `startQuery`): `threads` of the header, `unread`, how many threads its
   `unread_threads` holds, and `indicator`, its `threads_unread` (`count`,

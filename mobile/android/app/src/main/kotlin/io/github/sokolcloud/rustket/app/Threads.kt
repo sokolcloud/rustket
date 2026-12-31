@@ -6,6 +6,7 @@ import io.github.sokolcloud.rustket.ffi.FollowState
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Participant
+import io.github.sokolcloud.rustket.ffi.RoomKind
 import io.github.sokolcloud.rustket.ffi.ThreadInfo
 import io.github.sokolcloud.rustket.ffi.ThreadMark
 import io.github.sokolcloud.rustket.ffi.ThreadSummary
@@ -164,6 +165,14 @@ object ThreadRules {
      */
     fun newBelow(count: Int, thread: Boolean): LocalizedText =
         if (thread) text("room_panel.thread_new_replies", "count" to count.toString()) else text("room_timeline.new_messages", "count" to count.toString())
+
+    /** The words of the "Also send to channel" box in a room of [kind] (null: not known yet): a direct chat is no channel. */
+    fun alsoSend(kind: RoomKind?): LocalizedText = text(
+        when (kind) {
+            RoomKind.Direct, RoomKind.GroupDirect -> "mobile.thread.also_send_direct"
+            else -> "room_panel.thread_also_send"
+        },
+    )
 
     /**
      * Whether a thread's "Also send to channel" box goes beside the field as a toggle rather than
