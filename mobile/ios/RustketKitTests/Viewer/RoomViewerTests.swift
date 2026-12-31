@@ -332,6 +332,21 @@ final class RoomViewerTests: WritingAppTestCase {
         }
     }
 
+    /// One thing lies over a room.
+    func testAPersonsCardAndTheViewerAreNeverThereTogether() async throws {
+        gives()
+        let (model, _) = try await enter(pictures(1))
+        _ = try view(1, in: model)
+        app.openCard(ofAuthor: "u-bob", in: model)
+        XCTAssertNotNil(app.people?.over)
+        XCTAssertNil(model.viewer)
+        XCTAssertFalse(model.openPicture(at(1)))
+        XCTAssertNil(model.viewer)
+        app.people?.closeOver()
+        XCTAssertFalse(app.isRoomCovered)
+        XCTAssertTrue(model.openPicture(at(1)))
+    }
+
     /// It waits, as under any other page.
     func testTheQuestionOfAnEditDoesNotComeOverTheViewer() async throws {
         gives()

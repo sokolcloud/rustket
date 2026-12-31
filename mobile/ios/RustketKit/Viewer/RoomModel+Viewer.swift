@@ -15,7 +15,7 @@ extension RoomModel {
     /// or has no whole file. In place of what lay over the messages.
     @discardableResult
     public func openPicture(_ place: FilePlace) -> Bool {
-        guard calls != nil, phase == .open, !saysGone(place) else { return false }
+        guard calls != nil, phase == .open, !isUnderPerson, !saysGone(place) else { return false }
         guard let face = drawnFace(place.message), let atMs = time(of: place.message),
             let picture = PictureRow.picture(place, of: face, atMs: atMs)
         else { return false }

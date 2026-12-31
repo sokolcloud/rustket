@@ -62,6 +62,8 @@ extension AppModel {
     private func makeWay(in room: RoomModel) {
         endWays()
         room.laid = nil
+        room.closeViewer()
+        room.files.close()
     }
 
     /// No room is waited for any more, and no message is looked for on the page on top.
