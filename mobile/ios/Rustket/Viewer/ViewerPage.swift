@@ -12,6 +12,8 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     static let quiet = Duration.milliseconds(500)
     /// Of the page: the upper bar, and what is said, are no higher.
     private static let mostTop: CGFloat = 0.4
+    /// So much stays of the upper bar where what is said has no room.
+    private static let leastTop: CGFloat = 0.22
 
     private let viewer: ViewerModel
     private weak var model: RoomModel?
@@ -25,7 +27,8 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     private let ear = PictureEar()
     private let (top, bottom, said) = (ViewerBar(), ViewerBar(), ViewerBar(cornerRadius: 12))
     private var looks: (top: ViewerTopLook?, bottom: ViewerBottomLook?, said: ViewerSaidLook?)
-    private var scrolls = (top: false, said: false)
+    /// Not all of it has room.
+    private var isShort = (top: false, said: false)
 
     private(set) var pane: PicturePane
     /// The neighbours that a finger or a slide has brought in.
@@ -41,8 +44,17 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     /// It slides away by itself.
     private var isLeaving = false
 
-    private var waited: (since: ContinuousClock.Instant, place: FilePlace, isOlder: Bool)?
-    private var waiting: Task<Void, Never>?
+    /// The picture and the page before it can both be on their way.
+    private enum Load { case picture, older }
+
+    private struct Wait {
+        let since = ContinuousClock.now
+        let place: FilePlace
+        /// Draws once it has lasted.
+        let draws: Task<Void, Never>
+    }
+
+    private var waits: [Load: Wait] = [:]
     /// When the buttons came: a tap that was meant for something else is none on them.
     private var retryCame: ContinuousClock.Instant?
     private var olderCame: ContinuousClock.Instant?
@@ -126,7 +138,6 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
         laidInsets = insets
         ground.frame = view.bounds
         stage.frame = view.bounds
-        ear.frame = stage.bounds
         placePanes()
         drawBars()
         placeBars()
@@ -154,7 +165,8 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     private func ends() {
         player?.stop()
         player = nil
-        waiting?.cancel()
+        for wait in waits.values { wait.draws.cancel() }
+        waits = [:]
         share?.end()
         share = nil
     }
@@ -239,7 +251,7 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
         guard let look = looks.top else { return }
         let act: () -> Void = { [weak self] in self?.close() }
         top.words.show(
-            ViewerTop(look: look, scrolls: scrolls.top, close: act),
+            ViewerTop(look: look, scrolls: isShort.top, close: act),
             as: ViewerTop(look: look, scrolls: false, close: act))
     }
 
@@ -249,25 +261,18 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
         let older: () -> Void = { [weak self] in self?.retryOlder() }
         said.isHidden = look.isEmpty
         said.words.show(
-            ViewerSaid(look: look, scrolls: scrolls.said, retry: retry, retryOlder: older),
-            as: ViewerSaid(look: look, scrolls: false, retry: retry, retryOlder: older))
+            ViewerSaid(look: look, isShort: isShort.said, retry: retry, retryOlder: older),
+            as: ViewerSaid(look: look, isShort: false, retry: retry, retryOlder: older))
     }
 
-    /// The words lie between the bars, whether those are shown or not, and on the lower part of the picture.
+    /// The words lie between the bars, whether those are shown or not, and on the lower part of the picture. The upper
+    /// bar gives way to them: it scrolls, and nothing that is cut there turns its sense.
     private func placeBars() {
         let size = view.bounds.size
         guard size.width > 0 else { return }
         let safe = insets
         let inner = size.width - safe.left - safe.right
         let whole = top.words.size(width: inner).height
-        let topHeight = min(whole, max(size.height * Self.mostTop - safe.top, 48))
-        if scrolls.top != (whole > topHeight) {
-            scrolls.top.toggle()
-            showTop()
-        }
-        top.place(
-            CGRect(x: 0, y: 0, width: size.width, height: safe.top + topHeight),
-            UIEdgeInsets(top: safe.top, left: safe.left, bottom: 0, right: safe.right))
         let bottomHeight = bottom.words.size(width: inner).height + safe.bottom
         bottom.place(
             CGRect(x: 0, y: size.height - bottomHeight, width: size.width, height: bottomHeight),
@@ -275,10 +280,20 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
         let (left, right) = (max(safe.left, 12), max(safe.right, 12))
         let isLarge = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let width = min(size.width - left - right, isLarge ? .infinity : 480)
-        let room = max(0, bottom.frame.minY - top.frame.maxY - 16)
-        let words = said.words.size(width: width).height
-        if scrolls.said != (words > room) {
-            scrolls.said.toggle()
+        let words = said.isHidden ? 0 : said.words.size(width: width).height
+        let above = bottom.frame.minY - safe.top - 16
+        func most(_ part: CGFloat) -> CGFloat { max(size.height * part - safe.top, 48) }
+        let topHeight = min(whole, most(Self.mostTop), max(above - words, most(Self.leastTop)))
+        if isShort.top != (whole > topHeight) {
+            isShort.top.toggle()
+            showTop()
+        }
+        top.place(
+            CGRect(x: 0, y: 0, width: size.width, height: safe.top + topHeight),
+            UIEdgeInsets(top: safe.top, left: safe.left, bottom: 0, right: safe.right))
+        let room = max(0, above - topHeight)
+        if isShort.said != (words > room) {
+            isShort.said.toggle()
             showSaid()
         }
         let height = min(words, room)
@@ -286,6 +301,16 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
             CGRect(
                 x: left + (size.width - left - right - width) / 2, y: bottom.frame.minY - 8 - height, width: width,
                 height: height))
+        placeEar()
+    }
+
+    /// Where nothing else is shown: a finger that looks for the buttons with VoiceOver finds the first element that lies
+    /// under it, and the picture is the first of all. Where the bars leave less than a finger needs, it lies over the
+    /// first of the words between them: the buttons are lower.
+    private func placeEar() {
+        let from = areBarsShown ? top.frame.maxY : 0
+        let to = !said.isHidden ? said.frame.minY : areBarsShown ? bottom.frame.minY : view.bounds.height
+        ear.frame = CGRect(x: 0, y: from, width: view.bounds.width, height: max(44, to - from))
     }
 
     // What is said
@@ -294,12 +319,12 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
         let (place, state) = (viewer.place, viewer.state)
         var look = ViewerSaidLook()
         let retry = texts.resolve(L10n.room_timeline_retry)
-        var isLoading = false
+        var loads: Set<Load> = []
         switch state {
         case .there: break
         case .loading:
-            isLoading = true
-            if isSlow(place, isOlder: false) {
+            loads.insert(.picture)
+            if isSlow(.picture, place) {
                 look.picture = ViewerSaidLook.Line(
                     words: progress ?? texts.resolve(L10n.mobile_viewer_loading),
                     sign: FileWords.share(viewer.download).map { .part($0) } ?? .ring)
@@ -320,8 +345,8 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
         }
         switch place.older {
         case .loading?:
-            isLoading = true
-            if isSlow(place, isOlder: true) {
+            loads.insert(.older)
+            if isSlow(.older, place) {
                 look.older = place.older?.words.map { ViewerSaidLook.Line(words: texts.resolve($0), sign: .ring) }
             }
         case .failed?:
@@ -330,21 +355,26 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
             }
         case .more?, .nothing?, nil: break
         }
-        if !isLoading { waited = nil }
+        for load in waits.keys where !loads.contains(load) { waits.removeValue(forKey: load)?.draws.cancel() }
+        // The newest word of what the person asked for. "Share" is there to try again.
+        if let why = viewer.notShared, state != .gone {
+            look.picture = ViewerSaidLook.Line(words: texts.resolve(why), sign: .error)
+        }
         return look
     }
 
     /// It has loaded for so long that this is said.
-    private func isSlow(_ place: ViewerPlace, isOlder: Bool) -> Bool {
-        if let waited, waited.place == place.picture.place, waited.isOlder == isOlder {
-            return ContinuousClock.now - waited.since >= Self.quiet
+    private func isSlow(_ load: Load, _ place: ViewerPlace) -> Bool {
+        if let wait = waits[load], wait.place == place.picture.place {
+            return ContinuousClock.now - wait.since >= Self.quiet
         }
-        waited = (.now, place.picture.place, isOlder)
-        waiting?.cancel()
-        waiting = Task { [weak self] in
-            do { try await Task.sleep(for: Self.quiet) } catch { return }
-            self?.draw()
-        }
+        waits[load]?.draws.cancel()
+        waits[load] = Wait(
+            place: place.picture.place,
+            draws: Task { [weak self] in
+                do { try await Task.sleep(for: Self.quiet) } catch { return }
+                self?.draw()
+            })
         return false
     }
 
@@ -404,6 +434,7 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     private func sentence(_ place: ViewerPlace) -> LocalizedText? {
         if let older = place.older?.words, looks.said?.older != nil { return older }
         guard looks.said?.picture != nil else { return nil }
+        if let why = viewer.notShared, !place.isGone { return why }
         if case .loading = viewer.state { return L10n.mobile_viewer_loading }
         if case .failed(let why) = viewer.download { return why.text }
         return viewer.state.words
@@ -453,6 +484,7 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
             bar.isUserInteractionEnabled = isShown
             bar.accessibilityElementsHidden = !isShown
         }
+        placeEar()
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -733,10 +765,13 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc private func older() { turn(.older) }
-    @objc private func newer() { turn(.newer) }
-    @objc private func escape() { close() }
-    @objc private func space() { playOrPause() }
+    /// The page keeps the keys under the system's sheet.
+    private func byKey(_ act: () -> Void) { if presentedViewController == nil { act() } }
+
+    @objc private func older() { byKey { turn(.older) } }
+    @objc private func newer() { byKey { turn(.newer) } }
+    @objc private func escape() { byKey { close() } }
+    @objc private func space() { byKey { playOrPause() } }
 }
 
 extension ViewerPage: CustomReflectable {

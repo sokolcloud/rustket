@@ -451,14 +451,21 @@ final class ViewerWalk: WalkCase {
         try await walk.drawShareAway()
         try await walk.needNoSheet("of two quick taps")
         try await walk.needThere(large, position, "after two taps")
-        var asked = try await walk.filesAsked(server)
-        XCTAssertEqual(asked["large-file"], 1, "the whole picture was asked for")
-
-        // One that is not there yet: the button waits, takes nothing more, and the sheet comes with the file.
-        try await walk.mock.answer(server, on: .file, how: .hold)
+        // Without a smaller one its row has loaded the same file, and it lies on the disk.
         let svg = Viewed.of("svg")
         try await walk.swipe(.older, to: svg)
-        try await walk.needLoading(svg)
+        try await walk.needSaid(svg, "mobile.viewer.not_a_picture")
+        var asked = try await walk.filesAsked(server)
+        XCTAssertEqual(asked["large-file"], 1, "the whole picture was asked for")
+        XCTAssertEqual(asked["svg-file"], 1, "the row and the viewer have one file")
+
+        // One that is not there yet: the button waits, takes nothing more, and the sheet comes with the file.
+        let id = try await walk.mock.upload(server, Drawn.plain(.white, 600, 400), as: "white.png", to: Self.room.rid)
+        let new = Viewed(word: id, title: "white.png")
+        try await walk.mock.answer(server, on: .file, how: .hold)
+        for next in [large, .of("missing"), new] { try await walk.swipe(.newer, to: next) }
+        try await walk.needLoading(new)
+        asked = try await walk.filesAsked(server)
         XCTAssertEqual(share.value as? String ?? "", "", "\"Share\" waits before it was tapped")
         try await walk.touch(share, "viewer.share")
         try await walk.need("the button does not say that it waits") { !(share.value as? String ?? "").isEmpty }
@@ -470,9 +477,8 @@ final class ViewerWalk: WalkCase {
         try await walk.dismissShare()
         try await walk.needNoSheet("of a file that was waited for")
         XCTAssertEqual(share.value as? String ?? "", "", "the button waits still")
-        asked = try await walk.filesAsked(server)
-        // Its row has asked for the same file before.
-        XCTAssertLessThanOrEqual(asked["svg-file"] ?? 0, 2, "the file is loaded for the viewer and for the sheet")
+        let after = try await walk.filesAsked(server)
+        XCTAssertEqual(after, asked, "the file is loaded for the viewer and for the sheet")
 
         // The server signs the person out.
         try await walk.mock.forceLogout(server)
@@ -508,6 +514,7 @@ final class ViewerWalk: WalkCase {
 
         try walk.openLink(to: "path=channel/roadmap", of: server)
         try await walk.needPlace("roadmap")
+        try await walk.needNoViewer("after a link into another room")
         try await walk.expectNoViewer("a link into another room")
         try await walk.needPageRest()
         try await walk.goBack()
@@ -520,6 +527,8 @@ final class ViewerWalk: WalkCase {
         try walk.openLink(to: "path=channel/roadmap", of: server)
         try await walk.needPlace("roadmap")
         try await walk.need("the sheet stays after a link") { !walk.shareSheet.exists }
+        // The page goes after its sheet.
+        try await walk.needNoViewer("after a link under the sheet")
         try await walk.expectNoViewer("a link under the sheet")
         try await walk.needPageRest()
         try await walk.shoot("link-01-other-room", audited: true)

@@ -5,10 +5,14 @@ import RustketCore
 /// Gets a server's id and an address of that server.
 typealias AssetFetch = @MainActor @Sendable (String, String) async throws -> Asset
 
+/// The same for a file that a row draws as it is.
+typealias WholeFetch = @MainActor @Sendable (String, String, WholeFile) async throws -> Asset
+
 /// What the app model tells the pictures of its accounts, whatever a picture is.
 @MainActor
 protocol AccountPictures: AnyObject {
-    func connect(fetch: @escaping AssetFetch)
+    /// `whole`: nil, and `fetch` has these too.
+    func connect(whole: WholeFetch?, fetch: @escaping AssetFetch)
     /// Signed in, or online again: what failed for want of it is asked for again.
     func retry(_ server: String)
     /// Nothing of the last user stays.
@@ -91,6 +95,7 @@ public final class PictureLoader<Picture: Sendable> {
 
     private struct Key: Hashable, Unprinted {
         let server, address: String
+        let whole: WholeFile?
         let pixels: Int
     }
 
@@ -128,6 +133,7 @@ public final class PictureLoader<Picture: Sendable> {
     @ObservationIgnored private let clock: ModelClock
     /// Nil once closed.
     @ObservationIgnored private var fetch: AssetFetch?
+    @ObservationIgnored private var fetchWhole: WholeFetch?
     @ObservationIgnored private var isInFront = true
     @ObservationIgnored private var wishes: [UUID: Wish] = [:]
     /// Of the viewers that want to hear of each change of their picture.
@@ -166,12 +172,14 @@ public final class PictureLoader<Picture: Sendable> {
 
     /// The picture for a viewer, if it is there; else it is fetched, until the viewer leaves or asks for
     /// another one. An empty address has none.
-    public func ask(server: String, address: String, pixels: Int, for viewer: UUID) -> Shown? {
+    public func ask(
+        server: String, address: String, whole: WholeFile? = nil, pixels: Int, for viewer: UUID
+    ) -> Shown? {
         guard fetch != nil, !address.isEmpty else {
             leave(viewer)
             return nil
         }
-        let key = Key(server: server, address: address, pixels: pixels)
+        let key = Key(server: server, address: address, whole: whole, pixels: pixels)
         let old = wishes[viewer].flatMap { $0.key == key ? $0 : nil }
         steps += 1
         kept[key]?.used = steps
@@ -183,9 +191,10 @@ public final class PictureLoader<Picture: Sendable> {
 
     /// As `ask`. `told` hears of each change of this picture until the viewer leaves.
     func look(
-        server: String, address: String, pixels: Int, for viewer: UUID, told: @escaping (Look) -> Void
+        server: String, address: String, whole: WholeFile? = nil, pixels: Int, for viewer: UUID,
+        told: @escaping (Look) -> Void
     ) -> Look {
-        _ = ask(server: server, address: address, pixels: pixels, for: viewer)
+        _ = ask(server: server, address: address, whole: whole, pixels: pixels, for: viewer)
         guard let wish = wishes[viewer] else { return .loading }
         listeners[viewer] = told
         return look(wish)
@@ -245,8 +254,8 @@ public final class PictureLoader<Picture: Sendable> {
             let flight = Flight(returns[key.server, default: 0])
             flights[key] = flight
             running[key.server, default: 0] += 1
-            Task { [weak self, kind] in
-                let result = await Self.load(key, fetch, kind)
+            Task { [weak self, kind, fetchWhole] in
+                let result = await Self.load(key, fetch, fetchWhole, kind)
                 self?.ended(key, flight, result)
             }
         }
@@ -269,10 +278,15 @@ public final class PictureLoader<Picture: Sendable> {
     }
 
     private nonisolated static func load(
-        _ key: Key, _ fetch: AssetFetch, _ kind: PictureKind<Picture>
+        _ key: Key, _ fetch: AssetFetch, _ fetchWhole: WholeFetch?, _ kind: PictureKind<Picture>
     ) async -> Result<Shown, PictureFailure> {
         do {
-            let asset = try await fetch(key.server, key.address)
+            let asset =
+                if let whole = key.whole, let fetchWhole {
+                    try await fetchWhole(key.server, key.address, whole)
+                } else {
+                    try await fetch(key.server, key.address)
+                }
             if kind.takesLetters, let letter = asset.letter { return .success(.letter(letter)) }
             guard PictureRules.mayDecode(asset), let picture = await kind.decode(asset, key.pixels) else {
                 return .failure(.lasting)
@@ -354,8 +368,8 @@ public final class PictureLoader<Picture: Sendable> {
 }
 
 extension PictureLoader: AccountPictures {
-    func connect(fetch: @escaping AssetFetch) {
-        self.fetch = fetch
+    func connect(whole: WholeFetch? = nil, fetch: @escaping AssetFetch) {
+        (self.fetch, fetchWhole) = (fetch, whole)
         start()
     }
 
@@ -383,7 +397,7 @@ extension PictureLoader: AccountPictures {
     }
 
     func close() {
-        fetch = nil
+        (fetch, fetchWhole) = (nil, nil)
         wishes = [:]
         listeners = [:]
         kept = [:]

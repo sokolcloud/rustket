@@ -513,23 +513,30 @@ there are and what stays in place, the views only draw.
     (`PictureQueue`).
   - `ZoomRules` and `SwipeRules` are the numbers of the gestures. `MovingPicture` walks once through the whole file, off
     the main actor and before the first frame is made, and counts its frames, whatever the file claims. It may be played
-    with 2 to 2000 frames on at most 4 million pixels and nothing broken; else its first frame stands.
+    with 2 to 2000 frames on at most 4 million pixels, nothing broken, and no frame that a still would be refused for
+    (`PictureFile`); else its first frame stands.
   - `ViewerPage` is of UIKit and dark whatever the phone has: a scroll view zooms and moves the picture (`PicturePane`),
     one finger draws the neighbour in or the page down, and the room lies visible under it (`.overFullScreen`).
     `RoomOver` shows it by its number as the other things over a room, and takes the keyboard away before it; it comes
     back if it was there. A page of UIKit gives its safe area to what it hosts, so each bar (`ViewerBar`) is a dark
-    ground with its words inside that area. The upper one takes 40% of the height at most and scrolls then; the words
-    of a state lie between the bars, and their button stays outside of what scrolls.
+    ground with its words inside that area. The words of a state lie between the bars. The upper one takes 40% of the
+    height at most, and less where those words have no room. If they still have none, the buttons become signs and the
+    picture's own sentence comes before that of the older messages. What scrolls fades at its end.
   - A tap hides the bars after the time of a double tap, never while VoiceOver, Switch Control or the focus of a
     keyboard needs them. A picture that loads says so after half a second. With Reduce Motion nothing slides or flies.
   - `MovingPlayer` plays only the shown one and only while its large picture is in memory: on a queue of its own, in
     order, three frames ahead, each at most 2048 pixels long. After pause or "Share" it goes on where it stood, after
-    the background or a memory warning at its first frame. With Reduce Motion it waits for its button.
+    the background, a memory warning or its end at its first frame. With Reduce Motion it waits for its button.
   - The sheet of "Share" is presented once and looked for every tenth of a second: the system tells of its end in some
-    cases only. When it has gone, or the page under it, `RoomFiles.close` deletes the copy.
+    cases only. When it has gone, or the page under it, `RoomFiles.close` deletes the copy. A copy that fails is told by
+    the viewer (`notShared`), since the messages of the app wait under it. The page keeps the keys under the sheet, and
+    does nothing with them then.
+  - A row without a smaller picture loads the file through `Downloads` with the name that the viewer uses: the core has
+    it on the disk then, and the server is asked once. An encrypted one is loaded by each.
   - VoiceOver has the picture as one element with a zoom to adjust and an action for each thing that would do something,
-    then the bars. Afterwards it stands on the row of the last picture seen, if that is in sight, else on the one it
-    came from. Keys: the arrows, escape, space.
+    then the bars. Its frame is what the bars leave free, 44 points at least, else a finger would find it on every
+    button. Afterwards it stands on the row of the last picture seen, if that is in sight, else on the one it came
+    from. Keys: the arrows, escape, space.
   - Known: a list that stands at its end goes on under the viewer with what comes, as under every other page.
 - **A tap anywhere on a quote with an id leads to its message**, at least 44 points high; a link in its words comes first.
   What does nothing by itself, a file, a card or a quote without an id, is a part of it, and a quote within it with an
@@ -1652,8 +1659,8 @@ The walks through the viewer (passes 37 and 38; `Viewing.swift`) know a picture 
 place among all, its zoom; that the whole picture is drawn, and not an enlarged or a moved one, by its colours at the
 places where the small one has them. The mock gives an older page, a picture in a thread, one of a user who is ignored,
 one that is too large and one beside a link past the app (`MockFiles.swift`). A state that ends by itself is held at the
-server. XCTest finds the buttons of the bars also while these are hidden, and calls none of them hittable when they are
-there: the walk looks for their signs in the picture. A finger that stops the list is not walked: XCTest waits until the
+server. XCTest finds the buttons of the bars also while these are hidden, but calls them hittable only when they are
+there. A finger that stops the list is not walked: XCTest waits until the
 app is at rest before each touch, also one of the home screen's. The system's sheet follows only a slow finger on its
 head, and no walk goes further than the sheet: nothing is saved, no permission asked.
 

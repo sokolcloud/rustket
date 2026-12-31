@@ -13,7 +13,7 @@ public final class PictureViewer<Picture: Sendable> {
 
     @ObservationIgnored private let id = UUID()
     @ObservationIgnored private weak var loader: PictureLoader<Picture>?
-    @ObservationIgnored private var wanted: (server: String, address: String, pixels: Int)?
+    @ObservationIgnored private var wanted: (server: String, address: String, whole: WholeFile?, pixels: Int)?
     /// What stands in the place, and what its row says of it, each as last drawn: the one can be drawn without the other.
     @ObservationIgnored private var drawn = PictureShown.loading
     @ObservationIgnored private var said = PictureShown.loading
@@ -27,30 +27,30 @@ public final class PictureViewer<Picture: Sendable> {
 
     /// What stands there now; it is fetched if need be.
     public func look(
-        from loader: PictureLoader<Picture>, server: String, address: String, pixels: Int
+        from loader: PictureLoader<Picture>, server: String, address: String, whole: WholeFile? = nil, pixels: Int
     ) -> PictureLoader<Picture>.Look {
         _ = changes
-        let look = ask(loader, server, address, pixels)
+        let look = ask(loader, server, address, whole, pixels)
         drawn = look.shown
         return look
     }
 
     /// The same for one that need not know when the picture comes, but when it fails.
     func shown(
-        from loader: PictureLoader<Picture>, server: String, address: String, pixels: Int
+        from loader: PictureLoader<Picture>, server: String, address: String, whole: WholeFile?, pixels: Int
     ) -> PictureShown {
         _ = failures
-        said = ask(loader, server, address, pixels).shown
+        said = ask(loader, server, address, whole, pixels).shown
         return said
     }
 
     private func ask(
-        _ loader: PictureLoader<Picture>, _ server: String, _ address: String, _ pixels: Int
+        _ loader: PictureLoader<Picture>, _ server: String, _ address: String, _ whole: WholeFile?, _ pixels: Int
     ) -> PictureLoader<Picture>.Look {
         if self.loader !== loader { leave() }
         self.loader = loader
-        wanted = (server, address, pixels)
-        return loader.look(server: server, address: address, pixels: pixels, for: id) { [weak self] in
+        wanted = (server, address, whole, pixels)
+        return loader.look(server: server, address: address, whole: whole, pixels: pixels, for: id) { [weak self] in
             self?.told($0.shown)
         }
     }
@@ -75,7 +75,7 @@ public final class PictureViewer<Picture: Sendable> {
     /// that has gone from the memory stays until it is there again.
     public func comesBack() {
         guard let loader, let wanted else { return }
-        let now = ask(loader, wanted.server, wanted.address, wanted.pixels).shown
+        let now = ask(loader, wanted.server, wanted.address, wanted.whole, wanted.pixels).shown
         if now != drawn, now != .loading || drawn.isFailure { changes += 1 }
         tellRow(now)
     }
@@ -118,7 +118,8 @@ public final class RowPictures<Picture: Sendable> {
             let viewer = viewers[picture.number] ?? PictureViewer()
             viewers[picture.number] = viewer
             return viewer.shown(
-                from: source.loader, server: source.server, address: picture.address, pixels: source.pixels(picture))
+                from: source.loader, server: source.server, address: picture.address, whole: picture.whole,
+                pixels: source.pixels(picture))
         }
     }
 
@@ -126,7 +127,8 @@ public final class RowPictures<Picture: Sendable> {
     public func look(_ picture: PictureLook) -> PictureLoader<Picture>.Look {
         guard let source, let viewer = viewers[picture.number] else { return .loading }
         return viewer.look(
-            from: source.loader, server: source.server, address: picture.address, pixels: source.pixels(picture))
+            from: source.loader, server: source.server, address: picture.address, whole: picture.whole,
+            pixels: source.pixels(picture))
     }
 
     /// Asks once more for one that failed.

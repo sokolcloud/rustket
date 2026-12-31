@@ -266,6 +266,17 @@ public final class AccountModel: Identifiable {
         return try await tracker.run { try await calls.fetchAsset(address) }
     }
 
+    /// The same for a file that a row draws as it is: the viewer and "Share" find it on the disk then, and nobody asks
+    /// the server for it again.
+    func fetchWhole(_ address: String, _ file: WholeFile) async throws -> Asset {
+        do {
+            return try await files.downloads.asset(address, name: file.name)
+        } catch FfiError.Storage {
+            // A full disk takes no picture from a row.
+            return try await fetchAsset(address)
+        }
+    }
+
     /// The message of this server that a link names; nil: it is for the browser.
     func linkTarget(_ link: String) async -> LinkTarget? {
         guard let calls else { return nil }

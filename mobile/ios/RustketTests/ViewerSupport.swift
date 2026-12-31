@@ -173,6 +173,25 @@ class ViewerTestCase: XCTestCase {
 
     func element(_ id: String) -> Ear.Element? { page.flatMap { Ear.element(id, in: $0.view) } }
 
+    /// What a finger of VoiceOver finds in the middle of an element; nil also where the system has no such question.
+    func found(at id: String) throws -> String? {
+        let frame = try XCTUnwrap(element(id), id).object.accessibilityFrame
+        return found(CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    func found(_ place: CGPoint) -> String? {
+        guard #available(iOS 18, *) else { return nil }
+        return (stage.window.accessibilityHitTest(place, event: nil) as? NSObject)?
+            .value(forKey: "accessibilityIdentifier") as? String
+    }
+
+    /// Whether all of an element lies in the bar `number`: the upper one, what is said, the lower one.
+    func isWhole(_ id: String, inBar number: Int) throws -> Bool {
+        let bars = try XCTUnwrap(page).view.subviews.compactMap { $0 as? ViewerBar }
+        let frame = try XCTUnwrap(element(id), id).object.accessibilityFrame
+        return bars[number].convert(bars[number].bounds, to: nil).insetBy(dx: -1, dy: -1).contains(frame)
+    }
+
     @discardableResult
     func waitElement(_ id: String) async throws -> Ear.Element {
         try await waitUntil(id) { self.element(id) != nil }

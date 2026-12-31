@@ -99,7 +99,8 @@ public enum AttachmentRules {
         case .image(let url, let fullUrl, let width, let height, let mime, let size, let name, let caption):
             let place = PicturePlace.of(
                 width: width.map { Int($0) }, height: height.map { Int($0) }, isInside: attachment.depth > 0)
-            let picture = PictureLook(number: number, address: url, original: fullUrl, type: mime, place: place)
+            let picture = PictureLook(
+                number: number, address: url, original: fullUrl, type: mime, name: name, place: place)
             return .file(
                 file(.picture, name, size, lock, rich(caption, in: context, budget: &budget), context, whole, picture))
         case .file(_, let name, _, let size, let media, let caption):

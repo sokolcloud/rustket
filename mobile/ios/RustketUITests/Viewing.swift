@@ -209,8 +209,8 @@ extension Walk {
         let place = point ?? CGPoint(x: window.midX, y: window.height * 0.42)
         try await finger("a tap on the picture") { tapWindow(at: place) }
         try await need("the bars \(shown ? "do not come" : "stay")") {
-            // The tree has them all the while, and gives none of them as one that can be touched.
-            areBarsDrawn() == shown
+            // The tree has them all the while.
+            ["viewer.close", "viewer.share"].allSatisfy { button($0).isHittable == shown } && areBarsDrawn() == shown
         }
     }
 

@@ -33,9 +33,11 @@ extension RoomModel {
     /// The message of a file was deleted since it was drawn, and that is said.
     func saysGone(_ place: FilePlace) -> Bool { saysGone(place.message, atMs: time(of: place.message)) }
 
-    /// The page of the viewer has gone. `number`: only this one's.
+    /// The page of the viewer has gone, and the sheet over it with it. `number`: only this one's.
     public func closeViewer(_ number: Int? = nil) {
-        if let viewer, number == nil || viewer.number == number { self.viewer = nil }
+        guard let viewer, number == nil || viewer.number == number else { return }
+        files.close()
+        self.viewer = nil
     }
 
     /// As the core has it now, also when that is not drawn yet.

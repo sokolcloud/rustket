@@ -84,11 +84,113 @@ final class ViewerShareTests: ViewerTestCase {
         files.set("/large/p0", .fails(FfiError.Timeout))
         try await open([picture("p0", at: 1000, size: 100 << 20)])
         try await show("p0", isThere: false)
-        let first = try await waitElement("viewer.said").label
+        try await waitElement("viewer.said")
         try await hit("viewer.share")
-        try await waitUntil("why") { self.element("viewer.said")?.label != first }
+        let why = stage.shown.texts.resolve(DownloadFailure(FfiError.Timeout).text)
+        try await waitUntil("why") { self.element("viewer.said")?.label == why }
         XCTAssertNil(sheet)
         XCTAssertEqual(element("viewer.share")?.object.accessibilityValue ?? "", "")
+    }
+
+    /// The page tells it, once: the messages of the app wait under it.
+    func testACopyThatFailsIsSaid() async throws {
+        serve(1)
+        try await open(rows(1))
+        try await show("p0")
+        var told: [String] = []
+        Say.told = { told.append($0) }
+        // No folder can be made where a file is.
+        let folder = files.folder.appendingPathComponent("shared")
+        try? FileManager.default.removeItem(at: folder)
+        try Data().write(to: folder)
+        try await hit("viewer.share")
+        let said = try await waitElement("viewer.said").label
+        try await waitUntil("told") { told == [said] }
+        XCTAssertNil(element("viewer.retry"))
+        XCTAssertEqual(element("viewer.share")?.object.accessibilityValue ?? "", "")
+        page?.pane.doubleTapped(at: .zero)
+        viewer?.stays()
+        try await waitUntil("until the person does something") { self.element("viewer.said") == nil }
+        page?.accessibilityPerformEscape()
+        try await waitGone()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNil(stage.app.messages.current, "it is told again")
+        XCTAssertEqual(told, [said])
+    }
+
+    /// However the viewer goes with a file handed out for its sheet, the room is there again.
+    func testTheRoomIsFreeAfterAClosedViewer() async throws {
+        let ways: [(String, (ViewerShareTests, ViewerPage) async throws -> Void)] = [
+            (
+                "down at once",
+                { test, _ in
+                    test.serve(1)
+                    try await test.hit("viewer.share")
+                    try await test.drag(by: CGVector(dx: 0, dy: 330))
+                }
+            ),
+            (
+                "the file comes under the finger",
+                { test, _ in
+                    try await test.hit("viewer.share")
+                    var step = 0
+                    try await test.drag(by: CGVector(dx: 0, dy: 330)) {
+                        step += 1
+                        if step == 4 { test.serve(1) }
+                    }
+                }
+            ),
+            (
+                "before the sheet",
+                { test, page in
+                    test.serve(1)
+                    try await test.hit("viewer.share")
+                    try await waitUntil("handed out") { test.model.files.handed != nil }
+                    page.accessibilityPerformEscape()
+                }
+            ),
+            (
+                "with the sheet",
+                { test, page in
+                    test.serve(1)
+                    try await test.hit("viewer.share")
+                    _ = try await test.waitSheet()
+                    page.close()
+                }
+            ),
+        ]
+        for (what, way) in ways {
+            files.set("/large/p0", .held(done: 1, total: 1000))
+            try await open(rows(1))
+            let page = try await show("p0", isThere: false)
+            try await way(self, page)
+            try await waitUntil("\(what): all has gone") { self.presented.isEmpty && self.viewer == nil }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertTrue(presented.isEmpty, what)
+            XCTAssertNil(model.files.handed, what)
+            XCTAssertFalse(model.isCovered, "\(what): the room stays covered")
+            try await waitUntil("\(what): no copy is left") { self.copies == 0 }
+            try await stage.close()
+            stage = nil
+        }
+    }
+
+    /// The page has the keys still while the sheet lies over it.
+    func testTheKeysDoNothingUnderTheSheet() async throws {
+        serve(2)
+        try await open(rows(2))
+        let page = try await show("p1")
+        try await hit("viewer.share")
+        let sheet = try await waitSheet()
+        func press() { for key in page.keyCommands ?? [] { page.perform(key.action) } }
+        press()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(viewer?.picture.place.message, "p1")
+        XCTAssertTrue(self.sheet === sheet)
+        sheet.dismiss(animated: false)
+        try await waitUntil("the sheet has gone") { self.sheet == nil }
+        press()
+        try await waitGone()
     }
 
     /// What ends the viewer ends the sheet over it too.

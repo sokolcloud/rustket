@@ -140,6 +140,8 @@ public final class Downloads {
     static let pause = Duration.milliseconds(100)
     /// The core refuses a longer name.
     private static let longestName = 4096
+    /// Of one that a row draws, as the core's own limit for a picture.
+    private static let mostOfRow: UInt64 = 8 << 20
 
     private let tracker: CallTracker
     private let clock: ModelClock
@@ -254,7 +256,7 @@ public final class Downloads {
         entry.run = run
         entry.isOverLimit = false
         entry.state = .running(done: 0, total: nil)
-        let name = file.name.flatMap { $0.utf8.count > Self.longestName ? nil : $0 }
+        let name = Self.asked(file.name)
         Task { [weak self, tracker, address = file.address, most = run.most] in
             let end: Result<DownloadedFile, any Error>
             do {
@@ -267,6 +269,24 @@ public final class Downloads {
             }
             self?.ended(file, entry, run, end)
         }
+    }
+
+    /// The name is a part of where the core keeps the file: the same one finds it again.
+    private static func asked(_ name: String?) -> String? {
+        name.flatMap { $0.utf8.count > longestName ? nil : $0 }
+    }
+
+    /// The bytes of a small file for a row, which has no state here. The core keeps the file, and answers the next one
+    /// who asks for it from the disk.
+    func asset(_ address: String, name: String?) async throws -> Asset {
+        guard let calls else { throw FfiError.AccountStopped }
+        let ear = DownloadEar { _, _ in }
+        let file = try await tracker.run {
+            try await calls.download(
+                address, name: Self.asked(name), maxBytes: Self.mostOfRow, listener: ear)
+        }
+        guard let bytes = await disk.whole(file.path) else { throw FfiError.Storage(failure: .other) }
+        return Asset(bytes: bytes, contentType: file.contentType, letter: nil)
     }
 
     /// Draws the newest word, or does so once the pause after the last one is over.

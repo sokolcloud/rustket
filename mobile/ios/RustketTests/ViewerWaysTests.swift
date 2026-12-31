@@ -5,6 +5,11 @@ import XCTest
 @testable import RustketApp
 @testable import RustketKit
 
+/// Whatever its finger does, it goes down.
+private final class DownwardPan: UIPanGestureRecognizer {
+    override func velocity(in view: UIView?) -> CGPoint { CGPoint(x: 0, y: 900) }
+}
+
 /// The ways into the viewer and out of it, and what they leave behind.
 @MainActor
 final class ViewerWaysTests: ViewerTestCase {
@@ -198,6 +203,26 @@ final class ViewerWaysTests: ViewerTestCase {
         brightest = 0
         try await drag(by: CGVector(dx: 0, dy: 330)) { brightest = max(brightest, try self.color(at: corner).green) }
         XCTAssertGreaterThan(brightest, 0.3, "the room does not come to light")
+        try await waitGone()
+    }
+
+    /// Neither a key nor another finger holds a picture that is on its way out.
+    func testNothingTurnsAPictureThatLeaves() async throws {
+        serve(2)
+        try await open(rows(2))
+        let page = try await show("p1")
+        let pane = page.pane
+        let pan = try XCTUnwrap(page.view.gestureRecognizers?.first { type(of: $0) == UIPanGestureRecognizer.self })
+        object_setClass(pan, DownwardPan.self)
+        XCTAssertTrue(page.gestureRecognizerShouldBegin(pan))
+        try await drag(by: CGVector(dx: 0, dy: 330))
+        XCTAssertNil(viewer)
+        XCTAssertFalse(page.gestureRecognizerShouldBegin(pan))
+        let away = pane.transform.ty
+        XCTAssertGreaterThan(away, page.view.bounds.height)
+        page.turn(.older)
+        XCTAssertTrue(page.pane === pane, "it turns")
+        XCTAssertEqual(pane.transform.ty, away)
         try await waitGone()
     }
 }

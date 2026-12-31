@@ -315,6 +315,23 @@ final class RoomViewerTests: WritingAppTestCase {
         XCTAssertFalse(app.isRoomCovered)
     }
 
+    /// However the page goes, the sheet that was to come over it does not cover the room any more.
+    func testTheSheetGoesWithTheViewer() async throws {
+        gives()
+        let (model, _) = try await enter(pictures(1))
+        for number in [nil, 0] {
+            let viewer = try view(1, in: model)
+            model.files.share(at(1))
+            try await waitUntil("shared") { model.files.handed != nil }
+            model.closeViewer(viewer.number + 1)
+            XCTAssertNotNil(model.files.handed, "another one's page takes it")
+            model.closeViewer(number.map { viewer.number + $0 })
+            XCTAssertNil(model.files.handed)
+            XCTAssertFalse(model.isCovered || app.isRoomCovered)
+            try await waitUntil("no copy") { loadedFiles.copies.isEmpty }
+        }
+    }
+
     /// It waits, as under any other page.
     func testTheQuestionOfAnEditDoesNotComeOverTheViewer() async throws {
         gives()
@@ -397,7 +414,74 @@ final class RoomViewerTests: WritingAppTestCase {
         XCTAssertNil(app.messages.current)
     }
 
+    /// The viewer says it itself, once: until the person does something, and of this picture alone.
+    func testAFailedCopyIsSaidInTheViewer() async throws {
+        gives()
+        loadedFiles.refuseCopies(.Storage(failure: .full))
+        let (model, _) = try await enter(pictures(1, 2))
+        let viewer = try view(2, in: model)
+        func fails() async throws {
+            model.files.share(viewer.picture.place)
+            try await waitUntil("said") { viewer.notShared != nil }
+            XCTAssertEqual(viewer.notShared.map(Texts.english.resolve), "Not enough disk space")
+            XCTAssertFalse(model.files.isSharing(viewer.picture.place))
+        }
+        try await fails()
+        viewer.stays()
+        XCTAssertNil(viewer.notShared)
+        try await fails()
+        viewer.turn(.older)
+        XCTAssertNil(viewer.notShared)
+        viewer.turn(.newer)
+        XCTAssertNil(viewer.notShared)
+        try await fails()
+        // Of a viewer that has gone meanwhile nobody waits for it.
+        let copies = loadedFiles.holdCopies()
+        model.files.share(viewer.picture.place)
+        try await waitUntil("on its way") { model.files.isSharing(viewer.picture.place) }
+        try await quietWindow(0.05)
+        model.closeViewer()
+        copies.open()
+        try await quietWindow(0.1)
+        XCTAssertNil(app.messages.current)
+    }
+
     // What is loaded and held
+
+    /// Without a smaller picture the row draws the file itself. The core has it on the disk by its address and its name:
+    /// the viewer and "Share" ask with the same ones, so the server is asked once.
+    func testTheRowLoadsTheWholeFileAsTheViewerDoes() async throws {
+        gives()
+        let address = "\(RowRecords.server)/file-upload/9/p1.png"
+        let whole = RowRecords.image(name: "my p1.png", size: 10, url: address, fullUrl: address)
+        let (model, _) = try await enter([Records.message("m1", at: 1000, attachments: [whole])])
+        let row = RowPictures<String>()
+        let looks = RowValue(try XCTUnwrap(model.newest?.row("m1")), in: RowRecords.context()).face(startsGroup: true)
+            .pictures
+        try await waitUntil("the row's") {
+            row.shown(looks, from: rowPictures, server: "a", scale: 1) == [.bitmap]
+        }
+        _ = try view(1, in: model)
+        try await waitLoaded(1, model)
+        XCTAssertEqual(a.assets, [])
+        XCTAssertEqual(a.downloads.map(\.url), [address, address])
+        XCTAssertEqual(a.downloads.map(\.name), ["my p1.png", "my p1.png"])
+        XCTAssertEqual(a.downloads.first?.most, 8 << 20)
+    }
+
+    /// The row's picture needs no disk.
+    func testAFullDiskTakesNoPictureFromARow() async throws {
+        a.onDownload { _ in throw FfiError.Storage(failure: .full) }
+        a.onAsset { Records.asset($0) }
+        let look = PictureLook(
+            number: 0, address: "/x", original: "/x", type: nil, name: "x.png",
+            place: PicturePlace(width: 100, height: 100))
+        let row = RowPictures<String>()
+        try await waitUntil("the picture") {
+            row.shown([look!], from: rowPictures, server: "a", scale: 1) == [.bitmap]
+        }
+        XCTAssertEqual(a.assets, ["/x"])
+    }
 
     /// The loader of the rows empties its memory in the background, and the viewer has not asked it since.
     func testTheSmallOneOfTheRowIsKeptInTheBackground() async throws {

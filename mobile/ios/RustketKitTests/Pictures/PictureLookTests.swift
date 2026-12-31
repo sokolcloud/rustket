@@ -71,6 +71,15 @@ final class PictureLookTests: XCTestCase {
         XCTAssertNil(looks.last?.original)
     }
 
+    /// An encrypted one is not brought to the disk by a row.
+    func testARowKnowsThatItDrawsTheWholeFile() {
+        let looks = face([
+            R.image(name: "a.png", url: "a", fullUrl: "a"), R.image(url: "b", fullUrl: "B"),
+            R.image(encrypted: true, url: "c#k", fullUrl: "c#k"), R.image(name: nil, url: "d", fullUrl: "d"),
+        ]).pictures
+        XCTAssertEqual(looks.map(\.whole), [WholeFile(name: "a.png"), nil, nil, WholeFile(name: nil)])
+    }
+
     /// The card that is left out while its link is covered takes no number of another picture.
     func testANumberStaysWhenASpoilerIsShown() {
         let link = "https://example.org/a"

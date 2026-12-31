@@ -73,13 +73,17 @@ enum PictureBytes {
         Data(name.utf8) + little(body.count) + body + Data(count: body.count & 1)
     }
 
-    /// `own`: the sides that the picture within a frame has, if not those of its frame; `tail`: behind the frames.
+    /// `own`: the sides that the picture within a frame has, if not those of its frame; `alpha`: how that of a picture
+    /// with loss is stored, which has none without; `isExact`: without loss; `tail`: behind the frames.
     static func webP(
         frames: Int, flags: UInt8 = 2, canvas: (Int, Int) = (4, 4), frame: [Int] = [0, 0, 1, 1],
-        own: (Int, Int)? = nil, time: Int = 100, runs: Int = 0, tail: Data = Data()
+        own: (Int, Int)? = nil, isExact: Bool = true, alpha: UInt8? = nil, time: Int = 100, runs: Int = 0,
+        tail: Data = Data()
     ) -> Data {
         let own = own ?? (frame[2], frame[3])
-        let pixels = part("VP8L", Data([0x2F]) + little((own.0 - 1) | (own.1 - 1) << 14))
+        let exact = part("VP8L", Data([0x2F]) + little((own.0 - 1) | (own.1 - 1) << 14))
+        let lossy = part("VP8 ", Data([0, 0, 0, 0x9D, 0x01, 0x2A]) + little(own.0, 2) + little(own.1, 2))
+        let pixels = isExact ? exact : (alpha.map { part("ALPH", Data([$0])) } ?? Data()) + lossy
         var one = Data()
         for number in [frame[0] / 2, frame[1] / 2, frame[2] - 1, frame[3] - 1, time] { one += little(number, 3) }
         one += Data([0]) + pixels

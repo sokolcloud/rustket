@@ -16,6 +16,13 @@ public struct PictureFile: Unprinted {
     static let mostMemory = 100_000_000
     /// Nothing larger is decoded, whatever its kind.
     static let mostPixels = 10_000
+    /// Of a WebP without loss, for each pixel: its tables can take a hundred times its pixels, so 512 a side are most.
+    static let exactWebP = mostMemory / (512 * 512)
+    /// Of one frame of a GIF, in bytes: its codes can be many for few pixels, and each costs its time.
+    static let mostGIF = 2 << 20
+    /// Of all packed texts and the colour profile of a PNG that moves, in bytes: the system unpacks them again for each
+    /// frame, a second or so for each million. A still is decoded without them.
+    static let mostPacked = 256 << 10
 
     /// Nil: no kind that is shown, broken, or made to cost too much.
     public init?(_ file: Data) {
@@ -31,10 +38,15 @@ public struct PictureFile: Unprinted {
     }
 
     /// Whether a picture of this size may be decoded.
-    public func fits(width: Int, height: Int) -> Bool {
-        let sides = 1...Self.mostPixels
-        return sides.contains(width) && sides.contains(height) && width * height * bytesPerPixel <= Self.mostMemory
+    public func fits(width: Int, height: Int) -> Bool { Self.fits(width, height, bytesPerPixel) }
+
+    static func fits(_ width: Int, _ height: Int, _ bytesPerPixel: Int) -> Bool {
+        let sides = 1...mostPixels
+        return sides.contains(width) && sides.contains(height) && width * height * bytesPerPixel <= mostMemory
     }
+
+    /// How an "ALPH" of a WebP begins: whether its alpha is packed, as a picture without loss.
+    static func isPacked(alpha how: UInt8) -> Bool { how & 3 != 0 }
 }
 
 /// Reads a file from its start to its end. Nil from any of its functions: the file ends before.
@@ -208,9 +220,6 @@ extension PictureFile {
 // GIF
 
 extension PictureFile {
-    /// Its codes can be many for few pixels, and each costs its time.
-    private static var mostGIF: Int { 2 << 20 }
-
     /// Its first frame, as a picture of its own.
     private static func gif(_ start: Cursor) -> PictureFile? {
         var file = start
@@ -265,9 +274,6 @@ extension PictureFile {
 // WebP
 
 extension PictureFile {
-    /// The tables of one without loss can take a hundred times its pixels: 512 pixels a side.
-    private static var exactWebP: Int { mostMemory / (512 * 512) }
-
     /// The picture or the first frame alone, without texts and colour profile.
     private static func webP(_ start: Cursor) -> PictureFile? {
         var file = start
@@ -298,9 +304,9 @@ extension PictureFile {
                 var head = Data([0x10, 0, 0, 0])
                 head.append(little: width & 0x3FFF - 1, count: 3)
                 head.append(little: height & 0x3FFF - 1, count: 3)
-                // Its lowest bits: whether the alpha is packed, as a picture without loss.
                 return webP(
-                    [("VP8X", head), ("ALPH", alpha), ("VP8 ", body)], bytesPerPixel: how & 3 == 0 ? 4 : exactWebP)
+                    [("VP8X", head), ("ALPH", alpha), ("VP8 ", body)],
+                    bytesPerPixel: isPacked(alpha: how) ? exactWebP : 4)
             default: break
             }
         }

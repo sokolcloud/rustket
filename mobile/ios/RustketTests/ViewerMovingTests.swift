@@ -91,6 +91,20 @@ final class ViewerMovingTests: ViewerTestCase {
         player.stop()
     }
 
+    /// One that says nothing of it runs once.
+    func testOneThatRunsOnceRunsAgain() async throws {
+        let player = try player(Self.gif(4, runs: 1))
+        var (seen, ends): ([Int?], Int) = ([], 0)
+        player.show = { seen.append(Self.number($0)) }
+        player.ended = { ends += 1 }
+        for run in 1...3 {
+            player.play()
+            try await waitUntil("the end of run \(run)") { ends == run }
+            XCTAssertEqual(seen, (0..<4 * run).map { $0 % 4 })
+            XCTAssertFalse(player.isPlaying)
+        }
+    }
+
     func testNothingKeepsAPlayerThatPlays() async throws {
         weak var gone: MovingPlayer?
         var count = 0
@@ -200,6 +214,38 @@ final class ViewerMovingTests: ViewerTestCase {
         XCTAssertTrue(old == nil || old?.isPlaying == false)
         try await waitUntil("the other one plays") { page.player !== old && (page.player?.framesShown ?? 0) > 2 }
         try await waitUntil("the first has gone") { old == nil }
+    }
+
+    /// Its button stands at "Play" after the end, on the last frame, and begins it again.
+    func testAfterItsEndItStandsUntilThePersonPlaysIt() async throws {
+        files.set("/large/p0", .bytes(Self.gif(4, runs: 1), "image/gif"))
+        try await open(rows(1))
+        let page = try await show("p0")
+        for run in 1...2 {
+            try await waitUntil("the end") { page.player?.framesShown == 4 * run && page.player?.isPlaying == false }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(page.player?.framesShown, 4 * run, "it begins by itself")
+            XCTAssertEqual(Self.number(page.pane.shown), 3)
+            let button = try await waitElement("viewer.play")
+            XCTAssertEqual(button.label, stage.shown.texts.resolve(L10n.mobile_viewer_play))
+            if run == 1 { button.activate() }
+        }
+    }
+
+    /// "Pause" is for one picture, and leaves the frame that stood there.
+    func testAPauseKeepsTheFrameAndCountsForOnePicture() async throws {
+        let page = try await openMoving()
+        try await waitUntil("it plays") { page.player?.framesShown ?? 0 > 2 && Self.number(page.pane.shown) == 3 }
+        element("viewer.play")?.activate()
+        XCTAssertEqual(page.player?.isPlaying, false)
+        let number = Self.number(page.pane.shown)
+        XCTAssertNotEqual(number, 0)
+        // There is none: the page is drawn again.
+        page.turn(.newer)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(Self.number(page.pane.shown), number)
+        page.turn(.older)
+        try await waitUntil("the next one plays by itself") { page.player?.framesShown ?? 0 > 2 }
     }
 
     func testWithLessMotionItWaitsForThePerson() async throws {

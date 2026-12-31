@@ -83,6 +83,8 @@ public final class ViewerModel: Identifiable {
     /// Another one each time.
     public let number: Int
     public private(set) var place: ViewerPlace
+    /// Why the file of the shown picture could not be shared, until the person does something.
+    public private(set) var notShared: LocalizedText?
 
     /// What became of the shown one and its neighbour, and nothing of any other.
     private var ends: [FilePlace: (file: LocalFile, end: LargeEnd)] = [:]
@@ -177,6 +179,7 @@ public final class ViewerModel: Identifiable {
 
     /// The person zooms, moves the picture or taps something else: a step that waits for a page is not made any more.
     public func stays() {
+        forgetShare()
         walk?.stay()
         guard isShort else { return }
         isShort = false
@@ -193,6 +196,13 @@ public final class ViewerModel: Identifiable {
     }
 
     // What comes from the room and the app
+
+    /// Its copy for the sheet could not be made.
+    func notShared(_ why: LocalizedText, at place: FilePlace) {
+        if downloads != nil, place == picture.place { notShared = why }
+    }
+
+    private func forgetShare() { if notShared != nil { notShared = nil } }
 
     /// The row as it is drawn now. `isGone`: the shown picture, for one that is shown alone.
     func follow(_ row: PictureRow, isGone: Bool) {
@@ -289,6 +299,7 @@ public final class ViewerModel: Identifiable {
 
     /// Everything of the shown picture may be tried again.
     private func arrives() {
+        forgetShare()
         hasAskedAgain = false
         asked = []
         if ends[picture.place]?.end == .fileIsGone { ends[picture.place] = nil }

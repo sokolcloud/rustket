@@ -205,10 +205,15 @@ public final class AppModel {
         followSeen()
         self.push.connect { owner.app?.tapped($0) }
         for pictures in self.pictures {
-            pictures.connect { server, address in
-                guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
-                return try await account.fetchAsset(address)
-            }
+            pictures.connect(
+                whole: { server, address, file in
+                    guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
+                    return try await account.fetchWhole(address, file)
+                },
+                fetch: { server, address in
+                    guard let account = owner.app?.account(server) else { throw FfiError.AccountStopped }
+                    return try await account.fetchAsset(address)
+                })
         }
     }
 

@@ -275,7 +275,167 @@ final class ViewerPageTests: ViewerTestCase {
         }
     }
 
+    /// An older page and the picture before it are both on their way.
+    func testBothThatLoadAreSaid() async throws {
+        serve(2)
+        files.set("/large/p0", .held(done: 0, total: 0))
+        try await open(rows(2), more: true)
+        let page = try await show("p1")
+        page.turn(.older)
+        try await stage.publish(Records.timeline(rows(2), more: true, loading: true, version: 7), in: room)
+        try await waitElement("viewer.older")
+        try await waitElement("viewer.said")
+        serve(1)
+        try await waitUntil("the picture alone") { self.isThere && self.element("viewer.said") == nil }
+        XCTAssertNotNil(element("viewer.older"))
+    }
+
+    /// Without a picture the sign for one stands in the middle of the page, wherever the pane was scrolled to.
+    func testTheSignStandsInTheMiddle() async throws {
+        serve(1)
+        try await open(rows(1))
+        let gate = Gate()
+        defer { gate.open() }
+        stage.account.onAsset { _ in
+            await gate.pass()
+            throw FfiError.Timeout
+        }
+        files.set("/large/late", .held(done: 0, total: 0))
+        try await stage.publish(
+            Records.timeline(rows(1) + [picture("late", at: 5_000_000)], version: 6), in: room)
+        try await stage.frames(30)
+        let page = try await show("late", isThere: false)
+        func expectMiddle(_ what: String, line: UInt = #line) throws {
+            let sign = try XCTUnwrap(page.pane.subviews.compactMap { $0 as? UIImageView }.last)
+            let place = sign.convert(CGPoint(x: sign.bounds.midX, y: sign.bounds.midY), to: page.view)
+            XCTAssertFalse(sign.isHidden, what, line: line)
+            XCTAssertEqual(place.x, page.view.bounds.midX, accuracy: 0.5, what, line: line)
+            XCTAssertEqual(place.y, page.view.bounds.midY, accuracy: 0.5, what, line: line)
+        }
+        try await waitElement("viewer.said")
+        try expectMiddle("on its way")
+        try await stage.turn(.landscapeRight)
+        try expectMiddle("on its way, turned")
+        files.set("/large/late", .fails(FfiError.Timeout))
+        try await waitElement("viewer.retry")
+        try expectMiddle("failed, turned")
+        try await stage.turn(.portrait)
+        try expectMiddle("failed")
+        page.turn(.older)
+        try await waitUntil("there") { self.isThere }
+        try await atRest(page)
+        page.pane.doubleTapped(at: .zero)
+        try await waitUntil("zoomed") { page.pane.zoom.isZoomed }
+        page.pane.show(nil, of: page.pane.picture)
+        page.pane.layoutIfNeeded()
+        try expectMiddle("a zoomed one that has gone")
+    }
+
+    /// On a turned phone at the largest text two sentences have no room: that of the picture is whole, since a part of it
+    /// can say the opposite, and the way to ask for the older messages again is there.
+    func testWhatThePictureSaysIsWhole() async throws {
+        for language in [TextLanguage.ru, .th] {
+            for isGone in [false, true] {
+                files.set("/large/p0", .bytes(Data("no picture".utf8), "image/png"))
+                try await open(rows(2), language, size: .accessibilityExtraExtraExtraLarge, more: true)
+                // At this size it is not on screen.
+                XCTAssertTrue(model.openPicture(FilePlace(message: "p0", number: 0)))
+                try await waitUntil("the viewer") { self.isUp }
+                try await stage.turn(.landscapeRight)
+                page?.turn(.older)
+                try await waitUntil("a page is asked for") { self.room.calls.contains("older") }
+                let left = rows(2).filter { !isGone || $0.id != "p0" }
+                let error = ErrorInfo(kind: .network, reason: nil)
+                // It lies in the loaded part of the history.
+                let timeline = Records.timeline(left, more: true, error: error, version: 8, from: 1)
+                try await stage.publish(timeline, in: room)
+                let words = isGone ? L10n.room_timeline_image_gone : L10n.mobile_viewer_not_a_picture
+                let what = "\(language), gone \(isGone)"
+                try await waitUntil("said, \(what)") {
+                    self.element("viewer.said")?.label == self.stage.shown.texts.resolve(words)
+                }
+                try await waitElement("viewer.older.retry")
+                try await stage.frames(5)
+                XCTAssertTrue(try isWhole("viewer.said", inBar: 1), "the sentence is cut, \(what)")
+                XCTAssertTrue(try isWhole("viewer.older.retry", inBar: 1), "no way to ask again, \(what)")
+                let retry = try XCTUnwrap(element("viewer.older.retry"))
+                XCTAssertGreaterThanOrEqual(retry.object.accessibilityFrame.height, 44)
+                if #available(iOS 18, *) {
+                    for id in ["viewer.close", "viewer.said", "viewer.older.retry", "viewer.share"] {
+                        XCTAssertEqual(try found(at: id), id, what)
+                    }
+                }
+                let picture = try XCTUnwrap(element("viewer.picture")).object.accessibilityFrame
+                XCTAssertGreaterThanOrEqual(picture.height, 44, "no finger finds the picture, \(what)")
+                XCTAssertTrue(retry.label.hasSuffix(stage.shown.texts.resolve(L10n.room_timeline_retry)))
+                try await stage.close()
+                stage = nil
+            }
+        }
+    }
+
+    /// Where not even that has room it scrolls, between two buttons that stay.
+    func testWhatHasNoRoomScrolls() async throws {
+        files.set("/large/p0", .fails(FfiError.Tls(reason: "x")))
+        try await open(rows(1), .ru, size: .accessibilityExtraExtraExtraLarge, more: true)
+        let page = try await show("p0", isThere: false, byEar: true)
+        try await stage.turn(.landscapeRight)
+        try await stage.publish(
+            Records.timeline(
+                rows(1), more: true, error: ErrorInfo(kind: .network, reason: nil), version: 8), in: room)
+        try await waitElement("viewer.older.retry")
+        try await waitElement("viewer.said")
+        try await stage.frames(5)
+        XCTAssertTrue(try isWhole("viewer.older.retry", inBar: 1))
+        XCTAssertTrue(try isWhole("viewer.close", inBar: 0))
+        XCTAssertFalse(try isWhole("viewer.said", inBar: 1), "it has room: nothing is tried here")
+        func scroll(_ view: UIView) -> UIScrollView? {
+            view as? UIScrollView ?? view.subviews.lazy.compactMap(scroll).first
+        }
+        let bar = page.view.subviews.compactMap { $0 as? ViewerBar }[1]
+        let list = try XCTUnwrap(scroll(bar), "it is cut and does not scroll")
+        XCTAssertGreaterThan(list.contentSize.height, list.bounds.height)
+    }
+
+    func testTheRingStandsInItsLine() async throws {
+        serve(1)
+        try await open(rows(1), more: true)
+        let page = try await show("p0")
+        page.turn(.older)
+        try await stage.publish(Records.timeline(rows(1), more: true, loading: true, version: 7), in: room)
+        try await waitElement("viewer.older")
+        func ring(_ view: UIView) -> UIActivityIndicatorView? {
+            view as? UIActivityIndicatorView ?? view.subviews.lazy.compactMap(ring).first
+        }
+        let bar = page.view.subviews.compactMap { $0 as? ViewerBar }[1]
+        try await waitUntil("a ring") { ring(bar) != nil }
+        // Until the bar lies where it stays.
+        try await stage.frames(10)
+        let found = try XCTUnwrap(ring(bar))
+        // Of the ring and the words: one line is as high as a ring, unless they stand askew.
+        let line = try XCTUnwrap(element("viewer.older")).object.accessibilityFrame
+        XCTAssertEqual(found.convert(found.bounds, to: nil).midY, line.midY, accuracy: 1)
+        XCTAssertEqual(line.height, found.bounds.height, accuracy: 1.5)
+    }
+
     // By ear and by keys
+
+    /// A finger of VoiceOver on a button finds that, and beside all of them the picture.
+    func testAFingerFindsWhatItLiesOn() async throws {
+        files.set("/large/p0", .fails(FfiError.Timeout))
+        try await open(rows(1))
+        let page = try await show("p0", isThere: false)
+        try await waitElement("viewer.retry")
+        guard #available(iOS 18, *) else { throw XCTSkip("the system has no such question") }
+        for id in ["viewer.close", "viewer.title", "viewer.said", "viewer.retry", "viewer.share", "viewer.picture"] {
+            XCTAssertEqual(try found(at: id), id)
+        }
+        XCTAssertEqual(Ear.elements(page.view).first?.id, "viewer.picture", "it is not the first any more")
+        let close = try XCTUnwrap(element("viewer.close")).object.accessibilityFrame
+        try await TestFinger.tap(CGPoint(x: page.view.bounds.midX, y: 300), in: stage.window)
+        try await waitUntil("hidden") { !page.areBarsShown }
+        XCTAssertEqual(found(CGPoint(x: close.midX, y: close.midY)), "viewer.picture")
+    }
 
     func testThePictureIsOneElementWithItsActions() async throws {
         serve(3)

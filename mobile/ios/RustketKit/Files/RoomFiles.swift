@@ -208,7 +208,12 @@ public final class RoomFiles {
             } catch {
                 guard let self, self.asks == asks, (error as? FfiError) != .Cancelled else { return }
                 log("file not copied: \(ErrorName.of(error))")
-                room?.around.tell(Sentences.text(error))
+                // The messages of the app wait while the viewer is there: it says so itself. Closed since, nobody waits.
+                if viewer == nil {
+                    room?.around.tell(Sentences.text(error))
+                } else if let shown = room?.viewer, shown.number == viewer {
+                    shown.notShared(Sentences.text(error), at: place)
+                }
             }
         }
     }

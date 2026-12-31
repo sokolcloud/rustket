@@ -73,7 +73,10 @@ final class MovingPlayer {
     private var isMaking = false
     /// Of those that could not be made, without one between them.
     private var failed = 0
-    private var run = 0
+    /// How often it has begun since it was at its end.
+    private var begun = 0
+    /// Grows with each end: a frame that was being made then is not shown at the next start.
+    private var ends = 0
     /// When the frame on screen has stood long enough.
     private var due: CFTimeInterval = 0
     private(set) var framesShown = 0
@@ -109,17 +112,19 @@ final class MovingPlayer {
         isMaking = true
         let number = next
         next = (next + 1) % pauses.count
-        Self.queue.async { [film, weak self] in
+        Self.queue.async { [film, ends, weak self] in
             // Nobody waits for it any more.
             guard self != nil else { return }
             let image = film.frame(number)
-            Task { @MainActor [weak self] in self?.made(image, number) }
+            Task { @MainActor [weak self] in self?.made(image, number, ends) }
         }
     }
 
-    private func made(_ image: UIImage?, _ number: Int) {
+    private func made(_ image: UIImage?, _ number: Int, _ ends: Int) {
         isMaking = false
-        if let image {
+        if ends != self.ends {
+            // Of the runs before.
+        } else if let image {
             failed = 0
             ready.append((image, number))
             mostReady = max(mostReady, ready.count)
@@ -133,16 +138,17 @@ final class MovingPlayer {
     private func end() {
         stop()
         ready = []
-        (next, run) = (0, 0)
+        (next, begun) = (0, 0)
+        ends += 1
         ended()
     }
 
     private func tick(_ link: CADisplayLink) {
         guard link.timestamp >= due, !ready.isEmpty else { return make() }
         let (image, number) = ready.removeFirst()
-        if number == 0, framesShown > 0 {
-            run += 1
-            if runs > 0, run >= runs { return end() }
+        if number == 0 {
+            if runs > 0, begun >= runs { return end() }
+            begun += 1
         }
         // One that came late does not hurry those behind it.
         due = max(due, link.timestamp - 0.05) + Double(pauses[number]) / 1000

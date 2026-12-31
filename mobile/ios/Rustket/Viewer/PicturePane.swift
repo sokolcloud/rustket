@@ -35,6 +35,7 @@ final class PicturePane: UIScrollView, UIScrollViewDelegate {
         sign.tintColor = .white
         sign.alpha = 0.5
         sign.contentMode = .scaleAspectFit
+        sign.bounds.size = CGSize(width: 44, height: 44)
         addSubview(sign)
     }
 
@@ -59,11 +60,12 @@ final class PicturePane: UIScrollView, UIScrollViewDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard bounds.size != box else { return }
-        box = bounds.size
-        sign.bounds.size = CGSize(width: 44, height: 44)
-        sign.center = CGPoint(x: box.width / 2, y: box.height / 2)
-        fit(ZoomRules(picture: image.image?.size ?? .zero, box: box))
+        if bounds.size != box {
+            box = bounds.size
+            fit(ZoomRules(picture: image.image?.size ?? .zero, box: box))
+        }
+        // In the middle of what is seen, wherever the content is scrolled to.
+        sign.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
     private func fit(_ new: ZoomRules) {

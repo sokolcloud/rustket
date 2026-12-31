@@ -30,6 +30,12 @@ public struct PicturePlace: Equatable, Sendable {
     public var shorter: Double { min(width, height) }
 }
 
+/// What a row draws where the server has no smaller picture: the file itself.
+public struct WholeFile: Hashable, Sendable, Unprinted {
+    /// The sender's, by which the core finds it on the disk.
+    let name: String?
+}
+
 /// A picture of a message.
 public struct PictureLook: Equatable, Sendable, Unprinted {
     /// The place of its attachment among those of the message.
@@ -37,14 +43,17 @@ public struct PictureLook: Equatable, Sendable, Unprinted {
     public let address: String
     /// Of the whole file, which can be larger than the one of the row.
     public let original: String?
+    /// Nil: a smaller one, or an encrypted file, which no row alone brings to the disk in the clear.
+    let whole: WholeFile?
     public let place: PicturePlace
 
     /// Nil: no picture, only the line of a file. An SVG is never drawn.
-    init?(number: Int, address: String, original: String, type: String?, place: PicturePlace) {
+    init?(number: Int, address: String, original: String, type: String?, name: String? = nil, place: PicturePlace) {
         guard !address.isEmpty, type?.lowercased() != "image/svg+xml" else { return nil }
         self.number = number
         self.address = address
         self.original = original.isEmpty ? nil : original
+        whole = address == original && !address.contains("#") ? WholeFile(name: name) : nil
         self.place = place
     }
 }

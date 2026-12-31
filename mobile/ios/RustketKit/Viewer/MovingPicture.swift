@@ -26,7 +26,8 @@ public struct MovingPicture: Equatable, Sendable {
     }
 
     /// Nil: a file of another kind, one that says it stands still, or a broken one: cut off, or with a frame that is not
-    /// inside the canvas. The sums of a PNG are not looked at.
+    /// inside the canvas. Also one with a frame that would cost the decoder more than `PictureFile` allows a still. The
+    /// sums of a PNG are not looked at.
     init?(_ file: Data) {
         guard file.count <= Self.mostBytes else { return nil }
         let start = Cursor(file)
@@ -108,8 +109,12 @@ extension MovingPicture {
                 guard skipBlocks(&file, &walk) else { return nil }
             case 0x2C:
                 guard let x = file.little(2), let y = file.little(2), let width = file.little(2),
-                    let height = file.little(2), let own = file.byte(), file.skip(palette(own)), file.skip(1),
-                    skipBlocks(&file, &walk), walk.frame(x: x, y: y, width: width, height: height, pause: pause)
+                    let height = file.little(2), let own = file.byte()
+                else { return nil }
+                let left = file.left
+                guard file.skip(palette(own)), file.skip(1), skipBlocks(&file, &walk),
+                    left - file.left <= PictureFile.mostGIF,
+                    walk.frame(x: x, y: y, width: width, height: height, pause: pause)
                 else { return nil }
                 pause = 0
             case 0x3B: return walk
@@ -149,6 +154,7 @@ extension MovingPicture {
         // The last frame has no pixels yet.
         var isEmpty = false
         var hasPixels = false
+        var packed = 0
         while !walk.isFull {
             guard walk.part(), let length = file.big(4), let name = file.name(), let body = file.take(length),
                 file.skip(4)
@@ -176,6 +182,9 @@ extension MovingPicture {
             case "fdAT":
                 guard hasPixels, !walk.pauses.isEmpty else { return nil }
                 isEmpty = false
+            case "zTXt", "iTXt", "iCCP":
+                packed += length
+                guard packed <= PictureFile.mostPacked else { return nil }
             case "IEND": return hasPixels && !isEmpty && claimed == walk.pauses.count ? walk : nil
             default: break
             }
@@ -215,21 +224,26 @@ extension MovingPicture {
         return walk
     }
 
-    /// The sides of the picture in a frame, as its decoder reads them.
+    /// The sides of the picture in a frame, as its decoder reads them. Nil also for one that takes too much memory.
     private static func pixels(_ frame: Cursor, _ walk: inout FrameWalk) -> [Int]? {
         var file = frame
+        var isPacked = false
         while walk.part(), let name = file.name(), let length = file.little(4), let body = file.take(length) {
             var part = Cursor(body)
             switch name {
             case "VP8 ":
                 guard part.skip(3), part.big(3) == 0x9D012A, let width = part.little(2), let height = part.little(2)
                 else { return nil }
-                return [width & 0x3FFF, height & 0x3FFF]
+                let sides = [width & 0x3FFF, height & 0x3FFF]
+                return !isPacked || PictureFile.fits(sides[0], sides[1], PictureFile.exactWebP) ? sides : nil
             case "VP8L":
-                guard part.byte() == 0x2F, let sides = part.little(4) else { return nil }
-                return [sides & 0x3FFF + 1, sides >> 14 & 0x3FFF + 1]
-            default: if length % 2 == 1 { _ = file.skip(1) }
+                guard part.byte() == 0x2F, let both = part.little(4) else { return nil }
+                let sides = [both & 0x3FFF + 1, both >> 14 & 0x3FFF + 1]
+                return PictureFile.fits(sides[0], sides[1], PictureFile.exactWebP) ? sides : nil
+            case "ALPH": isPacked = isPacked || body.first.map(PictureFile.isPacked) == true
+            default: break
             }
+            if length % 2 == 1 { _ = file.skip(1) }
         }
         return nil
     }

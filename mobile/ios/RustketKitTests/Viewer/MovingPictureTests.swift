@@ -99,6 +99,54 @@ final class MovingPictureTests: XCTestCase {
         XCTAssertFalse(plays(B.gif(frames: 2, canvas: (0, 0))))
     }
 
+    // What a still is refused for, a frame is too. The first frame is a still then, and stands.
+
+    func testAFrameWithoutLossHasNoMoreThan512PixelsASide() {
+        func file(_ sides: (Int, Int), alpha: UInt8? = nil, isExact: Bool = false) -> Data {
+            let frame = [0, 0, sides.0, sides.1]
+            return B.webP(frames: 2, canvas: (1200, 1200), frame: frame, isExact: isExact, alpha: alpha)
+        }
+        XCTAssertTrue(plays(file((512, 512), isExact: true)))
+        XCTAssertTrue(plays(file((1024, 256), isExact: true)))
+        XCTAssertNil(MovingPicture(file((514, 514), isExact: true)))
+        XCTAssertNil(MovingPicture(file((1024, 1024), isExact: true)))
+        // An alpha that is packed is such a picture; one that is not costs its bytes.
+        XCTAssertTrue(plays(file((512, 512), alpha: 1)))
+        XCTAssertNil(MovingPicture(file((514, 514), alpha: 1)))
+        XCTAssertNil(MovingPicture(file((1024, 1024), alpha: 0x11)))
+        XCTAssertTrue(plays(file((1024, 1024), alpha: 0x10)))
+        XCTAssertTrue(plays(file((1024, 1024))))
+        XCTAssertNotNil(PictureFile(file((1024, 1024), alpha: 1)))
+    }
+
+    func testAFrameOfAGIFHasNoMoreThanTwoMegabytes() {
+        /// The blocks of the frame, 255 bytes each, stand behind an end that they do not change.
+        func file(_ blocks: Int) -> Data {
+            let one = B.gif(frames: 1)
+            let long = B.gif(frames: 1, again: nil).dropFirst(25).dropLast(2)
+            return one.dropLast() + long + B.times(Data([255]) + Data(count: 255), blocks) + Data([0, 0x3B])
+        }
+        let most = PictureFile.mostGIF / 256
+        XCTAssertTrue(plays(file(most - 1)))
+        XCTAssertNil(MovingPicture(file(most + 1)))
+        XCTAssertEqual(PictureFile(file(most + 1))?.kind, .gif)
+    }
+
+    func testThePackedTextsOfAPNGHaveALimit() throws {
+        let whole = B.png(frames: 2)
+        let at = try XCTUnwrap(whole.range(of: Data("acTL".utf8))).lowerBound - 4
+        func file(_ name: String, _ parts: Int, _ length: Int) -> Data {
+            whole[..<at] + B.times(B.chunk(name, Data(count: length)), parts) + whole[at...]
+        }
+        let most = PictureFile.mostPacked
+        for name in ["zTXt", "iTXt", "iCCP"] {
+            XCTAssertTrue(plays(file(name, 4, most / 4)), name)
+            XCTAssertNil(MovingPicture(file(name, 4, most / 4 + 1)), name)
+        }
+        XCTAssertTrue(plays(file("tEXt", 1, 4 * most)), "nothing is unpacked")
+        XCTAssertEqual(PictureFile(file("zTXt", 1, 2 * most))?.kind, .png)
+    }
+
     func testAFrameOutsideTheCanvasIsBroken() {
         for frame in [[0, 0, 5, 4], [0, 0, 4, 5], [2, 0, 3, 1], [0, 4, 1, 1], [0, 0, 65535, 65535]] {
             XCTAssertNil(MovingPicture(B.gif(frames: 2, canvas: (4, 4), frame: frame)), "\(frame)")
