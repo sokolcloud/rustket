@@ -2117,7 +2117,9 @@ the notice.
   by the server: 10 per 60 s), and a reply whose parent is not held a second
   one after the answer (the snapshot shows `parent: None` meanwhile; a
   parent of a system type the room hides stays `None` with no
-  `parent_error`: show no spinner for it).
+  `parent_error`). `ThreadInfo.parent_loading` says when a missing parent is
+  on its way (first opening, a retry, a connection being made): show the
+  spinner in its place exactly then.
   Kotlin's cancellation leaves nothing open; Swift ignores
   `Task.cancel()`: a host that gave up calls `detach()` on the result. The
   room is watched while a thread of it is open, also with no room handle.
@@ -5678,7 +5680,8 @@ to 12; the read rule of item 9, the follow call and the thread list, items
     (`room_panel.thread_older`), "Jump to latest"
     (`room_timeline.jump_to_latest`). A failed page is `history_error` as
     in a room; a failed parent (`thread.parent_error`): show it with
-    "Retry", which calls `load_older`.
+    "Retry", which calls `load_older`; one on its way
+    (`thread.parent_loading`): a progress line.
 12. Where the phone differs from the desktop, on purpose: the thread's
     title is the parent's first line (Rocket.Chat's `makeThreadName`; the
     desktop's panel collapses the whole text to 80 characters); the "Replied

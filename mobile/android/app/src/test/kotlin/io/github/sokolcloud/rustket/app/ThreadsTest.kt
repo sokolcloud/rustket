@@ -150,11 +150,22 @@ class ThreadsTest {
         // All loaded: no "start of the conversation" between them.
         val all = TimelineView.of(timeline(message("r1", 2), thread = info()), ZoneId.of("UTC")).items.map { it.key }
         assertFalse("top" in all)
-        // No parent yet: a progress line until the first page is in; a failure with its error.
-        val loading = TimelineView.of(timeline(loading = true, thread = info(parent = null)), ZoneId.of("UTC")).items
-        assertTrue(loading.any { it is TimelineItem.ThreadHead && it.error == null })
-        val hidden = TimelineView.of(timeline(thread = info(parent = null)), ZoneId.of("UTC")).items
-        assertFalse(hidden.any { it is TimelineItem.ThreadHead })
+    }
+
+    /** The parent's place: a progress line exactly while it is asked for, also with the replies there (after "Retry"). */
+    @Test
+    fun aMissingParentIsLoadingOnlyWhileItIsAskedFor() {
+        fun head(thread: ThreadInfo, page: Boolean) =
+            TimelineView.of(timeline(loading = !page, thread = thread).copy(firstPageLoaded = page), ZoneId.of("UTC")).items
+                .filterIsInstance<TimelineItem.ThreadHead>().map { it.error }
+        val error = ErrorInfo(ErrorKind.Network, null)
+        for (page in listOf(true, false)) {
+            assertEquals(listOf(null), head(info(parent = null).copy(parentLoading = true), page))
+            assertEquals(listOf(error), head(info(parent = null, error = error), page))
+            // Hidden in the room, or not asked for.
+            assertEquals(emptyList<Any>(), head(info(parent = null), page))
+            assertEquals(emptyList<Any>(), head(info(), page))
+        }
     }
 
     private val handle = FakeRoom()

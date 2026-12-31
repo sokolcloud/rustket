@@ -148,6 +148,19 @@ enum ParentState {
     Unknown,
 }
 
+impl ParentState {
+    /// A parent not held is on its way: asked for, or not asked yet while a
+    /// session is being made, whose start asks for it ([`on_reconnect`]).
+    /// Without one nothing asks: a host's progress line would never end.
+    fn loading(&self, connecting: bool) -> bool {
+        match self {
+            Self::Fetching(_) => true,
+            Self::Unknown => connecting,
+            Self::Known | Self::Failed { .. } => false,
+        }
+    }
+}
+
 /// The thread's `chat.readThread` requests, of the read rule and of
 /// `Room.mark_read` on its handles: one at a time, a call meanwhile waits
 /// for the next one (the rule reads itself again after the answer).
@@ -301,6 +314,7 @@ struct ThreadKey {
     failed_rev: u64,
     history_error: Option<ErrorInfo>,
     parent_error: Option<ErrorInfo>,
+    parent_loading: bool,
     sent_here: bool,
     /// `ThreadRead::viewing`: a new number is published by itself.
     viewing: u64,
@@ -326,6 +340,8 @@ pub(super) struct Common<'a> {
     pub(super) real_names: Option<bool>,
     pub(super) scheme: IndicatorScheme,
     pub(super) now: Instant,
+    /// A session is being made ([`on_reconnect`] follows it).
+    pub(super) connecting: bool,
 }
 
 fn gone() -> FfiError {
@@ -2079,6 +2095,8 @@ pub(super) fn publish(
             ParentState::Failed { error, .. } => Some(ErrorInfo::from(error)),
             _ => None,
         };
+        let parent_loading =
+            timeline.is_some_and(|th| th.parent().is_none()) && t.parent.loading(c.connecting);
         let key = ThreadKey {
             epoch: c.epoch,
             timeline: timeline.map(|th| (th.epoch(), th.version())),
@@ -2089,6 +2107,7 @@ pub(super) fn publish(
             failed_rev,
             history_error: t.history_error.clone(),
             parent_error: parent_error.clone(),
+            parent_loading,
             sent_here: t.sent_here,
             viewing: t.read.viewing,
             real_names: c.real_names,
@@ -2124,6 +2143,7 @@ pub(super) fn publish(
                 failed,
                 history_error: t.history_error.as_ref(),
                 parent_error,
+                parent_loading,
                 real_names: c.real_names,
                 now: c.now,
                 scheme: c.scheme,
@@ -2176,12 +2196,34 @@ fn also_send_default(ws: &Workspace, t: Option<&Timeline>, sent_here: bool) -> O
 mod tests {
     use rocketchat::models::Paginated;
     use rustket_core::cache::{CachedTimeline, TimelineKey};
+    use rustket_core::workspace::ConnectionState;
 
     use super::*;
     use crate::account::actor::tests::{app, next_done};
     use crate::account::cache;
     use crate::account::cache::tests::{live_actor, message, save_timeline};
     use crate::room::{RoomObserver, RoomShared};
+
+    /// A parent not asked for is on its way only while a session is being
+    /// made: offline, or after a refused start, nothing asks for it.
+    #[test]
+    fn a_parent_nobody_asks_for_is_not_loading() {
+        let failed = ParentState::Failed {
+            error: FfiError::NotConnected,
+            not_before: None,
+        };
+        for (state, connecting, offline) in [
+            (ParentState::Fetching(1), true, true),
+            (ParentState::Unknown, true, false),
+            (ParentState::Known, false, false),
+            (failed, false, false),
+        ] {
+            assert_eq!(
+                (state.loading(true), state.loading(false)),
+                (connecting, offline)
+            );
+        }
+    }
 
     struct Quiet;
 
@@ -2203,6 +2245,49 @@ mod tests {
         m.tmid = Some("p1".into());
         m.ts = rocketchat::RcDate::from_millis(ts);
         m
+    }
+
+    /// The published `parent_loading` follows the connection while nobody
+    /// asks for the parent, and a held parent ends it with its fetch still
+    /// in flight. Seen to catch: any open room taken as connecting, and the
+    /// held parent not looked at.
+    #[test]
+    fn the_published_parent_loading_follows_the_connection_and_the_parent() {
+        let (_rk, app, _listener) = app();
+        let mut actor = live_actor(&app, "thread-parent-loading");
+        assert!(actor.rest.is_none());
+        let _rt = runtime::runtime().unwrap().enter();
+        let shared = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
+        // Opened as from a reply: the parent is not held.
+        finish(&mut actor, "r1", "p1", None, 1, shared.clone()).unwrap();
+        let published = |actor: &mut Actor| {
+            super::super::publish(actor);
+            let s = shared.timeline.get().unwrap();
+            let thread = s.thread.as_ref().unwrap();
+            assert_eq!(thread.parent_error, None);
+            (thread.parent.is_some(), thread.parent_loading)
+        };
+        let reconnecting = ConnectionState::Reconnecting {
+            attempt: 1,
+            reason: None,
+        };
+        for (connection, loading) in [
+            (ConnectionState::Disconnected, false),
+            (ConnectionState::Connecting, true),
+            (ConnectionState::Connected, false),
+            (reconnecting, true),
+            (ConnectionState::Disconnected, false),
+        ] {
+            let name = format!("{connection:?}");
+            actor.ws.apply_connection(connection);
+            assert_eq!(published(&mut actor), (false, loading), "{name}");
+        }
+        set_parent(&mut actor, "r1", "p1", ParentState::Fetching(7));
+        assert_eq!(published(&mut actor), (false, true));
+        // The stream brings the parent before the fetch answers.
+        actor.ws.apply_message(message("p1"));
+        assert!(parent_fetching(&actor, "r1", "p1"));
+        assert_eq!(published(&mut actor), (true, false));
     }
 
     /// The published rows of a thread exist once: its handles' slots and

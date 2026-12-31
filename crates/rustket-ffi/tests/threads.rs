@@ -822,6 +822,96 @@ fn parent_retry_by_load_older() {
     assert!(!t.has_more_before);
 }
 
+fn info(t: &TimelineSnapshot) -> &rustket_ffi::ThreadInfo {
+    t.thread.as_ref().expect("a thread's snapshot")
+}
+
+/// Catches: a parent that is asked for shown as one the room hides (first
+/// opening, a retry by `load_older`, one after a reconnect), or one that
+/// failed or came still "loading".
+#[test]
+fn parent_loading_while_it_is_asked_for() {
+    let (s, t) = thread_setup("t-parent-loading");
+    let replies = add_thread(&s, "p1", 1, T0 + 200_000);
+    let failure = || Reply::json(500, json!({"success": false}));
+    let set = |reply: Reply| t.message_reply.lock().unwrap().insert("p1".into(), reply);
+    let hold = || {
+        let gate = Gate::default();
+        t.message_gate
+            .lock()
+            .unwrap()
+            .insert("p1".into(), gate.clone());
+        gate
+    };
+    let failed = |t: &TimelineSnapshot| info(t).parent_error.is_some();
+    let waits = |t: &TimelineSnapshot| {
+        let i = info(t);
+        i.parent.is_none() && i.parent_error.is_none() && i.parent_loading
+    };
+    let gate = hold();
+    set(failure());
+    let obs = RoomRec::new();
+    // By a reply: the parent is asked for after the answer.
+    let th = open_thread(&s.account, THREADS, &replies[0], &obs).unwrap();
+    assert!(waits(&th.snapshot()));
+    // The page in, the parent still not.
+    let page = obs.wait_timeline("the first page", loaded);
+    assert!(waits(&page));
+    gate.open();
+    let e = obs.wait_timeline("the failure", failed);
+    assert!(!info(&e).parent_loading && info(&e).parent.is_none());
+
+    // "Retry".
+    let gate = hold();
+    set(failure());
+    let r = th.clone();
+    let retry = std::thread::spawn(move || older(&r));
+    obs.wait_timeline("the retry", |t| loaded(t) && waits(t));
+    gate.open();
+    assert!(retry.join().unwrap().is_err());
+    assert!(failed(&th.snapshot()) && !info(&th.snapshot()).parent_loading);
+
+    // By itself after a reconnect, which brings it.
+    let gate = hold();
+    s.mock.kill();
+    obs.wait_timeline("the retry by itself", |t| waits(t));
+    gate.open();
+    let t = obs.wait_timeline("the parent", |t| info(t).parent.is_some());
+    assert!(!info(&t).parent_loading && info(&t).parent_error.is_none());
+}
+
+/// Catches: a parent that is there but hidden in this room shown as loading
+/// for ever; one the server keeps as removed likewise.
+#[test]
+fn parent_hidden_or_removed_is_not_loading() {
+    let s = setup_with("t-parent-hidden", |m| {
+        m.set_setting("Hide_System_Messages", json!(["uj"]));
+    });
+    let t = ThreadRoutes::install(&s.mock, &s.rooms);
+    for (id, kind, ts) in [("hid", "uj", 200_000), ("gone", "rm", 300_000)] {
+        let replies = add_thread(&s, id, 1, T0 + ts);
+        let mut history = s.rooms.history.lock().unwrap();
+        let rows = history.get_mut(THREADS).unwrap();
+        let (_, parent) = rows.iter_mut().find(|(_, m)| m["_id"] == id).unwrap();
+        parent["t"] = json!(kind);
+        parent["msg"] = json!("");
+        drop(history);
+        let gate = Gate::default();
+        t.message_gate
+            .lock()
+            .unwrap()
+            .insert(id.into(), gate.clone());
+        let obs = RoomRec::new();
+        let th = open_thread(&s.account, THREADS, &replies[0], &obs).unwrap();
+        obs.wait_timeline("the first page", loaded);
+        assert!(info(&th.snapshot()).parent_loading, "{id}");
+        gate.open();
+        let t = obs.wait_timeline("the parent", |t| !info(t).parent_loading);
+        assert_eq!(info(&t).parent_error, None, "{id}");
+        assert_eq!(info(&t).parent.is_some(), kind == "rm", "{id}");
+    }
+}
+
 // --- live changes and writing -----------------------------------------------
 
 /// Catches: a reply that misses the thread or the room row's summary, wrong

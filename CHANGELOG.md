@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the server's count came after the message was already on the screen.
 - Android app: in a thread of a direct chat the box says "Also send to the chat". It
   spoke of a channel there.
+- Android app: after "Retry" on a thread's first message that did not load, the page
+  shows that it is loading. Its place was empty until the answer came.
 
 ## [0.7.0] - 2026-12-30
 

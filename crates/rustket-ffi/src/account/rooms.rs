@@ -39,6 +39,7 @@ use super::Account;
 use super::actor::{Actor, Cmd, Done, Reply};
 use super::cache::unsent;
 use super::reading;
+use super::session;
 
 mod commands;
 mod details;
@@ -63,6 +64,7 @@ mod uploads;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod walk;
 
+use crate::dto::account::Connection;
 use crate::dto::encryption::UnencryptedReason;
 use crate::dto::letter_avatar::LetterAvatar;
 use crate::dto::room_list::{ThreadsUnsent, threads_unsent};
@@ -4154,6 +4156,10 @@ fn publish(actor: &mut Actor) {
     let calls_rev = actor.calls.rev;
     let empty = HashMap::new();
     let now = Instant::now();
+    let connecting = matches!(
+        session::connection(actor),
+        Connection::Connecting | Connection::Reconnecting { .. }
+    );
     let ws = &actor.ws;
     let unsent = &actor.cache.unsent;
     let on_disk = |id: &str| unsent.holds(id);
@@ -4176,6 +4182,7 @@ fn publish(actor: &mut Actor) {
             real_names,
             scheme,
             now,
+            connecting,
         };
         threads::publish(ws, &actor.url, rid, room, failed, &common);
         let unsent_here = threads_unsent.remove(rid).unwrap_or_default();

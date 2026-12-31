@@ -677,8 +677,8 @@ pub struct ThreadInfo {
     /// The parent, shown above the oldest reply (also while older replies
     /// are not loaded: draw the paging row between them). No `thread`
     /// summary. `None` while it is being fetched or could not be, and also
-    /// for a parent of a system type this room hides (then with no
-    /// `parent_error`).
+    /// for a parent of a system type this room hides (then with neither
+    /// `parent_error` nor `parent_loading`).
     pub parent: Option<MessageRow>,
     /// Why the parent could not be fetched. Retried at a reconnect, when the
     /// thread is shown again, and by `Room.load_older()`, never before the
@@ -702,6 +702,13 @@ pub struct ThreadInfo {
     /// (`room_panel.thread_also_send`). `None` until the thread's reply
     /// count is known: leave the box unchecked meanwhile.
     pub also_send_default: Option<bool>,
+    /// The parent is asked for, also once more after a failure, or will be
+    /// by itself once the connection being made is there: show a progress
+    /// line in its place. False with a `parent` or a `parent_error`, for a
+    /// parent this room hides, and while nothing asks for it (no connection
+    /// is being made).
+    #[uniffi(default)]
+    pub parent_loading: bool,
 }
 
 /// What `Room.send` takes besides the text; later versions add fields with
@@ -1001,6 +1008,8 @@ pub(crate) struct ThreadInput<'a> {
     /// The error of the thread's last page (as `TimelineInput`).
     pub history_error: Option<&'a ErrorInfo>,
     pub parent_error: Option<ErrorInfo>,
+    /// [`ThreadInfo::parent_loading`].
+    pub parent_loading: bool,
     pub real_names: Option<bool>,
     pub now: Instant,
     pub scheme: IndicatorScheme,
@@ -1103,6 +1112,7 @@ pub(crate) fn thread_snapshot(input: &ThreadInput<'_>) -> Option<TimelineSnapsho
             replies,
             following,
             also_send_default: input.also_send_default,
+            parent_loading: input.parent_loading,
         }),
         saved_rows: t.has_seeded(),
         viewing: input.viewing,
@@ -4223,6 +4233,7 @@ mod tests {
             failed: &failed,
             history_error: None,
             parent_error: None,
+            parent_loading: false,
             real_names: None,
             now: Instant::now(),
             scheme: IndicatorScheme::Rustket,
@@ -4519,6 +4530,7 @@ mod tests {
             failed: &HashMap::new(),
             history_error: None,
             parent_error: None,
+            parent_loading: false,
             real_names: None,
             now: Instant::now(),
             scheme: IndicatorScheme::Rustket,
@@ -4565,6 +4577,7 @@ mod tests {
             failed: &failed,
             history_error: None,
             parent_error: None,
+            parent_loading: false,
             real_names: None,
             now: Instant::now(),
             scheme: IndicatorScheme::Rustket,

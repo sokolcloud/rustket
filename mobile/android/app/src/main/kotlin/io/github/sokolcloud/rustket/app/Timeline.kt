@@ -178,8 +178,8 @@ data class TimelineView(
                 when {
                     parent != null -> out += TimelineItem.Message(parent, false, model(parent))
                     thread.parentError != null -> out += TimelineItem.ThreadHead(thread.parentError)
-                    // A parent the room hides stays null with no error: no spinner once the page is in.
-                    !snapshot.firstPageLoaded -> out += TimelineItem.ThreadHead(null)
+                    // Otherwise the room hides it, or nothing asks for it: no spinner that never ends.
+                    thread.parentLoading -> out += TimelineItem.ThreadHead(null)
                 }
                 out += TimelineItem.ThreadDivider
             }
