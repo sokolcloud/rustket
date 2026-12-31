@@ -5,7 +5,10 @@ import RustketCore
 extension AppModel {
     /// Files are on their way or wait, on any account: the app asks the system for time when it goes to the background. When
     /// that time ends nothing has failed because of it: the lists of the core say later what is so.
-    public var hasUploads: Bool { !closed && accounts.contains { $0.state.uploadsActive > 0 } }
+    /// Also those that a sheet hands to the core just now.
+    public var hasUploads: Bool {
+        !closed && accounts.contains { $0.state.uploadsActive > 0 || $0.sendsFiles }
+    }
 
     /// Of all accounts, as the core has it now.
     public var uploadsActive: Int {
@@ -33,8 +36,12 @@ extension AppModel {
 
     /// The button of a message (`ShownMessage.button`): its room or thread opens, wherever the person is.
     public func show(_ message: ShownMessage) {
+        guard let target = message.target, account(target.account) != nil, !removing.contains(target.account) else {
+            return messages.close(message.id)
+        }
+        // While a sign-in is in the browser it leads nowhere, and stays.
+        guard takes("message") else { return }
         messages.close(message.id)
-        guard let target = message.target, account(target.account) != nil, takes("message") else { return }
         // As a link that has been looked at.
         links += 1
         (answered, led) = (links, links)

@@ -55,8 +55,8 @@ public struct UploadLine: Identifiable, Equatable, Sendable, Unprinted {
 /// What is told by ear of the files of a page, each once.
 public struct UploadSaid: Equatable, Sendable, Unprinted {
     public enum What: Hashable, Sendable {
-        /// It has left the list: it is sent, or went with the room.
-        case ended
+        /// The last that was on its way has left the list, and the room is still there.
+        case sent
         case notSent
     }
 
@@ -65,9 +65,8 @@ public struct UploadSaid: Equatable, Sendable, Unprinted {
     public let what: What
     public let count: Int
 
-    /// Nil: there is no sentence for it yet.
-    public var text: LocalizedText? {
-        guard what == .notSent else { return nil }
+    public var text: LocalizedText {
+        guard what == .notSent else { return L10n.mobile_uploads_sent }
         return count == 1 ? L10n.mobile_notice_upload_failed : L10n.mobile_uploads_not_sent(count: Int64(count))
     }
 }
@@ -84,6 +83,9 @@ public final class UploadShare {
 @MainActor
 @Observable
 public final class UploadStrip {
+    /// The core empties the list of a room that ends just before it tells of the end.
+    static let endRest: Duration = .milliseconds(300)
+
     public private(set) var lines: [UploadLine] = []
     /// The same without how much has gone (`share(of:)`): others only when a line comes, goes or becomes another.
     public private(set) var still: [UploadLine] = []
@@ -94,6 +96,10 @@ public final class UploadStrip {
     @ObservationIgnored private var busy: Set<String> = []
     /// Those that the person has cancelled or thrown away.
     @ObservationIgnored private var dropped: Set<String> = []
+    /// Of them those that were thrown away: the core does not answer.
+    @ObservationIgnored private var discarded: Set<String> = []
+    /// "File sent" is about to be told.
+    @ObservationIgnored private var telling: Task<Void, Never>?
     @ObservationIgnored private var limit: UInt64?
     @ObservationIgnored private var handle: UploadHandle?
     @ObservationIgnored private let around: RoomSurroundings
@@ -124,6 +130,7 @@ public final class UploadStrip {
         guard let row = free(id), row.isFailed, let calls = handle?.calls else { return }
         around.goesOn()
         dropped.insert(id)
+        discarded.insert(id)
         busy.insert(id)
         draw()
         calls.discardUpload(id)
@@ -160,7 +167,13 @@ public final class UploadStrip {
     func begin(_ handle: UploadHandle) { self.handle = handle }
 
     /// What it showed last stays, for a page that slides away.
-    func end() { handle = nil }
+    func end() {
+        handle = nil
+        roomEnds()
+    }
+
+    /// Its files have not arrived, they went with it.
+    func roomEnds() { telling?.cancel() }
 
     func saw(_ header: RoomHeader) {
         guard limit != header.uploadMaxBytes else { return }
@@ -172,12 +185,28 @@ public final class UploadStrip {
     func show(_ rows: [UploadRow], failed: Int) {
         let there = Set(rows.map(\.id))
         let ended = self.rows.filter { !there.contains($0.id) && !dropped.contains($0.id) && !$0.isFailed }.count
+        // It had begun again by then, with the yes to the room's question, and the core has left it alone.
+        for row in rows where !row.isFailed && discarded.contains(row.id) {
+            dropped.remove(row.id)
+            busy.remove(row.id)
+            discarded.remove(row.id)
+        }
         dropped.formIntersection(there)
+        discarded.formIntersection(there)
         self.rows = rows
         // A row that is gone takes its ring along.
         busy.formIntersection(there)
         draw()
-        if failed > 0 { say(.notSent, failed) } else if ended > 0 { say(.ended, ended) }
+        if failed > 0 { say(.notSent, failed) }
+        if failed > 0 || !rows.allSatisfy(\.isFailed) { telling?.cancel() } else if ended > 0 { saySent(ended) }
+    }
+
+    private func saySent(_ count: Int) {
+        telling?.cancel()
+        telling = Task { [weak self] in
+            do { try await Task.sleep(for: Self.endRest) } catch { return }
+            self?.say(.sent, count)
+        }
     }
 
     private func say(_ what: UploadSaid.What, _ count: Int) {

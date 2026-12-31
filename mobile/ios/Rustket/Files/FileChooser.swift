@@ -106,12 +106,25 @@ enum ChosenFiles {
 
     @MainActor
     static func take(_ files: [URL], into sheet: SendSheet) {
-        for (seat, file) in zip(sheet.expect(files.count, from: .files), files) {
+        let seats = sheet.expect(files.count, from: .files)
+        for (number, file) in files.enumerated() {
+            let seat = number < seats.count ? seats[number] : nil
             Task.detached {
+                defer { drop(file) }
                 let type = (try? file.resourceValues(forKeys: [.contentTypeKey]))?.contentType
-                seat.take(file, type: type?.preferredMIMEType)
+                seat?.take(file, type: type?.preferredMIMEType)
             }
         }
+    }
+
+    /// The system's page leaves a copy in the app's folder for passing files (`asCopy`), and nobody else deletes it.
+    /// What lies elsewhere is not ours.
+    private static func drop(_ file: URL) {
+        let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().pathComponents
+        let path = file.resolvingSymlinksInPath().pathComponents
+        guard path.count > folder.count, path.starts(with: folder) else { return }
+        // One that is gone already is as good.
+        try? FileManager.default.removeItem(at: file)
     }
 
     @MainActor

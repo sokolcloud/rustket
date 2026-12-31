@@ -130,8 +130,8 @@ final class SendRulesTests: XCTestCase {
         let size: (UInt64) -> String? = { "\($0) B" }
         let expected: [(FileProblem, LocalizedText)] = [
             (.init(.unreadable), L10n.mobile_send_files_read_failed),
-            (.init(.unclean), L10n.mobile_send_files_read_failed),
-            (.init(.noRoom), L10n.room_timeline_dl_error_disk_full),
+            (.init(.unclean), L10n.mobile_send_files_unclean),
+            (.init(.noRoom), L10n.mobile_send_files_no_room),
             (.empty, L10n.room_composer_upload_empty),
             (.tooLarge(max: 5), L10n.room_composer_upload_too_large(max: "5 B")),
         ]

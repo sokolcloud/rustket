@@ -64,10 +64,11 @@ class WritingAppTestCase: XCTestCase {
     /// `version`: every handle of a room shows the same timeline. `lacks`: the server has none of the messages that it is
     /// asked for. `thread`: of the room, in place of the room itself.
     func open(
-        _ rows: MessageRow..., thread: String? = nil, version: UInt64? = nil, lacks: Bool = false
+        _ rows: MessageRow..., rid: String = "general", thread: String? = nil, version: UInt64? = nil,
+        lacks: Bool = false
     ) async throws -> (model: RoomModel, room: FakeRoom) {
         let before = a.opened.count
-        let chat = Chat(rid: "general", thread: thread)
+        let chat = Chat(rid: rid, thread: thread)
         if thread == nil {
             app.open(.chat(chat))
         } else {

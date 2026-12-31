@@ -93,7 +93,7 @@ final class SendFilesFlowTests: TimelineFlowTestCase {
         XCTAssertEqual(upload?.size, 2000)
         XCTAssertEqual(upload?.textLength, words.count)
         XCTAssertNil(upload?.tmid)
-        try await waitUntil("said") { room.uploads.said?.what == .ended }
+        try await waitUntil("said") { room.uploads.said?.what == .sent }
         XCTAssertNil(phone.app.messages.current)
     }
 

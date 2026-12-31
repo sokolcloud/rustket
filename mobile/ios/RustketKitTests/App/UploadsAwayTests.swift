@@ -36,6 +36,28 @@ final class UploadsAwayTests: SendFilesTestCase {
         XCTAssertNil(app.messages.current)
     }
 
+    /// It leads nowhere then, and is there for later.
+    func testAMessageStaysWhileASignInIsInTheBrowser() async throws {
+        let message = try await failed(a)
+        let begin = Gate()
+        b.onBegin { _ in
+            await begin.pass()
+            return Records.request()
+        }
+        b.show(Records.login())
+        try b.publish()
+        let login = app.accounts[1].login
+        try await waitUntil("the form") { !login.hasFollowed }
+        let run = Task { await login.begin(nil) }
+        try await waitUntil("the call") { b.begun.count == 1 }
+        let places = app.places
+        app.show(message)
+        XCTAssertEqual(app.messages.current?.id, message.id)
+        XCTAssertEqual(app.places, places)
+        begin.open()
+        await run.value
+    }
+
     func testNoMessageOverThePageItself() async throws {
         _ = try await open()
         try a.notify(.uploadFailed(rid: "general", tmid: nil))

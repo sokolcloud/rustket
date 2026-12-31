@@ -1,9 +1,9 @@
 import Foundation
 import RustketCore
 
-/// One handle of a room or a thread, for its files. When its page goes it stays open in the core as long as a file of the
-/// room is on its way or a call for one is: only a handle tells when a file is not needed any more, and the files of a
-/// sheet go out by it.
+/// One handle of a room or a thread, for its files. When its page goes it stays open in the core as long as a file of
+/// ours is there, also one that has failed, or a call for one is under way: only a handle tells when a file is not
+/// needed any more, and the files of a sheet go out by it.
 @MainActor
 final class UploadHandle {
     let chat: Chat
@@ -67,6 +67,8 @@ final class OutgoingFiles {
     var onLeft: @MainActor () -> Void = {}
     /// Something is to be moved now of a thread that is gone.
     var threadGoes: @MainActor (Chat) -> Void = { _ in }
+    /// The core has taken files: its state says so by now.
+    var onSent: @MainActor () -> Void = {}
 
     init(
         disk: any OutgoingDisk = NoOutgoing(), cleaner: FileCleaner? = nil, tracker: CallTracker, clock: ModelClock,
@@ -79,7 +81,8 @@ final class OutgoingFiles {
                 remove: { [weak files] folder in
                     if let files { files.remove(folder) } else { Task { await disk.remove(folder) } }
                 },
-                sent: { [weak files] in files?.took($0, $1, by: $2) }, work: { [weak files] in files?.waits(for: $0) },
+                sent: { [weak files] in files?.took($0, $1, by: $2) }, allSent: { [weak files] in files?.onSent() },
+                work: { [weak files] in files?.waits(for: $0) },
                 goneMeanwhile: { [weak files] in files?.threadGoes(chat) })
         }
     }
@@ -95,6 +98,9 @@ final class OutgoingFiles {
     /// Files that a sign-out would delete: they stand in a sheet, wait, are on their way or have failed.
     var hasFiles: Bool { !sent.isEmpty || sheets.values.contains(where: \.isOpen) }
 
+    /// A sheet hands its files over just now.
+    var isSending: Bool { sheets.values.contains(where: \.isSending) }
+
     // The handles
 
     /// A page has the room open.
@@ -107,10 +113,12 @@ final class OutgoingFiles {
         handles.append(handle)
         strip.begin(handle)
         sheet(handle.chat).join(handle)
-        news.listen { [weak self, weak handle] in
-            handle?.hasList = true
-            if let handle { self?.look(handle) }
-        }
+        news.listen(
+            { [weak self, weak handle] in
+                handle?.hasList = true
+                if let handle { self?.look(handle) }
+            },
+            closed: { [weak self, weak handle] in if let handle { self?.closed(handle, $0) } })
         return handle
     }
 
@@ -124,6 +132,18 @@ final class OutgoingFiles {
         calls.beginChange()
         handle.news.isKept = true
         look(handle)
+    }
+
+    /// The core has ended the handle. An open page tells of it itself, and the list of a room is empty by then. That of
+    /// a thread is not.
+    private func closed(_ handle: UploadHandle, _ reason: RoomClosedReason) {
+        handle.strip?.roomEnds()
+        guard handle.isLeft, handles.contains(where: { $0 === handle }) else { return }
+        guard reason == .threadGone else {
+            handle.hasList = true
+            return look(handle)
+        }
+        threadGoes(handle.chat)
     }
 
     private func letGo(_ handle: UploadHandle) {
@@ -148,14 +168,20 @@ final class OutgoingFiles {
             sent[id] = nil
             remove(file.folder)
         }
-        let nowFailed = Set(rows.filter(\.isFailed).map(\.id))
-        let known = failed[chat]
-        failed[chat] = nowFailed
-        retried.subtract(there.subtracting(nowFailed))
-        let new = known.map { nowFailed.subtracting($0).count } ?? 0
-        handle.strip?.show(rows, failed: new)
-        if new > 0 { onFailed(chat) }
-        if handle.isLeft, handle.works == 0, !rows.contains(where: { !$0.isFailed }) { letGo(handle) }
+        // The strip of an open page counts what is new.
+        if !handle.isLeft || !handles.contains(where: { $0.chat == chat && !$0.isLeft && $0.hasList }) {
+            let nowFailed = Set(rows.filter(\.isFailed).map(\.id))
+            let known = failed[chat]
+            failed[chat] = nowFailed
+            retried.subtract(there.subtracting(nowFailed))
+            let new = known.map { nowFailed.subtracting($0).count } ?? 0
+            handle.strip?.show(rows, failed: new)
+            if new > 0 { onFailed(chat) }
+        }
+        let isNeeded = rows.contains { !$0.isFailed } || sent.values.contains { $0.chat == chat }
+        // The one of a page tells as much.
+        let isLast = !handles.contains { $0 !== handle && $0.chat == chat }
+        if handle.isLeft, handle.works == 0, !isLast || !isNeeded { letGo(handle) }
     }
 
     private func took(_ id: String, _ file: StagedFile, by handle: UploadHandle) {

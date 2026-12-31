@@ -9,7 +9,6 @@ final class OutgoingFolderTests: XCTestCase {
     private var dirs: TempDirs!
     private var root: URL { dirs.root.appendingPathComponent("outgoing", isDirectory: true) }
     private var disk: OutgoingFolder!
-    private let day: TimeInterval = 24 * 60 * 60
 
     override func setUpWithError() throws {
         dirs = try TempDirs()
@@ -160,6 +159,22 @@ final class OutgoingFolderTests: XCTestCase {
         XCTAssertEqual(again.size, 4)
     }
 
+    /// The copy was a clone, the clean one is not.
+    func testRoomIsKeptFreeForTheCleanFile() async throws {
+        let given = try source()
+        let raw = try take(given)
+        for (left, isTaken) in [(OutgoingFolder.reserve + 4, false), (OutgoingFolder.reserve + 5, true)] {
+            let disk = OutgoingFolder(root) { _ in left }
+            do {
+                _ = try await disk.clean(raw, by: cleaner(), limit: 1000) { _ in }
+                XCTAssertTrue(isTaken)
+            } catch {
+                XCTAssertEqual(error as? FileProblem, .noRoom)
+                XCTAssertFalse(isTaken)
+            }
+        }
+    }
+
     func testWhatIsNotCleanIsNotSent() async throws {
         let raw = try take(try source("a.jpg"), type: "image/jpeg")
         func fails(_ problem: FileProblem, _ cleaner: FileCleaner?, limit: UInt64 = 1000, line: UInt = #line) async {
@@ -202,19 +217,69 @@ final class OutgoingFolderTests: XCTestCase {
         XCTAssertEqual(left.count, 0)
     }
 
-    func testAStartSweepsWhatIsOld() async throws {
+    /// The core goes on with nothing of an earlier process.
+    func testAStartSweepsWhatIsLeft() async throws {
         let given = try source()
-        // Of an earlier process.
-        let old = try take(given)
+        _ = try take(given)
         let half = root.appendingPathComponent("\(UUID().uuidString).new", isDirectory: true)
         try FileManager.default.createDirectory(at: half, withIntermediateDirectories: true)
         disk = OutgoingFolder(root)
         let own = try take(given)
-        try await disk.sweep(now: Date())
-        XCTAssertEqual(Set(left), [old.folder.lastPathComponent, own.folder.lastPathComponent], "half made ones go")
-        try await disk.sweep(now: Date().addingTimeInterval(day + 60))
+        try await disk.sweep()
         XCTAssertEqual(left, [own.folder.lastPathComponent], "not one of this process")
-        try await OutgoingFolder(dirs.root.appendingPathComponent("none")).sweep(now: Date())
+        try await OutgoingFolder(dirs.root.appendingPathComponent("none")).sweep()
+    }
+
+    #if canImport(Darwin)
+        /// The copy of a file that is locked for changes is not.
+        func testAFileThatIsLocked() async throws {
+            let given = try source()
+            XCTAssertEqual(chflags(given.path, UInt32(UF_IMMUTABLE)), 0)
+            defer { _ = chflags(given.path, 0) }
+            let file = try take(given)
+            await disk.remove(file.folder)
+            XCTAssertEqual(left.count, 0)
+        }
+
+        func testOneThatDoesNotGoKeepsNoOther() async throws {
+            let given = try source()
+            let files = try (0..<4).map { _ in try take(given) }
+            let locked = [files[0].url, files[2].url]
+            for file in locked { XCTAssertEqual(chflags(file.path, UInt32(UF_IMMUTABLE)), 0) }
+            defer { for file in locked { _ = chflags(file.path, 0) } }
+            do {
+                try await OutgoingFolder(root).sweep()
+                XCTFail("nobody hears of it")
+            } catch {}
+            XCTAssertEqual(left.count, 2)
+        }
+    #endif
+
+    /// A link would be followed by whoever sends it.
+    func testALinkThatTakesThePlaceOfTheFile() throws {
+        let given = try source()
+        let other = try source("other")
+        fails(.unreadable) {
+            try take(
+                given,
+                by: OutgoingFolder(root) { _ in
+                    try? FileManager.default.removeItem(at: given)
+                    try? FileManager.default.createSymbolicLink(at: given, withDestinationURL: other)
+                    return nil
+                })
+        }
+    }
+
+    func testAFileThatGrowsBehindTheLook() throws {
+        let given = try source()
+        fails(.tooLarge(max: 10)) {
+            try take(
+                given, limit: 10,
+                by: OutgoingFolder(root) { _ in
+                    try? Data(count: 11).write(to: given)
+                    return nil
+                })
+        }
     }
 
     func testNothingOfAFileIsPrinted() throws {

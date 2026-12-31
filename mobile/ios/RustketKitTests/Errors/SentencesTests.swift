@@ -119,9 +119,4 @@ final class SentencesTests: XCTestCase {
         XCTAssertEqual(Sentences.inRoom(FfiError.Timeout), Sentences.text(FfiError.Timeout))
         XCTAssertEqual(Sentences.inRoom(CancellationError()), L10n.mobile_error_internal)
     }
-
-    func testAPhotoThatIsNotSentSaysWhyWhereThereIsAText() {
-        XCTAssertEqual(Sentences.whyNotSent(.unreadable)?.key, "mobile.send_files.read_failed")
-        for error in PlaceError.allCases where error != .unreadable { XCTAssertNil(Sentences.whyNotSent(error)) }
-    }
 }

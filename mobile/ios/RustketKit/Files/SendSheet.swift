@@ -113,6 +113,8 @@ public final class SendSheet {
         let remove: @MainActor (URL) -> Void
         /// The core has a row of this id for the file.
         let sent: @MainActor (String, StagedFile, UploadHandle) -> Void
+        /// A "Send" is about to be over.
+        let allSent: @MainActor () -> Void
         /// Work on a folder that `remove` waits for.
         let work: @MainActor (Task<Void, Never>) -> Void
         /// It is done, and the thread has gone meanwhile.
@@ -124,9 +126,10 @@ public final class SendSheet {
     // The files
 
     /// The person has chosen so many: their places, in their order, for the handlers of the system to fill. No more of
-    /// them than the sheet has room for; `note` tells of the others.
+    /// them than the sheet has room for; `note` tells of the others. None when no page has the room open: whoever has
+    /// chosen may not be signed in any more.
     public func expect(_ count: Int, from source: FileSource) -> [FileSeat] {
-        guard !isClosed else { return [] }
+        guard !isClosed, isJoined else { return [] }
         let taken = max(0, min(count, AttachRules.most - files.count))
         if count > 0 { note = count > taken ? L10n.mobile_send_files_only_first(count: "\(AttachRules.most)") : nil }
         let wasOpen = isOpen
@@ -331,6 +334,7 @@ public final class SendSheet {
             }
             handle.ends()
             guard session == self.session else { return }
+            owner.allSent()
             isSending = false
             if isOpen { rests() }
             if isGone { owner.goneMeanwhile() }

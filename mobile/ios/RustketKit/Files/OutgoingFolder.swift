@@ -46,9 +46,9 @@ enum FileProblem: Error, Equatable, Sendable {
     /// `size`: how one is written.
     func text(size: (UInt64) -> String?) -> LocalizedText {
         switch self {
-        // Of one that is not clean there is no sentence of its own yet.
-        case .unreadable, .unclean: L10n.mobile_send_files_read_failed
-        case .noRoom: L10n.room_timeline_dl_error_disk_full
+        case .unreadable: L10n.mobile_send_files_read_failed
+        case .unclean: L10n.mobile_send_files_unclean
+        case .noRoom: L10n.mobile_send_files_no_room
         case .empty: L10n.room_composer_upload_empty
         case .tooLarge(let max):
             size(max).map { L10n.room_composer_upload_too_large(max: $0) } ?? L10n.mobile_refusal_file_too_large
@@ -96,8 +96,8 @@ protocol OutgoingDisk: Sendable {
         _ file: StagedFile, by cleaner: FileCleaner?, limit: UInt64, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> StagedFile
     func remove(_ folder: URL) async
-    /// Those of earlier processes that are older than a day, and all that were never whole.
-    func sweep(now: Date) async throws
+    /// Those of earlier processes: the core goes on with none of their files.
+    func sweep() async throws
 }
 
 /// Of a model without a disk.
@@ -109,7 +109,7 @@ struct NoOutgoing: OutgoingDisk {
         _ file: StagedFile, by cleaner: FileCleaner?, limit: UInt64, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> StagedFile { throw FileProblem.unreadable }
     func remove(_ folder: URL) async {}
-    func sweep(now: Date) async throws {}
+    func sweep() async throws {}
 }
 
 /// `<folder>/<random>/<name>`, and `<random>.new` until it is whole. The core reads a file by its path while it sends
@@ -117,7 +117,6 @@ struct NoOutgoing: OutgoingDisk {
 final class OutgoingFolder: OutgoingDisk, @unchecked Sendable {
     /// So much stays free on the disk.
     static let reserve: UInt64 = 256 << 20
-    static let longestStay: TimeInterval = 24 * 60 * 60
     private static let new = "new"
 
     private let folder: URL
@@ -173,6 +172,7 @@ final class OutgoingFolder: OutgoingDisk, @unchecked Sendable {
                 name = CopyName.plain(name, type: type)
                 try Self.put(origin, new.appendingPathComponent(name))
             }
+            try Self.unlock(new.appendingPathComponent(name))
             // What was copied may be another file than the one that was looked at.
             size = try Self.size(of: new.appendingPathComponent(name))
             try Self.check(size, limit)
@@ -191,6 +191,8 @@ final class OutgoingFolder: OutgoingDisk, @unchecked Sendable {
     ) async throws -> StagedFile {
         // One whose place would be sent along does not go.
         guard let cleaner else { throw FileProblem.unclean }
+        // The copy was a clone, the clean one is not.
+        guard hasRoom(for: file.size) else { throw FileProblem.noRoom }
         let made: CleanedFile
         do {
             made = try await cleaner(file.url, file.folder, progress)
@@ -228,21 +230,19 @@ final class OutgoingFolder: OutgoingDisk, @unchecked Sendable {
         lock.withLock { _ = own.remove(folder.lastPathComponent) }
     }
 
-    func sweep(now: Date) async throws {
+    func sweep() async throws {
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        var failure: (any Error)?
         do {
-            let all = try FileManager.default.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
-            for one in all {
+            for one in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
                 let isOwn = lock.withLock { own.contains(one.deletingPathExtension().lastPathComponent) }
-                if isOwn { continue }
-                let madeAt = try? one.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                let isOld = madeAt.map { abs(now.timeIntervalSince($0)) > Self.longestStay } ?? true
-                if isOld || one.pathExtension == Self.new { try FileManager.default.removeItem(at: one) }
+                // One that does not go keeps no other one here.
+                do { if !isOwn { try FileManager.default.removeItem(at: one) } } catch { failure = error }
             }
         } catch {
-            throw SharedFolder.failure(error)
+            failure = error
         }
+        if let failure { throw SharedFolder.failure(failure) }
     }
 
     // On the disk
@@ -294,6 +294,13 @@ final class OutgoingFolder: OutgoingDisk, @unchecked Sendable {
             return false
         }
         return [ENAMETOOLONG, EILSEQ, EINVAL].contains(Int32(cause.code))
+    }
+
+    /// A file that is locked for changes gives its copy the same lock, and that could not be deleted.
+    private static func unlock(_ file: URL) throws {
+        #if canImport(Darwin)
+            guard lchflags(file.path, 0) == 0 else { throw FileProblem.unreadable }
+        #endif
     }
 
     /// Readable once the phone was unlocked after its start: an upload goes on when it is locked.

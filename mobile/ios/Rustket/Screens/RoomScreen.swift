@@ -168,7 +168,7 @@ struct RoomPage: View, Unprinted {
             if let said { Say.sentence(said.text, in: texts) }
         }
         .onChange(of: model.uploads.said) { _, said in
-            if let text = said?.text { Say.sentence(text, in: texts) }
+            if let said { Say.sentence(said.text, in: texts) }
         }
         .onOtherDates { changes += 1 }
     }

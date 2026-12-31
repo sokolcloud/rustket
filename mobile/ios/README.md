@@ -536,8 +536,9 @@ there are and what stays in place, the views only draw.
     What it did not clean is never sent, and without a cleaner none of them is. A file from "Files" goes as it is.
   - **The files lie there readable while they wait, also those for an encrypted room**, and only as long as needed: each
     folder goes when its upload has left the core's list, its file was taken out of the sheet, the room or thread has
-    ended, or the person signs out. A failed upload keeps its file for "Retry". At a start those go that are older
-    than a day or were not finished.
+    ended, or the person signs out. A failed upload keeps its file for "Retry". At a start all go that an earlier
+    process has left: the core goes on with none of them. The copy that the system's page for files makes in the app's
+    folder for passing files goes as soon as ours is made.
   - `RoomModel.sheet` is one for each room and thread and lives as long as its account's model, also while the page is
     away; its words are on no disk. The field, its quotes and an open edit are not touched. One call is made after the
     other, the words go with the first file that the core takes, and refused words stop the rest. While it sends it
@@ -545,15 +546,17 @@ there are and what stays in place, the views only draw.
     "Send unencrypted", and after each sending, it rests as the button of a field does. When the room asks for more
     than was agreed to while files go out, they stop.
   - Which folder is needed only a list of an open room tells, and one that the core has not filled yet would say
-    "none". So the handle of a page that was left stays open until its last upload has ended (`UploadHandle`). The
-    core gives no notice of a failure meanwhile: `OutgoingFiles` tells it then, as for a page that lies under
-    another one.
-  - `RoomModel.uploads` is the strip (`UploadStrip`). Its `said` is for VoiceOver, and only while the page is seen. That
-    a file is gone from the list is no word that it arrived: it can have gone with the room.
+    "none". So the handle of a page that was left stays open as long as a file of this app is in its list, also one that
+    has failed (`UploadHandle`): its message can come by itself. The core gives no notice of a failure meanwhile:
+    `OutgoingFiles` tells it then, as for a page that lies under another one. The end of a thread leaves its list as
+    it was, so it is heard by itself (`UploadNews`).
+  - `RoomModel.uploads` is the strip (`UploadStrip`). Its `said` is for VoiceOver, and only while the page is seen. When the
+    last file on its way has left the list it says "File sent", a moment later: the list is emptied also when the room
+    ends, and the core tells of that right behind.
   - A failure elsewhere is a message with "Show" (`ShownMessage.button`, `AppModel.show`). What the end of a process cut
     off is named once, in front; nothing of it goes out by itself.
-  - `AppModel.hasUploads` and `uploadsAreOver()` are for the time that the system gives in the background. When it
-    ends, nothing has failed: the core goes on at the return. `UploadTime` holds that background task, one for each way
+  - `AppModel.hasUploads` and `uploadsAreOver()` are for the time that the system gives in the background, from the
+    tap on "Send" on. When it ends, nothing has failed: the core goes on at the return. `UploadTime` holds that background task, one for each way
     out: it ends when the files are over, the system takes it back, or the app is in front again.
   - The button "+" (`room.attach`) stands beside the field while `RoomModel.mayAttach`, in rooms and threads; at the
     largest sizes under it, where it takes nothing from the text. Its menu leads to `FileChooser`: the system's pages for

@@ -19,7 +19,7 @@ struct HeldOutgoing: OutgoingDisk {
         await gate.pass()
         await disk.remove(folder)
     }
-    func sweep(now: Date) async throws { try await disk.sweep(now: now) }
+    func sweep() async throws { try await disk.sweep() }
 }
 
 /// A whole app over fakes with a real folder for the files that are to be sent. After each test none is left there.

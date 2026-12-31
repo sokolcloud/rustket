@@ -650,9 +650,10 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         try await answer?(call)
     }
 
+    /// Only one that has failed, as the core.
     func discardUpload(_ id: String) {
         lock.withLock { made.append("discardUpload \(id)") }
-        try? upload(id, nil)
+        if uploads().contains(where: { $0.id == id && $0.isFailed }) { try? upload(id, nil) }
     }
 
     func editSource(_ messageId: String) async throws -> String {

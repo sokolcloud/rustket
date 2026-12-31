@@ -417,7 +417,7 @@ public final class AppModel {
     private func sweepCopies() {
         Task { [log, disk, outgoing] in
             do { try await disk.sweep() } catch { log("copies not swept: \(ErrorName.of(error))") }
-            do { try await outgoing.sweep(now: Date()) } catch {
+            do { try await outgoing.sweep() } catch {
                 log("outgoing files not swept: \(ErrorName.of(error))")
             }
         }

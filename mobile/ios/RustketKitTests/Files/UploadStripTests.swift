@@ -156,8 +156,8 @@ final class UploadStripTests: SendFilesTestCase {
         XCTAssertNil(app.messages.current)
         // It ends by itself then.
         try room.upload("upload-1", nil)
-        try await waitUntil("said") { model.uploads.said?.what == .ended }
-        XCTAssertNil(model.uploads.said?.text)
+        try await waitUntil("said") { model.uploads.said?.what == .sent }
+        XCTAssertEqual(model.uploads.said?.text, L10n.mobile_uploads_sent)
     }
 
     func testTheRoomsLimitStandsInTheRow() async throws {
@@ -193,6 +193,31 @@ final class UploadStripTests: SendFilesTestCase {
         try await shows(model, "upload-1", .waiting)
         try room.upload("upload-1", Self.network)
         try await waitUntil("said") { model.uploads.said?.number == first.number + 2 }
+    }
+
+    func testOnlyOfTheLastOneItIsSaidThatItIsSent() async throws {
+        let (model, room) = try await waiting("a", "b", "c")
+        try room.upload("upload-1", nil)
+        try await waitUntil("gone") { model.uploads.lines.count == 2 }
+        try await Task.sleep(for: UploadStrip.endRest * 2)
+        XCTAssertNil(model.uploads.said, "two are still on their way")
+        // One that has failed is not on its way.
+        try room.upload("upload-2", Self.network)
+        try await waitUntil("said") { model.uploads.said?.what == .notSent }
+        try room.upload("upload-3", nil)
+        try await waitUntil("said") { model.uploads.said?.what == .sent }
+        XCTAssertEqual(model.uploads.said?.number, 2, "once")
+    }
+
+    /// The core empties the list first, and tells of the end right behind. The page is still there.
+    func testNoFileOfARoomThatEndsIsSaidToBeSent() async throws {
+        let (model, room) = try await waiting("a")
+        try room.publish(uploads: [])
+        try await waitUntil("empty") { model.uploads.lines.isEmpty }
+        try room.end(.signedOut)
+        try await Task.sleep(for: UploadStrip.endRest * 2)
+        XCTAssertNil(model.uploads.said)
+        XCTAssertEqual(app.chatInFront, Chat(rid: "general"), "else it would not be told anyway")
     }
 
     /// The core puts it into the list as failed again before its answer to "Retry".
@@ -244,7 +269,7 @@ final class UploadStripTests: SendFilesTestCase {
         XCTAssertNil(app.messages.current, "one way to one room is enough")
     }
 
-    /// As long as a file is on its way the handle stays, and the core gives no notice then.
+    /// As long as a file is there the handle stays, and the core gives no notice then.
     func testAFailureOfAPageThatWasLeft() async throws {
         let (_, room) = try await waiting("a", "b")
         leave()
@@ -254,11 +279,12 @@ final class UploadStripTests: SendFilesTestCase {
         XCTAssertNil(app.messages.current)
         try room.upload("upload-2", Self.network)
         try await waitUntil("told") { app.messages.current != nil }
-        detached(room)
+        detached(room, 0)
         XCTAssertEqual(folders.count, 1, "it can be tried again")
         // The next page shows it and says nothing of it.
         app.messages.close(try XCTUnwrap(app.messages.current).id)
         let (model, next) = try await open()
+        detached(room)
         try next.publish(uploads: room.uploads())
         try await shows(model, "upload-2", .failed)
         XCTAssertNil(model.uploads.said)

@@ -185,6 +185,7 @@ public final class AccountModel: Identifiable {
         self.feed = feed
         // The state already shown; the list comes with it when somebody is signed in.
         feed.offer(state)
+        self.files.outgoing.onSent = { [weak self] in self?.readState() }
     }
 
     /// One at a time. Signs out on this device also when the server cannot be asked; the sentence
@@ -499,6 +500,9 @@ public final class AccountModel: Identifiable {
         await composers.idle()
         await files.outgoing.idle()
     }
+
+    /// A sheet hands its files over just now.
+    var sendsFiles: Bool { files.outgoing.isSending }
 
     /// Of all rooms. Nil once closed.
     func uploadsSummary() -> UploadsSummary? { calls?.uploadsSummary() }

@@ -76,6 +76,29 @@ final class ChosenFilesTests: SendFilesStageCase {
         XCTAssertEqual(sheet.files.first?.symbol, .other)
     }
 
+    /// The system's page leaves a copy of each in the app's folder for passing files.
+    func testNoCopyOfTheSystemStays() async throws {
+        try await open()
+        let copies = try (0...AttachRules.most).map { try source("\($0).txt", Data("words".utf8)) }
+        ChosenFiles.take(copies, into: sheet)
+        try await waitUntil("each is gone, also the one without a place") {
+            !copies.contains { FileManager.default.fileExists(atPath: $0.path) }
+        }
+        try await waitUntil("all are ready") { !self.states.contains("preparing") }
+        XCTAssertFalse(states.contains("failed"))
+        let caches = try FileManager.default.url(
+            for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let other = caches.appendingPathComponent("chosen \(UUID().uuidString).txt")
+        try Data("words".utf8).write(to: other)
+        defer { try? FileManager.default.removeItem(at: other) }
+        let count = sheet.files.count
+        sheet.remove(sheet.files[0].id)
+        ChosenFiles.take([other], into: sheet)
+        try await waitUntil("it is ready") { self.sheet.files.count == count && !self.states.contains("preparing") }
+        try await settle()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: other.path), "what lies elsewhere is not ours")
+    }
+
     func testAPhotoKeepsItsTurnAndItsDate() throws {
         let image = UIImage(cgImage: try XCTUnwrap(Self.picture(40, 30).cgImage), scale: 1, orientation: .right)
         let day = "2026:12:30 10:20:30"
