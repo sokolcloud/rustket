@@ -26,7 +26,7 @@ extension FilesTable {
     }
 
     enum Send: String, Decodable {
-        case allowed, readOnly, archived, muted, notJoined
+        case allowed, readOnly, archived, muted, notJoined, keysLoading
 
         var value: SendAvailability {
             switch self {
@@ -35,6 +35,7 @@ extension FilesTable {
             case .archived: .archived
             case .muted: .muted
             case .notJoined: .notJoined
+            case .keysLoading: .encryptionRequired(block: .keysLoading)
             }
         }
     }
@@ -69,9 +70,9 @@ extension FilesTable {
         let name: String
         let upload: Upload
         let send: Send
-        let editing, shown: Bool
+        let editing, shown, takesTap: Bool
 
-        private enum Member: String, CodingKey, CaseIterable { case name, upload, send, editing, shown }
+        private enum Member: String, CodingKey, CaseIterable { case name, upload, send, editing, shown, takesTap }
 
         init(from decoder: Decoder) throws {
             let members = try decoder.members(Member.self)
@@ -80,6 +81,7 @@ extension FilesTable {
             send = try members.decode(Send.self, forKey: .send)
             editing = try members.decode(Bool.self, forKey: .editing)
             shown = try members.decode(Bool.self, forKey: .shown)
+            takesTap = try members.decode(Bool.self, forKey: .takesTap)
         }
     }
 

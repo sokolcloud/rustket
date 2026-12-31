@@ -5,12 +5,16 @@ import XCTest
 
 /// The rules for files that are sent, which Android has too. `sheet` is in `SendSheetTests`.
 final class SendRulesTests: XCTestCase {
+    /// Stricter than the table: a button that only waits for the keys stands in an encrypted room, which has no field
+    /// on the iPhone yet, and so no button.
     func testTheButtonBesideTheField() throws {
         let cases = try FilesTable.read().button
         for one in cases {
             let header = Records.header(send: one.send.value, upload: one.upload.value)
-            XCTAssertEqual(AttachRules.mayAttach(header, isEditing: one.editing), one.shown, one.name)
+            XCTAssertEqual(AttachRules.mayAttach(header, isEditing: one.editing), one.takesTap, one.name)
         }
+        let waiting = cases.filter { $0.shown != $0.takesTap }
+        XCTAssertEqual(waiting.map(\.name), ["the room's keys load: off, not away"])
         XCTAssertEqual(Set(cases.map(\.upload)), Set(FilesTable.Upload.allCases))
     }
 
