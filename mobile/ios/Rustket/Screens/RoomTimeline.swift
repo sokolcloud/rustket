@@ -25,8 +25,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let value: ComposerValue
     /// The line over the field when not all of what was put in had room.
     let tooLong: String
-    /// Of what lies over the messages. Another answer brings the page up to date.
-    let over: Int?
+    /// Of what lies over the messages, and of the viewer. Another answer brings the page up to date.
+    let over: [Int?]
     /// What lies over the page's upper end and over the composer.
     let top: CGFloat
     let bottom: CGFloat
@@ -53,6 +53,7 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.copy = { [weak keeper = context.coordinator] in keeper?.copy($0, $1) }
         let over = context.coordinator.over
         acts.selectText = { [weak over] in over?.text($0, $1) }
+        acts.openPicture = { [weak over] in over?.picture($0) }
         acts.does = { [weak over] in over?.does($0, $1, $2) }
         acts.react = { [weak over] in over?.react($0, $1, $2) }
         acts.pick = { [weak over] in over?.picker($0, $1) }

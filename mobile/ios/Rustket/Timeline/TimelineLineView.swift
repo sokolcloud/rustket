@@ -15,6 +15,8 @@ final class TimelineActs {
     var goToQuoted: (_ quoted: String, _ message: String) -> Void = { _, _ in }
     /// Opens the thread of a message; by its id and its time.
     var openThread: (String, Int64) -> Void = { _, _ in }
+    /// Opens the viewer at a picture of a message.
+    var openPicture: (FilePlace) -> Void = { _ in }
     /// Sends a message that failed once more, by its id.
     var retry: (String) -> Void = { _ in }
     /// Takes it away, by its id.

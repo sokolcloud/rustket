@@ -30,7 +30,7 @@ struct RowView: View, Unprinted {
         #endif
         let shown = pictures.shown(
             face.pictures, from: source?.loader, server: source?.server ?? "", scale: scale)
-        let spoken = face.spoken(isRetrying: isRetrying).with(shown, texts)
+        let spoken = face.spoken(isRetrying: isRetrying).with(shown, of: face.pictures, texts)
         let actions = spoken.actions
         drawn
             .onAppear { pictures.comesBack() }
@@ -85,6 +85,7 @@ struct RowView: View, Unprinted {
         .environment(\.messagePictures, pictures)
         // A tap on a covered row shows what is covered.
         .environment(\.triesPictures, !isCovered)
+        .environment(\.openPicture, OpenPicture(message: row.id, acts: acts))
         .environment(\.goToQuoted, isCovered ? nil : { acts.goToQuoted($0, row.id) })
         // The one way out for every link of the row.
         .environment(
@@ -110,6 +111,7 @@ struct RowView: View, Unprinted {
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
         case .failed(let kind): acts.act(kind, on: row)
+        case .openPicture(let number): acts.openPicture(FilePlace(message: row.id, number: number))
         case .loadPictures: pictures.again()
         case .quote: acts.choose(.quote, row.id, atMs: row.atMs)
         case .copy: acts.choose(.copyText, row.id, atMs: row.atMs)

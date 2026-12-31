@@ -152,6 +152,12 @@ public final class ViewerModel: Identifiable {
         if !place.isGone, case .there(let local)? = downloads?.state(of: picture.file) { local } else { nil }
     }
 
+    /// How the shown picture's file is being loaded, whoever has asked for it: also one that is too large to be shown.
+    public var download: DownloadState { downloads?.state(of: picture.file) ?? .idle }
+
+    /// What a finger draws in from that side. Nil: nothing, or a page that is not loaded.
+    public func neighbour(_ way: Turn) -> ViewerPicture? { walk?.neighbour(way) }
+
     private static func isTooLarge(_ file: MessageFile, _ downloads: Downloads) -> Bool {
         if downloads.isOverLimit(file) { return true }
         // Loaded for somebody else, whatever its size.

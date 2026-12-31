@@ -1362,6 +1362,26 @@ mobile.files.share:
   es: "Compartir"
   th: "แชร์"
   zh: "分享"
+# In the menu of a message with files on the iPhone; with several files one entry each.
+mobile.files.share_file:
+  en: "Share file"
+  ru: "Поделиться файлом"
+  es: "Compartir archivo"
+  th: "แชร์ไฟล์"
+  zh: "分享文件"
+mobile.files.share_named:
+  en: "Share %{name}"
+  ru: "Поделиться: %{name}"
+  es: "Compartir %{name}"
+  th: "แชร์ %{name}"
+  zh: "分享 %{name}"
+# What VoiceOver offers for a picture in a message.
+mobile.files.open_picture:
+  en: "Open picture"
+  ru: "Открыть изображение"
+  es: "Abrir imagen"
+  th: "เปิดรูปภาพ"
+  zh: "打开图片"
 mobile.files.open_with:
   en: "Open with"
   ru: "Открыть с помощью"
@@ -1554,6 +1574,13 @@ mobile.attach.camera:
   es: "Cámara"
   th: "กล้อง"
   zh: "相机"
+# iPhone: the person refused the camera; the button is `mobile.push.open_system`.
+mobile.attach.camera_blocked:
+  en: "Rustket may not use the camera. You can allow it in the system settings."
+  ru: "У Rustket нет доступа к камере. Разрешить его можно в системных настройках."
+  es: "Rustket no tiene permiso para usar la cámara. Puedes concederlo en los ajustes del sistema."
+  th: "Rustket ไม่ได้รับอนุญาตให้ใช้กล้อง คุณอนุญาตได้ในการตั้งค่าระบบ"
+  zh: "Rustket 无法使用相机。你可以在系统设置中允许。"
 mobile.attach.files:
   en: "Files"
   ru: "Файлы"

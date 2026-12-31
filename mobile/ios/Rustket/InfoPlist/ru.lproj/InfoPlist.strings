@@ -1,2 +1,3 @@
-/* The texts of packaging/macos/InfoPlist. */
+/* The first is that of packaging/macos/InfoPlist. */
 "NSLocalNetworkUsageDescription" = "Rustket подключается к добавленным вами серверам рабочих пространств, в том числе в вашей локальной сети.";
+"NSPhotoLibraryAddUsageDescription" = "Rustket добавляет изображение в вашу медиатеку, когда вы решаете его сохранить.";

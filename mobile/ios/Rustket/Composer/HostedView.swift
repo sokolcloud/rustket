@@ -10,20 +10,24 @@ final class HostedView: UIView {
     private var ruler: (any UIView & UIContentView)?
     private var known: (width: CGFloat?, traits: UITraitCollection, size: CGSize)?
 
-    func show(_ view: some View) {
+    func show(_ view: some View) { show(view, as: view) }
+
+    /// `whole`: what the size is asked of, for a view that scrolls where it has less room.
+    func show(_ view: some View, as whole: some View) {
         // Else a line of one row of text can be higher than its text.
         let new = UIHostingConfiguration { view }.margins(.all, 0).minSize(width: 0, height: 0)
+        let ruled = UIHostingConfiguration { whole }.margins(.all, 0).minSize(width: 0, height: 0)
         known = nil
         UIView.performWithoutAnimation {
             if let content {
                 content.configuration = new
-                ruler?.configuration = new
+                ruler?.configuration = ruled
             } else {
                 let made = new.makeContentView()
                 made.backgroundColor = .clear
                 addSubview(made)
                 content = made
-                ruler = new.makeContentView()
+                ruler = ruled.makeContentView()
             }
             setNeedsLayout()
         }

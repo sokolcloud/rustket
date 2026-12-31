@@ -14,7 +14,7 @@ public struct ViewerZoom: Equatable, Sendable {
     /// Of one step for VoiceOver.
     static let step = 0.5
 
-    init(scale: Double, x: Double, y: Double) { (self.scale, self.x, self.y) = (scale, x, y) }
+    public init(scale: Double, x: Double, y: Double) { (self.scale, self.x, self.y) = (scale, x, y) }
 
     /// Not when it is so by less than anybody sees.
     public var isZoomed: Bool { scale > 1.001 }
@@ -23,19 +23,19 @@ public struct ViewerZoom: Equatable, Sendable {
     var times: Double { (scale * 2).rounded() / 2 }
 }
 
-/// What a person's fingers and VoiceOver make of a zoom. All sizes are in points.
+/// What a double tap, a turned phone and VoiceOver make of a zoom; two fingers are the system's. All sizes are in points.
 public struct ZoomRules: Equatable, Sendable {
     /// Of the viewer.
     let box: CGSize
     /// Of the whole picture in it.
-    let fitted: CGSize
+    public let fitted: CGSize
 
     /// `picture`: of any unit; only its shape counts.
     public init(picture: CGSize, box: CGSize) {
         self.box = box
         let isThere = [picture.width, picture.height, box.width, box.height].allSatisfy { $0 > 0 && $0.isFinite }
         let scale = isThere ? min(box.width / picture.width, box.height / picture.height) : 0
-        fitted = CGSize(width: picture.width * scale, height: picture.height * scale)
+        fitted = isThere ? CGSize(width: picture.width * scale, height: picture.height * scale) : .zero
     }
 
     /// No empty band beside a picture that is wider than the viewer; a smaller one stands in the middle.
@@ -48,46 +48,45 @@ public struct ZoomRules: Equatable, Sendable {
             scale: zoom.scale, x: side(zoom.x, fitted.width, box.width), y: side(zoom.y, fitted.height, box.height))
     }
 
-    /// Two fingers: larger by `factor` around their middle `at`, from the viewer's upper left corner, which has moved by
-    /// `by`. The point under them stays there.
-    public func pinched(
-        _ zoom: ViewerZoom, by factor: Double, at: CGPoint, moved by: CGSize = CGSize()
-    ) -> ViewerZoom {
-        guard factor.isFinite, factor > 0 else { return zoom }
-        let scale = min(max(zoom.scale * factor, 1), ViewerZoom.most)
+    /// The point of the picture `at`, from the viewer's upper left corner, stays there.
+    private func scaled(_ zoom: ViewerZoom, to new: Double, at: CGPoint) -> ViewerZoom {
+        let scale = min(max(new, 1), ViewerZoom.most)
         let grown = scale / zoom.scale
         let (x, y) = (at.x - box.width / 2, at.y - box.height / 2)
+        return within(ViewerZoom(scale: scale, x: x - grown * (x - zoom.x), y: y - grown * (y - zoom.y)))
+    }
+
+    /// `at`: from the viewer's upper left corner. That point of the picture stays there.
+    public func doubleTapped(_ zoom: ViewerZoom, at: CGPoint) -> ViewerZoom {
+        zoom.isZoomed ? .whole : scaled(.whole, to: ViewerZoom.double, at: at)
+    }
+
+    /// The phone was turned, or the same picture has come in another shape. The zoom stays, and what of the picture was
+    /// in the middle of the viewer, within its edges. `old`: as it was when `zoom` was right.
+    public func kept(_ zoom: ViewerZoom, from old: ZoomRules) -> ViewerZoom {
+        func side(_ value: Double, _ old: Double, _ new: Double) -> Double { old > 0 ? value * new / old : 0 }
         return within(
             ViewerZoom(
-                scale: scale, x: x - grown * (x - zoom.x) + by.width, y: y - grown * (y - zoom.y) + by.height))
+                scale: zoom.scale, x: side(zoom.x, old.fitted.width, fitted.width),
+                y: side(zoom.y, old.fitted.height, fitted.height)))
     }
-
-    /// One finger over a picture that is zoomed.
-    public func moved(_ zoom: ViewerZoom, by: CGSize) -> ViewerZoom {
-        within(ViewerZoom(scale: zoom.scale, x: zoom.x + by.width, y: zoom.y + by.height))
-    }
-
-    public func doubleTapped(_ zoom: ViewerZoom, at: CGPoint) -> ViewerZoom {
-        zoom.isZoomed ? .whole : pinched(.whole, by: ViewerZoom.double, at: at)
-    }
-
-    /// Another picture or a turned phone: the zoom stays, and the picture within its edges.
-    public func kept(_ zoom: ViewerZoom) -> ViewerZoom { within(zoom) }
 
     /// What VoiceOver can do. Nil: nothing would change.
     public func stepped(_ zoom: ViewerZoom, _ step: ViewerStep) -> ViewerZoom? {
         let middle = CGPoint(x: box.width / 2, y: box.height / 2)
-        let next: ViewerZoom
-        switch step {
-        case .larger: next = pinched(zoom, by: (zoom.scale + ViewerZoom.step) / zoom.scale, at: middle)
-        case .smaller:
-            next = pinched(zoom, by: max(zoom.scale - ViewerZoom.step, 1) / zoom.scale, at: middle)
-        // The picture goes the other way than the eye.
-        case .left: next = moved(zoom, by: CGSize(width: box.width / 2, height: 0))
-        case .right: next = moved(zoom, by: CGSize(width: -box.width / 2, height: 0))
-        case .up: next = moved(zoom, by: CGSize(width: 0, height: box.height / 2))
-        case .down: next = moved(zoom, by: CGSize(width: 0, height: -box.height / 2))
+        func moved(_ x: Double, _ y: Double) -> ViewerZoom {
+            within(ViewerZoom(scale: zoom.scale, x: zoom.x + x * box.width / 2, y: zoom.y + y * box.height / 2))
         }
+        let next =
+            switch step {
+            case .larger: scaled(zoom, to: zoom.scale + ViewerZoom.step, at: middle)
+            case .smaller: scaled(zoom, to: zoom.scale - ViewerZoom.step, at: middle)
+            // The picture goes the other way than the eye.
+            case .left: moved(1, 0)
+            case .right: moved(-1, 0)
+            case .up: moved(0, 1)
+            case .down: moved(0, -1)
+            }
         return next == zoom ? nil : next
     }
 }
@@ -142,9 +141,9 @@ public enum SwipeRules {
         case down
     }
 
-    /// What a finger does that has moved so far. Nil: nothing; it moves a zoomed picture, or two fingers pinch.
-    public static func kind(_ moved: CGSize, _ zoom: ViewerZoom, fingers: Int = 1) -> Kind? {
-        guard !zoom.isZoomed, fingers == 1 else { return nil }
+    /// What a finger does that goes this way. Nil: nothing here; it moves a zoomed picture.
+    public static func kind(_ moved: CGSize, _ zoom: ViewerZoom) -> Kind? {
+        guard !zoom.isZoomed else { return nil }
         if abs(moved.width) > abs(moved.height) { return .sideways }
         return moved.height > 0 ? .down : nil
     }

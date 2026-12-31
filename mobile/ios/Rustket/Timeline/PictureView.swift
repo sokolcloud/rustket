@@ -11,11 +11,33 @@ extension EnvironmentValues {
         set { self[MessagePicturesKey.self] = newValue }
     }
 
-    /// A tap on one that failed asks for it again. Else the tap belongs to what is around it.
+    /// A tap on one that failed asks for it again, and on another one opens it. Else the tap belongs to what is around
+    /// it.
     var triesPictures: Bool {
         get { self[TriesPicturesKey.self] }
         set { self[TriesPicturesKey.self] = newValue }
     }
+
+    /// Opens a picture of the row, by its number.
+    var openPicture: OpenPicture? {
+        get { self[OpenPictureKey.self] }
+        set { self[OpenPictureKey.self] = newValue }
+    }
+}
+
+/// The same one for the same row, as a closure would not be: else each drawing of a row would draw its pictures too.
+struct OpenPicture: Equatable {
+    let message: String
+    let acts: TimelineActs
+
+    static func == (one: Self, other: Self) -> Bool { one.message == other.message && one.acts === other.acts }
+
+    @MainActor
+    func callAsFunction(_ number: Int) { acts.openPicture(FilePlace(message: message, number: number)) }
+}
+
+private struct OpenPictureKey: EnvironmentKey {
+    static var defaultValue: OpenPicture? { nil }
 }
 
 private struct MessagePicturesKey: EnvironmentKey {
@@ -33,6 +55,7 @@ struct PictureParts: View, Unprinted {
 
     @Environment(\.messagePictures) private var pictures
     @Environment(\.triesPictures) private var tries
+    @Environment(\.openPicture) private var open
 
     #if DEBUG
         /// For a test: the number of a picture that is drawn.
@@ -44,16 +67,20 @@ struct PictureParts: View, Unprinted {
             let _ = Self.heard?(picture.number)
         #endif
         let look = pictures?.look(picture) ?? .loading
-        let isTried = tries && PictureTap.on(look.shown, hasOriginal: picture.original != nil) == .retry
+        let tap = tries ? PictureTap.on(look.shown, hasOriginal: picture.original != nil) : .none
         VStack(alignment: .leading, spacing: 4) {
             FileLine(file: file)
             InPlace(place: picture.place) { PlaceContent(look: look, place: picture.place, tries: tries) }
                 .background(Color(.secondarySystemBackground))
                 .clipShape(.rect(cornerRadius: 10))
+                // For a walk alone: to VoiceOver the row is one element.
+                .accessibilityIdentifier(open.map { "row.\($0.message).picture.\(picture.number)" } ?? "")
         }
         // With the line it is large enough for a finger, whatever the picture's place is.
         .contentShape(.rect)
-        .gesture(TapGesture().onEnded { pictures?.again(picture) }, including: isTried ? .all : .subviews)
+        .gesture(
+            TapGesture().onEnded { if tap == .retry { pictures?.again(picture) } else { open?(picture.number) } },
+            including: tap == .retry || tap == .viewer ? .all : .subviews)
     }
 }
 

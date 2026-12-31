@@ -8,6 +8,14 @@ extension TimelineController {
         layout.table.index(of: id).flatMap { list.cellForItem(at: IndexPath(item: $0, section: 0)) as? TimelineCell }
     }
 
+    /// Some of it stands in the free part of the list.
+    func isInSight(_ id: String) -> Bool {
+        guard let cell = cell(id) else { return false }
+        let free = list.free(list.adjustedContentInset)
+        let place = cell.frame.offsetBy(dx: 0, dy: -list.contentOffset.y)
+        return place.maxY > free.lowerBound && place.minY < free.upperBound
+    }
+
     /// The line under this place of the list.
     func line(at place: CGPoint) -> String? { list.indexPathForItem(at: place).flatMap { line($0.item)?.id } }
 

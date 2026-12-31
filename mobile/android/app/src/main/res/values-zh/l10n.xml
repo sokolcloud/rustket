@@ -378,6 +378,7 @@
     <string name="mobile_app_settings_room_list">聊天室列表</string>
     <string name="mobile_attach_button">添加附件</string>
     <string name="mobile_attach_camera">相机</string>
+    <string name="mobile_attach_camera_blocked">Rustket 无法使用相机。你可以在系统设置中允许。</string>
     <string name="mobile_attach_files">文件</string>
     <string name="mobile_attach_no_app">此手机上没有可以执行此操作的应用。</string>
     <string name="mobile_attach_photos">照片和视频</string>
@@ -532,11 +533,14 @@
     <string name="mobile_files_no_app">此手机上没有可以打开此文件的应用</string>
     <string name="mobile_files_not_here">无法在此处打开此文件</string>
     <string name="mobile_files_notice">%1$s：%2$s</string>
+    <string name="mobile_files_open_picture">打开图片</string>
     <string name="mobile_files_open_with">打开方式</string>
     <string name="mobile_files_save">保存到手机</string>
     <string name="mobile_files_save_failed">无法保存文件。</string>
     <string name="mobile_files_saved">文件已保存</string>
     <string name="mobile_files_share">分享</string>
+    <string name="mobile_files_share_file">分享文件</string>
+    <string name="mobile_files_share_named">分享 %1$s</string>
     <string name="mobile_find_asking">正在询问服务器…</string>
     <string name="mobile_find_first">显示前 %1$s 条</string>
     <plurals name="mobile_find_found">

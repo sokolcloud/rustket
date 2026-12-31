@@ -183,6 +183,36 @@ final class ViewerModelTests: XCTestCase {
         XCTAssertEqual(made.asked.count, before + 2)
     }
 
+    func testTheNeighboursAreThoseOfTheNextStep() async throws {
+        try open("b.png", in: three)
+        XCTAssertEqual([Turn.older, .newer].map { viewer.neighbour($0)?.title }, ["a.png", "c.png"])
+        viewer.turn(.newer)
+        XCTAssertEqual([Turn.older, .newer].map { viewer.neighbour($0)?.title }, ["b.png", nil])
+        // One that is gone has the next one in its place, and a page that is not loaded none.
+        viewer.turn(.older)
+        viewer.follow(
+            R.row([R.message("m3", 3, "c.png")], older: .more, from: 1), isGone: false)
+        XCTAssertEqual([Turn.older, .newer].map { viewer.neighbour($0)?.title }, [nil, "c.png"])
+        viewer.close()
+        XCTAssertNil(viewer.neighbour(.newer))
+    }
+
+    func testTheDownloadOfOneThatIsTooLargeIsTold() async throws {
+        let gate = Gate()
+        defer { gate.open() }
+        account.onDownload { [disk] ask in
+            await gate.pass()
+            return Self.done(ask, disk)
+        }
+        let row = R.row([Records.message("m", attachments: [R.image("a.png", size: ViewerModel.most + 1)])])
+        try open("a.png", in: row)
+        XCTAssertEqual(viewer.state, .tooLarge)
+        XCTAssertEqual(viewer.download, .idle)
+        downloads.start(viewer.picture.file)
+        guard case .running = viewer.download else { return XCTFail("not told") }
+        XCTAssertEqual(viewer.state, .tooLarge)
+    }
+
     func testANeighbourThatIsNotWantedIsGivenUp() async throws {
         let gate = Gate()
         defer { gate.open() }

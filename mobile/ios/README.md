@@ -472,11 +472,12 @@ there are and what stays in place, the views only draw.
     that leads to its message and in a row with covered spoilers the tap is theirs: there it shows the sign of a
     failure and no words. A reason stands in a place only where it fits whole, without a broken word; else its symbol
     does alone.
-  - Nothing opens yet: a tap on a picture that is there does nothing. `PictureTap` has the rule for all states, and
-    `RoomModel.openPicture` what the view has to call.
-  - Known: a moving picture stands still, on its first frame. The same picture in a message and in a quote is fetched
+  - A tap on one that is there, or on its way, opens the viewer (`PictureTap`), on its line and its place, 44 points high
+    at least. To VoiceOver each is an action of the row, "Open picture", with its name where there are several. What is
+    no picture opens nothing yet.
+  - Known: a moving picture stands still in its row, on its first frame. The same picture in a message and in a quote is fetched
     twice, since it has two sizes.
-- **The files** (`RustketKit/Files`; no view uses them yet). `Downloads` has the downloads of an account: one for each
+- **The files** (`RustketKit/Files`; of the views only the viewer uses them, for "Share"). `Downloads` has the downloads of an account: one for each
   address, with one state for the row, the viewer and whoever else shows it. One goes on when its page has gone, and
   ends with the session. A failed one begins again only by a tap, never by itself or with the connection. A word of
   one draws its own line, ten times a second at most. The core's file is read or copied, never moved or changed. Its
@@ -495,7 +496,7 @@ there are and what stays in place, the views only draw.
   - Another app gets a copy, `<Caches>/shared/<random>/<name>` (`CopyName`, `SharedFolder`): it goes with its page or
     sheet and with the session, and all of them at a start. A name that the disk refuses is replaced by that of its
     kind. On a Mac the Kit has no such folder unless one is named.
-- **The viewer** (`RustketKit/Viewer`; no view yet). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
+- **The viewer** (`RustketKit/Viewer`, `Rustket/Viewer`). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
   `isCovered` says that something lies there. It goes through the pictures that the drawn rows show, oldest first;
   one in a quote is shown alone. The place is the message and the number of its attachment (`FilePlace`): the
   shown picture stays while the row changes, and one that was deleted, or cut out of its message by an edit, says so
@@ -505,13 +506,31 @@ there are and what stays in place, the views only draw.
   - `ViewerModel` decides what is loaded: the shown one up to 64 MiB, and the next one on the way when it is there, says
     its size and has 8 MiB at most. Whether the network is dear is not asked: nothing in the app knows it.
     `LargePictures` makes them, one at a time and at most 4096 pixels long, and holds two. In the background and
-    after a memory warning (`AppModel.memoryIsShort`, not called yet) it holds the small one of the row alone; one that
+    after a memory warning (`AppModel.memoryIsShort`) it holds the small one of the row alone; one that
     is still loading at the warning is made all the same.
-  - The page of the viewer keeps its `LargePictures` as a `@State`. SwiftUI may make more of them and throw them away:
-    the first one that lives works. Its `decode` is the view's and runs in the one queue of `Pictures`.
+  - `ViewerPage` keeps the `LargePictures` of its viewer; of several the first one that lives works. Its `decode` runs in
+    the one queue of `Pictures`, which makes one picture at a time in the whole app: the viewer's go before the rows'
+    (`PictureQueue`).
   - `ZoomRules` and `SwipeRules` are the numbers of the gestures. `MovingPicture` walks once through the whole file, off
     the main actor and before the first frame is made, and counts its frames, whatever the file claims. It may be played
-    with 2 to 2000 frames on at most 4 million pixels and nothing broken; else its first frame stands. Nothing plays yet.
+    with 2 to 2000 frames on at most 4 million pixels and nothing broken; else its first frame stands.
+  - `ViewerPage` is of UIKit and dark whatever the phone has: a scroll view zooms and moves the picture (`PicturePane`),
+    one finger draws the neighbour in or the page down, and the room lies visible under it (`.overFullScreen`).
+    `RoomOver` shows it by its number as the other things over a room, and takes the keyboard away before it; it comes
+    back if it was there. A page of UIKit gives its safe area to what it hosts, so each bar (`ViewerBar`) is a dark
+    ground with its words inside that area. The upper one takes 40% of the height at most and scrolls then; the words
+    of a state lie between the bars, and their button stays outside of what scrolls.
+  - A tap hides the bars after the time of a double tap, never while VoiceOver, Switch Control or the focus of a
+    keyboard needs them. A picture that loads says so after half a second. With Reduce Motion nothing slides or flies.
+  - `MovingPlayer` plays only the shown one and only while its large picture is in memory: on a queue of its own, in
+    order, three frames ahead, each at most 2048 pixels long. After pause or "Share" it goes on where it stood, after
+    the background or a memory warning at its first frame. With Reduce Motion it waits for its button.
+  - The sheet of "Share" is presented once and looked for every tenth of a second: the system tells of its end in some
+    cases only. When it has gone, or the page under it, `RoomFiles.close` deletes the copy.
+  - VoiceOver has the picture as one element with a zoom to adjust and an action for each thing that would do something,
+    then the bars. Afterwards it stands on the row of the last picture seen, if that is in sight, else on the one it
+    came from. Keys: the arrows, escape, space.
+  - Known: a list that stands at its end goes on under the viewer with what comes, as under every other page.
 - **A tap anywhere on a quote with an id leads to its message**, at least 44 points high; a link in its words comes first.
   What does nothing by itself, a file, a card or a quote without an id, is a part of it, and a quote within it with an
   id leads to its own message. The outermost quote alone takes the taps and finds the innermost one under the finger
@@ -734,6 +753,10 @@ What the walks find on the pages by its identifier:
 | `day.<yyyy-MM-dd>`, `divider`, `row.<message id>` | its other lines |
 | `row.<message id>.retry`, `row.<message id>.discard` | the buttons of a message that did not go out, within its row; a UI test still finds them under the ring: the end of the row's label tells |
 | `row.<message id>.reaction.<n>`, `row.<message id>.reaction.more` | its reactions, from 0, and "+3" behind them, within its row |
+| `row.<message id>.picture.<n>` | the place of a picture in its row, by the number of its attachment, for a walk alone |
+| `viewer.page`, `viewer.picture` | the viewer; its picture, one element whose value tells place, state and zoom |
+| `viewer.close`, `viewer.title`, `viewer.position`, `viewer.share`, `viewer.play` | its bars, not there while they are hidden; the button of a moving picture is named by what it does next |
+| `viewer.said`, `viewer.retry`, `viewer.older`, `viewer.older.retry` | what is said of the picture, and of a page of older messages, each with its button |
 | `row.<message id>.busy` | the ring of a change that takes long, within its row |
 | `sheet.menu`, `sheet.picker`, `sheet.reacted` | what lies over the messages: the menu of a message, the emoji, who reacted; each with `sheet.close` |
 | `menu.<entry>` | an entry of the sheet, by its name in `MenuEntry` |
@@ -1454,7 +1477,10 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
   a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to
   do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowPictureTests`:
-  the pictures of messages in a list; `RoomMessagePicturesTests`: their loader in the app; `RowPictureSheetTests`:
+  the pictures of messages in a list; `RoomMessagePicturesTests`: their loader in the app; `ViewerWaysTests`,
+  `ViewerPageTests`, `ViewerShareTests`: the picture viewer; `ViewerMovingTests`: its moving pictures, and with
+  `TEST_RUNNER_RUSTKET_MOVING_FILES=<folder>` those files in the player; `ViewerPictureSheetTests`: its states, only with
+  that folder; `PictureQueueTests`; `RowPictureSheetTests`:
   all their states with that folder, and with
   `TEST_RUNNER_RUSTKET_MEASURE=1` what sixty of them cost; `RowPicturesTests`: no text is cut,
   and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page

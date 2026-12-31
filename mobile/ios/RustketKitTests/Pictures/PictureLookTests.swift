@@ -92,6 +92,31 @@ final class PictureLookTests: XCTestCase {
 
     // By ear
 
+    private func opening(_ row: MessageRow, _ shown: [PictureShown]? = nil, showsSpoilers: Bool = false) -> [String] {
+        let face = RowValue(row, in: R.context()).face(startsGroup: true, showsSpoilers: showsSpoilers)
+        let pictures = face.pictures
+        let spoken = face.spoken.with(shown ?? pictures.map { _ in .bitmap }, of: pictures, .english)
+        return spoken.actions.compactMap {
+            if case .openPicture(let number) = $0.kind { "\(number) \($0.name)" } else { nil }
+        }
+    }
+
+    func testEachPictureHasAnActionThatOpensIt() {
+        XCTAssertEqual(opening(R.row(attachments: [R.image()])), ["0 Open picture"])
+        let three = R.row(attachments: [R.image(name: "a.png"), R.image(name: "b.png"), R.image(name: "a.png")])
+        let names = opening(three)
+        XCTAssertEqual(names.prefix(2), ["0 Open picture (a.png)", "1 Open picture (b.png)"])
+        XCTAssertEqual(Set(names).count, 3, "two of the same name")
+        XCTAssertEqual(opening(three, [.loading, .failed, .file]), ["0 Open picture (a.png)"])
+        // A tap in a quote goes to its message, and a covered row shows what it covers first.
+        XCTAssertEqual(opening(R.row(attachments: [R.quote(), R.image(depth: 1)])), [])
+        let covered = R.row(R.rich(R.block(.paragraph, R.span("secret", spoiler: true))), attachments: [R.image()])
+        XCTAssertEqual(opening(covered), [])
+        XCTAssertEqual(opening(covered, showsSpoilers: true), ["0 Open picture"])
+        // Without the whole file there is nothing to open.
+        XCTAssertEqual(opening(R.row(attachments: [R.image(fullUrl: "")])), [])
+    }
+
     func testTheRowSaysWhatHasFailedAtItsEnd() {
         let spoken = face([R.image()]).spoken
         XCTAssertTrue(spoken.label.contains("Image, cat.png, 121 KB"))

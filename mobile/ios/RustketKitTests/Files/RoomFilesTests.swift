@@ -277,6 +277,34 @@ final class RoomFilesTests: WritingAppTestCase {
         XCTAssertNil(a.downloads[0].most, "whatever its size")
     }
 
+    /// From the tap until the sheet is there, or will not come.
+    func testWhatIsBeingSharedIsTold() async throws {
+        gives("application/pdf", held: true)
+        let (model, _) = try await enter(file())
+        let other = FilePlace(message: "m1", number: 1)
+        XCTAssertFalse(model.files.isSharing(place))
+        model.files.share(place)
+        XCTAssertTrue(model.files.isSharing(place))
+        XCTAssertFalse(model.files.isSharing(other))
+        gate.open()
+        try await waitUntil("the sheet") {
+            XCTAssertTrue(model.files.isSharing(place) || model.files.handed != nil, "nothing is told meanwhile")
+            return model.files.handed != nil
+        }
+        XCTAssertFalse(model.files.isSharing(place))
+        model.files.close()
+        // Already there: only the copy is made. Then the person does something else.
+        model.files.share(place)
+        XCTAssertTrue(model.files.isSharing(place))
+        model.files.goesOn()
+        XCTAssertFalse(model.files.isSharing(place))
+        // To open it is not to share it.
+        a.onDownload { _ in throw FfiError.Timeout }
+        try await publish([file("m1", "other.html", at: 1000)], in: try XCTUnwrap(a.opened.last), model, version: 60)
+        model.files.share(place)
+        try await waitUntil("it failed") { !model.files.isSharing(place) }
+    }
+
     func testTheEndOfTheSessionTakesAllOfIt() async throws {
         gives("application/pdf")
         let (model, _) = try await enter(file())

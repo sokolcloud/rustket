@@ -12,41 +12,22 @@ final class ViewerZoomTests: XCTestCase {
     func testAPictureIsFittedWhateverItsSize() {
         XCTAssertEqual(rules.fitted, CGSize(width: 400, height: 200))
         for size in [CGSize(width: 0, height: 0), CGSize(width: Double.infinity, height: 1)] {
-            XCTAssertEqual(ZoomRules(picture: size, box: CGSize(width: 400, height: 800)).kept(.whole), .whole)
-            let zoom = ZoomRules(picture: size, box: CGSize(width: 400, height: 800)).pinched(.whole, by: 2, at: middle)
+            let broken = ZoomRules(picture: size, box: CGSize(width: 400, height: 800))
+            XCTAssertEqual(broken.kept(.whole, from: rules), .whole)
+            XCTAssertEqual(rules.kept(.whole, from: broken), .whole)
+            let zoom = broken.doubleTapped(.whole, at: CGPoint(x: 300, y: 400))
             XCTAssertTrue(zoom.x.isFinite && zoom.y.isFinite)
         }
     }
 
-    func testOneToEight() {
-        XCTAssertEqual(rules.pinched(.whole, by: 100, at: middle).scale, 8)
-        XCTAssertEqual(rules.pinched(.whole, by: 0.1, at: middle), .whole)
-        for broken in [Double.nan, .infinity, 0, -1] {
-            XCTAssertEqual(rules.pinched(.whole, by: broken, at: middle), .whole)
-        }
-    }
-
-    func testThePointUnderTheFingersStays() {
-        // The right edge is 200 from the middle; at 2 it is 400, which the finger's place moves by 100.
-        let zoom = rules.pinched(.whole, by: 2, at: CGPoint(x: 300, y: 400))
-        XCTAssertEqual(zoom, ViewerZoom(scale: 2, x: -100, y: 0))
-        let twice = rules.pinched(zoom, by: 2, at: CGPoint(x: 300, y: 400), moved: CGSize(width: 30, height: 0))
-        XCTAssertEqual(twice, ViewerZoom(scale: 4, x: -270, y: 0))
-    }
-
-    func testTheEdgesHold() {
-        let zoom = ViewerZoom(scale: 2, x: 0, y: 0)
-        XCTAssertEqual(rules.moved(zoom, by: CGSize(width: 9000, height: 9000)), ViewerZoom(scale: 2, x: 200, y: 0))
-        XCTAssertEqual(rules.moved(zoom, by: CGSize(width: -9000, height: 0)).x, -200)
-        // 200 × 8 is higher than the viewer.
-        let most = ViewerZoom(scale: 8, x: 0, y: 0)
-        XCTAssertEqual(rules.moved(most, by: CGSize(width: 0, height: 9000)).y, 400)
-        // Smaller again: no empty band is left.
-        let edge = ViewerZoom(scale: 4, x: 600, y: 0)
-        XCTAssertEqual(rules.pinched(edge, by: 0.25, at: middle), .whole)
-        // A turned phone.
+    func testATurnedPhoneKeepsTheMiddleAndTheEdges() {
         let turned = ZoomRules(picture: CGSize(width: 1600, height: 800), box: CGSize(width: 800, height: 400))
-        XCTAssertEqual(turned.kept(ViewerZoom(scale: 2, x: 900, y: 0)).x, 400)
+        let zoom = ViewerZoom(scale: 4, x: 100, y: 0)
+        // Twice as wide now: the same part of the picture is in the middle.
+        XCTAssertEqual(turned.kept(zoom, from: rules), ViewerZoom(scale: 4, x: 200, y: 0))
+        XCTAssertEqual(rules.kept(turned.kept(zoom, from: rules), from: turned), zoom)
+        XCTAssertEqual(turned.kept(ViewerZoom(scale: 2, x: 900, y: 0), from: rules).x, 400, "past the edge")
+        XCTAssertEqual(rules.kept(zoom, from: rules), zoom)
     }
 
     func testADoubleTapIsLargerAtTheFingerAndWholeAgain() {
@@ -85,7 +66,6 @@ final class ViewerZoomTests: XCTestCase {
         XCTAssertEqual(SwipeRules.kind(CGSize(width: 30, height: 10), .whole), .sideways)
         XCTAssertEqual(SwipeRules.kind(CGSize(width: 10, height: 30), .whole), .down)
         XCTAssertNil(SwipeRules.kind(CGSize(width: 10, height: -30), .whole))
-        XCTAssertNil(SwipeRules.kind(CGSize(width: 30, height: 10), .whole, fingers: 2))
         XCTAssertNil(SwipeRules.kind(CGSize(width: 30, height: 10), zoomed))
         XCTAssertNil(SwipeRules.turn(x: 300, speed: 0, width: 1000, zoomed))
         XCTAssertFalse(SwipeRules.closes(y: 700, speed: 2000, height: 800, zoomed))

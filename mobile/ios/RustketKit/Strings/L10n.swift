@@ -1204,6 +1204,9 @@ public enum L10n {
     /// Camera
     public static let mobile_attach_camera = LocalizedText(key: "mobile.attach.camera", args: [])
 
+    /// Rustket may not use the camera. You can allow it in the system settings.
+    public static let mobile_attach_camera_blocked = LocalizedText(key: "mobile.attach.camera_blocked", args: [])
+
     /// Files
     public static let mobile_attach_files = LocalizedText(key: "mobile.attach.files", args: [])
 
@@ -1693,7 +1696,7 @@ public enum L10n {
         LocalizedText(key: "mobile.files.downloading", args: [TextArg(name: "received", value: received.textValue)])
     }
 
-    /// The downloaded file is no longer on this phone.
+    /// The downloaded file is no longer on this device.
     public static let mobile_files_gone = LocalizedText(key: "mobile.files.gone", args: [])
 
     /// File actions
@@ -1715,6 +1718,9 @@ public enum L10n {
         LocalizedText(key: "mobile.files.notice", args: [TextArg(name: "name", value: name.textValue), TextArg(name: "text", value: text.textValue)])
     }
 
+    /// Open picture
+    public static let mobile_files_open_picture = LocalizedText(key: "mobile.files.open_picture", args: [])
+
     /// Open with
     public static let mobile_files_open_with = LocalizedText(key: "mobile.files.open_with", args: [])
 
@@ -1729,6 +1735,14 @@ public enum L10n {
 
     /// Share
     public static let mobile_files_share = LocalizedText(key: "mobile.files.share", args: [])
+
+    /// Share file
+    public static let mobile_files_share_file = LocalizedText(key: "mobile.files.share_file", args: [])
+
+    /// Share %{name}
+    public static func mobile_files_share_named(name: some TextArgument) -> LocalizedText {
+        LocalizedText(key: "mobile.files.share_named", args: [TextArg(name: "name", value: name.textValue)])
+    }
 
     /// Asking the server…
     public static let mobile_find_asking = LocalizedText(key: "mobile.find.asking", args: [])

@@ -262,3 +262,8 @@ extension TimelineLine {
             id: id, revision: revision, look: look, atMs: atMs, isMessage: isMessage, startsGroup: startsGroup)
     }
 }
+
+extension FilePlace {
+    /// Of its message.
+    public var line: String { TimelineLines.id(ofMessage: message) }
+}

@@ -67,3 +67,9 @@ mobile.ios.composer.unsaved_edit:
   es: "El mensaje que estás editando tiene cambios sin guardar. ¿Descartarlos?"
   th: "ข้อความที่คุณกำลังแก้ไขมีการเปลี่ยนแปลงที่ยังไม่บันทึก ละทิ้งหรือไม่"
   zh: "你正在编辑的消息有未保存的更改。要放弃吗？"
+mobile.ios.files.gone:
+  en: "The downloaded file is no longer on this device."
+  ru: "Загруженного файла больше нет на этом устройстве."
+  es: "El archivo descargado ya no está en este dispositivo."
+  th: "ไฟล์ที่ดาวน์โหลดไม่อยู่ในอุปกรณ์นี้แล้ว"
+  zh: "下载的文件已不在此设备上。"

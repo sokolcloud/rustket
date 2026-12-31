@@ -378,6 +378,7 @@
     <string name="mobile_app_settings_room_list">รายการห้อง</string>
     <string name="mobile_attach_button">แนบไฟล์</string>
     <string name="mobile_attach_camera">กล้อง</string>
+    <string name="mobile_attach_camera_blocked">Rustket ไม่ได้รับอนุญาตให้ใช้กล้อง คุณอนุญาตได้ในการตั้งค่าระบบ</string>
     <string name="mobile_attach_files">ไฟล์</string>
     <string name="mobile_attach_no_app">ไม่มีแอปในโทรศัพท์นี้ที่ทำสิ่งนี้ได้</string>
     <string name="mobile_attach_photos">รูปภาพและวิดีโอ</string>
@@ -532,11 +533,14 @@
     <string name="mobile_files_no_app">ไม่มีแอปในโทรศัพท์นี้ที่เปิดไฟล์นี้ได้</string>
     <string name="mobile_files_not_here">ไม่สามารถเปิดไฟล์นี้ที่นี่ได้</string>
     <string name="mobile_files_notice">%1$s: %2$s</string>
+    <string name="mobile_files_open_picture">เปิดรูปภาพ</string>
     <string name="mobile_files_open_with">เปิดด้วย</string>
     <string name="mobile_files_save">บันทึกลงโทรศัพท์</string>
     <string name="mobile_files_save_failed">บันทึกไฟล์ไม่ได้</string>
     <string name="mobile_files_saved">บันทึกไฟล์แล้ว</string>
     <string name="mobile_files_share">แชร์</string>
+    <string name="mobile_files_share_file">แชร์ไฟล์</string>
+    <string name="mobile_files_share_named">แชร์ %1$s</string>
     <string name="mobile_find_asking">กำลังถามเซิร์ฟเวอร์…</string>
     <string name="mobile_find_first">แสดง %1$s รายการแรก</string>
     <plurals name="mobile_find_found">

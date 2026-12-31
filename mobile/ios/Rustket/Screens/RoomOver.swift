@@ -13,9 +13,13 @@ final class RoomOver {
 
     private struct Shown {
         let number: Int
-        let line: String
+        /// Where VoiceOver goes after it: to the first of these that can be seen.
+        let lines: () -> [String]
         let page: UIViewController
         let isOfEdit: Bool
+        let isViewer: Bool
+        /// The keyboard was there.
+        let hadKeyboard: Bool
         /// It was presented.
         var hasCome = false
         /// Since when it is not there though nothing holds it back.
@@ -46,7 +50,7 @@ final class RoomOver {
 
     /// Not while something is there: it would go under the person's eyes.
     private func open(_ lay: (RoomModel) -> Void) {
-        guard let model, model.over == nil else { return }
+        guard let model, !model.isCovered else { return }
         lay(model)
         follow()
     }
@@ -58,6 +62,7 @@ final class RoomOver {
     func picker(_ id: String, _ atMs: Int64) { open { $0.showPicker(id, atMs: atMs) } }
     func who(_ id: String, _ atMs: Int64? = nil) { open { $0.showWho(id, atMs: atMs) } }
     func tap(_ chip: ReactionChip, _ id: String) { open { $0.tap(chip, of: id) } }
+    func picture(_ place: FilePlace) { open { $0.openPicture(place) } }
 
     func react(_ reaction: QuickReaction, _ id: String, _ atMs: Int64) {
         guard let model, !model.saysGone(id, atMs: atMs) else { return }
@@ -93,7 +98,7 @@ final class RoomOver {
             now.hasCome = now.hasCome || isThere
             if now.hasCome || page.isPresentedOver { now.isMissed = nil } else { now.isMissed = now.isMissed ?? .now }
             shown = now
-            let isWanted = model?.over?.number == now.number
+            let isWanted = (now.isViewer ? model?.viewer?.number : model?.over?.number) == now.number
             if isThere {
                 if !isWanted { Self.leave(now.page) }
                 return
@@ -108,17 +113,45 @@ final class RoomOver {
             }
             hasGone(now, page)
         }
-        guard shown == nil, let model, let over = model.over else { return }
+        guard shown == nil, let model, model.over != nil || model.viewer != nil else { return }
         guard !model.isUnderPage else { return model.closeOver() }
+        if let viewer = model.viewer { return show(viewer, of: model, over: page) }
+        guard let over = model.over else { return }
         var isOfEdit = false
         if case .edit = over.kind { isOfEdit = true }
         guard let drawing = page.timeline?.drawing ?? (isOfEdit ? drawing : nil) else { return model.closeOver() }
-        let next = made(over, model, drawing)
-        shown = Shown(number: over.number, line: over.line, page: next, isOfEdit: isOfEdit)
+        let (next, line) = (made(over, model, drawing), over.line)
+        show(
+            Shown(
+                number: over.number, lines: { [line] }, page: next, isOfEdit: isOfEdit, isViewer: false,
+                hadKeyboard: false), over: page)
+    }
+
+    private func show(_ new: Shown, over page: WritingController) {
+        shown = new
         // By ear no menu has done so.
         page.keepCovered()
-        present(next, over: page)
+        if new.isViewer { page.field.closeKeyboard() }
+        present(new.page, over: page)
         look()
+    }
+
+    private func show(_ viewer: ViewerModel, of model: RoomModel, over page: WritingController) {
+        guard let drawing = page.timeline?.drawing ?? drawing else { return model.closeViewer() }
+        let number = viewer.number
+        let (first, next) = (
+            viewer.picture.place.line,
+            ViewerPage(viewer, of: model, drawing) { [weak model] in
+                model?.viewer?.number == number
+            } closed: { [weak model] in
+                model?.closeViewer(number)
+            }
+        )
+        show(
+            Shown(
+                number: number,
+                lines: { [viewer.picture.place.line, first] }, page: next, isOfEdit: false, isViewer: true,
+                hadKeyboard: page.field.isFirstResponder), over: page)
     }
 
     private func present(_ next: UIViewController, over page: UIViewController) {
@@ -129,19 +162,24 @@ final class RoomOver {
         shown = nil
         gate?.asks(false)
         gate = nil
-        model?.closeOver(old.number)
+        if old.isViewer { model?.closeViewer(old.number) } else { model?.closeOver(old.number) }
         let chosen = chosen
         self.chosen = nil
         // The question about a link may have taken it away.
         guard !page.isPresentedOver else { return }
         chosen?()
         // One that was chosen brings VoiceOver to the field.
-        guard model?.over == nil, !page.isFieldAwaited, model?.isUnderPage != true else { return }
+        guard model?.isCovered == false, !page.isFieldAwaited, model?.isUnderPage != true else { return }
+        if old.hadKeyboard { page.bringKeyboardBack() }
         if old.isOfEdit, model?.writing.edit.isOpen == true {
             if let stop = page.composer.editStop { Say.changed(stop) }
             return
         }
-        guard let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: old.line)) else { return }
+        guard let list = page.timeline else { return }
+        let lines = old.lines()
+        guard let line = lines.first(where: { lines.count == 1 || list.isInSight($0) }) ?? lines.last,
+            let cell = list.cell(list.drawing.acts.back(to: line))
+        else { return }
         Say.changed(cell)
     }
 

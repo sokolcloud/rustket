@@ -116,9 +116,11 @@ targets:
         # Which of Apple's two services the phone's address belongs to (PushEnvironment).
         RustketPushEnvironment: "$(APS_ENVIRONMENT)"
         LSRequiresIPhoneOS: true
-        # Also in Rustket/InfoPlist, in five languages (the texts of packaging/macos/InfoPlist).
+        # Also in Rustket/InfoPlist, in five languages (this one is that of packaging/macos/InfoPlist).
         NSLocalNetworkUsageDescription: >-
           Rustket connects to the workspace servers you add, including servers on your local network.
+        NSPhotoLibraryAddUsageDescription: >-
+          Rustket adds a picture to your photos when you choose to save it.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         # Empty: the system's background.

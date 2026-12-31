@@ -446,7 +446,7 @@ final class RichRulesTests: XCTestCase {
         let shown = value.face(startsGroup: true, showsSpoilers: true)
         XCTAssertEqual(shown.text.plain, "see abcd and " + long)
         XCTAssertEqual(shown.attachments[0].file?.caption.plain, "hush")
-        XCTAssertEqual(shown.spoken.ways.map(\.name), ["Link: cd", "Jump to message (Priya)"])
+        XCTAssertEqual(shown.spoken.ways.map(\.name), ["Open picture", "Link: cd", "Jump to message (Priya)"])
         XCTAssertTrue(shown.spoken.label.contains("see abcd and secret"))
     }
 

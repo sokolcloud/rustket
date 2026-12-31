@@ -61,7 +61,9 @@ public final class RoomFiles {
     @ObservationIgnored let account: AccountFiles
     @ObservationIgnored private let isOwner: Bool
     @ObservationIgnored private let log: @Sendable (String) -> Void
-    @ObservationIgnored private var waiting: Waiting?
+    private var waiting: Waiting?
+    /// Is being copied for the sheet.
+    private var copying: FilePlace?
     /// Grows with each thing that the person does: what was to be opened before that is not opened any more.
     @ObservationIgnored private var asks = 0
     @ObservationIgnored private var numbers = 0
@@ -113,6 +115,11 @@ public final class RoomFiles {
         }
     }
 
+    /// This one was asked for, and its sheet is still to come: the file is loaded or copied for it.
+    public func isSharing(_ place: FilePlace) -> Bool {
+        copying == place || waiting.map { $0.wish == .share && $0.place == place } == true
+    }
+
     /// The page or the sheet of this one has gone. Nil: whichever is there.
     public func close(_ number: Int? = nil) {
         if let handed, number == nil || handed.number == number { self.handed = nil }
@@ -121,7 +128,7 @@ public final class RoomFiles {
     /// The person does something else: a file that is loading is only loaded.
     func goesOn() {
         asks += 1
-        waiting = nil
+        (waiting, copying) = (nil, nil)
     }
 
     func begin(_ room: RoomModel) {
@@ -176,7 +183,9 @@ public final class RoomFiles {
     private func hand(_ local: LocalFile, _ file: MessageFile, _ place: FilePlace, _ wish: Wish) {
         let title = CopyName.of(file.name, type: local.type)
         let viewer = room?.viewer?.number
+        if wish == .share { copying = place }
         Task { [weak self, account, asks, log] in
+            defer { if self?.asks == asks { self?.copying = nil } }
             do {
                 let opening = wish == .share ? .share : try await FileOpening.of(local, on: account.disk)
                 let how: HandedFile.How

@@ -15,6 +15,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case openThread
         /// Of a message that did not go out.
         case failed(FailedAction.Kind)
+        /// Opens a picture of the message itself, by the number of its attachment.
+        case openPicture(Int)
         /// Asks once more for its pictures that failed.
         case loadPictures
         /// Quotes the message in the next one.
@@ -79,9 +81,14 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         return RowSpoken(lines, threadAt: threadAt, actions: actions)
     }
 
-    /// With what has become of the row's pictures, at its end.
-    public func with(_ pictures: [PictureShown], _ texts: Texts) -> RowSpoken {
+    /// With what has become of the row's pictures, at its end. `looks`: these pictures; one that failed is not opened.
+    public func with(_ pictures: [PictureShown], of looks: [PictureLook] = [], _ texts: Texts) -> RowSpoken {
         var (lines, actions) = (lines, actions)
+        let closed = zip(looks, pictures).filter { PictureTap.on($1, hasOriginal: $0.original != nil) != .viewer }
+        let numbers = Set(closed.map(\.0.number))
+        if !numbers.isEmpty {
+            actions.removeAll { if case .openPicture(let number) = $0.kind { numbers.contains(number) } else { false } }
+        }
         if pictures.contains(.file) { lines.append(texts.resolve(L10n.mobile_viewer_not_a_picture)) }
         if pictures.contains(.failed) {
             lines.append(texts.resolve(L10n.mobile_room_image_failed))
@@ -127,6 +134,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         private(set) var lines: [String] = []
         private(set) var threadAt: Int?
         private var links: [Way] = []
+        /// A picture in a quote is reached with the quoted message.
+        private var pictures: [(number: Int, name: String)] = []
+        private var isInQuote = false
         private var shows: String?
         private var isCovered = false
         private var failed: [FailedAction] = []
@@ -138,10 +148,20 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             // While something is covered a tap anywhere shows it, on a quote too.
             let ways = Way.named(links.filter { !isCovered || !$0.isQuote })
             // First what the person has to decide.
-            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + chosen + ways
+            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + opened + chosen + ways
                 + (thread.map { [RowAction(name: $0, kind: .openThread)] } ?? [])
                 + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
                 + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : [])
+        }
+
+        private var opened: [RowAction] {
+            guard !isCovered else { return [] }
+            let open = texts.resolve(L10n.mobile_files_open_picture)
+            return Way.named(
+                pictures.map { picture in
+                    let name = pictures.count == 1 ? open : "\(open) (\(shortened(picture.name) ?? picture.name))"
+                    return Way(kind: .openPicture(picture.number), name: name)
+                })
         }
 
         private var chosen: [RowAction] {
@@ -195,6 +215,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             switch node.look {
             case .file(let file)?:
                 add([file.lock, file.kind, file.title, file.size])
+                if let picture = file.picture, picture.original != nil, !isInQuote, pictures.count < maxLinks {
+                    pictures.append((picture.number, file.title))
+                }
                 add(file.caption)
             case .quote(let quote)?:
                 add(quote)
@@ -207,7 +230,10 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             case .removed(let text)?: add(text)
             case nil: break
             }
+            let wasInQuote = isInQuote
+            if case .quote? = node.look { isInQuote = true }
             for child in node.children { add(child) }
+            isInQuote = wasInQuote
         }
 
         private mutating func add(_ quote: QuoteLook) {

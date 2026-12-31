@@ -542,10 +542,18 @@ final class RowPictureTests: XCTestCase {
 
     private func count(_ address: String = "/p") -> Int { stage.server.asked.count { $0 == "a \(address)" } }
 
+    /// What the taps have opened, by the numbers of the pictures.
+    @MainActor
+    private final class Opened {
+        var numbers: [Int] = []
+        init(_ stage: PictureStage) { stage.acts.openPicture = { [weak self] in self?.numbers.append($0.number) } }
+    }
+
     func testATapOnOneThatFailedAsksAgain() async throws {
         // The place of a dot is far too small for a finger.
         for (width, height, high) in [(480, 360, 210), (8, 8, 16)] as [(UInt32, UInt32, CGFloat)] {
             stage = try PictureStage()
+            let opened = Opened(stage)
             prepare(.fails)
             try await stage.show(words(0..<3) + [pictureRow("p", width: width, height: height)] + words(3..<5))
             let pixels = Int(max(high, high == 16 ? 16 : 280) * stage.window.traitCollection.displayScale)
@@ -565,9 +573,13 @@ final class RowPictureTests: XCTestCase {
             try await TestFinger.tap(place, in: stage.window)
             try await waitUntil("the picture") { self.shown(pixels: pixels) == .bitmap }
             let after = count()
-            // Nothing yet for one that is there.
-            try await TestFinger.tap(place, in: stage.window)
-            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(opened.numbers, [])
+            // One that is there opens, on its line too.
+            for (number, (x, y)) in ([(0, 0), (24, 0), (0, -26)] as [(CGFloat, CGFloat)]).enumerated() {
+                try await TestFinger.tap(CGPoint(x: place.x + x, y: place.y + y), in: stage.window)
+                try await waitUntil("opened at \(x), \(y) of \(high)") { opened.numbers.count == number + 1 }
+            }
+            XCTAssertEqual(opened.numbers, [0, 0, 0])
             XCTAssertEqual(count(), after)
             stage.close()
             stage = nil
@@ -576,33 +588,63 @@ final class RowPictureTests: XCTestCase {
 
     func testATapOnWhatCanNeverBeShownDoesNothing() async throws {
         stage = try PictureStage()
+        let opened = Opened(stage)
         prepare(.never)
         try await stage.show([pictureRow("p")])
         try await ends()
         try await TestFinger.tap(try middle("p"), in: stage.window)
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(count(), 1)
+        XCTAssertEqual(opened.numbers, [])
+    }
+
+    func testALinkInACaptionStaysALink() async throws {
+        stage = try PictureStage()
+        let opened = Opened(stage)
+        prepare(.comes)
+        var links: [String] = []
+        stage.acts.open = { links.append($0.absoluteString) }
+        let long = "a link that is as wide as the place"
+        let caption = RichText(blocks: [R.block(.paragraph, R.span(long, link: "https://example.org/a"))])
+        try await stage.show([
+            R.row(R.rich(), attachments: [R.image(caption: caption, url: "/p", width: 480, height: 360)]).named("p")
+        ])
+        try await ends()
+        let frame = try stage.frame("p")
+        try await TestFinger.tap(CGPoint(x: frame.minX + 60 + 60, y: frame.maxY - 2 - 10), in: stage.window)
+        try await waitUntil("the link") { links == ["https://example.org/a"] }
+        XCTAssertEqual(opened.numbers, [])
+        try await TestFinger.tap(CGPoint(x: frame.minX + 60 + 60, y: frame.maxY - 130), in: stage.window)
+        try await waitUntil("the picture") { opened.numbers == [0] }
+        XCTAssertEqual(links.count, 1)
     }
 
     func testATapInAQuoteGoesToTheQuotedMessage() async throws {
-        stage = try PictureStage()
-        prepare(.fails)
-        var gone: [String] = []
-        stage.acts.goToQuoted = { quoted, _ in gone.append(quoted) }
-        try await stage.show([
-            R.row(R.rich(), attachments: [R.quote(), R.image(depth: 1, url: "/p")]).named("p")
-        ])
-        try await ends(pixels: Int(140 * stage.window.traitCollection.displayScale))
-        let frame = try stage.frame("p")
-        try await TestFinger.tap(CGPoint(x: frame.minX + 60 + 70, y: frame.maxY - 50), in: stage.window)
-        try await waitUntil("the quoted one") { gone == ["q1"] }
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(count(), 1)
+        for end in [End.fails, .comes] {
+            stage = try PictureStage()
+            let opened = Opened(stage)
+            prepare(end)
+            var gone: [String] = []
+            stage.acts.goToQuoted = { quoted, _ in gone.append(quoted) }
+            try await stage.show([
+                R.row(R.rich(), attachments: [R.quote(), R.image(depth: 1, url: "/p")]).named("p")
+            ])
+            try await ends(pixels: Int(140 * stage.window.traitCollection.displayScale))
+            let frame = try stage.frame("p")
+            try await TestFinger.tap(CGPoint(x: frame.minX + 60 + 70, y: frame.maxY - 50), in: stage.window)
+            try await waitUntil("the quoted one, \(end)") { gone == ["q1"] }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(count(), 1)
+            XCTAssertEqual(opened.numbers, [], "\(end)")
+            stage.close()
+            stage = nil
+        }
     }
 
     /// A tap anywhere on a covered row shows what is covered.
     func testATapOnACoveredRowShowsIt() async throws {
         stage = try PictureStage()
+        let opened = Opened(stage)
         prepare(.fails)
         var shown: [String] = []
         stage.acts.uncover = { shown.append($0) }
@@ -617,12 +659,20 @@ final class RowPictureTests: XCTestCase {
         try await stage.show([row], opensSpoilers: true)
         try await TestFinger.tap(try middle("p"), in: stage.window)
         try await waitUntil("asked again") { self.count() == 2 }
+        prepare(.comes)
+        stage.server.fail("/p", nil)
+        try await stage.show([row])
+        try await ends()
+        try await TestFinger.tap(try middle("p"), in: stage.window)
+        try await waitUntil("shown") { shown == ["p", "p"] }
+        XCTAssertEqual(opened.numbers, [])
     }
 
     /// The menu is the message's, wherever the finger rests on the row.
     func testALongPressOpensTheMenuOfTheMessage() async throws {
         for end in End.allCases {
             stage = try PictureStage()
+            let opened = Opened(stage)
             prepare(end)
             stage.acts.offers = {
                 MenuOpening($0, MenuRules.menu([], own: RowChoices(quote: true, copy: true, more: true)))
@@ -638,6 +688,7 @@ final class RowPictureTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertEqual(count(), 1, "a long press tries again, \(end)")
+            XCTAssertEqual(opened.numbers, [], "a long press opens, \(end)")
             list.contextMenuInteraction?.dismissMenu()
             // The system takes its time to put the menu away.
             try await Task.sleep(for: .seconds(1))
@@ -654,15 +705,16 @@ final class RowPictureTests: XCTestCase {
         prepare(.fails)
         prepare(.never, "/n")
         let row = R.row(R.plain("two"), attachments: [R.image(url: "/p"), R.image(url: "/n")]).named("p")
-        stage.server.hold("/p")
+        for address in ["/p", "/n"] { stage.server.hold(address) }
         try await stage.show([row])
         func element() throws -> Ear.Element { try XCTUnwrap(Ear.element("row.p", in: stage.list), "no row") }
         let texts = stage.drawing.texts
         let failed = texts.resolve(L10n.mobile_room_image_failed)
         XCTAssertFalse(try element().label.contains(failed))
-        XCTAssertEqual(try element().own.count, 0)
+        XCTAssertEqual(try element().own.count, 2, "each opens while it loads")
         XCTAssertEqual(Ear.elements(stage.list).count, 1, "the row is one element")
-        stage.server.open("/p")
+        for address in ["/p", "/n"] { stage.server.open(address) }
+        try await ends("/n")
         try await ends()
         try await waitUntil("said") { (try? element().label.hasSuffix(failed)) == true }
         XCTAssertTrue(try element().label.contains(texts.resolve(L10n.mobile_viewer_not_a_picture)))
@@ -674,5 +726,9 @@ final class RowPictureTests: XCTestCase {
         try await ends()
         try await waitUntil("said no more") { (try? element().label.contains(failed)) == false }
         XCTAssertEqual([count(), count("/n")], [2, 1])
+        let opened = Opened(stage)
+        try await waitUntil("it can be opened") { (try? element().own.count) == 1 }
+        try XCTUnwrap(try element().own.first).act()
+        XCTAssertEqual(opened.numbers, [0])
     }
 }

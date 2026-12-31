@@ -378,6 +378,7 @@
     <string name="mobile_app_settings_room_list">Список комнат</string>
     <string name="mobile_attach_button">Прикрепить файлы</string>
     <string name="mobile_attach_camera">Камера</string>
+    <string name="mobile_attach_camera_blocked">У Rustket нет доступа к камере. Разрешить его можно в системных настройках.</string>
     <string name="mobile_attach_files">Файлы</string>
     <string name="mobile_attach_no_app">На этом телефоне нет приложения для этого.</string>
     <string name="mobile_attach_photos">Фото и видео</string>
@@ -547,11 +548,14 @@
     <string name="mobile_files_no_app">На этом телефоне нет приложения, которое открывает этот файл</string>
     <string name="mobile_files_not_here">Этот файл нельзя открыть здесь</string>
     <string name="mobile_files_notice">%1$s: %2$s</string>
+    <string name="mobile_files_open_picture">Открыть изображение</string>
     <string name="mobile_files_open_with">Открыть с помощью</string>
     <string name="mobile_files_save">Сохранить на телефон</string>
     <string name="mobile_files_save_failed">Не удалось сохранить файл.</string>
     <string name="mobile_files_saved">Файл сохранён</string>
     <string name="mobile_files_share">Поделиться</string>
+    <string name="mobile_files_share_file">Поделиться файлом</string>
+    <string name="mobile_files_share_named">Поделиться: %1$s</string>
     <string name="mobile_find_asking">Запрос к серверу…</string>
     <string name="mobile_find_first">Показаны первые: %1$s</string>
     <plurals name="mobile_find_found">

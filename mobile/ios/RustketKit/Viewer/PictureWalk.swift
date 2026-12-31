@@ -145,6 +145,9 @@ struct PictureWalk: Unprinted {
         return row.pictures.indices.contains(next) ? next : nil
     }
 
+    /// The picture of the next step that way, when it is loaded.
+    func neighbour(_ way: Turn) -> ViewerPicture? { next(way).map { row.pictures[$0] } }
+
     func can(_ way: Turn) -> Bool { next(way) != nil || way == .older && isAtGap }
 
     /// Which of how many, once all are known.
@@ -153,7 +156,7 @@ struct PictureWalk: Unprinted {
     }
 
     /// A step further on the way taken: the only one that may be loaded beforehand.
-    var ahead: ViewerPicture? { way.flatMap(next).map { row.pictures[$0] } }
+    var ahead: ViewerPicture? { way.flatMap(neighbour) }
 
     mutating func step(_ way: Turn) -> Step {
         wait = .none

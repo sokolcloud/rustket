@@ -232,6 +232,11 @@ final class WritingController: UIViewController {
         }
     }
 
+    /// It was there before something lay over the page. VoiceOver goes elsewhere.
+    func bringKeyboardBack() {
+        if canOpenField, !field.isFirstResponder { field.openKeyboard() }
+    }
+
     func leaveField() {
         opening?.cancel()
         opening = nil
@@ -511,7 +516,7 @@ final class WritingController: UIViewController {
     }
 
     private var isKeeping: Bool {
-        timeline?.followsNewest == false && (timeline?.witness.hasMenu == true || isPresentedOver)
+        timeline?.followsNewest == false && (timeline?.witness.hasMenu == true || isPresentedOver || !isFree())
     }
 
     private func letGo() {

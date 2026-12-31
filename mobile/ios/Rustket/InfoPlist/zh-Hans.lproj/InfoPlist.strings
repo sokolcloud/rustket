@@ -1,2 +1,3 @@
-/* The texts of packaging/macos/InfoPlist. */
+/* The first is that of packaging/macos/InfoPlist. */
 "NSLocalNetworkUsageDescription" = "Rustket 会连接你添加的工作区服务器，包括本地网络中的服务器。";
+"NSPhotoLibraryAddUsageDescription" = "当你选择保存图片时，Rustket 会将其添加到你的照片中。";

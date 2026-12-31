@@ -179,7 +179,8 @@ final class AttachmentRulesTests: XCTestCase {
             XCTAssertEqual(card.title, "shop.example")
             let isThere = [card.link != nil, card.address != nil, card.linkHost != nil]
             XCTAssertEqual(isThere, [Bool](repeating: isOffered, count: 3))
-            XCTAssertEqual(face.spoken.ways.count, isOffered ? 1 : 0)
+            // The picture that has paid has one of its own.
+            XCTAssertEqual(face.spoken.ways.count, isOffered ? 2 : 1)
             XCTAssertEqual(face.names.last, isOffered ? "attachments" : "note")
         }
     }

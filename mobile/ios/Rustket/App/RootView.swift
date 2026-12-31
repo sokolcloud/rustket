@@ -88,6 +88,7 @@ struct ScreenView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            app.memoryIsShort()
             pictures.empty()
         }
         .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp || app.isRoomCovered))

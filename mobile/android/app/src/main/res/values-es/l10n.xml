@@ -378,6 +378,7 @@
     <string name="mobile_app_settings_room_list">Lista de salas</string>
     <string name="mobile_attach_button">Adjuntar archivos</string>
     <string name="mobile_attach_camera">Cámara</string>
+    <string name="mobile_attach_camera_blocked">Rustket no tiene permiso para usar la cámara. Puedes concederlo en los ajustes del sistema.</string>
     <string name="mobile_attach_files">Archivos</string>
     <string name="mobile_attach_no_app">Ninguna aplicación de este teléfono puede hacerlo.</string>
     <string name="mobile_attach_photos">Fotos y vídeos</string>
@@ -542,11 +543,14 @@
     <string name="mobile_files_no_app">Ninguna aplicación de este teléfono abre este archivo</string>
     <string name="mobile_files_not_here">Este archivo no se puede abrir aquí</string>
     <string name="mobile_files_notice">%1$s: %2$s</string>
+    <string name="mobile_files_open_picture">Abrir imagen</string>
     <string name="mobile_files_open_with">Abrir con</string>
     <string name="mobile_files_save">Guardar en el teléfono</string>
     <string name="mobile_files_save_failed">No se pudo guardar el archivo.</string>
     <string name="mobile_files_saved">Archivo guardado</string>
     <string name="mobile_files_share">Compartir</string>
+    <string name="mobile_files_share_file">Compartir archivo</string>
+    <string name="mobile_files_share_named">Compartir %1$s</string>
     <string name="mobile_find_asking">Consultando al servidor…</string>
     <string name="mobile_find_first">Se muestran los primeros %1$s</string>
     <plurals name="mobile_find_found">
