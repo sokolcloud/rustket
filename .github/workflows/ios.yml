@@ -159,7 +159,7 @@ jobs:
     # Apple silicon runner: the library has arm64 slices only.
     # The Xcode is pinned like in release.yml and app-store.yml (docs/app-store.md: Xcode pin).
     runs-on: macos-26
-    # Six Macs: all walks on one would take ten hours, and their limits together more than the 360
+    # Seven Macs: all walks on one would take ten hours, and their limits together more than the 360
     # minutes that GitHub gives a job. Each builds the app, and the library when the cache has none.
     # `minutes`: above the sum of the part's step limits.
     strategy:
@@ -170,6 +170,10 @@ jobs:
       matrix:
         include:
           # The newest walks start first.
+          - part: people
+            passes: ' 32 36 '
+            pictures: ios-pictures-7
+            minutes: 360
           - part: threads, viewer
             passes: ' 31 35 37 38 '
             pictures: ios-pictures-6
@@ -612,6 +616,13 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 31
+      - name: Walk 32 (the card of a person, reports; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 32 ') }}
+        timeout-minutes: 50
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 32
       - name: Walk 33 (the pictures of messages; light, English)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 33 ') }}
         timeout-minutes: 40
@@ -633,6 +644,13 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 35
+      - name: Walk 36 (the card of a person, reports; dark, Russian, the largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 36 ') }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 36
       - name: Walk 37 (the picture viewer; light, English)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 37 ') }}
         timeout-minutes: 50
