@@ -741,7 +741,7 @@
     "mobile.room.no_encrypted_writing": "此测试版本暂时无法在加密聊天室中发送消息。",
     "mobile.room.not_sent_count": "未发送的消息：%{count}",
     "mobile.room.not_yet": "此测试版本暂时无法显示消息。不会将任何内容标记为已读。",
-    "mobile.room.only_reading": "此测试版本暂时无法加入聊天室、发送文件或通话。",
+    "mobile.room.only_reading": "此测试版本暂时无法加入聊天室或通话。",
     "mobile.room.open_failed": "无法打开聊天室：%{error}",
     "mobile.room.quick_reaction": "用 %{emoji} 回应",
     "mobile.room.quick_reaction_given": "移除你的回应 %{emoji}",

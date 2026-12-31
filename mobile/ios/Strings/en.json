@@ -741,7 +741,7 @@
     "mobile.room.no_encrypted_writing": "This test version cannot write in encrypted rooms yet.",
     "mobile.room.not_sent_count": "Messages not sent: %{count}",
     "mobile.room.not_yet": "This test version cannot show messages yet. Nothing is marked as read.",
-    "mobile.room.only_reading": "This test version cannot join rooms, send files or make calls yet.",
+    "mobile.room.only_reading": "This test version cannot join rooms or make calls yet.",
     "mobile.room.open_failed": "Couldn't open the room: %{error}",
     "mobile.room.quick_reaction": "React with %{emoji}",
     "mobile.room.quick_reaction_given": "Remove your reaction %{emoji}",

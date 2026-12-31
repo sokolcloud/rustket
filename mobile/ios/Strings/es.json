@@ -741,7 +741,7 @@
     "mobile.room.no_encrypted_writing": "Esta versión de prueba todavía no puede escribir en salas cifradas.",
     "mobile.room.not_sent_count": "Mensajes no enviados: %{count}",
     "mobile.room.not_yet": "Esta versión de prueba todavía no puede mostrar mensajes. Nada se marca como leído.",
-    "mobile.room.only_reading": "En esta versión de prueba todavía no es posible unirse a salas, enviar archivos ni hacer llamadas.",
+    "mobile.room.only_reading": "En esta versión de prueba todavía no es posible unirse a salas ni hacer llamadas.",
     "mobile.room.open_failed": "No se pudo abrir la sala: %{error}",
     "mobile.room.quick_reaction": "Reaccionar con %{emoji}",
     "mobile.room.quick_reaction_given": "Quitar tu reacción %{emoji}",

@@ -741,7 +741,7 @@
     "mobile.room.no_encrypted_writing": "เวอร์ชันทดสอบนี้ยังเขียนข้อความในห้องที่เข้ารหัสไม่ได้",
     "mobile.room.not_sent_count": "ข้อความที่ส่งไม่สำเร็จ: %{count}",
     "mobile.room.not_yet": "เวอร์ชันทดสอบนี้ยังแสดงข้อความไม่ได้ และจะไม่ทำเครื่องหมายว่าอ่านแล้ว",
-    "mobile.room.only_reading": "เวอร์ชันทดสอบนี้ยังเข้าร่วมห้อง ส่งไฟล์ หรือโทรไม่ได้",
+    "mobile.room.only_reading": "เวอร์ชันทดสอบนี้ยังเข้าร่วมห้องหรือโทรไม่ได้",
     "mobile.room.open_failed": "เปิดห้องไม่สำเร็จ: %{error}",
     "mobile.room.quick_reaction": "แสดงความรู้สึกด้วย %{emoji}",
     "mobile.room.quick_reaction_given": "นำความรู้สึก %{emoji} ของคุณออก",
