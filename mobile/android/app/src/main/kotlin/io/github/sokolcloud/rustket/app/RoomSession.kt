@@ -1480,16 +1480,16 @@ class RoomSession(
      * replaces this one (the facade answers the older `Cancelled`, and a late answer of it is
      * ignored); the session's end cancels it, and so does another room over this one. Asked
      * while the account is suspended, or cut by that, it goes on after the resume ([revealed]).
-     * Nothing of it is saved.
+     * Nothing of it is saved. [replyIn]: the thread of a reply looked for in the room ([ShowRules.after]).
      */
-    fun show(id: String, tsMs: Long?) {
+    fun show(id: String, tsMs: Long?, replyIn: String? = null) {
         val job = synchronized(lock) {
             if (closed) return
             revealJob?.cancel()
             val n = ++revealSeq
             showing = true
             noteRevealing()
-            scope.launch(start = CoroutineStart.LAZY) { reveal(n, id, tsMs) }.also { job ->
+            scope.launch(start = CoroutineStart.LAZY) { reveal(n, id, tsMs, replyIn) }.also { job ->
                 revealJob = job
                 job.invokeOnCompletion {
                     synchronized(lock) {
@@ -1504,7 +1504,7 @@ class RoomSession(
         job.start()
     }
 
-    private suspend fun reveal(n: Long, id: String, tsMs: Long?) {
+    private suspend fun reveal(n: Long, id: String, tsMs: Long?, replyIn: String?) {
         phase.first { it != RoomPhase.Opening }
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return
         val outcome = try {
@@ -1522,10 +1522,10 @@ class RoomSession(
         synchronized(lock) {
             // A newer request took over (or the room was left): this answer is not shown.
             if (closed || n != revealSeq) return
-            when (val step = ShowRules.after(outcome)) {
+            when (val step = ShowRules.after(outcome, ofThread = replyIn != null)) {
                 ShowStep.Scroll -> request(ScrollTarget.Row(id, newViewing = true))
                 is ShowStep.Tell -> if (step.retry) {
-                    postAction(step.text, UserAction.Show(key, thread?.tmid, id, tsMs), text("room_panel.retry"))
+                    postAction(step.text, UserAction.Show(key, thread?.tmid ?: replyIn, id, tsMs), text("room_panel.retry"))
                 } else {
                     post(step.text)
                 }
@@ -1563,6 +1563,13 @@ class RoomSession(
         phase.first { it != RoomPhase.Opening }
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: throw FfiException.UnknownRoom()
         return h.locate(id)
+    }
+
+    /** Whether threads are on, by the room's header; true while there is none. */
+    suspend fun hasThreads(): Boolean {
+        phase.first { it != RoomPhase.Opening }
+        val h = synchronized(lock) { handle.takeUnless { closed } } ?: return true
+        return published(h)?.header?.threads ?: true
     }
 
     /**

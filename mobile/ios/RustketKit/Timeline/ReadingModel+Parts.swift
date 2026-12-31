@@ -16,6 +16,7 @@ extension ReadingModel {
         let message: String
         let isQuote: Bool
         var atMs: Int64?
+        var isOfThread = false
     }
 
     static let litTime = Duration.seconds(3)

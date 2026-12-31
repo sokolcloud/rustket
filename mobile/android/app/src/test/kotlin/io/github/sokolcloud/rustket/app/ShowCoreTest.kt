@@ -207,6 +207,45 @@ class ShowCoreTest {
         assertEquals(OpenRoom(id, "A"), core.nav.value.room)
     }
 
+    /** Catches: a reply whose thread cannot open because threads are switched off. */
+    @Test
+    fun aReplyIsShownInTheRoomWhileThreadsAreOff() = runBlocking<Unit> {
+        val id = signedIn()
+        core.openTarget(id, AppTarget.Room("A"), "A")
+        val a = onScreen(id, "A")
+        val fake = room("A")
+        fun publish(threads: Boolean) = fake.publish(timeline(message("m", 5)).copy(header = header(threads = threads)))
+        publish(threads = false)
+        a.view.await("view") { it.messages == 1 }
+        fake.locateAnswer = { MessagePlace("p", 5) }
+        fake.revealAnswer = { _, _ -> Reveal.SHOWN }
+        core.showMessage(ShowRoom.Id(OpenRoom(id, "A")), "m").join()
+        a.scroll.await("scrolled to") { it != null }
+        assertEquals(listOf("reveal:m|5"), fake.calls.filter { it.startsWith("reveal:") })
+        assertNull(core.nav.value.thread)
+        // Its thread alone has it; "Retry" after a failure still knows that.
+        fake.revealAnswer = { _, _ -> throw FfiException.Network("down") }
+        core.showMessage(ShowRoom.Id(OpenRoom(id, "A")), "n").join()
+        val retry = core.messages.await("failed") { all -> all.any { it.action != null } }.first { it.action != null }.action!!
+        assertEquals(UserAction.Show(OpenRoom(id, "A"), "p", "n", 5), retry)
+        fake.revealAnswer = { _, _ -> Reveal.NOT_LOADED }
+        core.act(retry)
+        core.messages.await("told") { all -> all.any { it.text == text("mobile.refusal.threads_off") } }
+        // It was sent to the room too, and was deleted.
+        fake.revealAnswer = { _, _ -> Reveal.GONE }
+        core.showMessage(ShowRoom.Id(OpenRoom(id, "A")), "n").join()
+        core.messages.await("deleted") { all -> all.any { it.text == text("mobile.show.gone") } }
+        publish(threads = true)
+        core.showMessage(ShowRoom.Id(OpenRoom(id, "A")), "m")
+        core.nav.await("its thread") { it.thread?.tmid == "p" }
+        // On screen already: the reply is shown there, whatever the header says now.
+        waitUntil("shown there") { "reveal:m|5" in room("A/p").calls }
+        publish(threads = false)
+        core.showMessage(ShowRoom.Id(OpenRoom(id, "A")), "m").join()
+        waitUntil("shown there again") { room("A/p").calls.count { it == "reveal:m|5" } == 2 }
+        assertEquals("p", core.nav.value.thread?.tmid)
+    }
+
     @Test
     fun aLinksRoomOpensOverTheRoomOnScreenAndTheMessageIsRevealedThere() = runBlocking<Unit> {
         val id = signedIn()

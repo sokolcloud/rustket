@@ -44,6 +44,8 @@ struct FoundElsewhere: Equatable, Sendable, Unprinted {
     let atMs: Int64
     /// Nil: in the room itself.
     let thread: String?
+    /// A reply that has no page of its thread, since threads are off.
+    var isOfThread = false
 }
 
 /// What a room's reading needs of what is around the room.

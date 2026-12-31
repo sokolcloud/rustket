@@ -1079,10 +1079,13 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
 - **To a message elsewhere.** `MessagePlace.threadId` says where a message belongs: a reply goes on in its thread
   (`RoomSurroundings.elsewhere`), a message of the room in the room that lies under it. A link in a thread to a message
   of its own room is looked for from the thread's page, which stays unless the message stands elsewhere: nothing opens
-  anew, and nothing of the room is read on the way. From another room above it the way leads to the room first, and a
+  anew, and nothing of the room is read on the way. While threads are switched off on the server no page of one opens:
+  a reply is looked for in the room then, or in its thread if that page is already there; where the room does not have it
+  the app says that threads are off (`isOfThread`). From another room above it the way leads to the room first, and a
   reply's thread is opened anew.
 - **Writing.** The composer is the thread's, with the box "Also send to channel" (`RoomModel.alsoToRoom`,
-  `AlsoSendBox`): it follows the server's word until the person chooses. A message that comes back brings its box back.
+  `AlsoSendBox`): it follows the server's word until the person chooses. What goes with a message is read at the tap on
+  "Send"; a choice made after that, before the call has returned, is for the next one. A message that comes back brings its box back.
   The box is not on the disk. A reply that the room shows too is told of by its thread, or by the room once it was tried
   again there, never by both (`ReplyTellers`), and by neither when it fails in a page that the person has before their
   eyes (`RoomWriting.showsFailure`). `RoomWriting.wantsField` says that one came to write, until the field has the focus

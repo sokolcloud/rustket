@@ -73,6 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outside of its sheet. "Cancel" and Back close it.
 - Android app: "Also send to channel", ticked or cleared while your last reply is still
   being sent, stays as you set it for the next one.
+- Android app: with threads switched off on the server, a link to a reply that was also
+  sent to the channel, or a quote of it, leads to it there. It opened a page that closed
+  at once.
 
 ## [0.7.0] - 2026-12-30
 

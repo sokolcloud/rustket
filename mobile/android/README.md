@@ -653,7 +653,9 @@ time): it opens the room over the one on screen when it is another (through `ope
 already on the stack comes to the front instead), asks `Room.locate` when the place is not known,
 then opens the thread over the room when the message is a reply (Back returns to the room) and
 asks the thread's screen to show it, else the room's screen (a thread or the thread list over the
-room gives way). A step that fails ends the chain with its sentence and leaves the user on the
+room gives way). While threads are switched off on the server (`RoomHeader.threads`) no thread
+opens: the reply is looked for in the room (in its thread if that is on screen already), and where the room does not have
+it the notice says that threads are off, not that it was not found. A step that fails ends the chain with its sentence and leaves the user on the
 last screen that opened: the "Opening…" screen says why a room did not open, `MessageGone` from
 `locate` says "The message was not found: it was deleted or you cannot see it". Leaving the room
 ends the chain; a newer one replaces it. The app looks into no address: which link is a

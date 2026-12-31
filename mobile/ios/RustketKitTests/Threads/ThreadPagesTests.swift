@@ -389,6 +389,30 @@ final class ThreadPagesTests: ThreadTestCase {
         XCTAssertEqual(messages(), [])
     }
 
+    /// They were switched off while its page stands there: its own reply is shown there still, one of another thread in
+    /// the room.
+    func testLinksInAThreadWhileThreadsAreOff() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        for page in [room, thread] {
+            let now = page.room.snapshot()
+            try page.room.publish(Records.changed(now, header: Records.header(threads: false)))
+            try await waitUntil("off") { page.model.header?.threads == false }
+        }
+        names("r1", [room, thread]) { MessagePlace(threadId: "p", tsMs: 20) }
+        _ = await app.follow(link: "x", in: thread.model)
+        try await waitUntil("the way") { thread.model.reading.target != nil }
+        isAt(Self.general, Self.thread)
+        names("x1", [room, thread]) { MessagePlace(threadId: "q", tsMs: 50) }
+        room.room.onReveal { _ in .notLoaded }
+        _ = await app.follow(link: "x", in: thread.model)
+        try await waitUntil("the room") { app.places.count == 1 }
+        isAt(Self.general)
+        try await waitUntil("told") { app.messages.current != nil }
+        XCTAssertEqual(room.room.count("reveal x1"), 1)
+        XCTAssertEqual(messages(), [L10n.mobile_refusal_threads_off])
+    }
+
     func testALinkInAThreadThatLeadsNowhereLeavesOneThere() async throws {
         let room = try await enterRoom()
         let thread = try await enterThread(from: room)

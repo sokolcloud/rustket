@@ -270,11 +270,14 @@ public final class ReadingModel {
 
     /// Goes to a message of this room, however far back; the newest one counts. `isQuote`: a quote names it, which
     /// may be of any room. The list goes there once the room is before the person's eyes. `since`: the person has asked
-    /// for it then; nil: now. `atMs`: as for `MessageSeek`.
-    func show(_ message: String, isQuote: Bool = false, atMs: Int64? = nil, since: ListWishes.Moment? = nil) {
+    /// for it then; nil: now. `atMs`, `isOfThread`: as for `MessageSeek`.
+    func show(
+        _ message: String, isQuote: Bool = false, atMs: Int64? = nil, isOfThread: Bool = false,
+        since: ListWishes.Moment? = nil
+    ) {
         if let since, wishes.areOver(since: since) { return }
         if since == nil { stopSeek() }
-        look(for: Sought(message: message, isQuote: isQuote, atMs: atMs))
+        look(for: Sought(message: message, isQuote: isQuote, atMs: atMs, isOfThread: isOfThread))
     }
 
     private func look(for next: Sought) {
@@ -542,11 +545,12 @@ public final class ReadingModel {
     private func startSeek() {
         guard let calls, let sought, seekWaits, let newest, !newest.isUnreadable else { return }
         seekWaits = false
-        let seek = MessageSeek(calls: calls, clock: around.clock, tracker: tracker, log: log) { [weak self] in
-            self?.sought($0)
-        }
+        let seek = MessageSeek(
+            calls: calls, clock: around.clock, tracker: tracker, log: log,
+            hasThreads: { [weak self] in self?.newest?.header.threads ?? true },
+            ended: { [weak self] in self?.sought($0) })
         self.seek = seek
-        seek.start(sought.message, isQuote: sought.isQuote, atMs: sought.atMs)
+        seek.start(sought.message, isQuote: sought.isQuote, atMs: sought.atMs, isOfThread: sought.isOfThread)
         showSeek()
     }
 

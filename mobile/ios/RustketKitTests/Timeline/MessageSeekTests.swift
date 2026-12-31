@@ -332,6 +332,30 @@ final class MessageSeekTests: XCTestCase {
         XCTAssertFalse(room.calls.contains { $0.hasPrefix("reveal") })
     }
 
+    /// No page of a thread opens then: the reply is looked for here.
+    func testAReplyWhileThreadsAreOff() async throws {
+        try await open()
+        try room.publish(Records.changed(room.snapshot(), header: Records.header(threads: false)))
+        try await waitUntil("off") { model.header?.threads == false }
+        room.onLocate { _ in MessagePlace(threadId: "m-1", tsMs: 60_000) }
+        reading.show("m-60")
+        try await target()
+        try await list.go()
+        XCTAssertEqual(reading.lit, "m:m-60")
+        XCTAssertEqual(elsewhere, [])
+        XCTAssertEqual(room.count("reveal m-60"), 1)
+        // Its thread alone has it.
+        room.onReveal { _ in .notLoaded }
+        reading.show("reply")
+        try await waitUntil("the end") { !messages.isEmpty }
+        XCTAssertEqual(messages, [L10n.mobile_refusal_threads_off])
+        // It was sent to the room too, and was deleted.
+        room.onReveal { _ in .gone }
+        reading.show("reply")
+        try await waitUntil("the end of the next") { messages.count == 2 }
+        XCTAssertEqual(messages.last, L10n.mobile_show_gone)
+    }
+
     func testAMessageThatGoesBeforeItIsDrawn() async throws {
         try await open()
         let found = timeline(1...100)

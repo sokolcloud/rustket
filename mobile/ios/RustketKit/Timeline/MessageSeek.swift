@@ -25,29 +25,32 @@ final class MessageSeek {
     private let clock: ModelClock
     private let tracker: CallTracker
     private let log: @Sendable (String) -> Void
+    private let hasThreads: @MainActor () -> Bool
     private var ended: (@MainActor (End) -> Void)?
     /// Before pages are asked for again that the server refused as too many at once.
     private var rest: Task<Void, Never>?
 
-    /// `ended` is called once, never after `cancel()`.
+    /// `hasThreads`: the server has not switched them off. `ended` is called once, never after `cancel()`.
     init(
         calls: any RoomCalls, clock: ModelClock, tracker: CallTracker, log: @escaping @Sendable (String) -> Void,
+        hasThreads: @escaping @MainActor () -> Bool,
         ended: @escaping @MainActor (End) -> Void
     ) {
         self.calls = calls
         self.clock = clock
         self.tracker = tracker
         self.log = log
+        self.hasThreads = hasThreads
         self.ended = ended
     }
 
     /// `isQuote`: it is asked for by a quote, which may be of any room. `atMs`: it is known to be on this page, and when
-    /// it was sent.
-    func start(_ message: String, isQuote: Bool, atMs: Int64? = nil) {
+    /// it was sent; `isOfThread`: as for `load`.
+    func start(_ message: String, isQuote: Bool, atMs: Int64? = nil, isOfThread: Bool = false) {
         Task {
             // The core cannot be stopped, but an older one must not take the place of a newer one there.
             guard ended != nil else { return }
-            if let atMs { return await load(message, atMs: atMs) }
+            if let atMs { return await load(message, atMs: atMs, isOfThread: isOfThread) }
             let place: MessagePlace
             do {
                 place = try await tracker.run { [calls] in try await calls.locate(message) }
@@ -55,19 +58,26 @@ final class MessageSeek {
                 return failed("message not located", error, SeekRules.sentence(unlocated: error, isQuote: isQuote))
             }
             let thread = calls.tmid()
+            // While threads are off no page of one opens: a reply is looked for in the room.
+            let home = place.threadId == thread || hasThreads() ? place.threadId : nil
             // The first message of a thread is of the room, and shown here too.
-            guard place.threadId == thread || place.threadId == nil && message == thread else {
-                return end(.elsewhere(FoundElsewhere(message: message, atMs: place.tsMs, thread: place.threadId)))
+            guard home == thread || home == nil && message == thread else {
+                let isOfThread = home != place.threadId
+                return end(
+                    .elsewhere(
+                        FoundElsewhere(message: message, atMs: place.tsMs, thread: home, isOfThread: isOfThread)))
             }
-            await load(message, atMs: place.tsMs)
+            await load(message, atMs: place.tsMs, isOfThread: home != place.threadId)
         }
     }
 
-    private func load(_ message: String, atMs: Int64) async {
+    /// `isOfThread`: a reply that has no other page now. The room has it only if it was sent there too.
+    private func load(_ message: String, atMs: Int64, isOfThread: Bool) async {
         for waits in 0...JumpRules.mostWaits {
             guard ended != nil else { return }
             let answer = await reveal(message, atMs: atMs)
             switch answer.reveal {
+            case .success(.notLoaded) where isOfThread: return end(.none(L10n.mobile_refusal_threads_off))
             case .success(let reveal): return end(SeekRules.end(reveal, epoch: answer.epoch, version: answer.version))
             case .failure(let error):
                 if waits < JumpRules.mostWaits, case .rateLimited(let retryAfterMs) = error.info().kind {

@@ -3259,7 +3259,27 @@ next section.
   `CleartextNotAllowed`. A quote's tap uses the same two
   steps when its thread is not known; a search hit already carries
   `thread_id` and `ts_ms` and needs no `locate`. The link and the id reach
-  no error text; `LinkTarget` has no `Debug`.
+  no error text; `LinkTarget` has no `Debug`. While the header says that threads
+  are off (`RoomHeader.threads`), `open_thread` would refuse: a host then goes on
+  with `reveal` on the room's handle, whatever `thread_id` says. The room has a
+  reply only if it was sent there too, so `NotLoaded` for it then
+  means that threads are off, which is what a host says; `Gone` still means deleted.
+- `Room.thread_is_gone(thread_id) -> bool` on a handle of the room (or of a thread
+  of it) says whether a thread no longer exists, for a host that keeps something
+  of the person's in it and has no handle that would hear `on_closed(ThreadGone)`.
+  `locate` cannot tell: it answers `MessageGone` also for a first message that was
+  removed (`rm`), which Rocket.Chat keeps for the replies and whose thread still
+  takes some, and for one the user may not read. The rule is that of
+  `open_thread`: `true` only when the server says that there is no such message
+  (its bare failure, or a code that names a missing message) or that it stands in
+  another room; `false` for one that is there, removed or not, and without a
+  request while the room's loaded timeline or an open thread of the room holds it
+  (rows of the offline cache do not count). Everything else says nothing and is an
+  error, never `true` and never `MessageGone`: `NotAllowed`, a proxy's page, a
+  server's failure, an answer about another message (`Server`), `RateLimited`,
+  `NotConnected`, `NotSignedIn`. The bounds of the id, the cleartext rule, the
+  cancellation, the one `chat.getMessage` and what is logged (nothing) are those
+  of `locate`; it changes nothing.
 - A quote's tap: `Room.quote_target(message_id, quoted_message_id) ->
   Option<LinkTarget>` on the handle whose timeline shows the row
   `message_id` (on a thread's handle also its parent's row) answers where

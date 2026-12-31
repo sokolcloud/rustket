@@ -79,8 +79,8 @@ extension AppModel {
         guard !closed, navigator.path?.server == id, places.last == .chat(chat), let account = account(id)
         else { return }
         arrive(
-            Chat(rid: chat.rid, thread: found.thread), message: found.message, atMs: found.atMs, of: account,
-            isOver: true)
+            Chat(rid: chat.rid, thread: found.thread), message: found.message, atMs: found.atMs,
+            isOfThread: found.isOfThread, of: account, isOver: true)
     }
 
     /// Whatever ran before ends. Nil: the room is not on top.
@@ -148,10 +148,10 @@ extension AppModel {
     }
 
     /// Back to the room or the thread where it is open already, else to a new page. `opened`: the room, also for a thread
-    /// of it. `opener`: as for `RoomModel`; `atMs`: as for `MessageSeek`.
+    /// of it. `opener`: as for `RoomModel`; `atMs`, `isOfThread`: as for `MessageSeek`.
     private func arrive(
         _ chat: Chat, _ opened: OpenedRoom? = nil, by opener: String? = nil, message: String?, atMs: Int64? = nil,
-        of account: AccountModel, isOver: Bool, from start: Start? = nil
+        isOfThread: Bool = false, of account: AccountModel, isOver: Bool, from start: Start? = nil
     ) {
         // One from outside is entered anew, also when it was among those that are open.
         if !isOver, navigator.path != nil { navigator.path = nil }
@@ -163,7 +163,8 @@ extension AppModel {
         }
         account.rooms.letGo()
         guard let message, let room = openRooms.model(chat) else { return }
-        room.reading.show(message, atMs: atMs, since: start?.room === room ? start?.since : nil)
+        room.reading.show(
+            message, atMs: atMs, isOfThread: isOfThread, since: start?.room === room ? start?.since : nil)
     }
 
     /// The app goes to the background: a person who comes back finds the place that they left. What was tapped there

@@ -65,11 +65,13 @@ object ShowRules {
      * (the handle or its room ended: its closing says why) and `NotConnected` (the app went to
      * the background and stayed there, [SUSPENDED_WAIT_MS]) say nothing; any other error its own sentence (a page's error as
      * for loading older messages), with Retry for the network's, a time-out's and the server's.
+     * [ofThread]: a reply looked for in the room since threads are switched off; the room has it
+     * only if it was sent there too, so `NotLoaded` then says that they are off.
      */
-    fun after(outcome: Outcome): ShowStep = when (outcome) {
+    fun after(outcome: Outcome, ofThread: Boolean = false): ShowStep = when (outcome) {
         is Outcome.Answer -> when (outcome.reveal) {
             Reveal.SHOWN -> ShowStep.Scroll
-            Reveal.NOT_LOADED -> ShowStep.Tell(text("room_timeline.jump_not_loaded"))
+            Reveal.NOT_LOADED -> ShowStep.Tell(text(if (ofThread) "mobile.refusal.threads_off" else "room_timeline.jump_not_loaded"))
             Reveal.GONE -> ShowStep.Tell(text("mobile.show.gone"))
         }
         is Outcome.Failed -> when (outcome.error.kind) {
@@ -178,7 +180,8 @@ interface ShowSteps {
     /**
      * Shows [messageId] at [tsMs] on [room]'s screen ([threadId] null: closing a thread or the
      * thread list over it) or on the screen of its thread [threadId], opened over the room when
-     * it is not on screen. Ends when [room] leaves the screen.
+     * it is not on screen; with threads switched off on the server as with [threadId] null. Ends
+     * when [room] leaves the screen.
      */
     suspend fun reveal(room: OpenRoom, threadId: String?, messageId: String, tsMs: Long?)
 

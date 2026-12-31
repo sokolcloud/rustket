@@ -1508,15 +1508,16 @@ class AppCore(
 
         override suspend fun reveal(room: OpenRoom, threadId: String?, messageId: String, tsMs: Long?) {
             whileOn(room) {
-                if (threadId == null) {
+                val shown = ScreenRules.thread(navFlow.value)?.let { it.room == room && it.tmid == threadId } ?: false
+                // Switched off on the server, no thread opens: its reply is looked for in the room.
+                if (threadId == null || !shown && !sessionFlow.first { it?.key == room }!!.hasThreads()) {
                     // The room's own timeline: a thread or the thread list over it gives way, and the
                     // search goes behind it (Back from the room brings it back).
                     updateNav { if (it.room == room) ScreenRules.searchBehind(ScreenRules.uncovered(it).copy(thread = null, threadList = null)) else it }
-                    sessionFlow.first { it?.key == room }!!.show(messageId, tsMs)
+                    sessionFlow.first { it?.key == room }!!.show(messageId, tsMs, replyIn = threadId)
                 } else {
-                    val open = ScreenRules.thread(navFlow.value)
                     // A thread of the room on screen opens over it: Back returns to the room.
-                    if (open == null || open.room != room || open.tmid != threadId) openThread(room, threadId, ThreadFocus.None, threadId)
+                    if (!shown) openThread(room, threadId, ThreadFocus.None, threadId)
                     updateNav { if (it.room == room) ScreenRules.uncovered(it) else it }
                     threadSessionFlow.first { it?.key == room && it.thread?.tmid == threadId }!!.show(messageId, tsMs)
                 }
