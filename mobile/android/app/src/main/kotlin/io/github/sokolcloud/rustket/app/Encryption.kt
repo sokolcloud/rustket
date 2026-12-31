@@ -15,6 +15,7 @@ import io.github.sokolcloud.rustket.ffi.MessageRow
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
 import io.github.sokolcloud.rustket.ffi.RoomHeader
+import io.github.sokolcloud.rustket.ffi.RoomKeyState
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendEncryption
 import io.github.sokolcloud.rustket.ffi.UnencryptedReason
@@ -159,6 +160,12 @@ class QuestionArming(private val clock: () -> Long) {
 /** What the sheet says after an unlock that did not end with `Ok`, and whether the field is emptied. */
 data class UnlockOutcome(val said: LocalizedText, val detail: LocalizedText?, val clear: Boolean, val wrong: Boolean)
 
+/**
+ * Which sentences are true of the messages that are not shown ([EncryptionRules.hiddenWords]): that the
+ * [password] opens them, that they are [waiting] for the room's key; [oneLine]: whatever is said has one line.
+ */
+data class HiddenWords(val password: Boolean, val waiting: Boolean, val oneLine: Boolean)
+
 object EncryptionRules {
     /** Whether a gesture may close the passphrase sheet [s] ([SheetRules.closesByGesture]). */
     fun closesByGesture(s: UnlockState): Boolean = SheetRules.closesByGesture(s.busy, listOf(s.typed.value))
@@ -244,12 +251,23 @@ object EncryptionRules {
     }
 
     /**
-     * The placeholder of an encrypted message that is not shown as text, by why. [explained]: the
-     * room's body above the rows already says why (`RoomHeader.encryption.body`): a locked or
-     * waiting row is then the one short "Encrypted message", not a sentence repeated per row.
+     * What may be said in place of messages that are not shown, in a room whose key is [key] (null: not
+     * known), while the account's encryption is [account]. [explained]: the room's body above the rows
+     * already says why (`RoomHeader.encryption.body`).
      */
-    fun placeholder(reason: EncryptedReason, explained: Boolean = false): LocalizedText = when {
-        explained && (reason == EncryptedReason.LOCKED || reason == EncryptedReason.WAITING) -> text("e2e.encrypted_message")
+    fun hiddenWords(account: Encryption, key: RoomKeyState?, explained: Boolean): HiddenWords = HiddenWords(
+        password = !explained && account is Encryption.PassphraseNeeded,
+        waiting = !explained && key != RoomKeyState.ESTABLISHING,
+        oneLine = explained,
+    )
+
+    /**
+     * The placeholder of an encrypted message that is not shown as text, by why. A locked or waiting
+     * one is the short "Encrypted message" where [words] do not hold: the keys may only be loading, or
+     * the room's body says it once for all rows.
+     */
+    fun placeholder(reason: EncryptedReason, words: HiddenWords): LocalizedText = when {
+        reason == EncryptedReason.LOCKED && !words.password || reason == EncryptedReason.WAITING && !words.waiting -> text("e2e.encrypted_message")
         else -> fullPlaceholder(reason)
     }
 

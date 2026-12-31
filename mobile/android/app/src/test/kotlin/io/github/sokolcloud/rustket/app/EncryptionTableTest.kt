@@ -148,9 +148,12 @@ class EncryptionTableTest {
     @Test
     fun whatStandsForAnUnreadMessage() = table.run("placeholder") { case ->
         val reason = RuleTable.entry<EncryptedReason>(case.text("reason"))
-        val words = EncryptionRules.placeholder(reason, case.bool("explained")).key
-        (case.text("words") to case.bool("opensUnlock")) to
-            (words to one(states(case.text("state"))) { EncryptionRules.placeholderOpens(MessageBody.Encrypted(reason), it) })
+        val explained = case.bool("explained")
+        val key = case.textOrNull("key")?.let { RuleTable.entry<RoomKeyState>(it) }
+        (case.text("words") to case.bool("opensUnlock")) to one(states(case.text("state"))) {
+            EncryptionRules.placeholder(reason, EncryptionRules.hiddenWords(it, key, explained)).key to
+                EncryptionRules.placeholderOpens(MessageBody.Encrypted(reason), it)
+        }
     }
 
     @Test
@@ -238,8 +241,8 @@ class EncryptionTableTest {
         holds("lock", both(EncryptedMark.entries + null, yesNo)) {
             listOf(textOrNull("encrypted")?.let { RuleTable.entry<EncryptedMark>(it) }, bool("openLock"))
         }
-        holds("placeholder", both<Any?>(EncryptedReason.entries, yesNo, stateWords)) {
-            listOf(RuleTable.entry<EncryptedReason>(text("reason")), bool("explained"), text("state"))
+        holds("placeholder", both<Any?>(EncryptedReason.entries, yesNo, stateWords, RoomKeyState.entries + null)) {
+            listOf(RuleTable.entry<EncryptedReason>(text("reason")), bool("explained"), text("state"), textOrNull("key")?.let { RuleTable.entry<RoomKeyState>(it) })
         }
         holds("body", both(EncryptedBody.entries + null)) { listOf(textOrNull("body")?.let { RuleTable.entry<EncryptedBody>(it) }) }
         holds("tap", both(listOf("send", "retry"), listOf("closed", "open", null), listOf("encrypted", "readable"))) {

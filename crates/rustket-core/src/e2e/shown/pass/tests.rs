@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use serde_json::Value;
+
 use super::*;
 use crate::e2e::shown as mark;
 
@@ -68,6 +70,14 @@ async fn give_room_key(
 /// A read-only manager (E2E off, cached key, server unreachable) holding
 /// a room key for `rid`.
 async fn manager_with_key(rid: &str) -> (E2eManager, rocketchat::e2e::RoomKey, ServerUrl) {
+    let (mgr, server) = new_manager();
+    mgr.start().await.unwrap();
+    let key = add_room_key(&mgr, rid).await;
+    (mgr, key, server)
+}
+
+/// That manager before its start: no keys are loaded.
+fn new_manager() -> (E2eManager, ServerUrl) {
     use crate::secrets::SecretStore;
     let server = ServerUrl::parse("http://127.0.0.1:9").unwrap();
     let (_, private) = my_keys();
@@ -89,9 +99,7 @@ async fn manager_with_key(rid: &str) -> (E2eManager, rocketchat::e2e::RoomKey, S
             ..Default::default()
         },
     );
-    mgr.start().await.unwrap();
-    let key = add_room_key(&mgr, rid).await;
-    (mgr, key, server)
+    (mgr, server)
 }
 
 #[test]
@@ -778,6 +786,8 @@ fn seen(updated: i64, marker: &'static str) -> Seen {
         plain: false,
         epoch: 0,
         done: true,
+        kept: false,
+        closed: None,
         used: 0,
     }
 }
@@ -789,11 +799,11 @@ fn the_record_starts_over_at_its_bound() {
     let mut m = msg("b0", serde_json::json!({"t": "e2e"}));
     for i in 0..MAX_SEEN {
         m.id = format!("b{i}");
-        shown.record(&m, seen(1_000, DECRYPTED));
+        shown.record(&m, seen(1_000, DECRYPTED), false);
     }
     assert_eq!(shown.seen_lock().len(), MAX_SEEN);
     m.id = "one-more".into();
-    shown.record(&m, seen(1_000, DECRYPTED));
+    shown.record(&m, seen(1_000, DECRYPTED), false);
     assert_eq!(shown.seen_lock().len(), 1);
 }
 
@@ -805,7 +815,7 @@ fn the_least_recently_used_version_is_forgotten() {
     let mut m = msg("lru", serde_json::json!({"t": "e2e"}));
     for v in 0..MAX_VERSIONS as i64 {
         m.updated_at = rocketchat::RcDate::from_millis(v);
-        shown.record(&m, seen(v, DECRYPTED));
+        shown.record(&m, seen(v, DECRYPTED), false);
     }
     // Version 0 is looked up (shown), so version 1 is the least recently used.
     let base = m.clone();
@@ -817,7 +827,7 @@ fn the_least_recently_used_version_is_forgotten() {
     };
     assert!(verified(&shown, 0));
     m.updated_at = rocketchat::RcDate::from_millis(100);
-    shown.record(&m, seen(100, DECRYPTED));
+    shown.record(&m, seen(100, DECRYPTED), false);
     assert!(verified(&shown, 0), "used last: kept");
     assert!(verified(&shown, 100), "the new version");
     assert!(!verified(&shown, 1), "the least recently used: gone");
@@ -1895,3 +1905,5 @@ async fn a_mention_takes_the_name_of_a_loaded_author() {
         assert_eq!(pass(&mut ws).as_deref(), Some("Erin Fox"));
     }
 }
+
+mod kept;

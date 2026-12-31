@@ -44,14 +44,22 @@ public struct RowFormats: Equatable, Sendable, Unprinted {
     }
 }
 
+extension Encryption {
+    /// The account waits for its password: any other state opens the rows by itself, or not at all.
+    public var asksPassword: Bool {
+        if case .passphraseNeeded = self { true } else { false }
+    }
+}
+
 /// What the rows of one room depend on beside themselves. Another one builds all rows anew.
 public struct RowContext: Equatable, Sendable, Unprinted {
     let texts: Texts
     let formats: RowFormats
     /// The reader's user name: a mention of it stands out.
     let me: String?
-    /// The body above the rows says already why nothing can be read.
-    let isExplained: Bool
+    /// Whether the password would open what is locked, and whether what waits does so for the room's key.
+    /// Neither is said when the body above the rows says already why nothing can be read.
+    let saysPassword, saysWaiting: Bool
     /// Whether the reader can write here now: it says why a message was not sent.
     let send: SendAvailability
     /// Only then a message can be tried again.
@@ -63,12 +71,16 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     /// The start of the day it is.
     private let today: Date
 
-    /// `now` counts by its day alone.
-    public init(_ header: RoomHeader, formats: RowFormats, texts: Texts, me: String?, now: Date) {
+    /// `now` counts by its day alone. `asksPassword`: `Encryption.asksPassword` of the account.
+    public init(
+        _ header: RoomHeader, formats: RowFormats, texts: Texts, me: String?, now: Date, asksPassword: Bool = false
+    ) {
         self.texts = texts
         self.formats = formats
         self.me = me
-        isExplained = header.encryption.body != nil
+        let isExplained = header.encryption.body != nil
+        saysPassword = !isExplained && asksPassword
+        saysWaiting = !isExplained && header.encryption.key != .establishing
         send = header.send
         line = ComposerLine.of(header)
         canReact = header.canReact
@@ -79,7 +91,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
 
     public static func == (one: RowContext, other: RowContext) -> Bool {
         one.texts.language == other.texts.language && one.formats == other.formats && one.me == other.me
-            && one.isExplained == other.isExplained && one.send == other.send
+            && one.saysPassword == other.saysPassword && one.saysWaiting == other.saysWaiting
+            && one.send == other.send
             && one.line == other.line && one.canReact == other.canReact && one.isInThread == other.isInThread
             && one.today == other.today
     }
@@ -562,7 +575,7 @@ private struct RowBuilding {
             content.instead = [
                 .placeholder(
                     RowPlaceholder(
-                        text: texts.resolve(Self.text(reason, isExplained: context.isExplained)),
+                        text: texts.resolve(Self.text(reason, in: context)),
                         symbol: RowValue.isLocked(reason) ? .lock : .warning))
             ]
         case .removed:
@@ -663,10 +676,10 @@ private struct RowBuilding {
             actions: [retry, discard], waits: texts.resolve(L10n.mobile_room_sending))
     }
 
-    private static func text(_ reason: EncryptedReason, isExplained: Bool) -> LocalizedText {
+    private static func text(_ reason: EncryptedReason, in context: RowContext) -> LocalizedText {
         switch reason {
-        case .locked: return isExplained ? L10n.e2e_encrypted_message : L10n.e2e_msg_locked
-        case .waiting: return isExplained ? L10n.e2e_encrypted_message : L10n.e2e_msg_waiting
+        case .locked: return context.saysPassword ? L10n.e2e_msg_locked : L10n.e2e_encrypted_message
+        case .waiting: return context.saysWaiting ? L10n.e2e_msg_waiting : L10n.e2e_encrypted_message
         case .noKey: return L10n.e2e_msg_no_key
         case .keyError: return L10n.e2e_msg_key_error
         case .unsupported: return L10n.e2e_msg_unsupported

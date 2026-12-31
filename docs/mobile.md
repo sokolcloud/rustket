@@ -4779,7 +4779,7 @@ below).
 | `PassphraseToSave` | new keys were made on this device with a generated passphrase, the only way to open them on another device | show the passphrase (`encryption_passphrase`) until the person confirms (`encryption_passphrase_saved`); encrypted rooms work meanwhile |
 | `Ready` | the keys are loaded | nothing |
 | `ReadOnly` | the server turned encryption off while the device has the keys: old encrypted messages can be read, nothing is encrypted; a generated passphrase not saved yet is not offered meanwhile (the desktop's banner says "disabled") | nothing, or a note |
-| `Failed { failure, retrying }` | the keys could not be loaded: `Network`, `Server`, `Storage` (the device's secure storage), `KeysUnusable`, `Internal`; `retrying`: another attempt is scheduled by itself (5 s, doubling to 5 min; a resync retries too) | a line with the kind; a retry button (`encryption_retry`) when not `retrying` |
+| `Failed { failure, retrying }` | the keys could not be loaded: `Network`, `Server`, `Storage` (the device's secure storage), `KeysUnusable`, `Internal`; `retrying`: another attempt is scheduled by itself (5 s, doubling to 5 min; a resync retries too) or that attempt runs: it stays true from one try to the next | a line with the kind; a retry button (`encryption_retry`) when not `retrying` |
 
 `insecure` is true while `encryption` is not `Off` and the server's address
 is `http://` and not this device: the key backup and the room keys travel
@@ -4892,7 +4892,10 @@ What a host reads:
   key of this device opens it), `KeyError` (the key does not open it),
   `Unsupported` (a format this version cannot read, or nothing to decrypt),
   `TooLarge` (its encrypted part was larger than the app keeps). Show a
-  placeholder; `Waiting` and `Locked` change by themselves.
+  placeholder; `Waiting` and `Locked` change by themselves. Name the
+  passphrase only while the account's state is `PassphraseNeeded`, and the
+  missing key only while the room's `key` is not `Establishing`; else the
+  short `e2e.encrypted_message` (`placeholder` in Rule tables).
 - `MessageRow.encrypted`: the mark of a decrypted row (a small lock). A
   decrypted message is bounded as a plain one (Sizes of a row); its
   encrypted files are `Image` and `File` attachments with
@@ -4939,6 +4942,22 @@ header's `search` is `None` once that returned), `e2e.search_unknown`. The
 lists without a text work everywhere. The Android app forgets the words typed
 when the reason comes; under `Unknown` they wait and are asked when it goes.
 The handle's placeholder before the first timeline says nothing of it.
+
+What was open stays open while the keys are away. A resume makes a new
+manager, which opens nothing until its keys are loaded, and meanwhile the
+catch-up brings some messages a second time (a reaction, a read mark, a
+room's last message). The account's `Shown` therefore keeps the texts it
+opened (`Shown::keeping_texts`; at most 2,000 and 8 MiB, the oldest go
+first) and opens such a copy with them where the manager has no answer yet:
+only for the same message of the same room with the same envelope (compared
+by its SHA-256), so an edit is closed until the keys are there. Files deleted
+since and the note of an unencrypted part are those of the new copy. Once the
+keys are loaded the manager opens the row itself, and what it says it cannot
+open is closed and forgotten: also a row that an earlier manager opened
+itself, once a copy of it was opened with a kept text. The texts are in
+memory only; they go with the workspace (a sign-in, a sign-out, the removal)
+and with the process. The desktop keeps none: its one `Shown` serves all its
+accounts.
 
 A message is shown decrypted only when this account's `Shown` decrypted
 that version of it: marker fields a server message carries (any member can
@@ -9270,7 +9289,7 @@ rule changes, change the table and both rules.
 | `threads.json` | Threads and their list, in Kotlin (`ThreadRules`, `AlsoSendBox`, `ThreadListRules`) and in Swift (the same names) | `ThreadsTableTest`, `ThreadsTableTests` |
 | `save-button.json` | The button that sends or saves an edit, in Kotlin (`ButtonRules`, `Composer`) and in Swift (`RoomWriting`, `MessageEdit`) | `SaveButtonTest`, `SaveButtonTableTests` |
 | `people.json` | A person's card, its actions, a block and a report, in Kotlin (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`, `UserCardModel`) and in Swift (`CardRules`, `RoleRules`, `MemberRules`, `ReportRules`) | `PeopleTableTest`, `PeopleTableTests` |
-| `encryption.json` | End-to-end encryption's words, locks and actions, in Kotlin (`EncryptionRules`, `SendText`) | `EncryptionTableTest`; written for the iPhone app as well |
+| `encryption.json` | End-to-end encryption's words, locks and actions, in Kotlin (`EncryptionRules`, `SendText`) and in Swift (`RowContext`; only `placeholder` so far, without `opensUnlock`) | `EncryptionTableTest`, `RowValueTests` |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 | `files.json` | Pictures and files, looked at and sent, in Kotlin (`ImageBox`, `TapRules`, `Staging`, `AttachRules`, `FileRoute`, `SendSheet`, `UploadStrip`, `UploadTexts`) and in Swift (`PicturePlace`, `PictureLook`, `PictureTap`; only `place` and `picture` so far) | `FilesTableTest`, `FilesTableTests` |
 
@@ -9840,9 +9859,12 @@ still differs, its reader names the difference.
   `"closed"`, `"open"` or null, with its `words`; `note`: the line under the
   text.
 - `placeholder`, what stands for a message that is not shown
-  (`EncryptionRules.placeholder`, `placeholderOpens`): `reason`; `explained`:
-  the room's body says why; the account's `state`. `words`; `opensUnlock`: a
-  tap opens the passphrase sheet.
+  (`EncryptionRules.placeholder`, `hiddenWords`, `placeholderOpens`): `reason`; `explained`:
+  the room's body says why; the account's `state`; `key`: the room's
+  `RoomKeyState`, or null where it is not known. `words`: the password is
+  named only in the state `"passphraseNeeded"`, the wait for the key not
+  while `key` is `"establishing"`; `opensUnlock`: a tap opens the passphrase
+  sheet.
 - `body`, the room's body (`EncryptionRules.body`): `body`, or null for the
   messages as usual; `shows`: null, or `title`, `words`, `action` and `opens`.
 - `tap`, a text that is sent, or sent again (`tapped`: `"send"`, `"retry"`):

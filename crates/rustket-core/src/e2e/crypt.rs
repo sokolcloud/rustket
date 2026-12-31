@@ -179,7 +179,7 @@ impl<A: E2eApi> E2eManager<A> {
 
     // ----- decryption -----------------------------------------------------------
 
-    /// Decrypts an `e2e` message (cached by id + `_updatedAt`). The server's `e2e`
+    /// Decrypts an `e2e` message (cached by id, `_updatedAt` and envelope). The server's `e2e`
     /// and `md` fields are ignored; decrypted URLs are sanitized when
     /// [`E2eConfig::server_url`](super::E2eConfig::server_url) is set.
     pub fn decrypt_message(&self, msg: &Message) -> DecryptResult {
@@ -187,9 +187,6 @@ impl<A: E2eApi> E2eManager<A> {
             return DecryptResult::NotEncrypted;
         }
         let updated = msg.updated_at.as_ref().map(RcDate::timestamp_millis);
-        if let Some(hit) = lock(&self.inner.cache).get(&msg.rid, &msg.id, updated) {
-            return DecryptResult::Decrypted(hit);
-        }
         let content = match msg.encrypted_content() {
             // Nothing to decrypt (`shown::is_stub`), whatever the marks say.
             None => {
@@ -202,31 +199,23 @@ impl<A: E2eApi> E2eManager<A> {
             Some(Err(_)) => return DecryptResult::Failed(DecryptFailure::Malformed),
             Some(Ok(c)) => c,
         };
-        // Legacy v1 senders put the same ciphertext into `msg` as well.
-        let plaintext_edit = !msg.msg.is_empty()
-            && msg
-                .content
-                .as_ref()
-                .and_then(|c| c.get("ciphertext"))
-                .and_then(Value::as_str)
-                != Some(msg.msg.as_str());
+        let envelope = super::cache::digest(&content);
+        if let Some(hit) =
+            lock(&self.inner.cache).get(&msg.rid, &msg.id, updated, envelope.as_deref())
+        {
+            return DecryptResult::Decrypted(hit);
+        }
+        let plaintext_edit = plaintext_beside(msg);
         // An own message says nothing about the key: it went out with
         // whatever was the current one.
         let by_other = !msg.u.id.is_empty() && msg.u.id != self.inner.user_id;
         let mut result = self.decrypt_envelope(&msg.rid, &content, plaintext_edit, by_other);
-        if let DecryptResult::Decrypted(d) = &result
-            && let Some(server) = msg.attachments.as_deref()
-            && server
-                .iter()
-                .any(|a| a.kind.as_deref() == Some(REMOVED_FILE))
-        {
-            let mut c = (**d).clone();
-            substitute_removed_files(&mut c.message, server);
-            result = DecryptResult::Decrypted(Arc::new(c));
+        if let DecryptResult::Decrypted(d) = result {
+            result = DecryptResult::Decrypted(without_removed_files(d, msg));
         }
         match &result {
             DecryptResult::Decrypted(d) => {
-                lock(&self.inner.cache).insert(&msg.rid, &msg.id, updated, d.clone())
+                lock(&self.inner.cache).insert(&msg.rid, &msg.id, updated, envelope, d.clone())
             }
             DecryptResult::Pending => lock(&self.inner.cache).mark_pending(&msg.rid, &msg.id),
             _ => {}
@@ -338,15 +327,43 @@ impl<A: E2eApi> E2eManager<A> {
     }
 }
 
+/// Whether `m` carries readable text beside its envelope (a plaintext edit,
+/// §11.14). Legacy v1 senders put the ciphertext into `msg` as well, or only
+/// there: that is no such text.
+pub(super) fn plaintext_beside(m: &Message) -> bool {
+    m.content.as_ref().is_some_and(|c| {
+        !m.msg.is_empty() && c.get("ciphertext").and_then(Value::as_str) != Some(m.msg.as_str())
+    })
+}
+
 /// `type` of the placeholder the server puts in place of a deleted file.
 const REMOVED_FILE: &str = "removed-file";
+
+/// `content` as the copy `msg` shows it: without the files the server deleted
+/// since ([`substitute_removed_files`]).
+pub(super) fn without_removed_files(
+    content: Arc<DecryptedContent>,
+    msg: &Message,
+) -> Arc<DecryptedContent> {
+    let server = msg.attachments.as_deref().unwrap_or_default();
+    if !server
+        .iter()
+        .any(|a| a.kind.as_deref() == Some(REMOVED_FILE))
+    {
+        return content;
+    }
+    let mut c = (*content).clone();
+    substitute_removed_files(&mut c.message, server);
+    Arc::new(c)
+}
 
 /// Deleted files (§7.7): the server replaces file attachments with
 /// `removed-file` placeholders but keeps the encrypted content, so the decrypted
 /// file attachments become placeholders (web `decryptMessageContent`) and the
 /// deleted files are dropped from `files`/`file`. A placeholder is made here
 /// with its type and file id only: nothing else of the server's attachment is
-/// part of the decrypted message.
+/// part of the decrypted message. A payload it was applied to can be given
+/// again, with a later copy's attachments.
 fn substitute_removed_files(message: &mut DecryptedMessage, server: &[MessageAttachment]) {
     let removed: Vec<&MessageAttachment> = server
         .iter()

@@ -212,7 +212,7 @@ pub(super) fn spawn(
         life: LifeState::starting(&app.net),
         view: ViewState::new(shared.filter()),
         cache: CacheState::default(),
-        e2e: E2eState::default(),
+        e2e: E2eState::new(),
         calls: CallsState::default(),
         kept: KeptState::default(),
         offline: app.offline.clone(),
@@ -489,6 +489,7 @@ impl Actor {
         own::workspace_replaced(self);
         push::workspace_replaced(self);
         e2e::files::workspace_replaced(self);
+        self.e2e.shown.forget_texts();
         calls::workspace_replaced(self);
         kept::workspace_replaced(self);
         self.epoch += 1;
@@ -941,7 +942,7 @@ pub(super) mod tests {
             life: LifeState::default(),
             view: ViewState::new(shared.filter()),
             cache: CacheState::default(),
-            e2e: E2eState::default(),
+            e2e: E2eState::new(),
             calls: CallsState::default(),
             kept: KeptState::default(),
             offline: app.offline.clone(),

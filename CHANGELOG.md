@@ -101,6 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: a message that you send while the room shows the closed lock is never sent
   unencrypted. When the encryption ends at that moment, the text comes back into the
   field and the app says why.
+- Android app: when you come back to the app, the newest messages of an encrypted room
+  no longer close for a moment.
+- Android app: an encrypted message that is not shown yet says "Enter your E2E password
+  to read it" only when the app really needs the password. It said so also while the
+  keys were loading.
+- Desktop and Android apps: a message in the oldest encrypted format no longer carries the
+  note that a part of it was not encrypted.
 
 ## [0.7.0] - 2026-12-30
 

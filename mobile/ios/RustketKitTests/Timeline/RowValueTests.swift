@@ -93,12 +93,32 @@ final class RowValueTests: XCTestCase {
             (.tooLarge, L10n.e2e_encrypted_message, .warning, false),
         ]
         for (reason, text, symbol, isLocked) in reasons {
-            XCTAssertEqual(placeholder(.encrypted(reason: reason)), part(text, symbol))
+            let asked = R.context(account: .passphraseNeeded(lastWrong: false))
+            XCTAssertEqual(placeholder(.encrypted(reason: reason), asked), part(text, symbol))
             XCTAssertEqual(RowValue(R.row(.encrypted(reason: reason)), in: R.context()).isLocked, isLocked)
             // A body above says why: the short word for what it explains.
-            let explained = placeholder(.encrypted(reason: reason), R.context(body: .enterPassphrase))
+            let body = R.context(body: .enterPassphrase, account: .passphraseNeeded(lastWrong: false))
+            let explained = placeholder(.encrypted(reason: reason), body)
             XCTAssertEqual(explained, part(isLocked ? L10n.e2e_encrypted_message : text, symbol))
         }
+        // Another state of the account or of the room's key builds the rows anew.
+        XCTAssertNotEqual(R.context(account: .loading), R.context(account: .passphraseNeeded(lastWrong: true)))
+        XCTAssertNotEqual(R.context(key: .establishing), R.context(key: .waitingKeys))
+    }
+
+    /// `mobile/rules/encryption.json`, `placeholder`, which holds Android's rows too.
+    func testAPlaceholderSaysOnlyWhatIsTrue() throws {
+        let cases = try PlaceholderCase.read()
+        for one in cases {
+            // Where the table knows no key (Android's searches) a room's header says `off`.
+            let context = R.context(
+                body: one.explained ? .waitingKeys : nil, key: one.key ?? .off, account: one.state)
+            let shown = face(R.row(.encrypted(reason: one.reason)), context).parts.last
+            guard case .placeholder(let placeholder)? = shown else { return XCTFail("no placeholder") }
+            XCTAssertEqual(
+                placeholder.text, Texts.english.resolve(LocalizedText(key: one.words, args: [])), one.name)
+        }
+        XCTAssertEqual(cases.count, 588)
     }
 
     func testReactionsAndTheThread() {

@@ -17,24 +17,25 @@ enum RowRecords {
 
     static func header(
         body: EncryptedBody? = nil, send: SendAvailability = .allowed, encrypted: Bool = false,
-        canReact: Bool = true
+        canReact: Bool = true, key: RoomKeyState = .off
     ) -> RoomHeader {
         RoomHeader(
             name: "general", kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: canReact, dmStatus: nil,
             threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: nil,
             detailsDigest: 0,
             encryption: RoomEncryption(
-                encrypted: encrypted || body != nil, key: .off, body: body, sending: .off))
+                encrypted: encrypted || body != nil, key: key, body: body, sending: .off))
     }
 
     static func context(
         me: String? = "maya", body: EncryptedBody? = nil, formats: RowFormats = formats(), texts: Texts = .english,
         now: Int64 = at, send: SendAvailability = .allowed, encrypted: Bool = false,
-        canReact: Bool = true
+        canReact: Bool = true, key: RoomKeyState = .off, account: Encryption = .ready
     ) -> RowContext {
         RowContext(
-            header(body: body, send: send, encrypted: encrypted, canReact: canReact), formats: formats, texts: texts,
-            me: me, now: Date(timeIntervalSince1970: Double(now) / 1000))
+            header(body: body, send: send, encrypted: encrypted, canReact: canReact, key: key), formats: formats,
+            texts: texts, me: me, now: Date(timeIntervalSince1970: Double(now) / 1000),
+            asksPassword: account.asksPassword)
     }
 
     static func author(_ name: String = "Bob", username: String? = "bob", isMe: Bool = false) -> Author {

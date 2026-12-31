@@ -1161,6 +1161,11 @@ Rustket deviations (hardening):
 - Keep the raw encrypted message and store the decrypted result next to it (e.g. a
   `DecryptedContent` in the timeline store keyed by message id + `_updatedAt`), so that messages can
   be re-decrypted when a key arrives later and edits invalidate the cache.
+- The mobile apps make a new key manager with every return to the app. Their account keeps the texts it
+  opened (`Shown::keeping_texts`, in memory, bounded) by room, id and a digest of the envelope, and opens
+  a copy with the same envelope from them while the keys are away; the manager opens it again itself once
+  it can. The desktop keeps none.
+- A v1 message whose ciphertext stands only in `msg` carries no unencrypted text: no note (§11.14).
 - Ignore the server's `e2e` field; decide by `t == 'e2e'` and content presence.
 - Parse markdown from the decrypted `msg` client-side; ignore any server `md` on e2e messages (§4).
   Likewise ignore server `blocks` and `urls`, and keep server `attachments` only when the payload
@@ -1668,7 +1673,7 @@ with `crates/rustket` (which matches `SessionEvent` exhaustively and calls the e
 - `{rid}/e2e.keyRequest` is subscribed by `watch_room` but no `SessionEvent` variant was added
   (it would break exhaustive matches downstream): it arrives as `SessionEvent::Unknown` and is
   decoded with `rocketchat::e2e::RoomE2eKeyRequest::from_event`.
-- Core: the decrypt cache is keyed by `(rid, message id, _updatedAt)`; instead of
+- Core: the decrypt cache is keyed by `(rid, message id, _updatedAt)` and a digest of the envelope; instead of
   `Decrypted{rid, ids}` the manager emits `E2eEvent::KeysChanged { rid, pending }` (ids that came
   back `Pending` before) and the UI re-runs `decrypt_message`. The REST calls the manager needs are
   behind the `E2eApi` trait (implemented by `RestClient`) for the state machine tests.
@@ -1699,7 +1704,7 @@ src/e2e/store.rs      SecretStore keys: rustket-e2e:<server_id>:<user_id>:privat
 src/e2e/room.rs       RoomCrypto { state, current: Option<RoomKey>, old: Vec<(kid, Option<RoomKey>)> }
                       handshake / on_subscription / on_room / accept-or-reject; one tokio Mutex per room
 src/e2e/distribution.rs   10 s loop (§7.4), started on Ready, stopped on stop()
-src/e2e/cache.rs      decrypted content keyed by (message id, _updatedAt); invalidated on key arrival/edit
+src/e2e/cache.rs      decrypted content keyed by (message id, _updatedAt, envelope); invalidated on key arrival/edit
 ```
 
 Integration points: `sync.rs`/`timeline.rs` call `decrypt_message` for `t == 'e2e'` and render

@@ -1,11 +1,13 @@
 //! Decrypted message contents keyed by `(room id, message id)`, each with the
-//! `_updatedAt` it was decrypted at: an edit changes `_updatedAt`, so it misses
-//! the cache and its decryption replaces the older version. Only successful
-//! decryptions are cached; messages that could not be decrypted yet are
-//! remembered per room so a key arrival can name them.
+//! `_updatedAt` it was decrypted at and the digest of its envelope: an edit
+//! changes them, so it misses the cache and its decryption replaces the older
+//! version. Only successful decryptions are cached; messages that could not be
+//! decrypted yet are remembered per room so a key arrival can name them.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+
+use rocketchat::e2e::{EncryptedContent, Sha256Hasher};
 
 use super::DecryptedContent;
 
@@ -19,20 +21,48 @@ const MAX_PENDING_PER_ROOM: usize = 1000;
 
 type Key = (String, String);
 
-/// A decrypted content and the `_updatedAt` it was decrypted at.
+/// A decrypted content, the `_updatedAt` it was decrypted at and the
+/// [`digest`] of the envelope it came from.
 #[derive(Debug)]
 struct Entry {
     updated_at: Option<i64>,
+    envelope: Option<String>,
     value: Arc<DecryptedContent>,
     bytes: u64,
 }
 
 /// What an entry holds: the content's struct, the plaintext's gate weight
 /// (at least one value) and the key id.
-fn entry_bytes(c: &DecryptedContent) -> u64 {
+pub(super) fn entry_bytes(c: &DecryptedContent) -> u64 {
     std::mem::size_of::<DecryptedContent>() as u64
         + u64::from(c.message.weight).max(rocketchat::bound::VALUE_COST as u64)
         + c.kid.as_ref().map_or(0, |k| k.len() as u64)
+}
+
+/// SHA-256 of an envelope as the decryption reads it, so that a v1
+/// ciphertext is the same one in `msg` and in `content`. `None`: nothing in
+/// it can be opened.
+pub(super) fn digest(c: &EncryptedContent) -> Option<String> {
+    let (version, kid, iv, ciphertext) = match c {
+        EncryptedContent::V1 {
+            kid,
+            iv,
+            ciphertext,
+        } => ("v1", kid, iv, ciphertext),
+        EncryptedContent::V2 {
+            kid,
+            iv,
+            ciphertext,
+        } => ("v2", kid, iv, ciphertext),
+        EncryptedContent::Unsupported { .. } => return None,
+    };
+    let mut h = Sha256Hasher::new();
+    for part in [version.as_bytes(), kid.as_bytes(), iv, ciphertext] {
+        // With its length: no two envelopes run into the same bytes.
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    Some(h.finish_hex())
 }
 
 #[derive(Debug)]
@@ -68,10 +98,11 @@ impl DecryptCache {
         rid: &str,
         id: &str,
         updated_at: Option<i64>,
+        envelope: Option<&str>,
     ) -> Option<Arc<DecryptedContent>> {
         self.entries
             .get(&(rid.to_owned(), id.to_owned()))
-            .filter(|e| e.updated_at == updated_at)
+            .filter(|e| e.updated_at == updated_at && e.envelope.as_deref() == envelope)
             .map(|e| e.value.clone())
     }
 
@@ -80,6 +111,7 @@ impl DecryptCache {
         rid: &str,
         id: &str,
         updated_at: Option<i64>,
+        envelope: Option<String>,
         value: Arc<DecryptedContent>,
     ) {
         if let Some(p) = self.pending.get_mut(rid) {
@@ -90,6 +122,7 @@ impl DecryptCache {
         self.bytes += bytes;
         let entry = Entry {
             updated_at,
+            envelope,
             value,
             bytes,
         };
@@ -182,13 +215,13 @@ mod tests {
     #[test]
     fn an_edit_replaces_the_older_version() {
         let mut c = DecryptCache::new(10);
-        c.insert("r", "a", Some(1), content("a1"));
-        c.insert("r", "b", None, content("b"));
-        c.insert("r", "a", Some(2), content("a2"));
+        c.insert("r", "a", Some(1), None, content("a1"));
+        c.insert("r", "b", None, None, content("b"));
+        c.insert("r", "a", Some(2), None, content("a2"));
         assert_eq!(c.len(), 2);
         assert_eq!(c.order.len(), 2);
-        assert!(c.get("r", "a", Some(1)).is_none());
-        assert_eq!(c.get("r", "a", Some(2)).unwrap().message.text(), "a2");
+        assert!(c.get("r", "a", Some(1), None).is_none());
+        assert_eq!(c.get("r", "a", Some(2), None).unwrap().message.text(), "a2");
         assert_eq!(c.order.back(), Some(&("r".to_owned(), "a".to_owned())));
         assert_eq!(c.bytes, recount(&c));
     }
@@ -200,17 +233,17 @@ mod tests {
         const MIB: u32 = 1024 * 1024;
         let mut c = DecryptCache::default();
         for n in 0..10 {
-            c.insert("r", &format!("m{n}"), None, weighed("x", 8 * MIB));
+            c.insert("r", &format!("m{n}"), None, None, weighed("x", 8 * MIB));
             assert_eq!(c.bytes, recount(&c));
         }
         assert!(c.bytes <= MAX_BYTES);
         assert_eq!(c.len(), 7);
-        assert!(c.get("r", "m2", None).is_none() && c.get("r", "m3", None).is_some());
-        c.insert("r", "m5", Some(1), weighed("y", MIB));
+        assert!(c.get("r", "m2", None, None).is_none() && c.get("r", "m3", None, None).is_some());
+        c.insert("r", "m5", Some(1), None, weighed("y", MIB));
         assert_eq!(c.bytes, recount(&c));
-        c.insert("r", "big", None, weighed("z", 80 * MIB));
+        c.insert("r", "big", None, None, weighed("z", 80 * MIB));
         assert_eq!(c.len(), 1);
-        assert!(c.get("r", "big", None).is_some());
+        assert!(c.get("r", "big", None, None).is_some());
         assert_eq!(c.bytes, recount(&c));
         c.clear();
         assert_eq!(c.bytes, 0);
@@ -220,14 +253,15 @@ mod tests {
     fn keyed_by_id_and_updated_at_with_eviction() {
         let mut c = DecryptCache::new(2);
         c.mark_pending("r", "a");
-        c.insert("r", "a", Some(1), content("a1"));
+        c.insert("r", "a", Some(1), None, content("a1"));
         assert!(c.take_pending("r").is_empty());
-        assert_eq!(c.get("r", "a", Some(1)).unwrap().message.text(), "a1");
-        assert!(c.get("r", "a", Some(2)).is_none());
-        c.insert("r", "b", None, content("b"));
-        c.insert("r", "c", None, content("c"));
+        assert!(c.get("r", "a", Some(1), Some("another envelope")).is_none());
+        assert_eq!(c.get("r", "a", Some(1), None).unwrap().message.text(), "a1");
+        assert!(c.get("r", "a", Some(2), None).is_none());
+        c.insert("r", "b", None, None, content("b"));
+        c.insert("r", "c", None, None, content("c"));
         assert_eq!(c.len(), 2);
-        assert!(c.get("r", "a", Some(1)).is_none());
+        assert!(c.get("r", "a", Some(1), None).is_none());
         c.mark_pending("r", "x");
         c.mark_pending("r", "y");
         assert_eq!(c.take_pending("r"), ["x", "y"]);

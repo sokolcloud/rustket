@@ -387,6 +387,7 @@ struct RowsLook: Equatable {
     private let language: TextLanguage
     private let formats: RoomFormats
     private let me: String?
+    private let asksPassword: Bool
     private let day: Date
 
     @MainActor
@@ -395,14 +396,17 @@ struct RowsLook: Equatable {
         calendar.timeZone = RowClock.zone
         (language, self.formats) = (texts.language, formats)
         me = account.state.me?.username ?? account.info.username
+        asksPassword = account.state.encryption.asksPassword
         day = calendar.startOfDay(for: RowClock.now)
     }
 
     func setting(_ texts: Texts) -> TimelineSetting {
-        let (rows, me) = (formats.rows, me)
+        let (rows, me, asksPassword) = (formats.rows, me, asksPassword)
         return TimelineSetting(
             zone: RowClock.zone, now: { RowClock.now },
-            rows: { RowContext($0, formats: rows, texts: texts, me: me, now: RowClock.now) })
+            rows: {
+                RowContext($0, formats: rows, texts: texts, me: me, now: RowClock.now, asksPassword: asksPassword)
+            })
     }
 }
 

@@ -127,7 +127,7 @@ object SpokenRules {
     /**
      * What is said of a message the screen went to, or that the user showed: its [author], then
      * [instead] when given (the line of a collapsed row), else its text; a body that is no text
-     * by its placeholder; without any text the first attachment, by its caption, its name or its
+     * by its placeholder (of [words]); without any text the first attachment, by its caption, its name or its
      * kind. A spoiler is said as [spoiler], never its text (null: the user revealed it); a time
      * as [formatTime] gives it.
      */
@@ -138,16 +138,17 @@ object SpokenRules {
         blocks: List<RichBlock>?,
         attachments: List<AttachmentNode>,
         spoiler: String?,
+        words: HiddenWords,
         formatTime: (Long) -> String,
         resolve: (LocalizedText) -> String,
     ): String {
-        fun words(b: List<RichBlock>?): String? = b.orEmpty().joinToString(" ") { block ->
+        fun spokenOf(b: List<RichBlock>?): String? = b.orEmpty().joinToString(" ") { block ->
             if (spoiler == null) RichRules.spokenShown(block.runs, formatTime) else RichRules.spokenHidden(block.runs, spoiler, formatTime)
         }.let(::said)
         val what = instead ?: when (body) {
             is MessageBody.System -> resolve(body.text)
-            is MessageBody.Encrypted, MessageBody.Removed -> RowTexts.placeholder(body)?.let(resolve)
-            is MessageBody.Rich -> words(blocks) ?: attachments.firstNotNullOfOrNull { attachment(it, ::words, resolve) }
+            is MessageBody.Encrypted, MessageBody.Removed -> RowTexts.placeholder(body, words)?.let(resolve)
+            is MessageBody.Rich -> spokenOf(blocks) ?: attachments.firstNotNullOfOrNull { attachment(it, ::spokenOf, resolve) }
         }
         return listOfNotNull(said(author), what?.let(::said)).joinToString(": ")
     }

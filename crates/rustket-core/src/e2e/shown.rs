@@ -20,10 +20,13 @@
 //!   sanitizing, the room list's preview rule, the facade's present rows).
 //!
 //! [`Shown`] performs the in-place decryption (`process*`) and holds the
-//! record of what it processed; one instance per account.
+//! record of what it processed; one instance per account. One made by
+//! [`Shown::keeping_texts`] also keeps the texts a manager opened (`kept`),
+//! so that a copy of an open message opens while the keys are away.
 
 use std::sync::OnceLock;
 
+mod kept;
 mod pass;
 
 pub use pass::{

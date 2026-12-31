@@ -18,7 +18,10 @@
 //! from the payload; one of a message that was not encrypted brings the
 //! same note.
 //! Messages that could not be decrypted yet are tried again when keys change
-//! ([`Shown::keys_changed`]).
+//! ([`Shown::keys_changed`]). An instance that keeps texts
+//! ([`Shown::keeping_texts`]) opens a copy of a message that a manager
+//! opened before while there is no manager, or none with the key yet; that
+//! row is tried again as well, so the manager still opens it itself.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,14 +31,15 @@ use rocketchat::ServerUrl;
 use rocketchat::bound::text::{cut_copy, text_cut};
 use rocketchat::e2e::DecryptedMessage;
 use rocketchat::models::{Message, MessageAttachment};
-use serde_json::Value;
 
+use super::kept::Kept;
 use super::{
     DECRYPTED, DECRYPTED_PLAINTEXT, KEY_ERROR, LOCKED, NO_KEY, UNSUPPORTED, WAITING,
     envelope_marks, has_marker_prefix, marker_and_tag, merge_payload_marks, stored_by,
 };
 use crate::Workspace;
 use crate::deeplink::Addresses;
+use crate::e2e::crypt::{plaintext_beside, without_removed_files};
 use crate::e2e::{DecryptFailure, DecryptResult, E2eManager};
 
 mod names;
@@ -55,6 +59,12 @@ struct Seen {
     epoch: u64,
     /// Decrypted with all its quotes resolved: never processed again.
     done: bool,
+    /// Opened with a text kept from an earlier manager ([`Kept`]): never
+    /// `done`.
+    kept: bool,
+    /// The epoch and the marker of the last copy of this version that could
+    /// not be opened, while the record is a decrypted copy's.
+    closed: Option<(u64, &'static str)>,
     /// The use counter at the last lookup or write (the least recently used
     /// version is forgotten first).
     used: u64,
@@ -104,6 +114,8 @@ static NEXT_TAG: AtomicU64 = AtomicU64::new(1);
 /// the server stored, and one another instance wrote, is never believed by
 /// [`Self::is_decrypted`], and a message carrying another instance's marker
 /// is processed from its envelope as if it came from the server.
+///
+/// One made by [`Self::keeping_texts`] also keeps the texts managers opened.
 #[derive(Debug)]
 pub struct Shown {
     seen: Mutex<HashMap<(String, String), Versions>>,
@@ -114,6 +126,9 @@ pub struct Shown {
     /// Lookup counter for [`Seen::used`].
     uses: AtomicU64,
     tag: u64,
+    /// The texts opened before ([`Shown::keeping_texts`]); `None`: none is
+    /// ever kept.
+    kept: Option<Mutex<Kept>>,
 }
 
 impl Default for Shown {
@@ -511,7 +526,16 @@ pub enum State {
     Raw,
 }
 
+/// What an envelope gave: the manager's answer, or a kept text in place of
+/// an answer it cannot give yet.
+struct Opened {
+    result: DecryptResult,
+    kept: bool,
+}
+
 impl Shown {
+    /// Keeps no texts: for an instance that serves several accounts, where a
+    /// server's message must never open with another account's text.
     pub fn new() -> Self {
         Self {
             seen: Mutex::default(),
@@ -519,7 +543,83 @@ impl Shown {
             forgotten: AtomicU64::new(0),
             uses: AtomicU64::new(1),
             tag: NEXT_TAG.fetch_add(1, Ordering::Relaxed),
+            kept: None,
         }
+    }
+
+    /// Keeps the texts that managers open (at most 2,000 and 8 MiB, the
+    /// oldest go first), so that a copy of an open message with the same
+    /// room, id and envelope opens while there is no manager, or none with
+    /// the key yet. For an instance of one account only, which calls
+    /// [`Self::forget_texts`] when the account becomes somebody else's.
+    pub fn keeping_texts() -> Self {
+        Self {
+            kept: Some(Mutex::default()),
+            ..Self::new()
+        }
+    }
+
+    /// Drops every kept text ([`Self::keeping_texts`]).
+    pub fn forget_texts(&self) {
+        if let Some(mut kept) = self.kept_lock() {
+            kept.clear();
+        }
+    }
+
+    fn kept_lock(&self) -> Option<MutexGuard<'_, Kept>> {
+        let kept = self.kept.as_ref()?;
+        Some(kept.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// What the envelope of `raw` (a copy as the server sends it) gives now,
+    /// `answer` being the manager's (`None`: there is no manager). What a
+    /// manager opened is kept, what it says it cannot open is dropped.
+    fn open(&self, raw: &Message, answer: Option<DecryptResult>) -> Opened {
+        let mut opened = Opened {
+            result: answer.unwrap_or(DecryptResult::Pending),
+            kept: false,
+        };
+        let Some(mut kept) = self.kept_lock() else {
+            return opened;
+        };
+        match &opened.result {
+            DecryptResult::Decrypted(d) => kept.keep(raw, d),
+            // What is kept of another version still opens that one.
+            DecryptResult::Failed(_) => {
+                if kept.find(raw).is_some() {
+                    kept.forget(raw);
+                }
+            }
+            DecryptResult::Pending => {
+                if let Some(d) = kept.find(raw) {
+                    opened.result = DecryptResult::Decrypted(d);
+                    opened.kept = true;
+                }
+            }
+            DecryptResult::NotEncrypted => {}
+        }
+        opened
+    }
+
+    /// Whether `m`, whose record is `prior`, stays as it is although nothing
+    /// opens it now: it is shown decrypted, and this instance keeps texts
+    /// (its own is no longer among them). Asked once per epoch.
+    fn stays_open(
+        &self,
+        m: &Message,
+        prior: Option<Seen>,
+        result: &DecryptResult,
+        epoch: u64,
+    ) -> bool {
+        let Some(prior) = prior.filter(|s| {
+            self.kept.is_some()
+                && matches!(result, DecryptResult::Pending)
+                && is_decrypted_marker(s.marker)
+        }) else {
+            return false;
+        };
+        self.record(m, Seen { epoch, ..prior }, false);
+        true
     }
 
     fn next_use(&self) -> u64 {
@@ -622,6 +722,19 @@ impl Shown {
         })
     }
 
+    /// Whether `m` is a copy that this instance could not open in this epoch
+    /// while another copy of its version is shown decrypted (the record is
+    /// that one's, [`Self::record`]).
+    fn stays_closed(&self, m: &Message, updated: Option<i64>, epoch: u64) -> bool {
+        let Some(marker) = self.own_marker(m) else {
+            return false;
+        };
+        self.seen_lock()
+            .get(&(m.rid.clone(), m.id.clone()))
+            .and_then(|v| v.iter().find(|s| s.updated == updated))
+            .is_some_and(|s| s.closed == Some((epoch, marker)))
+    }
+
     /// Whether `m` is shown decrypted (verified, [`Self::verified_marker`]):
     /// the test that decides whether its text may be shown as decrypted.
     pub fn is_decrypted(&self, m: &Message) -> bool {
@@ -667,7 +780,8 @@ impl Shown {
         m.e2e = Some(stored_by(kind, self.tag));
     }
 
-    fn record(&self, m: &Message, seen: Seen) {
+    /// `failed`: a manager said that it cannot open the message.
+    fn record(&self, m: &Message, seen: Seen, failed: bool) {
         let mut table = self.seen_lock();
         if table.len() >= MAX_SEEN {
             table.clear();
@@ -681,9 +795,15 @@ impl Shown {
             // Another copy of this version (a panel list, the thread view) is
             // shown decrypted: keep that record, so its plaintext is never
             // mistaken for a server message. Copies that are not decrypted hold
-            // no plaintext.
-            Some(old) if is_decrypted_marker(old.marker) && !is_decrypted_marker(seen.marker) => {
+            // no plaintext. A row opened with a kept text gives way to the
+            // manager's answer.
+            Some(old)
+                if is_decrypted_marker(old.marker)
+                    && !is_decrypted_marker(seen.marker)
+                    && !(old.kept && failed) =>
+            {
                 old.used = seen.used;
+                old.closed = Some((seen.epoch, seen.marker));
             }
             Some(old) => *old = seen,
             None => {
@@ -783,7 +903,11 @@ impl Shown {
             // processed from the envelope as a server message.
             *m = raw_view(m);
         }
-        let prior = self.prior_record(m, updated).or_else(|| {
+        let recorded = self.prior_record(m, updated);
+        if recorded.is_none() && self.stays_closed(m, updated, epoch) {
+            return false;
+        }
+        let prior = recorded.or_else(|| {
             // Processed by this instance, but the record is gone.
             self.own_marker(m).map(|marker| Seen {
                 updated,
@@ -791,36 +915,35 @@ impl Shown {
                 plain: marker == DECRYPTED_PLAINTEXT,
                 epoch: 0,
                 done: false,
+                kept: false,
+                closed: None,
                 used: 0,
             })
         });
         // The attachments are still the server's (not yet replaced by a
         // decrypted payload and local quotes in an earlier pass).
         let server_attachments = prior.is_none_or(|s| !is_decrypted_marker(s.marker));
-        let (result, mut plain) = match prior {
+        let decrypt = |raw: &Message| env.mgr.as_ref().map(|g| g.decrypt_message(raw));
+        let mut before = None;
+        let (Opened { result, kept }, mut plain) = match prior {
             Some(s) if s.done || s.epoch == epoch => return false,
             Some(s) => {
-                let r = match &env.mgr {
-                    Some(mgr) => mgr.decrypt_message(&raw_view(m)),
-                    None => DecryptResult::Pending,
-                };
-                (r, s.plain)
+                let raw = raw_view(m);
+                let opened = self.open(&raw, decrypt(&raw));
+                if self.stays_open(m, recorded, &opened.result, epoch) {
+                    return false;
+                }
+                // The manager mostly gives the text the row shows already.
+                before = s.kept.then(|| m.clone());
+                (opened, s.plain)
             }
             None => {
                 // Straight from the server (any marker on it is not ours).
-                let ciphertext = m
-                    .content
-                    .as_ref()
-                    .and_then(|c| c.get("ciphertext"))
-                    .and_then(Value::as_str);
-                let plain = m.content.is_some() && !m.msg.is_empty() && ciphertext != Some(&m.msg);
+                let plain = plaintext_beside(m);
                 let extras = drop_server_extras(m);
                 m.e2e = None;
                 m.md = None;
-                let r = match &env.mgr {
-                    Some(mgr) => mgr.decrypt_message(m),
-                    None => DecryptResult::Pending,
-                };
+                let opened = self.open(m, decrypt(m));
                 // Keep a legacy v1 ciphertext with the envelope.
                 if m.content.is_none() && !m.msg.is_empty() {
                     m.content = Some(serde_json::json!({
@@ -828,12 +951,21 @@ impl Shown {
                         "ciphertext": m.msg,
                     }));
                 }
-                (r, plain || extras)
+                (opened, plain || extras)
             }
         };
         let mut done = false;
+        let failed = matches!(result, DecryptResult::Failed(_));
         let marker = match result {
             DecryptResult::Decrypted(d) => {
+                // What was deleted since, and whether a readable text stands
+                // beside the envelope, is this copy's.
+                let (d, edited) = if kept {
+                    (without_removed_files(d, m), false)
+                } else {
+                    let edited = d.plaintext_edit;
+                    (d, edited)
+                };
                 let p = &d.message;
                 let was_cut = m.bounded.cut_attachments.clone();
                 merge_payload_marks(m, p);
@@ -882,7 +1014,8 @@ impl Shown {
                     plain |= quotes.plain;
                     quotes.all
                 };
-                if d.plaintext_edit || plain {
+                done &= !kept;
+                if edited || plain {
                     DECRYPTED_PLAINTEXT
                 } else {
                     DECRYPTED
@@ -916,10 +1049,13 @@ impl Shown {
                 plain,
                 epoch,
                 done,
+                kept,
+                closed: None,
                 used: 0,
             },
+            failed,
         );
-        true
+        before.is_none_or(|b| b != *m)
     }
 
     /// `message_pinned_e2e`: the pinned message's text is decrypted into the
@@ -928,13 +1064,19 @@ impl Shown {
         let epoch = self.epoch.load(Ordering::SeqCst);
         let updated = updated_ms(m);
         let prior = self.prior_record(m, updated);
-        if prior.is_some_and(|s| s.done || s.epoch == epoch) {
+        if prior.is_some_and(|s| s.done || s.epoch == epoch)
+            || (prior.is_none() && self.stays_closed(m, updated, epoch))
+        {
             return false;
         }
-        let result = match &env.mgr {
-            Some(mgr) => mgr.decrypt_pinned(&raw_view(m)),
-            None => DecryptResult::Pending,
-        };
+        let raw = raw_view(m);
+        let answer = env.mgr.as_ref().map(|g| g.decrypt_pinned(&raw));
+        let Opened { result, kept } = self.open(&raw, answer);
+        if self.stays_open(m, prior, &result, epoch) {
+            return false;
+        }
+        let before = prior.is_some_and(|s| s.kept).then(|| m.clone());
+        let failed = matches!(result, DecryptResult::Failed(_));
         // The pin message has no text of its own, and of the server's quote
         // only who wrote the pinned message and when, and the placeholders of
         // its deleted files, are shown.
@@ -959,7 +1101,7 @@ impl Shown {
                         m.bounded.cut_attachments = vec![0];
                     }
                 }
-                (DECRYPTED, true)
+                (DECRYPTED, !kept)
             }
             _ => {
                 if let Some(q) = &mut quote {
@@ -978,10 +1120,13 @@ impl Shown {
                 plain: false,
                 epoch,
                 done,
+                kept,
+                closed: None,
                 used: 0,
             },
+            failed,
         );
-        true
+        before.is_none_or(|b| b != *m)
     }
 
     /// Appends quote attachments for the permalinks in `m.msg` (the server

@@ -239,9 +239,9 @@ object GroupingRules {
 object RowTexts {
     fun replies(count: ULong): LocalizedText = text("room_timeline.replies", "count" to count.toLong())
 
-    /** The placeholder of a body that is not text; null for text and system messages. */
-    fun placeholder(body: MessageBody, explained: Boolean = false): LocalizedText? = when (body) {
-        is MessageBody.Encrypted -> EncryptionRules.placeholder(body.reason, explained)
+    /** The placeholder of a body that is not text; null for text and system messages. [words]: what is true of the hidden ones. */
+    fun placeholder(body: MessageBody, words: HiddenWords): LocalizedText? = when (body) {
+        is MessageBody.Encrypted -> EncryptionRules.placeholder(body.reason, words)
         MessageBody.Removed -> text("room_render.sys.rm")
         is MessageBody.Rich, is MessageBody.System -> null
     }

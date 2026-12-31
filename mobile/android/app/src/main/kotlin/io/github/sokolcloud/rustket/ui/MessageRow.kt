@@ -113,6 +113,7 @@ import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.RowLock
 import io.github.sokolcloud.rustket.ffi.EncryptedReason
 import io.github.sokolcloud.rustket.app.EncryptionRules
+import io.github.sokolcloud.rustket.app.HiddenWords
 import io.github.sokolcloud.rustket.app.AppCore
 import io.github.sokolcloud.rustket.app.CardRules
 import io.github.sokolcloud.rustket.app.ClockRules
@@ -263,8 +264,8 @@ fun MessageLine(
     busy: Set<BusyReaction> = emptySet(),
     /** Opens the passphrase sheet: set while the account asks for it (a locked message's tap). */
     onUnlock: (() -> Unit)? = null,
-    /** The room's encrypted body above the rows says why they are not shown: locked and waiting rows are short. */
-    encryptedExplained: Boolean = false,
+    /** What is true of messages that are not shown here ([EncryptionRules.hiddenWords]). */
+    hiddenWords: HiddenWords,
     /** The user showed this row, collapsed by the facade (an ignored or blocked author). */
     shown: Boolean = false,
     /** A tap on the collapsed line: the row of this id is shown (kept with the timeline's memory). */
@@ -321,7 +322,7 @@ fun MessageLine(
     val spoiler = str(R.string.mobile_room_spoiler)
     val spoken = { instead: String? ->
         SpokenRules.shownRow(
-            authorName(row), instead, row.body, model.body, model.attachments, spoiler.takeUnless { revealed }, formats.stamp, resolver::resolve,
+            authorName(row), instead, row.body, model.body, model.attachments, spoiler.takeUnless { revealed }, hiddenWords, formats.stamp, resolver::resolve,
         )
     }
     val instead = when (row.body) {
@@ -442,7 +443,7 @@ fun MessageLine(
                     val groupedLock = EncryptionRules.lock(row).takeIf { item.grouped }
                     Row(verticalAlignment = Alignment.Top, modifier = Modifier.cutPlace(bodyEnd, isCut = model.more == MorePlace.BODY)) {
                         Box(Modifier.weight(1f, fill = false)) {
-                            Body(row, model.body, revealed, reveal, formats, openLink, onUnlock, encryptedExplained) { target, label ->
+                            Body(row, model.body, revealed, reveal, formats, openLink, onUnlock, hiddenWords) { target, label ->
                                 core.tapMention(session.key, target, label)
                             }
                         }
@@ -778,10 +779,10 @@ private fun Body(
     formats: RoomFormats,
     open: (String) -> Unit,
     onUnlock: (() -> Unit)?,
-    explained: Boolean,
+    hiddenWords: HiddenWords,
     onMention: (AppTarget, String) -> Unit,
 ) {
-    RowTexts.placeholder(row.body, explained)?.let {
+    RowTexts.placeholder(row.body, hiddenWords)?.let {
         val body = row.body
         // A locked message opens the passphrase sheet while the account asks for it.
         val unlock = onUnlock?.takeIf { EncryptionRules.placeholderUnlocks(body) }
@@ -807,7 +808,7 @@ private fun Body(
                 style = MaterialTheme.typography.bodyMedium,
                 fontStyle = FontStyle.Italic,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (explained) 1 else Int.MAX_VALUE,
+                maxLines = if (hiddenWords.oneLine) 1 else Int.MAX_VALUE,
                 overflow = TextOverflow.Ellipsis,
             )
         }

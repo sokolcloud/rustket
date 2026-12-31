@@ -26,7 +26,9 @@
 //! wait (their keys changed, a quote they want arrived, every room with
 //! encrypted messages when the account's state changed), are decrypted in
 //! place through the account's one [`Shown`], kept for the actor's life (a
-//! resume does not make the rows of before unverified). So the cache stores
+//! resume does not make the rows of before unverified). It keeps the texts it
+//! opened, in memory only: a copy of an open message that arrives while the
+//! keys are away (a resume's catch-up) opens again. So the cache stores
 //! ciphertext only, rows are built from decrypted messages and a held
 //! caller is answered after the state that shows them. A message is
 //! decrypted once per version (the record of `Shown`); a pass visits only
@@ -225,6 +227,9 @@ pub(super) struct E2eState {
     /// Starts queued for the worker and starts it finished.
     starts_queued: u64,
     starts_done: u64,
+    /// The start the automatic retry queued last, by its number: until it
+    /// ended the snapshot says `retrying`, as while the timer runs.
+    auto_start: Option<u64>,
     /// `encryption_retry` callers, answered once the start they queued (by
     /// its number) ended.
     retry_waiters: Vec<(u64, Reply<()>)>,
@@ -241,7 +246,8 @@ pub(super) struct E2eState {
     /// account's encryption shows `Off` instead of `Loading`.
     settings_absent: Option<u64>,
     /// The account's decryption of shown messages and its record, for the
-    /// actor's life.
+    /// actor's life; the texts it keeps go with the workspace
+    /// (`Actor::reset_workspace`).
     pub(super) shown: Shown,
     /// Rooms whose messages are processed again in the next batch.
     waiting: BTreeSet<String>,
@@ -253,6 +259,22 @@ pub(super) struct E2eState {
     quotes: QuoteFetches,
     /// The key operations running.
     keys: keys::KeysState,
+}
+
+impl E2eState {
+    pub(super) fn new() -> Self {
+        Self {
+            // One instance per account.
+            shown: Shown::keeping_texts(),
+            ..Self::default()
+        }
+    }
+
+    /// Whether a failed start is tried again by itself: from the timer's
+    /// start to the end of the attempt it queued.
+    fn retrying(&self) -> bool {
+        self.retry.is_some() || self.auto_start.is_some_and(|n| n > self.starts_done)
+    }
 }
 
 /// An `encryption_unlock` in its task.
@@ -788,6 +810,7 @@ pub(super) fn stop(actor: &mut Actor) {
     st.manual_retry_only = false;
     st.starts_queued = 0;
     st.starts_done = 0;
+    st.auto_start = None;
     st.settings_failures = 0;
     let waiters = std::mem::take(&mut st.retry_waiters);
     let unlocks = std::mem::take(&mut st.unlocks);
@@ -1103,6 +1126,7 @@ pub(super) fn done(actor: &mut Actor, done: E2eDone) {
             }
             // No start will end any more: the retries waiting fail now, and
             // later ones at once (`queue_start`).
+            actor.e2e.auto_start = None;
             tracing::warn!(server = %actor.sid, "the end-to-end encryption worker ended");
             for (_, reply) in std::mem::take(&mut actor.e2e.retry_waiters) {
                 answer(actor, reply, Err(failure_error(E2eFailureKind::Internal)));
@@ -1119,7 +1143,7 @@ pub(super) fn done(actor: &mut Actor, done: E2eDone) {
                 .as_ref()
                 .is_some_and(|r| matches!(r.mgr.account_state(), AccountE2eState::Error(_)));
             if failed && !actor.e2e.manual_retry_only {
-                let _ = queue_start(actor);
+                actor.e2e.auto_start = queue_start(actor);
             }
         }
         E2eDone::Settings { epoch, seq, result } => {
@@ -1357,7 +1381,7 @@ pub(super) fn encryption(actor: &Actor) -> Encryption {
         Some((s, k)) => (Some(s), *k),
         None => (None, None),
     };
-    encryption_of(state, kind, setting, actor.e2e.retry.is_some())
+    encryption_of(state, kind, setting, actor.e2e.retrying())
 }
 
 /// The snapshot's encryption for the manager's `state` (`None`: no
@@ -1749,6 +1773,33 @@ mod tests {
         ));
         assert!(actor.e2e.retry_waiters.is_empty());
         stop(&mut actor);
+    }
+
+    /// `retrying` holds from the timer to the end of the start it queued, not
+    /// to that of a start before it, and never for a person's start; a worker
+    /// that ended and a stop end it.
+    #[test]
+    fn an_automatic_retry_counts_until_its_start_ended() {
+        let (mut actor, _rk) = actor_at("http://127.0.0.1:1");
+        let rx = with_manager(&mut actor, true).unwrap();
+        let _ = queue_start(&mut actor).unwrap();
+        assert!(!actor.e2e.retrying(), "a person's start");
+        actor.e2e.auto_start = queue_start(&mut actor);
+        assert!(actor.e2e.retrying());
+        started(&mut actor, None);
+        assert!(actor.e2e.retrying(), "the start before it");
+        started(&mut actor, None);
+        assert!(!actor.e2e.retrying());
+        actor.e2e.auto_start = queue_start(&mut actor);
+        let generation = actor.e2e.generation;
+        drop(rx);
+        done(&mut actor, E2eDone::WorkerEnded { generation });
+        assert!(!actor.e2e.retrying());
+        let _rx = with_manager(&mut actor, true).unwrap();
+        actor.e2e.auto_start = queue_start(&mut actor);
+        assert!(actor.e2e.retrying());
+        stop(&mut actor);
+        assert!(!actor.e2e.retrying());
     }
 
     fn api_error() -> rocketchat::Error {

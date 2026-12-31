@@ -1855,7 +1855,9 @@ would go out unencrypted too.
   and waiting rows are one short "Encrypted message" line. A decrypted row carries a lock by its
   time (a grouped row: at the end of its text) and, for `DECRYPTED_PLAINTEXT_EDITED`, the
   desktop's note; its "Copy text" is marked sensitive, and so is a copy from its "Select text…" page. An `Encrypted` body shows the desktop's
-  placeholder for its reason (`TOO_LARGE`: "Encrypted message"), and a locked one opens the sheet
+  placeholder for its reason (`TOO_LARGE`: "Encrypted message"; a locked one names the password only
+  while it is needed, a waiting one its key only once the room's handshake ended, else the same short
+  line: `EncryptionRules.hiddenWords`), and a locked one opens the sheet
   while the passphrase is needed. The thread list, the message lists (their hits carry no mark)
   and the room list show what the facade sends.
 - The question before unencrypted text goes into a room that was encrypted

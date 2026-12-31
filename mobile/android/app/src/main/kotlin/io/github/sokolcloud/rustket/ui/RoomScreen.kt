@@ -123,6 +123,7 @@ import io.github.sokolcloud.rustket.app.JoinRules
 import io.github.sokolcloud.rustket.app.Composer
 import io.github.sokolcloud.rustket.app.EncryptionOpen
 import io.github.sokolcloud.rustket.app.EncryptionRules
+import io.github.sokolcloud.rustket.app.HiddenWords
 import io.github.sokolcloud.rustket.app.ErrorText
 import io.github.sokolcloud.rustket.app.ThreadRules
 import io.github.sokolcloud.rustket.app.FailedSaid
@@ -324,6 +325,7 @@ private fun Room(
     }
     // An encrypted room's body in place of (or above) its messages, as the facade says.
     val encryptedBody = snapshot?.header?.let { EncryptionRules.body(it.encryption, it.name) }
+    val hiddenWords = EncryptionRules.hiddenWords(encryption, snapshot?.header?.encryption?.key, explained = encryptedBody != null)
     val calls = rememberCallContext(core, entry, session.key, StatusText.online(timed.snapshot))
     // The pickers belong to the screen, so that an answer after a rotation finds them.
     val attach = rememberAttach(core, session)
@@ -391,7 +393,7 @@ private fun Room(
                         EncryptedBodyView(core, entry.serverId, encryptedBody, Modifier.fillMaxWidth(), compact = true)
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             // The body says why: locked and waiting rows are one short line each.
-                            Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, composerFocus, explained = true, calls = calls)
+                            Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, hiddenWords, composerFocus, calls)
                         }
                     }
                     // The first page still loading (also when a live message came meanwhile), unless
@@ -400,7 +402,7 @@ private fun Room(
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Progress(str(R.string.room_timeline_loading))
                         }
-                    else -> Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, composerFocus, calls = calls)
+                    else -> Messages(core, entry.serverId, session, view, snapshot.header.canReact, onUnlock, hiddenWords, composerFocus, calls)
                 }
             }
         },
@@ -604,8 +606,8 @@ private fun Messages(
     view: TimelineView,
     canReact: Boolean,
     onUnlock: (() -> Unit)?,
+    hiddenWords: HiddenWords,
     composerFocus: ComposerFocus,
-    explained: Boolean = false,
     calls: CallContext,
 ) {
     // The place and what the list follows are kept by the session as plain data (a rotation,
@@ -841,7 +843,7 @@ private fun Messages(
                             canReact = canReact,
                             busy = if (busy.isEmpty()) emptySet() else busy.filterTo(HashSet()) { it.id == item.row.id },
                             onUnlock = onUnlock,
-                            encryptedExplained = explained,
+                            hiddenWords = hiddenWords,
                             shown = item.row.id in shownRows,
                             onShow = memory::show,
                             calls = calls,

@@ -93,9 +93,11 @@ class AccessibilityTest {
         assertEquals("More", SpokenRules.menuTitle("More", " "))
     }
 
+    private val hidden = HiddenWords(password = true, waiting = false, oneLine = false)
+
     private fun shown(row: MessageRow, spoiler: String? = "SPOILER", instead: String? = null): String {
         val model = MessageModels.of(row, null)
-        return SpokenRules.shownRow("Bob", instead, row.body, model.body, model.attachments, spoiler, { "<$it>" }) { t: LocalizedText ->
+        return SpokenRules.shownRow("Bob", instead, row.body, model.body, model.attachments, spoiler, hidden, { "<$it>" }) { t: LocalizedText ->
             assertResolvable(t)
             t.key + t.args.joinToString("") { a -> "/" + (a.value as io.github.sokolcloud.rustket.ffi.TextValue.Text).value }
         }
@@ -104,7 +106,7 @@ class AccessibilityTest {
     @Test
     fun aRowTheScreenWentToIsSaidAsItIsShown() {
         val rich = { b: List<RichBlock> ->
-            SpokenRules.shownRow("Bob", null, plain("x"), b, emptyList(), "SPOILER", { "<$it>" }) { it.key }
+            SpokenRules.shownRow("Bob", null, plain("x"), b, emptyList(), "SPOILER", hidden, { "<$it>" }) { it.key }
         }
         assertEquals("Bob: hello", shown(message("m", 1, body = plain("hello"))))
         // Never a hidden spoiler; a time as a time.
@@ -114,17 +116,17 @@ class AccessibilityTest {
         )
         assertEquals("Bob: it is  SPOILER at <5>", rich(secret))
         // One the user revealed is read.
-        assertEquals("Bob: it is secret at <5>", SpokenRules.shownRow("Bob", null, plain("x"), secret, emptyList(), null, { "<$it>" }) { it.key })
+        assertEquals("Bob: it is secret at <5>", SpokenRules.shownRow("Bob", null, plain("x"), secret, emptyList(), null, hidden, { "<$it>" }) { it.key })
         // What is no text.
         assertEquals("Bob: room_render.sys.rm", shown(message("m", 1, body = MessageBody.Removed)))
-        assertEquals("Bob: joined", SpokenRules.shownRow("Bob", null, MessageBody.System(text("k")), null, emptyList(), "S", { "" }) { "joined" })
+        assertEquals("Bob: joined", SpokenRules.shownRow("Bob", null, MessageBody.System(text("k")), null, emptyList(), "S", hidden, { "" }) { "joined" })
         for (reason in EncryptedReason.entries) {
             val body = MessageBody.Encrypted(reason)
-            assertEquals("Bob: " + RowTexts.placeholder(body)!!.key, shown(message("m", 1, body = body)))
+            assertEquals("Bob: " + RowTexts.placeholder(body, hidden)!!.key, shown(message("m", 1, body = body)))
         }
         // A collapsed row: its line and nothing of the message.
         assertEquals("Bob: ignored", shown(message("m", 1, body = plain("hello")), instead = "ignored"))
-        assertEquals("hello", SpokenRules.shownRow(" ", "hello", plain("x"), null, emptyList(), null, { "" }) { it.key })
+        assertEquals("hello", SpokenRules.shownRow(" ", "hello", plain("x"), null, emptyList(), null, hidden, { "" }) { it.key })
     }
 
     @Test

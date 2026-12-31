@@ -38,7 +38,9 @@ final class RowBuilderTests: XCTestCase {
         let builder = RowBuilder()
         let timeline = Records.timeline([Records.message("a", body: .encrypted(reason: .locked))])
         var said: [[String]] = []
-        for context in [RowRecords.context(), RowRecords.context(body: .enterPassphrase)] {
+        let account = Encryption.passphraseNeeded(lastWrong: false)
+        let explained = RowRecords.context(body: .enterPassphrase, account: account)
+        for context in [RowRecords.context(account: account), explained] {
             let made = await builder.build(timeline, divider: nil, in: Records.setting(context))
             guard case .message(let row)? = made.items["m:a"] else { return XCTFail("no row") }
             said.append(strings(in: row.face(startsGroup: true)))

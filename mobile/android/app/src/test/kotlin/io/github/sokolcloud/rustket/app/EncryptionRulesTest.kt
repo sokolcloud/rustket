@@ -105,10 +105,11 @@ class EncryptionRulesTest {
             EncryptedReason.UNSUPPORTED to "e2e.msg_unsupported",
             EncryptedReason.TOO_LARGE to "e2e.encrypted_message",
         )
+        val all = EncryptionRules.hiddenWords(Encryption.PassphraseNeeded(false), RoomKeyState.WAITING_KEYS, explained = false)
         for (r in EncryptedReason.entries) {
-            assertEquals("$r", text(expected.getValue(r)), EncryptionRules.placeholder(r))
-            assertEquals(text(expected.getValue(r)), RowTexts.placeholder(MessageBody.Encrypted(r)))
-            assertResolvable(EncryptionRules.placeholder(r))
+            assertEquals("$r", text(expected.getValue(r)), EncryptionRules.placeholder(r, all))
+            assertEquals(text(expected.getValue(r)), RowTexts.placeholder(MessageBody.Encrypted(r), all))
+            assertResolvable(EncryptionRules.placeholder(r, all))
         }
         // Only a locked message, and only while the passphrase is needed, opens the sheet.
         for (r in EncryptedReason.entries) {
@@ -125,17 +126,31 @@ class EncryptionRulesTest {
         assertFalse(EncryptionRules.placeholderUnlocks(plain("x")))
     }
 
+    /** A locked row names the password only while the account asks for it, a waiting one its key only once the room's handshake ended. */
     @Test
-    fun underTheRoomsBodyLockedAndWaitingRowsAreShort() {
-        for (r in EncryptedReason.entries) {
-            val short = r == EncryptedReason.LOCKED || r == EncryptedReason.WAITING
-            val explained = EncryptionRules.placeholder(r, explained = true)
-            assertEquals("$r", if (short) text("e2e.encrypted_message") else EncryptionRules.placeholder(r), explained)
-            assertEquals(explained, RowTexts.placeholder(MessageBody.Encrypted(r), explained = true))
-            // Where no body explains it, the reason's full sentence.
-            assertEquals(EncryptionRules.placeholder(r), RowTexts.placeholder(MessageBody.Encrypted(r)))
+    fun aHiddenRowSaysOnlyWhatIsTrue() {
+        val short = text("e2e.encrypted_message")
+        for (account in allStates) {
+            for (key in RoomKeyState.entries + null) {
+                val words = EncryptionRules.hiddenWords(account, key, explained = false)
+                val at = "$account, $key"
+                val password = account is Encryption.PassphraseNeeded
+                assertEquals(at, if (password) text("e2e.msg_locked") else short, EncryptionRules.placeholder(EncryptedReason.LOCKED, words))
+                val waits = key != RoomKeyState.ESTABLISHING
+                assertEquals(at, if (waits) text("e2e.msg_waiting") else short, EncryptionRules.placeholder(EncryptedReason.WAITING, words))
+                assertFalse(words.oneLine)
+                // Where the body says why, neither; the other reasons keep their sentence in both.
+                val explained = EncryptionRules.hiddenWords(account, key, explained = true)
+                assertTrue(explained.oneLine)
+                for (r in EncryptedReason.entries) {
+                    if (r == EncryptedReason.LOCKED || r == EncryptedReason.WAITING) {
+                        assertEquals("$r, $at", short, EncryptionRules.placeholder(r, explained))
+                    } else {
+                        assertEquals("$r, $at", EncryptionRules.placeholder(r, words), EncryptionRules.placeholder(r, explained))
+                    }
+                }
+            }
         }
-        assertEquals(text("e2e.msg_locked"), EncryptionRules.placeholder(EncryptedReason.LOCKED))
     }
 
     @Test
@@ -372,6 +387,7 @@ class EncryptionRulesTest {
         val row = SourceGuard.stripComments(ui.resolve("MessageRow.kt").readText())
         assertTrue(row.contains("val unlock = onUnlock?.takeIf { EncryptionRules.placeholderUnlocks(body) }"))
         val room = SourceGuard.stripComments(ui.resolve("RoomScreen.kt").readText())
+        assertTrue(room.contains("EncryptionRules.hiddenWords(encryption, snapshot?.header?.encryption?.key, explained = encryptedBody != null)"))
         assertTrue(room.contains("val onUnlock: (() -> Unit)? = if (EncryptionRules.canOpen(EncryptionOpen.UNLOCK, encryption)) {"))
         val actions = SourceGuard.stripComments(ui.resolve("MessageActions.kt").readText())
         assertTrue(actions.contains("clipboard.setClipEntry(ClipEntry(clipOf(\"message\", copied, EncryptionRules.copyExtras(open.row))))"))

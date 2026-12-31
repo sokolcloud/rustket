@@ -3527,6 +3527,156 @@ fn a_return_says_that_the_keys_load() {
     w.room.detach();
 }
 
+/// The message `m` as the server sends it after a reaction at `at`.
+fn reacted(mut m: Value, at: i64) -> Value {
+    m["_updatedAt"] = json!(support::rooms::iso(at));
+    m["reactions"] = json!({":tada:": {"usernames": ["bob"]}});
+    m
+}
+
+/// A return brings open messages again before the keys are there (a
+/// reaction, the room's last message): no snapshot of the room or of the list
+/// shows them closed. An edit that came meanwhile is closed until the keys
+/// are there. Seen red with an account's `Shown::new()`.
+#[test]
+fn open_messages_stay_open_over_a_return() {
+    use support::rooms::T0;
+
+    let theirs = encrypted("e-1", T0 + 1_000, "their secret");
+    let last = theirs.clone();
+    let w = writer("e2e-stay-open", |m| {
+        keyed(m, true, json!({ "lastMessage": last }));
+    });
+    // The room gets the list's envelope of that message.
+    support::rooms::push_message(&w.mock, reacted(theirs.clone(), T0 + 10_000));
+    w.obs.wait_timeline("the list's envelope in the room", |t| {
+        enc_row(t, "e-1").is_some_and(|r| !r.reactions.is_empty())
+            && shows_decrypted(t, "e-1", "their secret")
+    });
+    let open = |l: &rustket_ffi::RoomListSnapshot| {
+        room_preview(l, ENC).is_some_and(|p| p.contains("their secret"))
+    };
+    w.s.rec.wait_list("the preview", open);
+
+    let mut again = reacted(theirs, T0 + 20_000);
+    again["reactions"][":+1:"] = json!({"usernames": ["bob"]});
+    let mut edited = own_encrypted_with(&room_key(), "o-1", T0 + 2_000, "changed secret");
+    edited["_updatedAt"] = json!(support::rooms::iso(T0 + 21_000));
+    edited["editedAt"] = json!(support::rooms::iso(T0 + 21_000));
+    keyed(
+        &w.mock,
+        true,
+        json!({"lastMessage": again.clone(), "topic": "back", "_updatedAt": support::rooms::iso(T0 + 30_000)}),
+    );
+    w.mock.route(
+        "GET",
+        "/api/v1/chat.syncMessages",
+        Reply::json(
+            200,
+            json!({"result": {"updated": [again, edited], "deleted": []}, "success": true}),
+        ),
+    );
+    let gate = Gate::new();
+    w.mock
+        .route("GET", "/api/v1/e2e.fetchMyKeys", my_keys(true).held(&gate));
+    let timelines = w.obs.seen.lock().unwrap().timelines.len();
+    let lists = w.s.rec.seen.lock().unwrap().lists.len();
+    let rk = w.s.rk.clone();
+    block_on_foreign(async move { rk.suspend().await }).unwrap();
+    w.s.rk.resume();
+    w.obs.wait_timeline("caught up without keys", |t| {
+        enc_row(t, "e-1").is_some_and(|r| r.reactions.len() == 2)
+            && encrypted_reason(t, "o-1").is_some()
+            && t.header.topic.is_some()
+    });
+    assert_eq!(w.s.account.state().encryption, Encryption::Loading);
+
+    gate.open();
+    w.obs
+        .wait_timeline("the edit", |t| shows_decrypted(t, "o-1", "changed secret"));
+    for t in &w.obs.seen.lock().unwrap().timelines[timelines..] {
+        assert!(shows_decrypted(t, "e-1", "their secret"));
+        assert!(
+            shows_decrypted(t, "o-1", "my secret")
+                || shows_decrypted(t, "o-1", "changed secret")
+                || encrypted_reason(t, "o-1").is_some()
+        );
+    }
+    for l in &w.s.rec.seen.lock().unwrap().lists[lists..] {
+        assert!(open(l), "{:?}", room_preview(l, ENC));
+    }
+    w.room.detach();
+}
+
+/// Nothing that was open is open for the next sign-in, also not for the same
+/// user: the same messages wait for the passphrase. Seen red without
+/// `forget_texts` in `reset_workspace`.
+#[test]
+fn a_sign_out_forgets_the_texts() {
+    use support::rooms::{RoomRec, open};
+
+    let w = writer("e2e-forget-texts", |_| {});
+    w.room.detach();
+    assert_eq!(logout(&w.s.account), Ok(()));
+    let states = w.s.rec.seen.lock().unwrap().states.len();
+    sign_in(&w.s.account, &w.s.rec);
+    w.s.rec.wait("the passphrase asked for", |seen| {
+        seen.states[states..]
+            .iter()
+            .any(|s| matches!(s.encryption, Encryption::PassphraseNeeded { .. }))
+            .then_some(())
+    });
+    let obs = RoomRec::new();
+    let room = open(&w.s.account, ENC, &obs).unwrap();
+    let t = obs.wait_timeline("the rows", |t| enc_row(t, "e-1").is_some());
+    for id in ["e-1", "o-1"] {
+        assert_eq!(encrypted_reason(&t, id), Some(EncryptedReason::Locked));
+    }
+    room.detach();
+}
+
+/// From the first failed start on, one that is tried again by itself says so
+/// without a break, up to the end of the next try. Seen red with
+/// `retrying` read from the timer alone.
+#[test]
+fn retrying_holds_from_one_try_to_the_next() {
+    let (mock, _rooms) = mock(false);
+    mock.route(
+        "GET",
+        "/api/v1/e2e.fetchMyKeys",
+        Reply::json(500, json!({"success": false, "error": "broken"})),
+    );
+    let store = Arc::new(HostStore::default());
+    let s = signed_in(&mock, "e2e-retrying", &store);
+    let retried = Some((EncryptionFailure::Server, true));
+    s.rec
+        .wait_state("a failure that is retried", |x| failed(x) == retried);
+    let from = {
+        let seen = s.rec.seen.lock().unwrap();
+        seen.states
+            .iter()
+            .position(|x| failed(x) == retried)
+            .unwrap()
+    };
+    s.rec.wait("the next try failed", |seen| {
+        let later = &seen.states[from..];
+        let runs = later
+            .iter()
+            .position(|x| x.encryption == Encryption::Loading)?;
+        later[runs..]
+            .iter()
+            .any(|x| failed(x) == retried)
+            .then_some(())
+    });
+    for x in &s.rec.seen.lock().unwrap().states[from..] {
+        assert!(
+            failed(x).is_none_or(|f| Some(f) == retried),
+            "{:?}",
+            x.encryption
+        );
+    }
+}
+
 /// A room without a key waits for a member only once its own handshake has
 /// ended without one: not while the account's keys load, and not while the
 /// room is looked at anew after them (its key was reset while the account was

@@ -181,7 +181,7 @@ class AccessibilityGuardTest {
         assertTrue(block.contains("Box(modifier = reveal) {"))
         // Nor is it said after a jump, or when a collapsed row is shown.
         val line = function(ui("MessageRow.kt"), "fun MessageLine(")
-        assertTrue(line.contains("model.attachments, spoiler.takeUnless { revealed }, formats.stamp, resolver::resolve,"))
+        assertTrue(line.contains("model.attachments, spoiler.takeUnless { revealed }, hiddenWords, formats.stamp, resolver::resolve,"))
         assertTrue(line.contains("if (reached && session.takeAnnouncement(row.id) && !here.take()) say(spoken(instead))"))
         // "Jump to latest" sends a screen reader to the newest, which it reads.
         assertTrue(line.contains("if (!called) return@LaunchedEffect\n        if (!here.takeSettled()) say(spoken(instead))\n        onCalled()"))
