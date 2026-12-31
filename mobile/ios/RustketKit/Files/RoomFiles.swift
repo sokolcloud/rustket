@@ -12,17 +12,24 @@ public struct HandedFile: Equatable, Sendable, Unprinted {
         case video(LocalFile)
         /// A sound that its message does not call one: the row has no player.
         case player(LocalFile)
+        /// Only `HandedFile.words`, and "Share": `RoomFiles.share` closes this one.
+        case unreadable
     }
 
     /// Another one each time.
     public let number: Int
     public let place: FilePlace
     public let how: How
+    /// The sender's name of the file without what could make it look like another one, for a bar.
+    public let title: String
+
+    /// What is said in place of the file.
+    public var words: LocalizedText? { how == .unreadable ? L10n.mobile_viewer_not_a_picture : nil }
 
     fileprivate var copy: URL? {
         switch how {
         case .system(let copy), .share(let copy): copy
-        case .video, .player: nil
+        case .video, .player, .unreadable: nil
         }
     }
 }
@@ -36,6 +43,7 @@ public final class RoomFiles {
     /// What is done with a file once it is there.
     private struct Waiting {
         let place: FilePlace
+        var file: MessageFile
         let wish: Wish
         /// Of the viewer that it was asked for in.
         let viewer: Int?
@@ -81,21 +89,27 @@ public final class RoomFiles {
         switch tap {
         case .none, .audio: break
         case .cancel: downloads.cancel(file)
-        case .download: load(file, Waiting(place: place, wish: .open, viewer: room.viewer?.number))
+        case .download: load(Waiting(place: place, file: file, wish: .open, viewer: room.viewer?.number))
         case .openFile, .openVideo: if case .there(let local) = state { open(local, file, place) }
         }
         return tap
     }
 
-    /// "Share", of a row or in the viewer: loads the file first, whatever its size.
+    /// "Share", of a row, in the viewer or for a file that cannot be shown: loads the file first, whatever its size. The
+    /// picture of the viewer is its own file, also when its message is not loaded any more.
     public func share(_ place: FilePlace) {
-        guard let room, !room.saysGone(place), let file = room.file(at: place), file.hasAddress else { return }
+        guard let room, !room.saysGone(place) else { return }
+        let shown = room.viewer?.place.picture.place == place ? room.viewer?.place : nil
+        guard shown?.isGone != true, let file = shown?.picture.file ?? room.file(at: place), file.hasAddress else {
+            return
+        }
+        if handed?.how == .unreadable { close() }
         room.acts()
         let downloads = account.downloads
         if downloads.isThere(file), case .there(let local) = downloads.state(of: file) {
             hand(local, file, place, .share)
         } else {
-            load(file, Waiting(place: place, wish: .share, viewer: room.viewer?.number))
+            load(Waiting(place: place, file: file, wish: .share, viewer: room.viewer?.number))
         }
     }
 
@@ -122,61 +136,66 @@ public final class RoomFiles {
         if isOwner { account.downloads.close() }
     }
 
-    private func load(_ file: MessageFile, _ next: Waiting) {
+    private func load(_ next: Waiting) {
         waiting = next
-        account.downloads.start(file) { [weak room] in room?.file(at: next.place) }
+        account.downloads.start(next.file) { [weak room] in room?.file(like: next.file, at: next.place) }
     }
 
     /// Of a download, whoever asked for it.
     private func ended(_ address: String) {
         room?.viewer?.ended(address)
-        guard let waiting, let room else { return }
-        guard let file = room.file(at: waiting.place) else {
-            self.waiting = nil
-            return
+        guard var waiting, let room else { return }
+        let downloads = account.downloads
+        let now = room.file(like: waiting.file, at: waiting.place)
+        if downloads.state(of: waiting.file) == .idle, let now {
+            // Its key was gone: it is loaded under the address that has one.
+            waiting.file = now
+            self.waiting = waiting
         }
-        switch account.downloads.state(of: file) {
+        switch downloads.state(of: waiting.file) {
         case .running: break
         case .idle, .failed: self.waiting = nil
         case .there(let local):
             self.waiting = nil
-            guard room.isBeforeEyes(viewer: waiting.viewer) else { return }
+            // A row that has gone meanwhile opens nothing.
+            guard waiting.viewer != nil || now != nil,
+                room.isBeforeEyes(viewer: waiting.viewer, waiting.place, waiting.file)
+            else { return }
             switch waiting.wish {
-            case .open: open(local, file, waiting.place)
-            case .share: hand(local, file, waiting.place, .share)
+            case .open: open(local, waiting.file, waiting.place)
+            case .share: hand(local, waiting.file, waiting.place, .share)
             }
         }
     }
 
     private func open(_ local: LocalFile, _ file: MessageFile, _ place: FilePlace) {
-        switch FileOpening.of(local.type) {
-        case .viewer: room?.openPicture(place)
-        case .video: show(.video(local), place)
-        case .player: show(.player(local), place)
-        case .system: hand(local, file, place, .system)
-        case .share: hand(local, file, place, .share)
-        }
+        if FileOpening.of(local.type) == .viewer { room?.openPicture(place) } else { hand(local, file, place, .open) }
     }
 
-    private func show(_ how: HandedFile.How, _ place: FilePlace) {
-        numbers += 1
-        handed = HandedFile(number: numbers, place: place, how: how)
-    }
-
-    /// Makes the copy first. It is shown under the same conditions as a file that was loaded.
-    private func hand(_ local: LocalFile, _ file: MessageFile, _ place: FilePlace, _ opening: FileOpening) {
-        let name =
-            if opening == .system, let type = local.type { CopyName.forSystem(file.name, type: type) } else {
-                CopyName.of(file.name, type: local.type)
-            }
+    /// Looks into the file and makes the copy first. It is shown under the same conditions as a file that was loaded.
+    private func hand(_ local: LocalFile, _ file: MessageFile, _ place: FilePlace, _ wish: Wish) {
+        let title = CopyName.of(file.name, type: local.type)
         let viewer = room?.viewer?.number
         Task { [weak self, account, asks, log] in
             do {
-                let copy = try await account.copies.make(local, as: name)
-                guard let self, self.asks == asks, let room, room.isBeforeEyes(viewer: viewer) else {
-                    return account.copies.remove(copy)
+                let opening = wish == .share ? .share : try await FileOpening.of(local, on: account.disk)
+                let how: HandedFile.How
+                switch opening {
+                case .system:
+                    let name = local.type.map { CopyName.forSystem(file.name, type: $0) } ?? title
+                    how = .system(try await account.copies.make(local, as: name))
+                case .share, .viewer: how = .share(try await account.copies.make(local, as: title))
+                case .video: how = .video(local)
+                case .player: how = .player(local)
+                case .unreadable: how = .unreadable
                 }
-                show(opening == .system ? .system(copy) : .share(copy), place)
+                let next = HandedFile(number: (self?.numbers ?? 0) + 1, place: place, how: how, title: title)
+                guard let self, self.asks == asks, let room, room.isBeforeEyes(viewer: viewer, place, file) else {
+                    if let copy = next.copy { account.copies.remove(copy) }
+                    return
+                }
+                numbers = next.number
+                handed = next
             } catch {
                 guard let self, self.asks == asks, (error as? FfiError) != .Cancelled else { return }
                 log("file not copied: \(ErrorName.of(error))")

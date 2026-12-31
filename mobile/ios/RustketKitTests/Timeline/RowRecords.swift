@@ -102,12 +102,12 @@ enum RowRecords {
 
     static func file(
         name: String? = "report.pdf", media: FileMedia = .other, size: UInt64? = 2_500_000, caption: RichText? = nil,
-        depth: UInt8 = 0
+        depth: UInt8 = 0, url: String = "\(server)/file-upload/2/x"
     ) -> Attachment {
         Attachment(
             depth: depth,
             content: .file(
-                url: "\(server)/file-upload/2/x", name: name, mime: nil, size: size, media: media, caption: caption))
+                url: url, name: name, mime: nil, size: size, media: media, caption: caption))
     }
 
     static func quote(

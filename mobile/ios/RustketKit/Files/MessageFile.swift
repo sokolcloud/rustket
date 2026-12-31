@@ -27,6 +27,12 @@ public struct MessageFile: Equatable, Sendable, Unprinted {
 
     var hasAddress: Bool { !address.isEmpty }
 
+    /// Only the same address is the same file. What stands behind "#" names the key of an encrypted one: that changes
+    /// with the file's number in its message and with each start of the core.
+    func isSame(as other: MessageFile) -> Bool { hasAddress && plainAddress == other.plainAddress }
+
+    var plainAddress: Substring { address.prefix { $0 != "#" } }
+
     /// Nil: no file.
     init?(_ attachment: Attachment, number: Int) {
         switch attachment.content {

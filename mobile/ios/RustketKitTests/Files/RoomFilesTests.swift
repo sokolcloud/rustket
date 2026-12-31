@@ -26,7 +26,7 @@ final class RoomFilesTests: WritingAppTestCase {
     private func gives(_ type: String?, held: Bool = false) {
         a.onDownload { [loadedFiles, gate] _ in
             if held { await gate.pass() }
-            loadedFiles["/core/secret"] = PictureBytes.png(frames: nil)
+            loadedFiles["/core/secret"] = LoadedBytes.of(type)
             return DownloadedFile(path: "/core/secret", contentType: type, size: 10)
         }
     }
@@ -94,6 +94,7 @@ final class RoomFilesTests: WritingAppTestCase {
                 case .share?: "share"
                 case .video?: "video"
                 case .player?: "player"
+                case .unreadable?: "unreadable"
                 case nil: model.viewer == nil ? "nothing" : "viewer"
                 }
             XCTAssertEqual(way, wanted)
@@ -101,6 +102,60 @@ final class RoomFilesTests: WritingAppTestCase {
             XCTAssertFalse(model.isCovered)
         }
         XCTAssertEqual(loadedFiles.names, ["plan.html", "plan.html", "plan.html"])
+    }
+
+    /// What its first bytes do not bear out goes to the sheet, under its own name.
+    func testTheBytesAreLookedAtToo() async throws {
+        a.onDownload { [loadedFiles] _ in
+            loadedFiles["/core/secret"] = Data("<html>".utf8)
+            return DownloadedFile(path: "/core/secret", contentType: "application/rtf", size: 6)
+        }
+        let (model, _) = try await enter(file("m1", "letter.rtf"))
+        model.files.tap(place)
+        try await waitUntil("opened") { model.files.handed != nil }
+        guard case .share? = model.files.handed?.how else { return XCTFail("not the sheet") }
+        XCTAssertEqual(loadedFiles.names, ["letter.rtf"])
+    }
+
+    func testAFileThatCannotBeShownSaysSoAndCanBeShared() async throws {
+        gives("application/pdf")
+        loadedFiles.breaksPDF("/core/secret")
+        let (model, _) = try await enter(file("m1", "plan\u{202E}.pdf"))
+        model.files.tap(place)
+        try await waitUntil("said") { model.files.handed != nil }
+        let handed = try XCTUnwrap(model.files.handed)
+        XCTAssertEqual(handed.how, .unreadable)
+        XCTAssertEqual(handed.words.map(Texts.english.resolve), "This file cannot be shown here.")
+        XCTAssertEqual(handed.title, "plan.pdf")
+        XCTAssertTrue(model.isCovered)
+        XCTAssertEqual(loadedFiles.names, [])
+        model.files.share(handed.place)
+        XCTAssertNil(model.files.handed, "its page makes room")
+        // The page of the first one says that it has gone.
+        model.files.close(handed.number)
+        try await waitUntil("shared") { model.files.handed != nil }
+        guard case .share? = model.files.handed?.how else { return XCTFail("not the sheet") }
+        XCTAssertNil(model.files.handed?.words)
+    }
+
+    func testAFileThatIsGoneWhenItIsOpenedIsSaid() async throws {
+        gives("video/mp4")
+        let (model, _) = try await enter(file())
+        loadedFiles.losesStarts()
+        model.files.tap(place)
+        try await waitUntil("said") { app.messages.current != nil }
+        XCTAssertNil(model.files.handed)
+    }
+
+    /// The disk refuses it, and it is not the sender's to see that.
+    func testANameThatTheDiskRefusesIsReplaced() async throws {
+        gives("application/pdf")
+        loadedFiles.refuses { $0.contains("plan") }
+        let (model, _) = try await enter(file())
+        model.files.share(place)
+        try await waitUntil("shared") { model.files.handed != nil }
+        XCTAssertEqual(loadedFiles.names, ["file.html"])
+        XCTAssertNil(app.messages.current)
     }
 
     func testASecondTapCancels() async throws {

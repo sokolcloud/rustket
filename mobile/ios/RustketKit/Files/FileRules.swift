@@ -24,7 +24,8 @@ public enum FileTap: Hashable, CaseIterable, Sendable {
     }
 }
 
-/// How a loaded file is opened: by the server's type, never by the end of its name, which anybody chooses.
+/// How a loaded file is opened: by the server's type and by its first bytes, never by the end of its name, which anybody
+/// chooses.
 public enum FileOpening: Hashable, CaseIterable, Sendable {
     case viewer
     case player
@@ -33,9 +34,42 @@ public enum FileOpening: Hashable, CaseIterable, Sendable {
     case system
     /// Nothing here shows it: only the system's sheet.
     case share
+    /// It should be the system's, but has nothing to show. It can still be shared.
+    case unreadable
 
+    /// Of a loaded file. An error: it is not there any more.
+    static func of(_ file: LocalFile, on disk: any FileDisk) async throws -> FileOpening {
+        let opening = of(file.type)
+        guard opening != .viewer, opening != .share else { return opening }
+        guard let start = await disk.start(of: file.path, FileStart.most) else {
+            throw FfiError.Storage(failure: .other)
+        }
+        let fitting = of(file.type, start: start, bytes: file.bytes)
+        if fitting == .system, ending(file.type) == "pdf", await !disk.isReadablePDF(file.path) {
+            return .unreadable
+        }
+        return fitting
+    }
+
+    /// `start`: at least the first `FileStart.most` bytes, or all of it.
+    static func of(_ type: String?, start: Data, bytes: UInt64) -> FileOpening {
+        let opening = of(type)
+        switch opening {
+        case .viewer, .share, .unreadable: return opening
+        case .player, .video: return FileStart.isList(start) ? .share : opening
+        case .system:
+            guard let ending = ending(type) else { return .share }
+            if FileStart.texts.contains(ending), start.isEmpty { return .unreadable }
+            return FileStart.fits(start, bytes: bytes, ending: ending) ? .system : .share
+        }
+    }
+
+    /// That the copy for the system's page gets, of a type as the server writes it.
+    static func ending(_ type: String?) -> String? { FileTypes.clean(type).flatMap { systems[$0] } }
+
+    /// What the type alone allows.
     static func of(_ type: String?) -> FileOpening {
-        guard let type = FileTypes.clean(type) else { return .share }
+        guard let type = FileTypes.clean(type), !isList(type) else { return .share }
         if pictures.contains(type) { return .viewer }
         if systems[type] != nil { return .system }
         if type.hasPrefix("audio/") { return .player }
@@ -43,14 +77,22 @@ public enum FileOpening: Hashable, CaseIterable, Sendable {
         return .share
     }
 
+    /// A list of what is to be played names addresses, and the system's player asks them.
+    private static func isList(_ type: String) -> Bool {
+        lists.contains { type.contains($0) }
+    }
+
+    private static let lists = [
+        "mpegurl", "m3u", "scpls", "x-pls", "xspf", "x-ms-asx", "x-ms-asf", "x-ms-wax", "x-ms-wvx", "x-ms-wmx", "+xml",
+    ]
+
     /// The kinds of `PictureFile`.
     private static let pictures: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 
     /// What the system's page may open, with the ending that its copy gets. Never what can hold a script or load
-    /// something: no SVG, no HTML, no archive of a web page.
+    /// something: no SVG, no HTML, no XML, no archive, whether of files or of a web page.
     static let systems: [String: String] = [
         "application/pdf": "pdf",
-        "text/plain": "txt",
         "text/csv": "csv",
         "text/tab-separated-values": "tsv",
         "application/rtf": "rtf",
@@ -61,7 +103,57 @@ public enum FileOpening: Hashable, CaseIterable, Sendable {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
         "application/vnd.ms-powerpoint": "ppt",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+        "text/plain": "txt",
+        // Shown as they are written.
+        "text/markdown": "txt",
+        "text/x-markdown": "txt",
+        "text/x-log": "txt",
+        "application/json": "txt",
+        "text/json": "txt",
+        "application/x-ndjson": "txt",
+        "application/yaml": "txt",
+        "application/x-yaml": "txt",
+        "text/yaml": "txt",
+        "text/x-yaml": "txt",
+        "text/x-diff": "txt",
+        "text/x-patch": "txt",
     ]
+}
+
+/// The first bytes of a file.
+enum FileStart {
+    /// So many are looked at.
+    static let most = 4096
+    /// The system's page takes a multiple of a text's size in memory.
+    static let mostText: UInt64 = 5 << 20
+    static let texts: Set<String> = ["txt", "csv", "tsv"]
+
+    /// Whether the start is that of a file with this ending.
+    static func fits(_ start: Data, bytes: UInt64, ending: String) -> Bool {
+        switch ending {
+        // Behind anything else iOS 26 shows a web page under this name, and loads what that asks for.
+        case "rtf": return start.starts(with: #"{\rtf"#.utf8)
+        case "pdf": return start.prefix(1024).range(of: Data("%PDF-".utf8)) != nil
+        case "docx", "xlsx", "pptx": return start.starts(with: [0x50, 0x4B, 0x03, 0x04])
+        case "doc", "xls", "ppt": return start.starts(with: [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+        case _ where texts.contains(ending):
+            guard bytes <= mostText, !start.isEmpty else { return false }
+            let isWide = start.starts(with: [0xFF, 0xFE]) || start.starts(with: [0xFE, 0xFF])
+            return isWide || !start.prefix(most).contains(0)
+        default: return false
+        }
+    }
+
+    /// A list of what is to be played, or a page, whatever its type says.
+    static func isList(_ start: Data) -> Bool {
+        let bom: [UInt8] = [0xEF, 0xBB, 0xBF]
+        let text = start.starts(with: bom) ? start.dropFirst(bom.count) : start
+        let words = text.drop { $0 == 0x20 || (0x09...0x0D).contains($0) }
+        // No sound and no film begins with so much white space.
+        if words.isEmpty { return !text.isEmpty }
+        let first = String(decoding: words.prefix(10), as: UTF8.self).lowercased()
+        return ["#extm3u", "[playlist]", "<"].contains { first.hasPrefix($0) }
+    }
 }
 
 enum FileTypes {
@@ -92,7 +184,7 @@ enum FileTypes {
     }
 
     /// The ending that a name gets that has none.
-    static func ending(_ type: String) -> String? { FileOpening.systems[type] ?? endings[type] }
+    static func ending(_ type: String) -> String? { endings[type] ?? FileOpening.systems[type] }
 
     private static let endings: [String: String] = [
         "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/heic": "heic",
@@ -100,7 +192,7 @@ enum FileTypes {
         "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm", "audio/mpeg": "mp3", "audio/mp4": "m4a",
         "audio/ogg": "ogg", "audio/wav": "wav", "audio/x-wav": "wav", "audio/aac": "aac", "audio/flac": "flac",
         "application/zip": "zip", "application/gzip": "gz", "application/json": "json", "application/xml": "xml",
-        "text/xml": "xml", "text/html": "html", "text/markdown": "md",
+        "text/xml": "xml", "text/html": "html", "text/markdown": "md", "application/yaml": "yaml",
         "application/vnd.oasis.opendocument.text": "odt", "application/vnd.oasis.opendocument.spreadsheet": "ods",
         "application/vnd.oasis.opendocument.presentation": "odp",
     ]
@@ -125,10 +217,15 @@ enum CopyName {
     /// For the system's page, which goes by the ending: it is always that of the type.
     static func forSystem(_ given: String?, type: String) -> String {
         let name = of(given, type: type)
-        guard let ending = FileOpening.systems[type], split(name).ending.lowercased() != ".\(ending)" else {
+        guard let ending = FileOpening.ending(type), split(name).ending.lowercased() != ".\(ending)" else {
             return name
         }
         return fit(name + ".\(ending)")
+    }
+
+    /// For a disk that refuses `name`: that of its kind, with the same ending.
+    static func plain(_ name: String, type: String?) -> String {
+        kind(FileTypes.clean(type)) + split(name).ending
     }
 
     private static func kind(_ type: String?) -> String {
@@ -136,11 +233,16 @@ enum CopyName {
         return "file"
     }
 
+    /// Control and direction signs, and what breaks a line.
+    private static let unwanted: Set<Unicode.GeneralCategory> = [
+        .control, .format, .lineSeparator, .paragraphSeparator,
+    ]
+
     private static func clean(_ given: String) -> String {
         let scalars = given.unicodeScalars
         let start = scalars.lastIndex { $0 == "/" || $0 == "\\" }.map(scalars.index(after:)) ?? scalars.startIndex
         var last = String.UnicodeScalarView()
-        for one in scalars[start...] where ![.control, .format].contains(one.properties.generalCategory) {
+        for one in scalars[start...] where !unwanted.contains(one.properties.generalCategory) {
             last.append(one)
         }
         return String(last).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,7 +274,8 @@ enum CopyName {
             kept.append(one)
         }
         let start = String(kept).trimmingCharacters(in: .whitespacesAndNewlines)
-        return (start.isEmpty ? "file" : start) + ending
+        // Dots alone would be a folder.
+        return (start.unicodeScalars.allSatisfy { $0 == "." } ? "file" : start) + ending
     }
 }
 

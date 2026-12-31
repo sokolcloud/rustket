@@ -102,12 +102,24 @@ struct PictureWalk: Unprinted {
 
     private enum Stand { case isIn, gone, unloaded }
 
+    private struct Twin: Hashable {
+        let message: String
+        let address: Substring
+
+        init(_ picture: ViewerPicture) {
+            (message, address) = (picture.place.message, picture.file.plainAddress)
+        }
+    }
+
     private enum Wait { case none, asked, loading }
 
     private(set) var shown: ViewerPicture
     private var row: PictureRow
+    /// Where the shown one stands; without it the first one after it.
     private var at: Int
     private var stand = Stand.isIn
+    /// Those of the same time, of its own message first of all, that stood before it when it was last in the row.
+    private var twins: Set<Twin> = []
     /// A step to an older picture that waits for its page.
     private var wait = Wait.none
     /// Of the last step.
@@ -150,6 +162,9 @@ struct PictureWalk: Unprinted {
         return wait == .asked ? .load : .stays
     }
 
+    /// The shown one has another address, with a new key.
+    mutating func renew(_ file: MessageFile) { shown = shown.with(file) }
+
     /// The person does something else: a step that waits is not made any more.
     mutating func stay() { wait = .none }
 
@@ -161,23 +176,17 @@ struct PictureWalk: Unprinted {
 
     /// The row as it is now. The shown picture stays, wherever it stands; a step that waited for a page is made with it.
     mutating func follow(_ now: PictureRow) -> Step {
-        var places: [FilePlace: Int] = [:]
-        places.reserveCapacity(now.pictures.count)
-        for (index, picture) in now.pictures.enumerated() where places[picture.place] == nil {
-            places[picture.place] = index
-        }
-        let old = row.pictures
-        let place = Self.moved(shown, in: now, at: places[shown.place])
-        if let place {
-            shown = now.pictures[place]
-            at = place
+        if let place = Self.place(of: shown, in: now) {
+            (at, shown, stand) = (place, now.pictures[place], .isIn)
         } else {
-            let before = old[..<min(at, old.count)].reversed().lazy.compactMap { places[$0.place] }.first
-            let after = old[min(stand == .isIn ? at + 1 : at, old.count)...].lazy.compactMap { places[$0.place] }.first
-            at = before.map { $0 + 1 } ?? after ?? 0
+            if stand == .isIn {
+                twins = Set(row.pictures[..<at].filter { $0.atMs == shown.atMs }.map(Twin.init))
+            }
+            // By its time alone: its neighbours can have gone with it.
+            at = now.pictures.indices.dropFirst(now.gap).first { isAfter(now.pictures[$0]) } ?? now.pictures.count
+            // Its part of the history may only not be loaded any more.
+            stand = now.fromMs.map { shown.atMs < $0 } == true ? .unloaded : .gone
         }
-        // Its part of the history may only not be loaded any more.
-        stand = place != nil ? .isIn : now.fromMs.map { shown.atMs < $0 } == true ? .unloaded : .gone
         let was = row.older
         row = now
         return goesOn(was)
@@ -198,10 +207,16 @@ struct PictureWalk: Unprinted {
         return isAtGap ? .stays : go(.older)
     }
 
-    /// An edit can give the same file another number in its message.
-    private static func moved(_ shown: ViewerPicture, in row: PictureRow, at index: Int?) -> Int? {
-        if let index, row.pictures[index].file.address == shown.file.address { return index }
-        let own = row.pictures.indices.filter { row.pictures[$0].place.message == shown.place.message }
-        return own.first { row.pictures[$0].file.address == shown.file.address } ?? index
+    private func isAfter(_ picture: ViewerPicture) -> Bool {
+        picture.atMs > shown.atMs || picture.atMs == shown.atMs && !twins.contains(Twin(picture))
+    }
+
+    /// An edit can give the same file another number in its message, and another file its number.
+    private static func place(of shown: ViewerPicture, in row: PictureRow) -> Int? {
+        func isShown(_ picture: ViewerPicture) -> Bool {
+            picture.place.message == shown.place.message && picture.file.isSame(as: shown.file)
+        }
+        return row.pictures.firstIndex { $0.place == shown.place && isShown($0) }
+            ?? row.pictures.firstIndex(where: isShown)
     }
 }

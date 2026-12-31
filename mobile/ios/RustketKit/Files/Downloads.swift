@@ -131,6 +131,8 @@ public final class Downloads {
         var state = DownloadState.idle
         /// It was given up for its size by whoever had a limit.
         var isOverLimit = false
+        /// A session has ended, and the address has another entry now.
+        var isOld = false
         @ObservationIgnored var run: Run?
     }
 
@@ -160,7 +162,13 @@ public final class Downloads {
         self.log = log
     }
 
-    public func state(of file: MessageFile) -> DownloadState { file.hasAddress ? entry(file.address).state : .idle }
+    public func state(of file: MessageFile) -> DownloadState {
+        guard file.hasAddress else { return .idle }
+        let entry = entry(file.address)
+        // Read, so that who shows it reads the next one after `drop`.
+        _ = entry.isOld
+        return entry.state
+    }
 
     /// It is larger than what the viewer loads by itself.
     func isOverLimit(_ file: MessageFile) -> Bool { file.hasAddress && entry(file.address).isOverLimit }
@@ -199,6 +207,7 @@ public final class Downloads {
         for (address, entry) in old {
             stop(entry)
             if entry.state != .idle { entry.state = .idle }
+            entry.isOld = true
             told(address)
         }
     }

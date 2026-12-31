@@ -105,6 +105,30 @@ final class DownloadsTests: XCTestCase {
         XCTAssertEqual(draws.value, 0)
     }
 
+    /// Its row looked at it before it was begun, and another user signs in.
+    func testAnIdleOneIsDrawnAfterTheEndOfASession() async throws {
+        let draws = Tally()
+        withObservationTracking {
+            _ = downloads.state(of: file())
+        } onChange: {
+            draws.add()
+        }
+        downloads.drop()
+        XCTAssertEqual(draws.value, 1)
+    }
+
+    /// It was too large for the viewer, and a person has loaded it.
+    func testTooLargeIsForgottenOnceItIsLoaded() async throws {
+        account.onDownload { _ in throw FfiError.Refused(refusal: .fileTooLarge) }
+        downloads.look(file(), most: 5)
+        try await waitUntil("too large") { downloads.isOverLimit(file()) }
+        hold()
+        gate.open()
+        downloads.start(file())
+        try await waitFor(.there(Self.local))
+        XCTAssertFalse(downloads.isOverLimit(file()))
+    }
+
     func testTenWordsASecondAreDrawnAndTheNewestIsNotLost() async throws {
         hold()
         downloads.start(file())
@@ -322,7 +346,8 @@ final class DownloadsTests: XCTestCase {
         try await waitFor(.there(Self.local))
         let ear = DownloadEar { _, _ in }
         let handed = HandedFile(
-            number: 1, place: FilePlace(message: "secret", number: 0), how: .share(URL(fileURLWithPath: "/secret")))
+            number: 1, place: FilePlace(message: "secret", number: 0), how: .share(URL(fileURLWithPath: "/secret")),
+            title: "secret")
         let values: [Any] = [
             downloads!, file(), downloads.state(of: file()), Self.local, ear, handed, handed.how, handed.place,
             DownloadState.failed(DownloadFailure(FfiError.Server(reason: "secret"))),

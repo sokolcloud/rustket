@@ -656,7 +656,8 @@ public final class RoomModel {
     /// For the viewer: a page is under way until its lines are drawn.
     var olderPictures: OlderPictures {
         let isComing =
-            answered.map { !$0.top.isFailed && $0.place.oldest.epoch == view.epoch && $0.version > drawnVersion } ?? false
+            answered.map { !$0.top.isFailed && $0.place.oldest.epoch == view.epoch && $0.version > drawnVersion }
+            ?? false
         if isAsking || isHeld || isComing { return .loading }
         switch restingTop {
         case .start: return .nothing

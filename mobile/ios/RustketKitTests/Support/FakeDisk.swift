@@ -12,6 +12,11 @@ final class FakeDisk: FileDisk, @unchecked Sendable {
     private var sweeps = 0
     private var gate: Gate?
     private var refusal: FfiError?
+    private var isRefused: (String) -> Bool = { _ in false }
+    private var broken: Set<String> = []
+    private var hasStarts = true
+    private var looked = 0
+    private var wholeGate: Gate?
 
     subscript(path: String) -> Data? {
         get { lock.withLock { files[path] } }
@@ -32,13 +37,44 @@ final class FakeDisk: FileDisk, @unchecked Sendable {
 
     func refuseCopies(_ error: FfiError) { lock.withLock { refusal = error } }
 
+    /// The disk takes no copy of such a name.
+    func refuses(_ names: @escaping (String) -> Bool) { lock.withLock { isRefused = names } }
+
+    func breaksPDF(_ path: String) { lock.withLock { _ = broken.insert(path) } }
+
+    /// Each file goes just before it is read.
+    func losesStarts() { lock.withLock { hasStarts = false } }
+
+    /// How often a whole file was read.
+    var looks: Int { lock.withLock { looked } }
+
+    func holdWhole() -> Gate {
+        let gate = Gate()
+        lock.withLock { wholeGate = gate }
+        return gate
+    }
+
     func isThere(_ path: String) -> Bool { self[path] != nil }
 
-    func start(of path: String, _ count: Int) async -> Data? { self[path].map { Data($0.prefix(count)) } }
+    func start(of path: String, _ count: Int) async -> Data? {
+        lock.withLock { hasStarts } ? self[path].map { Data($0.prefix(count)) } : nil
+    }
+
+    func whole(_ path: String) async -> Data? {
+        let gate = lock.withLock {
+            looked += 1
+            return wholeGate
+        }
+        await gate?.pass()
+        return self[path]
+    }
+
+    func isReadablePDF(_ path: String) async -> Bool { lock.withLock { !broken.contains(path) } }
 
     func copy(_ path: String, as name: String) async throws -> URL {
         await lock.withLock { gate }?.pass()
         if let error = lock.withLock({ refusal }) { throw error }
+        if lock.withLock({ isRefused(name) }) { throw FfiError.Storage(failure: .other) }
         let copy = URL(fileURLWithPath: "/shared/\(UUID().uuidString)/\(name)")
         lock.withLock {
             made.append(copy)

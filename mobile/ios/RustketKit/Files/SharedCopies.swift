@@ -1,11 +1,19 @@
 import Foundation
 import RustketCore
 
+#if canImport(CoreGraphics)
+    import CoreGraphics
+#endif
+
 /// What is done on the disk with a loaded file.
 protocol FileDisk: Sendable {
     func isThere(_ path: String) -> Bool
     /// At most so many bytes from its start; nil: it is not there.
     func start(of path: String, _ count: Int) async -> Data?
+    /// All of it, without reading it into memory; nil: it is not there.
+    func whole(_ path: String) async -> Data?
+    /// Whether the system can read it as a PDF, also with a password still to be given.
+    func isReadablePDF(_ path: String) async -> Bool
     /// A copy of this name in a folder of its own.
     func copy(_ path: String, as name: String) async throws -> URL
     /// With its folder.
@@ -18,6 +26,8 @@ protocol FileDisk: Sendable {
 struct NoDisk: FileDisk {
     func isThere(_ path: String) -> Bool { false }
     func start(of path: String, _ count: Int) async -> Data? { nil }
+    func whole(_ path: String) async -> Data? { nil }
+    func isReadablePDF(_ path: String) async -> Bool { false }
     func copy(_ path: String, as name: String) async throws -> URL { throw FfiError.Storage(failure: .other) }
     func remove(_ copy: URL) async {}
     func sweep() async throws {}
@@ -41,6 +51,20 @@ actor SharedFolder: FileDisk {
         return try? handle.read(upToCount: count) ?? Data()
     }
 
+    nonisolated func whole(_ path: String) async -> Data? {
+        guard isThere(path) else { return nil }
+        return try? Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped)
+    }
+
+    nonisolated func isReadablePDF(_ path: String) async -> Bool {
+        guard isThere(path) else { return false }
+        #if canImport(CoreGraphics)
+            return CGPDFDocument(URL(fileURLWithPath: path) as CFURL) != nil
+        #else
+            return true
+        #endif
+    }
+
     func copy(_ path: String, as name: String) throws -> URL {
         guard isThere(path) else { throw FfiError.Storage(failure: .other) }
         let own = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -51,10 +75,13 @@ actor SharedFolder: FileDisk {
             return copy
         } catch {
             try? FileManager.default.removeItem(at: own)
-            // The system's error has the path in it.
-            let isFull = (error as? CocoaError)?.code == .fileWriteOutOfSpace
-            throw FfiError.Storage(failure: isFull ? .full : .other)
+            throw Self.failure(error)
         }
+    }
+
+    /// The system's error has the path in it.
+    static func failure(_ error: any Error) -> FfiError {
+        .Storage(failure: (error as? CocoaError)?.code == .fileWriteOutOfSpace ? .full : .other)
     }
 
     func remove(_ copy: URL) {
@@ -83,13 +110,22 @@ final class SharedCopies {
 
     func make(_ file: LocalFile, as name: String) async throws -> URL {
         let session = session
-        let copy = try await disk.copy(file.path, as: name)
+        let copy = try await copied(file, as: name)
         guard session == self.session else {
             await disk.remove(copy)
             throw FfiError.Cancelled
         }
         copies.insert(copy)
         return copy
+    }
+
+    /// A disk can refuse a name that is not too long: one with many marks on one letter.
+    private func copied(_ file: LocalFile, as name: String) async throws -> URL {
+        do {
+            return try await disk.copy(file.path, as: name)
+        } catch FfiError.Storage(failure: .other) {
+            return try await disk.copy(file.path, as: CopyName.plain(name, type: file.type))
+        }
     }
 
     func remove(_ copy: URL) {

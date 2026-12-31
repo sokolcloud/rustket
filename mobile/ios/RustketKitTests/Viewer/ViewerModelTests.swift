@@ -83,7 +83,7 @@ final class ViewerModelTests: XCTestCase {
         let picture = try XCTUnwrap(row.pictures.first { $0.title == name })
         viewer = ViewerModel(
             number: 1, picture, in: alone ? nil : row, downloads: downloads, disk: disk,
-            fresh: { [weak self] in self?.fresh[$0] }, loadOlder: { [weak self] in self?.older += 1 })
+            fresh: { [weak self] in self?.fresh[$0.place] }, loadOlder: { [weak self] in self?.older += 1 })
         large = LargePictures(of: viewer, rows: rows, server: "s", decode: { [made] in await made.decode($0, $1) })
     }
 
@@ -157,7 +157,7 @@ final class ViewerModelTests: XCTestCase {
         try open("a.png", in: three)
         viewer.turn(.newer)
         try await waitUntil("the shown one asked") { asked.contains("b.png") }
-        viewer.follow(three, isDeleted: false)
+        viewer.follow(three, isGone: false)
         try await quietWindow(0.05)
         XCTAssertFalse(asked.contains("c.png"))
         gate.open()
@@ -173,7 +173,7 @@ final class ViewerModelTests: XCTestCase {
         let before = made.asked.count
         let gate = made.hold()
         viewer.stays()
-        for _ in 0..<3 { viewer.follow(three, isDeleted: false) }
+        for _ in 0..<3 { viewer.follow(three, isGone: false) }
         try await waitUntil("made") { made.asked.count > before }
         try await quietWindow(0.05)
         XCTAssertEqual(made.asked.count, before + 1)
@@ -212,7 +212,7 @@ final class ViewerModelTests: XCTestCase {
         try await waitFor(.failed(failure))
         XCTAssertEqual(viewer.state.words, failure.text)
         viewer.stays()
-        viewer.follow(three, isDeleted: false)
+        viewer.follow(three, isGone: false)
         try await quietWindow(0.05)
         XCTAssertEqual(asked, ["a.png"])
         account.onDownload { [disk] in Self.done($0, disk) }
@@ -244,7 +244,7 @@ final class ViewerModelTests: XCTestCase {
             try open("a.png", in: three)
             try await waitFor(.notAPicture)
             XCTAssertEqual(made.asked.count - before, isTried ? 1 : 0, "\(index)")
-            viewer.follow(three, isDeleted: false)
+            viewer.follow(three, isGone: false)
             viewer.stays()
             try await quietWindow(0.02)
             XCTAssertEqual(viewer.state, .notAPicture, "\(index)")
@@ -296,7 +296,7 @@ final class ViewerModelTests: XCTestCase {
         try await waitUntil("back") { held("a.png", three) != nil }
         viewer.memoryIsShort()
         XCTAssertNil(held("a.png", three))
-        viewer.follow(three, isDeleted: false)
+        viewer.follow(three, isGone: false)
         try await quietWindow(0.05)
         XCTAssertNil(held("a.png", three), "until the person does something")
         XCTAssertEqual(large.small(three.pictures[0]), "small")
@@ -305,6 +305,25 @@ final class ViewerModelTests: XCTestCase {
         XCTAssertEqual(asked, ["a.png"])
         viewer.close()
         XCTAssertNil(large.small(three.pictures[0]))
+    }
+
+    /// The same picture stands in a message and in a quote.
+    func testTheLargestOfTheRowsIsTheSmallOne() async throws {
+        let pictures = FakePictures()
+        let rows = PictureLoader<String>(
+            clock: ManualClock().model, .messages(size: { _ in 10 }) { _, pixels in "\(pixels)" })
+        rows.connect { server, address in try await pictures.fetch(server, address) }
+        let address = try XCTUnwrap(three.pictures[0].look).address
+        for (index, pixels) in [50, 300, 100].enumerated() {
+            _ = rows.ask(server: "s", address: address, pixels: pixels, for: UUID())
+            try await waitUntil("\(pixels)") { pictures.asked.count == index + 1 && pictures.inside == 0 }
+            try await waitUntil("\(pixels)") {
+                rows.kept(server: "s", address: address) == (index == 0 ? "50" : "300")
+            }
+        }
+        self.rows = rows
+        try open("a.png", in: three)
+        XCTAssertEqual(large.small(three.pictures[0]), "300")
     }
 
     func testNothingIsBegunInTheBackground() async throws {
@@ -347,11 +366,11 @@ final class ViewerModelTests: XCTestCase {
         XCTAssertEqual(viewer.picture.title, "a.png")
         XCTAssertEqual(older, 1)
         XCTAssertEqual(viewer.place.turns, [.older, .newer])
-        viewer.follow(R.row(rows, older: .loading), isDeleted: false)
+        viewer.follow(R.row(rows, older: .loading), isGone: false)
         XCTAssertEqual(viewer.place.older, .loading)
         viewer.turn(.older)
         XCTAssertEqual(older, 1)
-        viewer.follow(R.row([R.message("m4", 4, "z.png")] + rows), isDeleted: false)
+        viewer.follow(R.row([R.message("m4", 4, "z.png")] + rows), isGone: false)
         XCTAssertEqual(viewer.picture.title, "z.png")
         XCTAssertEqual(viewer.place.position, L10n.room_timeline_image_place(all: "3", n: "1"))
         XCTAssertNil(viewer.place.older)
@@ -362,7 +381,7 @@ final class ViewerModelTests: XCTestCase {
         try open("b.png", in: three)
         try await waitFor(.there(moves: false))
         let left = R.row([R.message("m1", 1, "a.png"), R.message("m3", 3, "c.png")])
-        viewer.follow(left, isDeleted: true)
+        viewer.follow(left, isGone: true)
         XCTAssertEqual(viewer.state, .gone)
         XCTAssertEqual(viewer.state.words, L10n.room_timeline_image_gone)
         XCTAssertEqual(viewer.picture.title, "b.png")
@@ -382,24 +401,237 @@ final class ViewerModelTests: XCTestCase {
         XCTAssertEqual(viewer.picture.title, "b.png")
         XCTAssertEqual(older, 0)
         try await waitFor(.there(moves: false))
-        viewer.follow(three, isDeleted: true)
+        viewer.follow(three, isGone: true)
         XCTAssertEqual(viewer.state, .gone)
-        viewer.follow(three, isDeleted: false)
+        viewer.follow(three, isGone: false)
         try await waitFor(.there(moves: false))
     }
 
     /// The key of an encrypted file is kept by the process: an older row's address has none.
     func testALostKeyTakesTheAddressOfTheRowOnce() async throws {
         let place = FilePlace(message: "m1", number: 0)
-        fresh[place] = R.row([R.message("m1", 1, "new.png")]).pictures[0].file
+        let old = R.row([R.message("m1", 1, "a.png#old")], older: .more)
+        fresh[place] = R.row([R.message("m1", 1, "a.png#new")]).pictures[0].file
         account.onDownload { [disk] ask in
-            if ask.url.hasSuffix("a.png") { throw FfiError.Refused(refusal: .fileKeyMissing) }
+            if ask.url.hasSuffix("#old") { throw FfiError.Refused(refusal: .fileKeyMissing) }
+            return Self.done(ask, disk)
+        }
+        try open("a.png#old", in: old)
+        try await waitFor(.there(moves: false))
+        XCTAssertEqual(asked, ["a.png#old", "a.png#new"])
+        XCTAssertEqual(viewer.picture.place, place)
+        // The row that is drawn is behind still.
+        viewer.turn(.older)
+        XCTAssertEqual(older, 1)
+        XCTAssertEqual(viewer.state, .there(moves: false))
+    }
+
+    // The page that holds the pictures
+
+    /// SwiftUI makes the first value of a `@State` with each drawing of the parent.
+    func testAThrownAwayPageTakesNothing() async throws {
+        let gate = made.hold()
+        try open("a.png", in: three)
+        func another() -> LargePictures<String> {
+            LargePictures(of: viewer, rows: nil, server: "s", decode: { [made] in await made.decode($0, $1) })
+        }
+        var second: LargePictures<String>? = another()
+        try await waitUntil("made") { made.asked.count == 1 }
+        second?.close()
+        second = nil
+        gate.open()
+        try await waitUntil("held") { held("a.png", three) != nil }
+        second = another()
+        viewer.turn(.newer)
+        try await waitUntil("held") { held("b.png", three) != nil }
+        XCTAssertNil(second?.large(three.pictures[1]))
+        // The first one goes, and nothing else happens.
+        large = second
+        second = nil
+        try await waitUntil("the other one has it") { held("b.png", three) != nil }
+        viewer.close()
+        XCTAssertNil(held("b.png", three))
+    }
+
+    func testNothingIsMadeForAClosedViewer() async throws {
+        let reading = disk.holdWhole()
+        try open("a.png", in: three)
+        try await waitUntil("read") { disk.looks == 1 }
+        viewer.close()
+        reading.open()
+        try await quietWindow(0.05)
+        XCTAssertEqual(made.asked, [])
+    }
+
+    /// It waits in the queue of the app perhaps.
+    func testWhatIsBeingMadeForAClosedViewerIsToldAndDropped() async throws {
+        let (tries, cancelled) = (Tally(), Tally())
+        let gate = Gate()
+        defer { gate.open() }
+        try open("a.png", in: three)
+        let page = LargePictures<String>(of: viewer, rows: nil, server: "s") { path, _ in
+            tries.add()
+            await gate.pass()
+            if Task.isCancelled { cancelled.add() }
+            return path
+        }
+        large = page
+        try await waitUntil("being made") { tries.value == 1 }
+        viewer.close()
+        gate.open()
+        try await waitUntil("told") { cancelled.value == 1 }
+        try await quietWindow(0.02)
+        XCTAssertNil(page.large(three.pictures[0]))
+    }
+
+    /// The decoder has given it up, and it is wanted again before that is known.
+    func testOneThatWasGivenUpIsMadeAnew() async throws {
+        let gate = Gate()
+        defer { gate.open() }
+        let tries = Tally()
+        try open("a.png", in: three)
+        large = LargePictures(of: viewer, rows: nil, server: "s") { path, _ in
+            tries.add()
+            await gate.pass()
+            return Task.isCancelled ? nil : path
+        }
+        try await waitUntil("being made") { tries.value == 1 }
+        viewer.scene(inFront: false)
+        viewer.scene(inFront: true)
+        gate.open()
+        try await waitUntil("held") { held("a.png", three) != nil }
+        XCTAssertEqual(tries.value, 2)
+    }
+
+    /// The walk through the frames is made once.
+    func testAFileIsLookedIntoOnce() async throws {
+        account.onDownload { [disk] in Self.done($0, disk, PictureBytes.gif(frames: 3), type: "image/gif") }
+        try open("a.png", in: three)
+        XCTAssertNil(viewer.moving)
+        XCTAssertNil(viewer.loaded)
+        try await waitFor(.there(moves: true))
+        XCTAssertEqual(viewer.moving?.frames, 3)
+        XCTAssertEqual(viewer.loaded?.path, Self.path("a.png"))
+        viewer.memoryIsShort()
+        XCTAssertNil(held("a.png", three))
+        viewer.stays()
+        try await waitUntil("back") { held("a.png", three) != nil }
+        XCTAssertEqual(disk.looks, 1)
+        XCTAssertEqual(viewer.state, .there(moves: true))
+    }
+
+    func testAPictureThatMayNotBePlayedStands() async throws {
+        let files = [
+            PictureBytes.gif(frames: MovingPicture.mostFrames + 1), PictureBytes.webP(frames: 2, canvas: (2001, 2000)),
+            PictureBytes.png(frames: 2, claimed: 9),
+        ]
+        for file in files {
+            downloads.drop()
+            account.onDownload { [disk] in Self.done($0, disk, file) }
+            try open("a.png", in: three)
+            try await waitFor(.there(moves: false))
+            XCTAssertNil(viewer.moving)
+            viewer.close()
+        }
+    }
+
+    // What the system and others do meanwhile
+
+    /// The viewer was closed while its picture loaded, and opened again: the download is not its own.
+    func testAnotherAskersDownloadIsNotBegunAgain() async throws {
+        let gate = Gate()
+        defer { gate.open() }
+        account.onDownload { [disk] ask in
+            await gate.pass()
             return Self.done(ask, disk)
         }
         try open("a.png", in: three)
+        viewer.close()
+        try open("a.png", in: three)
+        try await waitUntil("asked") { account.downloads.count == 1 }
+        downloads.cancel(three.pictures[0].file)
+        try await quietWindow(0.05)
+        XCTAssertEqual(account.downloads.count, 1)
+        viewer.close()
+        try open("a.png", in: three)
+        try await waitUntil("asked") { account.downloads.count == 2 }
+        downloads.drop()
+        try await quietWindow(0.05)
+        XCTAssertEqual(account.downloads.count, 2)
+        XCTAssertEqual(downloads.state(of: three.pictures[0].file), .idle)
+    }
+
+    /// Nor one that a row had loaded before.
+    func testTheEndOfASessionBeginsNothing() async throws {
+        downloads.start(three.pictures[0].file)
+        downloads.start(three.pictures[2].file)
+        try await waitUntil("there") { three.pictures.filter { downloads.isThere($0.file) }.count == 2 }
+        try open("b.png", in: three)
         try await waitFor(.there(moves: false))
-        XCTAssertEqual(asked, ["a.png", "new.png"])
-        XCTAssertEqual(viewer.picture.place, place)
+        viewer.turn(.newer)
+        try await waitFor(.there(moves: false))
+        let count = account.downloads.count
+        downloads.drop()
+        try await quietWindow(0.05)
+        XCTAssertEqual(account.downloads.count, count)
+    }
+
+    func testAWarningWhileAPictureLoads() async throws {
+        let gate = Gate()
+        defer { gate.open() }
+        account.onDownload { [disk] ask in
+            await gate.pass()
+            return Self.done(ask, disk)
+        }
+        try open("a.png", in: three)
+        viewer.memoryIsShort()
+        gate.open()
+        try await waitUntil("made") { held("a.png", three) != nil }
+        // While it is made.
+        let making = made.hold()
+        viewer.turn(.newer)
+        try await waitUntil("asked") { made.asked.last == Self.path("b.png") }
+        viewer.memoryIsShort()
+        making.open()
+        try await waitUntil("made") { held("b.png", three) != nil }
+    }
+
+    func testRetryEndsAWarning() async throws {
+        try open("a.png", in: three)
+        try await waitFor(.there(moves: false))
+        viewer.memoryIsShort()
+        // Its file goes, and is not to be had.
+        account.onDownload { _ in throw FfiError.Timeout }
+        disk[Self.path("a.png")] = nil
+        downloads.start(three.pictures[0].file)
+        try await waitFor(.failed(DownloadFailure(FfiError.Timeout)))
+        account.onDownload { [disk] in Self.done($0, disk) }
+        viewer.retry()
+        try await waitUntil("made") { held("a.png", three) != nil }
+    }
+
+    /// The person has done something, whatever comes of it.
+    func testASwipeThatLeadsNowhereEndsAWarning() async throws {
+        try open("a.png", in: three)
+        try await waitUntil("made") { held("a.png", three) != nil }
+        viewer.memoryIsShort()
+        XCTAssertNil(held("a.png", three))
+        viewer.turn(.older)
+        XCTAssertEqual(viewer.picture.title, "a.png")
+        try await waitUntil("made again") { held("a.png", three) != nil }
+    }
+
+    func testAStepThatWaitedEndsAWarning() async throws {
+        let rows = [R.message("m5", 5, "a.png"), R.message("m6", 6, "b.png")]
+        try open("a.png", in: R.row(rows, older: .more))
+        try await waitFor(.there(moves: false))
+        viewer.turn(.older)
+        viewer.follow(R.row(rows, older: .loading), isGone: false)
+        viewer.memoryIsShort()
+        let then = R.row([R.message("m4", 4, "z.png")] + rows)
+        viewer.follow(then, isGone: false)
+        XCTAssertEqual(viewer.picture.title, "z.png")
+        try await waitUntil("made") { held("z.png", then) != nil }
     }
 
     func testOneThatWasCancelledInItsRowDoesNotBeginByItself() async throws {
@@ -411,7 +643,7 @@ final class ViewerModelTests: XCTestCase {
         }
         try open("a.png", in: three)
         downloads.cancel(three.pictures[0].file)
-        viewer.follow(three, isDeleted: false)
+        viewer.follow(three, isGone: false)
         XCTAssertEqual(downloads.state(of: three.pictures[0].file), .idle)
         viewer.turn(.newer)
         viewer.turn(.older)

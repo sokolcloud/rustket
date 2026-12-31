@@ -25,7 +25,8 @@ extension RoomModel {
         overs += 1
         viewer = ViewerModel(
             number: overs, picture, in: pictureRow(), downloads: files.account.downloads, disk: files.account.disk,
-            fresh: { [weak self] in self?.file(at: $0) }, loadOlder: { [weak self] in self?.loadOlder() })
+            fresh: { [weak self] in self?.file(like: $0.file, at: $0.place) },
+            loadOlder: { [weak self] in self?.loadOlder() })
         return true
     }
 
@@ -39,23 +40,35 @@ extension RoomModel {
 
     /// As the core has it now, also when that is not drawn yet.
     func file(at place: FilePlace) -> MessageFile? {
-        guard let row = newest?.rows.first(where: { $0.id == place.message }),
+        guard let row = newest?.row(place.message),
             row.attachments.indices.contains(place.number)
         else { return nil }
         return MessageFile(row.attachments[place.number], number: place.number)
     }
 
-    /// The person is still where they asked for a file: in this viewer, or without one at the messages.
-    func isBeforeEyes(viewer number: Int?) -> Bool {
+    /// The same file as its message has it now: an edit can give it another number, and a new key another address.
+    func file(like file: MessageFile, at place: FilePlace) -> MessageFile? {
+        guard let row = newest?.row(place.message) else { return nil }
+        let same = row.attachments.enumerated()
+            .compactMap { MessageFile($0.element, number: $0.offset) }
+            .filter { $0.isSame(as: file) }
+        return same.first { $0.number == place.number } ?? same.first
+    }
+
+    /// The person is still where they asked for a file: at this picture of this viewer, or without one at the messages.
+    func isBeforeEyes(viewer number: Int?, _ place: FilePlace, _ file: MessageFile) -> Bool {
         guard calls != nil, isAppInFront(), over == nil, files.handed == nil, viewer?.number == number else {
             return false
         }
-        return number != nil || !reading.isUnderSomething
+        guard let shown = viewer?.place else { return !reading.isUnderSomething }
+        return !shown.isGone && shown.picture.place.message == place.message && shown.picture.file.isSame(as: file)
     }
 
     func coverChanged() {
         cover.isOver = viewer != nil || files.handed != nil
         reading.refresh()
+        // A message that has failed under it is told now.
+        writing.refresh()
     }
 
     /// Of the messages as they are drawn.
@@ -73,6 +86,11 @@ extension RoomModel {
     /// With each change of the lines or of the page that is asked for.
     func followViewer() {
         guard let viewer else { return }
-        viewer.follow(pictureRow(), isDeleted: isDeleted(viewer.picture.place.message, atMs: viewer.picture.atMs))
+        let picture = viewer.picture
+        let isCutOut =
+            newest?.row(picture.place.message) != nil
+            && file(like: picture.file, at: picture.place) == nil
+        viewer.follow(
+            pictureRow(), isGone: isCutOut || isDeleted(picture.place.message, atMs: picture.atMs))
     }
 }

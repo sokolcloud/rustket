@@ -41,6 +41,64 @@ final class SharedCopiesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), Data("words".utf8), "the core's file stays")
     }
 
+    /// Many marks on one letter: shorter than the limit, and refused by the disk of an iPhone.
+    func testANameOfManyMarksIsCopiedAllTheSame() async throws {
+        let copies = SharedCopies(SharedFolder(folder))
+        for count in [40, 70, 90] {
+            let name = CopyName.of("e" + String(repeating: "\u{301}", count: count) + ".pdf", type: nil)
+            let copy = try await copies.make(file(), as: name)
+            XCTAssertEqual(copy.pathExtension, "pdf", "\(count)")
+            XCTAssertEqual(try Data(contentsOf: copy), Data("words".utf8), "\(count)")
+        }
+        XCTAssertEqual(left.filter { $0.contains("/") }.count, 3, "no folder of a refused one stays")
+        XCTAssertEqual(left.count, 6)
+    }
+
+    func testAFullDiskIsNotTriedTwiceAndIsNamed() async throws {
+        let disk = FakeDisk()
+        disk.refuseCopies(.Storage(failure: .full))
+        do {
+            _ = try await SharedCopies(disk).make(file(), as: "a.pdf")
+            XCTFail("copied")
+        } catch { XCTAssertEqual(error as? FfiError, .Storage(failure: .full)) }
+        XCTAssertEqual(SharedFolder.failure(CocoaError(.fileWriteOutOfSpace)), .Storage(failure: .full))
+        XCTAssertEqual(SharedFolder.failure(CocoaError(.fileWriteNoPermission)), .Storage(failure: .other))
+    }
+
+    func testACopyThatFailsLeavesNoFolder() async throws {
+        let disk = SharedFolder(folder)
+        do {
+            _ = try await disk.copy(source.path, as: String(repeating: "a", count: 300))
+            XCTFail("copied")
+        } catch { XCTAssertEqual(error as? FfiError, .Storage(failure: .other)) }
+        XCTAssertEqual(left, [])
+    }
+
+    func testAWholeFileAndAPDF() async throws {
+        let disk = SharedFolder(folder)
+        let whole = await disk.whole(source.path)
+        XCTAssertEqual(whole, Data("words".utf8))
+        let none = await disk.whole(dirs.root.path)
+        XCTAssertNil(none)
+        let isThere = await disk.isReadablePDF(folder.path)
+        XCTAssertFalse(isThere)
+        #if canImport(CoreGraphics)
+            let pdf = dirs.root.appendingPathComponent("core.any")
+            let page = NSMutableData()
+            let consumer = try XCTUnwrap(CGDataConsumer(data: page))
+            let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: nil, nil))
+            context.beginPDFPage(nil)
+            context.endPDFPage()
+            context.closePDF()
+            try (page as Data).write(to: pdf)
+            let isReadable = await disk.isReadablePDF(pdf.path)
+            XCTAssertTrue(isReadable)
+            try Data("%PDF-1.7 words".utf8).write(to: pdf)
+            let isBroken = await disk.isReadablePDF(pdf.path)
+            XCTAssertFalse(isBroken)
+        #endif
+    }
+
     func testACopyThatIsReadyAfterTheSessionGoes() async throws {
         let disk = FakeDisk()
         let copies = SharedCopies(disk)

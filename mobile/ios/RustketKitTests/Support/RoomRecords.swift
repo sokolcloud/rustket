@@ -39,7 +39,8 @@ extension Records {
             thread: thread, tmid: tmid, inThread: inThread,
             attachments: attachments, moreAttachments: 0, partHidden: false, reactions: reactions, moreReactions: 0,
             delivery: delivery,
-            ephemeral: ephemeral, collapsed: collapsed, followsPrevious: follows, maybeSent: maybeSent, threadUnsent: threadUnsent)
+            ephemeral: ephemeral, collapsed: collapsed, followsPrevious: follows, maybeSent: maybeSent,
+            threadUnsent: threadUnsent)
     }
 
     static func timeline(

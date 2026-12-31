@@ -14,6 +14,8 @@ class WritingAppTestCase: XCTestCase {
     var app: AppModel!
     /// Nil: what is typed lives as long as the app.
     var files: HeldFiles?
+    /// The pictures of the rows; nil: there are none.
+    var rowPictures: PictureLoader<String>?
     /// The loaded files, and the copies of them.
     let loadedFiles = FakeDisk()
     /// Before the app of a new process has asked the first workspace anything.
@@ -32,7 +34,8 @@ class WritingAppTestCase: XCTestCase {
         prepares(a)
         core = FakeCore([a, b])
         app = AppModel(
-            core: core, clock: clock.model, sendingTime: time, texts: files, disk: loadedFiles,
+            core: core, messagePictures: rowPictures, clock: clock.model, sendingTime: time, texts: files,
+            disk: loadedFiles,
             log: { [log] in log.write($0) })
         app.launch()
         app.scene(.active)

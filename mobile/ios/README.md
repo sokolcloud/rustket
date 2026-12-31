@@ -479,28 +479,39 @@ there are and what stays in place, the views only draw.
 - **The files** (`RustketKit/Files`; no view uses them yet). `Downloads` has the downloads of an account: one for each
   address, with one state for the row, the viewer and whoever else shows it. One goes on when its page has gone, and
   ends with the session. A failed one begins again only by a tap, never by itself or with the connection. A word of
-  one draws its own line, ten times a second at most. The core's file is read or copied, never moved or changed, its
-  path is kept nowhere, and a file that is gone from the disk is asked for again.
+  one draws its own line, ten times a second at most. The core's file is read or copied, never moved or changed. Its
+  path is kept in memory while the session lasts, and nowhere else; a file that is gone from the disk is asked for again.
+  - The same file is the same address up to "#": what follows names the key of an encrypted one, which another number
+    in its message and another start of the core change (`MessageFile.isSame`).
   - `RoomFiles.tap` does what `mobile/rules/files.json` says (`FileTap`). What was loaded to be opened opens only while
-    the person is where they asked for it and has done nothing else (`RoomSurroundings.goesOn`). `handed` then lies
-    over the room: the page shows it and calls `close(_:)` when it has gone.
-  - How a file is opened is decided by the server's type alone (`FileOpening`), never by its name. The types that the
-    system may show are one table, `FileOpening.systems`; its copy always ends as the type wants it, since the
-    system's page goes by the ending. An SVG, HTML and what is not known are only shared.
+    the person is where they asked for it and has done nothing else (`RoomSurroundings.goesOn`), and no other page has
+    lain over the room. `handed` then lies over the room: the page shows it and calls `close(_:)` when it has gone.
+  - How a file is opened is decided by the server's type and by its first bytes, both (`FileOpening`, `FileStart`),
+    never by its name. The types that the system may show are one table, `FileOpening.systems`; its copy always ends as
+    the type wants it, since the system's page goes by the ending. Under `.rtf` iOS 26 shows a web page too and loads
+    what that asks for, so an rtf begins with `{\rtf` and nothing before it. A text has 5 MB at most. What does not fit,
+    a list of what is to be played, an SVG, HTML, XML, an archive and what is not known are only shared. An empty text
+    and a PDF that the system cannot read are `HandedFile.How.unreadable`: a sentence, and "Share".
   - Another app gets a copy, `<Caches>/shared/<random>/<name>` (`CopyName`, `SharedFolder`): it goes with its page or
-    sheet and with the session, and all of them at a start. On a Mac the Kit has no such folder unless one is named.
+    sheet and with the session, and all of them at a start. A name that the disk refuses is replaced by that of its
+    kind. On a Mac the Kit has no such folder unless one is named.
 - **The viewer** (`RustketKit/Viewer`; no view yet). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
   `isCovered` says that something lies there. It goes through the pictures that the drawn rows show, oldest first;
   one in a quote is shown alone. The place is the message and the number of its attachment (`FilePlace`): the
-  shown picture stays while the row changes, and one that was deleted says so until the person goes on.
+  shown picture stays while the row changes, and one that was deleted, or cut out of its message by an edit, says so
+  until the person goes on. One that is not in the row has its place by its time alone.
   - Before the oldest one the room's own `loadOlder` is asked, once at a time, and the step waits for its page. The
     list under the viewer takes that page as it always does, by its hold.
   - `ViewerModel` decides what is loaded: the shown one up to 64 MiB, and the next one on the way when it is there, says
     its size and has 8 MiB at most. Whether the network is dear is not asked: nothing in the app knows it.
     `LargePictures` makes them, one at a time and at most 4096 pixels long, and holds two. In the background and
-    after a memory warning (`AppModel.memoryIsShort`, not called yet) it holds the small one of the row alone.
-  - `ZoomRules` and `SwipeRules` are the numbers of the gestures. `MovingPicture` knows from its first 2 MiB whether a
-    file moves; nothing plays yet.
+    after a memory warning (`AppModel.memoryIsShort`, not called yet) it holds the small one of the row alone; one that
+    is still loading at the warning is made all the same.
+  - The page of the viewer keeps its `LargePictures` as a `@State`. SwiftUI may make more of them and throw them away:
+    the first one that lives works. Its `decode` is the view's and runs in the one queue of `Pictures`.
+  - `ZoomRules` and `SwipeRules` are the numbers of the gestures. `MovingPicture` walks once through the whole file, off
+    the main actor and before the first frame is made, and counts its frames, whatever the file claims. It may be played
+    with 2 to 2000 frames on at most 4 million pixels and nothing broken; else its first frame stands. Nothing plays yet.
 - **A tap anywhere on a quote with an id leads to its message**, at least 44 points high; a link in its words comes first.
   What does nothing by itself, a file, a card or a quote without an id, is a part of it, and a quote within it with an
   id leads to its own message. The outermost quote alone takes the taps and finds the innermost one under the finger

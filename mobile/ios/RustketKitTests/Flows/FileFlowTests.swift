@@ -85,7 +85,7 @@ final class FileFlowTests: TimelineFlowTestCase {
         let room = try await enterRoom(Self.files)
         let ways: [(String, String, String)] = [
             ("pdf", "system", "plan.pdf"), ("text", "system", "friday.txt"), ("csv", "system", "boxes.csv"),
-            ("html", "share", "invitation.html"), ("zip", "share", "papers.zip"), ("empty", "system", "empty.txt"),
+            ("html", "share", "invitation.html"), ("zip", "share", "papers.zip"), ("empty", "unreadable", "empty.txt"),
             ("unknown", "share", "lathe.bin"),
         ]
         for (word, way, name) in ways {
@@ -98,8 +98,10 @@ final class FileFlowTests: TimelineFlowTestCase {
             case .share(let copy)?:
                 XCTAssertEqual(way, "share", word)
                 XCTAssertEqual(copy.lastPathComponent, name, word)
+            case .unreadable?: XCTAssertEqual(way, "unreadable", word)
             default: XCTFail(word)
             }
+            XCTAssertEqual(room.files.handed?.title, name, word)
             room.files.close()
         }
         room.files.tap(place("video", in: room))
@@ -240,6 +242,7 @@ final class FileFlowTests: TimelineFlowTestCase {
         try await waitFor(.there(moves: true), viewer, "a clock that moves")
         viewer.turn(.older)
         try await waitFor(.there(moves: true), viewer, "another")
+        XCTAssertEqual(viewer.moving.map { [$0.width, $0.height] }, [320, 240])
         XCTAssertNotNil(large.large(viewer.picture))
         for word in ["broken", "svg"] {
             let (viewer, _) = try view(word, in: room)

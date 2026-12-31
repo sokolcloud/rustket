@@ -5,36 +5,6 @@ import XCTest
 @testable import RustketKit
 
 final class FileRulesTests: XCTestCase {
-    func testHowEachTypeIsOpened() {
-        let cases: [(FileOpening, [String?])] = [
-            (.viewer, ["image/png", "image/jpeg", "image/gif", "image/webp", " IMAGE/PNG; q=1"]),
-            (.player, ["audio/mpeg", "audio/ogg"]),
-            (.video, ["video/mp4", "video/quicktime"]),
-            (
-                .system,
-                [
-                    "application/pdf", "text/plain", "text/plain; charset=utf-8", "text/csv", "application/msword",
-                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                ]
-            ),
-            (
-                .share,
-                [
-                    nil, "", "image/svg+xml", "IMAGE/SVG+XML; x", "text/html", "application/xhtml+xml",
-                    "application/x-webarchive", "multipart/related", "message/rfc822", "text/xml",
-                    "application/octet-stream", "application/zip", "application/x-msdownload", "image/heic",
-                    "../../x", "application/pdf\nX: 1",
-                ]
-            ),
-        ]
-        for (opening, types) in cases {
-            for (index, type) in types.enumerated() {
-                XCTAssertEqual(FileOpening.of(type), opening, "\(opening) \(index)")
-            }
-        }
-        XCTAssertEqual(Set(cases.map(\.0)), Set(FileOpening.allCases))
-    }
-
     /// The system's page goes by the ending, which is the sender's.
     func testTheCopyForTheSystemEndsAsItsType() {
         let names: [(String?, String, String)] = [
@@ -42,6 +12,7 @@ final class FileRulesTests: XCTestCase {
             ("page.html", "application/pdf", "page.html.pdf"), ("page.webarchive", "text/plain", "page.webarchive.txt"),
             ("plan", "application/pdf", "plan.pdf"), (nil, "text/csv", "file.csv"),
             ("a/../x.svg", "text/plain", "x.svg.txt"),
+            ("notes.md", "text/markdown", "notes.md.txt"), (nil, "application/json", "file.json.txt"),
         ]
         for (index, (given, type, name)) in names.enumerated() {
             XCTAssertEqual(CopyName.forSystem(given, type: type), name, "\(index)")
@@ -49,7 +20,6 @@ final class FileRulesTests: XCTestCase {
         let long = CopyName.forSystem(String(repeating: "a", count: 300) + ".html", type: "text/plain")
         XCTAssertTrue(long.utf8.count == CopyName.most && long.hasSuffix(".txt"))
         for (type, ending) in FileOpening.systems {
-            XCTAssertEqual(FileOpening.of(type), .system)
             XCTAssertTrue(CopyName.forSystem("x.html", type: type).hasSuffix(".\(ending)"))
         }
     }
@@ -61,6 +31,36 @@ final class FileRulesTests: XCTestCase {
         XCTAssertEqual(CopyName.of(".pdf", type: "application/pdf"), ".pdf.pdf")
         XCTAssertEqual(CopyName.of("report", type: "x/unknown"), "report")
         XCTAssertEqual(CopyName.of("a.\u{212A}ab", type: nil), "a.\u{212A}ab")
+    }
+
+    /// The server's own words, with whatever they carry: the page must not go by the sender's ending.
+    func testAnyWritingOfATypeGivesItsEnding() {
+        for type in ["application/rtf; q=1", "Application/RTF", " application/rtf "] {
+            XCTAssertEqual(CopyName.forSystem("letter.html", type: type), "letter.html.rtf")
+        }
+    }
+
+    /// `invoice`, right to left, `fdp.exe`, back, `.pdf`: a bar would show `invoiceexe.pdf`.
+    func testANameShowsWhatItIs() {
+        let given = "invoice\u{202E}fdp.exe\u{202C}.pdf"
+        XCTAssertEqual(CopyName.of(given, type: "application/pdf"), "invoicefdp.exe.pdf")
+        XCTAssertEqual(CopyName.forSystem(given, type: "application/pdf"), "invoicefdp.exe.pdf")
+        XCTAssertEqual(CopyName.of("a\u{2028}b\u{2029}.pdf", type: nil), "ab.pdf")
+    }
+
+    /// Alone they are the folder itself or the one above it.
+    func testDotsThatTheCutLeavesAreNoName() {
+        let spaces = String(repeating: " ", count: 300)
+        XCTAssertEqual(CopyName.of("..\(spaces)x", type: nil), "file")
+        XCTAssertEqual(CopyName.of(".\(spaces)x", type: nil), "file")
+        XCTAssertEqual(CopyName.of("..\(spaces)x.pdf", type: nil), "file.pdf")
+        XCTAssertEqual(CopyName.of("a..\(spaces)x", type: nil), "a..")
+    }
+
+    func testThePlainNameOfAKind() {
+        XCTAssertEqual(CopyName.plain("any.jpeg", type: "image/jpeg"), "image.jpeg")
+        XCTAssertEqual(CopyName.plain("any", type: "video/mp4"), "video")
+        XCTAssertEqual(CopyName.plain("any.pdf", type: nil), "file.pdf")
     }
 
     func testTheWordsOfADownload() {

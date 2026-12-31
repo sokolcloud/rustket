@@ -50,13 +50,14 @@ struct LargeWish: Equatable, Sendable, Unprinted {
 
 /// What became of one.
 enum LargeEnd: Equatable, Sendable {
-    case picture(moves: Bool)
+    /// Nil: it stands still.
+    case picture(MovingPicture?)
     case notAPicture
     /// The core has deleted its file.
     case fileIsGone
 }
 
-/// Who makes the pictures and holds them. The first of `wishes` is the shown one's; what is not among them goes.
+/// Makes the pictures and holds them. The first of `wishes` is the shown one's; what is not among them goes.
 @MainActor
 protocol LargeHolder: AnyObject {
     func hold(_ wishes: [LargeWish], shown: ViewerPicture)
@@ -68,6 +69,10 @@ protocol LargeHolder: AnyObject {
 @MainActor
 @Observable
 public final class ViewerModel: Identifiable {
+    private struct Holder {
+        weak var one: (any LargeHolder)?
+    }
+
     /// Nothing larger is loaded to be shown.
     static let most: UInt64 = 64 << 20
     /// Of a neighbour that nobody has asked for yet.
@@ -89,8 +94,8 @@ public final class ViewerModel: Identifiable {
     /// The room's own way to older messages.
     @ObservationIgnored private let loadOlder: @MainActor () -> Void
     /// The file as its message has it now.
-    @ObservationIgnored private let fresh: @MainActor (FilePlace) -> MessageFile?
-    @ObservationIgnored private weak var holder: (any LargeHolder)?
+    @ObservationIgnored private let fresh: @MainActor (ViewerPicture) -> MessageFile?
+    @ObservationIgnored private var holders: [Holder] = []
     /// What was asked for here, the shown one's first.
     @ObservationIgnored private var wanted: [MessageFile] = []
     /// The addresses that were asked for since the last step: one that somebody has cancelled does not begin by itself.
@@ -104,7 +109,7 @@ public final class ViewerModel: Identifiable {
     /// `row`: nil, or without the picture: it is shown alone.
     init(
         number: Int, _ picture: ViewerPicture, in row: PictureRow?, downloads: Downloads, disk: any FileDisk,
-        fresh: @escaping @MainActor (FilePlace) -> MessageFile?, loadOlder: @escaping @MainActor () -> Void
+        fresh: @escaping @MainActor (ViewerPicture) -> MessageFile?, loadOlder: @escaping @MainActor () -> Void
     ) {
         self.number = number
         self.downloads = downloads
@@ -128,13 +133,23 @@ public final class ViewerModel: Identifiable {
         case .there(let local):
             guard let known = ends[picture.place], known.file == local else { return .loading(.there(local)) }
             switch known.end {
-            case .picture(let moves): return .there(moves: moves)
+            case .picture(let moving): return .there(moves: moving != nil)
             case .notAPicture: return .notAPicture
             case .fileIsGone: return .failed(DownloadFailure(FfiError.Storage(failure: .other)))
             }
         case .failed(let why): return .failed(why)
         case let state: return .loading(state)
         }
+    }
+
+    /// The frames of the shown picture, when it is there and moves; its file is `loaded`.
+    public var moving: MovingPicture? {
+        if case .there = state, case .picture(let moving)? = ends[picture.place]?.end { moving } else { nil }
+    }
+
+    /// The file of the shown picture, once it is there.
+    public var loaded: LocalFile? {
+        if !place.isGone, case .there(let local)? = downloads?.state(of: picture.file) { local } else { nil }
     }
 
     private static func isTooLarge(_ file: MessageFile, _ downloads: Downloads) -> Bool {
@@ -166,17 +181,18 @@ public final class ViewerModel: Identifiable {
     public func retry() {
         guard case .failed = state else { return }
         walk?.stay()
+        isShort = false
         arrives()
         load(arrives: true)
     }
 
     // What comes from the room and the app
 
-    /// The row as it is drawn now. `isDeleted`: the message of the shown picture, for one that is shown alone.
-    func follow(_ row: PictureRow, isDeleted: Bool) {
+    /// The row as it is drawn now. `isGone`: the shown picture, for one that is shown alone.
+    func follow(_ row: PictureRow, isGone: Bool) {
         guard downloads != nil else { return }
         guard walk == nil else { return act { $0.follow(row) } }
-        if place.isGone != isDeleted { place.isGone = isDeleted }
+        if place.isGone != isGone { place.isGone = isGone }
         renew()
         load()
     }
@@ -191,7 +207,8 @@ public final class ViewerModel: Identifiable {
 
     /// Takes the file as the message has it now.
     private func renew() {
-        guard !place.isGone, let file = fresh(picture.place), file != picture.file else { return }
+        guard !place.isGone, let file = fresh(picture), file != picture.file else { return }
+        walk?.renew(file)
         place.picture = picture.with(file)
     }
 
@@ -202,15 +219,25 @@ public final class ViewerModel: Identifiable {
         load()
     }
 
-    /// The system wants memory: only the small picture stays, until the person does something here.
+    /// The system wants memory: only the small picture stays, until the person does something here. One that is not there
+    /// yet is still made.
     public func memoryIsShort() {
-        isShort = true
+        if case .there = state { isShort = true }
         load()
     }
 
+    /// The first one that lives is told what to make: a page can make a second one and throw either away.
     func hold(by holder: any LargeHolder) {
-        self.holder = holder
+        guard downloads != nil else { return }
+        holders.append(Holder(one: holder))
         load()
+    }
+
+    func holderHasGone() { load() }
+
+    /// What is known of this file already.
+    func end(of wish: LargeWish) -> LargeEnd? {
+        ends[wish.place].flatMap { $0.file == wish.file ? $0.end : nil }
     }
 
     func made(_ wish: LargeWish, _ end: LargeEnd) {
@@ -218,7 +245,7 @@ public final class ViewerModel: Identifiable {
         guard let own, let downloads, downloads.state(of: own.file) == .there(wish.file) else { return }
         if end == .fileIsGone, wish.place == picture.place, !hasAskedAgain {
             hasAskedAgain = true
-            downloads.look(picture.file, most: Self.most, fresh: freshFile(picture.place))
+            downloads.look(picture.file, most: Self.most, fresh: freshFile(picture))
             // It is there and cannot be read: nothing is asked for.
             if downloads.state(of: picture.file) != .there(wish.file) { return }
         }
@@ -234,7 +261,8 @@ public final class ViewerModel: Identifiable {
         walk = nil
         ends = [:]
         self.downloads = nil
-        holder?.close()
+        for holder in holders { holder.one?.close() }
+        holders = []
     }
 
     // The way
@@ -243,7 +271,10 @@ public final class ViewerModel: Identifiable {
         guard var walk else { return }
         let step = change(&walk)
         self.walk = walk
-        if step == .moved { arrives() }
+        if step == .moved {
+            isShort = false
+            arrives()
+        }
         set(placed())
         load(arrives: step == .moved)
         // As the list does that is scrolled up to its oldest message.
@@ -269,7 +300,7 @@ public final class ViewerModel: Identifiable {
 
     // What is loaded
 
-    private func freshFile(_ place: FilePlace) -> Downloads.Fresh { { [fresh] in fresh(place) } }
+    private func freshFile(_ picture: ViewerPicture) -> Downloads.Fresh { { [fresh] in fresh(picture) } }
 
     /// `arrives`: the person has come to the picture, or asks for it again: one that has failed is tried again.
     private func load(arrives: Bool = false) {
@@ -282,19 +313,21 @@ public final class ViewerModel: Identifiable {
         if let ahead { ask(ahead, isNew: false) }
         let near = [picture, ahead].compactMap { $0 }
         for place in ends.keys where !near.contains(where: { $0.place == place }) { ends[place] = nil }
-        holder?.hold(near.compactMap(wish), shown: picture)
+        holders.removeAll { $0.one == nil }
+        holders.first?.one?.hold(near.compactMap(wish), shown: picture)
     }
 
     private func ask(_ picture: ViewerPicture, isNew: Bool) {
         guard let downloads, isInFront, !Self.isTooLarge(picture.file, downloads) else { return }
+        // Also when somebody else has asked for it, whose "Cancel" counts here too.
+        let isFirst = asked.insert(picture.file.address).inserted
         switch downloads.state(of: picture.file) {
-        case .idle where !asked.contains(picture.file.address): break
+        case .idle where isFirst: break
         // The file may be gone from the disk.
         case .failed where isNew, .there where isNew: break
         default: return
         }
-        asked.insert(picture.file.address)
-        downloads.look(picture.file, most: Self.most, fresh: freshFile(picture.place))
+        downloads.look(picture.file, most: Self.most, fresh: freshFile(picture))
     }
 
     /// Only once the shown one is there, and only a small one.

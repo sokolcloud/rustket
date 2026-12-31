@@ -171,6 +171,17 @@ final class PictureWalkTests: XCTestCase {
         XCTAssertEqual(walk.position?.number, 1)
     }
 
+    /// One of the parent never counts as later than a reply, whatever its clock said.
+    func testOneThatIsGoneStandsBehindTheParentOfItsThread() throws {
+        let parent = R.message("m", 100, "parent.png")
+        let (first, last) = (R.message("m1", 1, "a.png"), R.message("m2", 2, "b.png"))
+        var walk = try walk(R.row([parent, first, last], gap: 1), "a.png")
+        XCTAssertEqual(walk.follow(R.row([parent, last], gap: 1)), .stays)
+        XCTAssertTrue(walk.isGone)
+        XCTAssertEqual(walk.step(.older), .moved)
+        XCTAssertEqual(walk.shown.title, "parent.png")
+    }
+
     func testAPictureOfAnUnloadedPartIsNotCalledDeleted() throws {
         let last = R.message("m9", 9, "z.png")
         var walk = try walk(R.row([R.message("m1", 1, "a.png"), last]), "a.png")
@@ -186,22 +197,25 @@ final class PictureWalkTests: XCTestCase {
 
     /// Thousands are replaced at once.
     func testALongRowIsFollowed() throws {
-        func row(_ prefix: String) -> [ViewerPicture] {
+        func row(_ prefix: String, from start: Int64) -> [ViewerPicture] {
             let one = R.row([R.message("m", 1, "a.png")]).pictures[0]
             return (0..<4096).map { number in
                 ViewerPicture(
                     place: FilePlace(message: "\(prefix)\(number)", number: 0), title: "\(prefix)\(number)",
-                    details: nil, file: one.file, look: one.look, atMs: Int64(number))
+                    details: nil,
+                    file: MessageFile(
+                        number: 0, kind: .picture, address: "/\(prefix)\(number)", name: nil, type: nil, bytes: 1),
+                    look: one.look, atMs: start + Int64(number))
             }
         }
-        let (old, new) = (row("a"), row("b"))
+        let (old, new) = (row("a", from: 0), row("b", from: 4096))
         var walk = try XCTUnwrap(
             PictureWalk(PictureRow(pictures: old, older: .nothing), at: FilePlace(message: "a2048", number: 0)))
         let began = ContinuousClock.now
         _ = walk.follow(PictureRow(pictures: Array(old[..<10]) + new, older: .nothing))
         XCTAssertLessThan(began.duration(to: .now), .seconds(2.5))
         XCTAssertTrue(walk.isGone)
-        // The one before it that is left gives its place.
+        // Its time gives its place.
         XCTAssertEqual(walk.step(.newer), .moved)
         XCTAssertEqual(walk.shown.title, "b0")
     }
@@ -213,10 +227,36 @@ final class PictureWalkTests: XCTestCase {
         XCTAssertEqual(walk.shown.title, "b.png")
         XCTAssertEqual(walk.shown.place.number, 0)
         XCTAssertEqual(walk.position?.number, 1)
-        // The same number with another address is the same place: a new key.
-        XCTAssertEqual(walk.follow(R.row([R.message("m", 1, "new.png", "c.png")])), .stays)
-        XCTAssertEqual(walk.shown.title, "new.png")
+        // Another key is no other address.
+        XCTAssertEqual(walk.follow(R.row([R.message("m", 1, "b.png#key", "c.png")])), .stays)
+        XCTAssertEqual(walk.shown.title, "b.png#key")
         XCTAssertFalse(walk.isGone)
+    }
+
+    /// Another file has its number then.
+    func testAPictureThatIsCutOutOfItsMessageIsGone() throws {
+        let (first, last) = (R.message("m1", 1, "x.png"), R.message("m3", 3, "y.png"))
+        for (way, name) in [(Turn.older, "a.png"), (.newer, "c.png")] {
+            var walk = try walk(R.row([first, R.message("m", 2, "a.png", "b.png", "c.png"), last]), "b.png")
+            XCTAssertEqual(walk.follow(R.row([first, R.message("m", 2, "a.png", "c.png"), last])), .stays)
+            XCTAssertEqual(walk.shown.title, "b.png")
+            XCTAssertTrue(walk.isGone)
+            XCTAssertEqual(walk.step(way), .moved)
+            XCTAssertEqual(walk.shown.title, name)
+        }
+    }
+
+    /// Nothing that stood beside it is left.
+    func testAPageComesInOnItsSideOfOneThatIsNotLoaded() throws {
+        let (a, b, c) = (R.message("m1", 1, "a.png"), R.message("m2", 2, "b.png"), R.message("m3", 3, "c.png"))
+        var walk = try walk(R.row([a, b, c]), "a.png")
+        _ = walk.follow(R.row([c], older: .more, from: 3))
+        XCTAssertEqual(walk.step(.older), .load)
+        XCTAssertEqual(walk.follow(R.row([c], older: .loading, from: 3)), .stays)
+        XCTAssertEqual(walk.follow(R.row([b, c], older: .more, from: 2)), .stays, "that is a newer one")
+        XCTAssertEqual(walk.shown.title, "a.png")
+        XCTAssertEqual(walk.step(.newer), .moved)
+        XCTAssertEqual(walk.shown.title, "b.png")
     }
 
     func testOnlyTheWayThatWasTakenLeadsAhead() throws {
