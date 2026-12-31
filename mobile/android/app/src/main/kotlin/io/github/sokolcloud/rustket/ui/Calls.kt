@@ -280,7 +280,7 @@ fun CallSheetHost(entry: AccountEntry, clock: () -> Long) {
         confirmValueChange = { it != SheetValue.Hidden || CallRules.canLeave(model.sheet.value) },
     )
     AppSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(str(R.string.videoconf_start_title)), sheetState = sheet) {
-        SheetStays(!CallRules.canLeave(state))
+        SheetStays(sheet, !CallRules.canLeave(state), onBack = model::dismiss)
         val scroll = rememberScrollState()
         val shown = CallRules.sheet(state)
         Column(

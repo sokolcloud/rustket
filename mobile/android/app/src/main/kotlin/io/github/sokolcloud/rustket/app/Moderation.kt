@@ -88,12 +88,8 @@ object ReportRules {
         return t.isNotEmpty() && count(t) <= max
     }
 
-    /**
-     * Whether a gesture (a drag down, a tap outside) may close the sheet of [state]: not while its
-     * report is sent, nor over a text typed in it, which would go with the sheet. "Cancel" and Back
-     * close it then.
-     */
-    fun closesByGesture(state: ReportState): Boolean = !state.busy && trimmed(state.text).isEmpty()
+    /** Whether a gesture may close the sheet of [state] ([SheetRules.closesByGesture]). */
+    fun closesByGesture(state: ReportState): Boolean = SheetRules.closesByGesture(state.busy, trimmed(state.text))
 
     /** How many characters are left in a field holding [text], when that is [LEFT_FROM] or fewer; null otherwise. */
     fun left(text: String, max: Int): Int? = (max - count(text)).coerceAtLeast(0).takeIf { it <= LEFT_FROM }

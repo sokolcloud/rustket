@@ -398,6 +398,27 @@ class SendSheetTest {
         assertEquals(setOf("a.pdf", "b.pdf"), deleted.toSet())
     }
 
+    /** A drag or a tap outside loses no message; "Cancel" and Back close the sheet over it. */
+    @Test
+    fun aGestureClosesOnlyASheetWithoutAMessage() {
+        assertTrue(SheetState().closesByGesture)
+        assertTrue("blank", SheetState(text = " \n\u3000").closesByGesture)
+        assertFalse(SheetState(text = "a").closesByGesture)
+        assertFalse(SheetState(sending = true).closesByGesture)
+        val s = sheet()
+        s.add(listOf(Item("a.pdf")), 100)
+        ready(s, 1)
+        s.setText("for you")
+        assertFalse(s.state.value.closesByGesture)
+        s.dismiss()
+        assertFalse(s.state.value.open)
+        val ui = File("src/main/kotlin/io/github/sokolcloud/rustket/ui/SendFiles.kt").readText()
+        assertTrue(ui.contains("confirmValueChange = { it != SheetValue.Hidden || sheet.state.value.closesByGesture },"))
+        assertTrue(ui.contains("val gesture = { if (sheet.state.value.closesByGesture) sheet.dismiss() }"))
+        assertTrue(ui.contains("AppSheet(onDismissRequest = gesture,"))
+        assertTrue(ui.contains("TextButton(onClick = sheet::dismiss, enabled = !state.sending)"))
+    }
+
     /** Through a room's session: a file accepted after a cancel of everything is cancelled by its id. */
     @Test
     fun aRoomWithdrawsWhatACancelSpared() = runBlocking<Unit> {

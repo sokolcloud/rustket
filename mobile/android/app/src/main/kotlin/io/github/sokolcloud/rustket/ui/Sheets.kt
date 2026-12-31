@@ -4,7 +4,9 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.BottomSheetDefaults
@@ -14,11 +16,22 @@ import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -82,14 +95,34 @@ fun AppSheet(
     properties: ModalBottomSheetProperties = ModalBottomSheetProperties(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val handle = remember { mutableStateOf(false) }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle(Modifier.watchHeld(handle)) },
         contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
         properties = properties,
     ) {
-        Column(Modifier.steadyHeight(sheetState, BottomSheetDefaults.modalWindowInsets), content = content)
+        val inside = remember { mutableStateOf(false) }
+        val held = remember { derivedStateOf { handle.value || inside.value } }
+        Column(Modifier.steadyHeight(sheetState, BottomSheetDefaults.modalWindowInsets).watchHeld(inside)) {
+            CompositionLocalProvider(LocalSheetHeld provides held) { content() }
+        }
+    }
+}
+
+/** Whether a finger is down on the handle or the content of the sheet around this. */
+private val LocalSheetHeld = compositionLocalOf<State<Boolean>> { mutableStateOf(false) }
+
+/** Sets [held] while a finger is down here. It takes nothing from what is here. */
+private fun Modifier.watchHeld(held: MutableState<Boolean>): Modifier = pointerInput(held) {
+    try {
+        awaitPointerEventScope {
+            while (true) held.value = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
+        }
+    } finally {
+        held.value = false
     }
 }
 
@@ -109,23 +142,35 @@ private fun Modifier.steadyHeight(state: SheetState, insets: WindowInsets): Modi
 }
 
 /**
- * In a sheet's content: while [stays] the back gesture does nothing. Material's own handler would
- * draw the sheet smaller under the gesture, and leave it so when `confirmValueChange` refuses to hide it.
+ * In the content of a sheet whose `confirmValueChange` refuses to hide it while it [stays]. Back then goes to
+ * [onBack], which closes the sheet or, while it is busy, does nothing: Material's own handler would draw the
+ * sheet smaller under the gesture and leave it so. And a sheet refused on its way down comes back ([keepShown]).
+ *
+ * With the keyboard up Back is the keyboard's, as long as the window's own handler was there before it.
+ * Material's is off while the sheet is below its half: the window, left without one, would take its place anew
+ * above the keyboard, and that Back would close the sheet with the text. So one stays on beside the keyboard.
  */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SheetStays(stays: Boolean) = BackHandler(enabled = stays) {}
+fun SheetStays(sheet: SheetState, stays: Boolean, onBack: () -> Unit) {
+    val now by rememberUpdatedState(stays)
+    val held by LocalSheetHeld.current
+    LaunchedEffect(sheet) { sheet.keepShown({ held }) { now } }
+    BackHandler(enabled = stays || WindowInsets.isImeVisible, onBack = onBack)
+}
 
 /**
  * Runs in the content of a sheet whose `confirmValueChange` can come to refuse its hiding. Refused while
  * Material already moves the sheet, it can end off the screen but open, under a window that takes every
- * tap: while [stays], a sheet resting there is shown again. A finger that moves it is left alone.
+ * tap: while [stays], a sheet resting there is shown again, but not while it is [held] by a finger, which
+ * may rest without holding Material's drag.
  */
 @OptIn(ExperimentalMaterial3Api::class)
-suspend fun SheetState.keepShown(stays: () -> Boolean) {
+suspend fun SheetState.keepShown(held: () -> Boolean, stays: () -> Boolean) {
     while (true) {
-        val place = snapshotFlow { if (stays()) downAt() else null }.filterNotNull().first()
+        val place = snapshotFlow { if (stays() && !held()) downAt() else null }.filterNotNull().first()
         delay(SHEET_RESTS_MS)
-        if (downAt() != place) continue
+        if (held() || downAt() != place) continue
         try {
             show()
         } catch (e: CancellationException) {

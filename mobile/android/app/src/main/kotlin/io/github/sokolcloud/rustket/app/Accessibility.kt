@@ -693,6 +693,12 @@ object LargeFont {
 }
 
 object SheetRules {
+    /**
+     * Whether a gesture (a drag down, a tap outside) may close a sheet: not while it is [busy], nor
+     * over a [text] typed in it, which would go with the sheet. "Cancel" and Back close it then.
+     */
+    fun closesByGesture(busy: Boolean, text: String): Boolean = !busy && text.isBlank()
+
     /** Whether a tall sheet opens at its whole height: what lies below a half one is reached neither by Tab nor surely by a screen reader. */
     fun whole(touchExploration: Boolean, keyboard: Boolean): Boolean = touchExploration || keyboard
 

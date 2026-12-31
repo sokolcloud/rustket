@@ -71,6 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removed" in the list of threads, as in the room. It said "System message" there.
 - Android app: a report that you are writing is no longer lost by a drag down or a tap
   outside of its sheet. "Cancel" and Back close it.
+- Android app: the same for "Send files" once you have typed a message there: the files
+  and the message stay.
+- Android app: a sheet that must stay open while a call is started or files are handed
+  over can no longer slip off the screen and leave a page that takes no taps.
 - Android app: "Also send to channel", ticked or cleared while your last reply is still
   being sent, stays as you set it for the next one.
 - Android app: with threads switched off on the server, a link to a reply that was also

@@ -178,12 +178,10 @@ class ReportsTest {
         assertFalse(m.state.value.open)
         val sheet = source("ui/ReportSheet.kt")
         assertTrue(sheet.contains("confirmValueChange = { it != SheetValue.Hidden || ReportRules.closesByGesture(model.state.value) },"))
-        assertTrue(sheet.contains("BackHandler(enabled = !state.busy && !ReportRules.closesByGesture(state), onBack = model::dismiss)"))
+        assertTrue(sheet.contains("SheetStays(sheet, !ReportRules.closesByGesture(state), onBack = model::dismiss)"))
         assertTrue(sheet.contains("TextButton(onClick = model::dismiss, enabled = !state.busy"))
         assertTrue(sheet.contains("val gesture = { if (ReportRules.closesByGesture(model.state.value)) model.dismiss() }"))
         assertTrue(sheet.contains("AppSheet(onDismissRequest = gesture,"))
-        assertTrue(sheet.contains("val stays by rememberUpdatedState(!ReportRules.closesByGesture(state))"))
-        assertTrue(sheet.contains("LaunchedEffect(sheet) { sheet.keepShown { stays } }"))
     }
 
     @Test

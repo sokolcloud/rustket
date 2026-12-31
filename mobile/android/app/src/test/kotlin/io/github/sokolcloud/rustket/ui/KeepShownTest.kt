@@ -40,6 +40,7 @@ class KeepShownTest {
     }
 
     private var typed by mutableStateOf(false)
+    private var held by mutableStateOf(false)
 
     private val sheet = SheetState(
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -91,7 +92,7 @@ class KeepShownTest {
 
     @Test
     fun aSheetRefusedOnItsWayDownComesBack() = onFrames {
-        val keeper = launch { sheet.keepShown { typed } }
+        val keeper = launch { sheet.keepShown({ held }) { typed } }
         refusedOnTheWay()
         shownAgain()
         keeper.cancel()
@@ -100,7 +101,7 @@ class KeepShownTest {
     /** Hidden without a refusal (dragged down as it opened): back as well, and more than once. */
     @Test
     fun aHiddenSheetThatStaysComesBack() = onFrames {
-        val keeper = launch { sheet.keepShown { typed } }
+        val keeper = launch { sheet.keepShown({ held }) { typed } }
         repeat(2) {
             typed = false
             sheet.show()
@@ -117,16 +118,32 @@ class KeepShownTest {
     fun aFingerOnTheSheetIsWaitedFor() = onFrames {
         refusedOnTheWay()
         val finger = launch(start = CoroutineStart.UNDISPATCHED) { drag.anchoredDrag(MutatePriority.UserInput) { delay(400) } }
-        val keeper = launch { sheet.keepShown { typed } }
+        val keeper = launch { sheet.keepShown({ held }) { typed } }
         finger.join()
         assertEquals(DOWN, drag.offset)
         shownAgain()
         keeper.cancel()
     }
 
+    /** Scrolling content moves the sheet without Material's lock: the finger may rest, the sheet stays under it. */
+    @Test
+    fun aFingerOnTheContentIsWaitedFor() = onFrames {
+        typed = true
+        sheet.show()
+        val keeper = launch { sheet.keepShown({ held }) { typed } }
+        held = true
+        drag.dispatchRawDelta(600f)
+        Snapshot.sendApplyNotifications()
+        delay(400)
+        assertEquals(UP + 600f, drag.offset)
+        held = false
+        shownAgain()
+        keeper.cancel()
+    }
+
     @Test
     fun aSheetThatMayCloseStaysDown() = onFrames {
-        val keeper = launch { sheet.keepShown { false } }
+        val keeper = launch { sheet.keepShown({ held }) { false } }
         sheet.show()
         sheet.hide()
         Snapshot.sendApplyNotifications()

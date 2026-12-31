@@ -56,6 +56,9 @@ data class SheetState(
     /** Send is possible: nothing still copying, nothing under way, at least one copy to send. */
     val canSend: Boolean get() = !sending && items.none { it.copying } && items.any { it.copy != null }
 
+    /** Whether a gesture may close the sheet ([SheetRules.closesByGesture]). */
+    val closesByGesture: Boolean get() = SheetRules.closesByGesture(sending, text)
+
     override fun toString(): String = "SheetState(items=$items, text=${text.length}, sending=$sending)"
 }
 

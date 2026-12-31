@@ -1152,7 +1152,8 @@ the report goes on). Over a typed text a drag and a tap outside do nothing
 (`ReportRules.closesByGesture`): "Cancel" and Back close the sheet, and the text goes. The dismiss
 action of the sheet's handle does nothing then either: Material gives it the same callback as the tap
 outside. A refusal that comes while Material already moves the sheet can leave it off the screen but
-open: `keepShown` (`ui/Sheets.kt`) shows it again. Sent: the sheet closes and a notice says the desktop's "Report sent" (a
+open: `keepShown` shows it again, in every sheet that may refuse to close (`SheetStays` in `ui/Sheets.kt`),
+once no finger holds it. Sent: the sheet closes and a notice says the desktop's "Report sent" (a
 message) or "Report sent to the moderators" (a user). A refusal (`NotAllowed`, `MessageGone`,
 `UnknownUser`, `NotSignedIn`, the cleartext rule, a room no longer open, a rate limit) keeps the
 sheet and the text and says the desktop's "Couldn't send the report" or "Couldn't report the
@@ -1560,7 +1561,8 @@ Sending (`app/Uploads`, `app/SendSheet`, `ui/SendFiles`):
   files); Send calls `send_file` once per file, in order, one at a time. A refused file stays
   with its sentence and the others go; a refusal of the text (too long, a slash command) stops
   there with the text kept; the sheet closes once every file went. Not closed while a send is
-  under way; after a process death it is gone (its copies are swept, below).
+  under way; over a typed message a drag and a tap outside do nothing, as in the report's sheet
+  (`SheetRules.closesByGesture`), and "Cancel" and Back close it; after a process death it is gone (its copies are swept, below).
 - The uploads strip above the composer and its bars (a bounded place that scrolls), also where the
   user may not write now: per `UploadRow` its name, a progress bar (turning while `Waiting`) and
   Cancel; a failed one its sentence with Retry and Discard (under the text from font scale 1.3 on,
@@ -2352,7 +2354,9 @@ it is from the window's sides (`sheetSides`).
   Only what lies over the sheet is kept free (`SheetRules.side`); the bottom is Material's, and before Android 10 `sheetSides()` gives the
   three buttons there the sheet's colour as their ground. A sheet whose
   `confirmValueChange` may refuse to close has `SheetStays` for that time: under the back gesture Material
-  draws the sheet smaller and does not take that back when the closing is refused.
+  draws the sheet smaller and does not take that back when the closing is refused. Its Back handler is on with the
+  keyboard up too: Material's goes off while the sheet is dragged below its half, and the window's callback, made anew
+  then, stood above the keyboard's, so that the Back meant for the keyboard closed the sheet with its text.
 - **What a screen saves** (`rememberSaveable`) goes by its place in the composition, and a `Scaffold`
   keeps its place's key as it was when it was made. The shell's frame is in a `key` of its own, so that
   this does not change with what stands above it (no account yet, then one): otherwise the first turn

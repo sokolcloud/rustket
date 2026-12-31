@@ -1,6 +1,5 @@
 package io.github.sokolcloud.rustket.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -24,7 +23,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,11 +67,7 @@ fun ReportSheetHost(entry: AccountEntry) {
     // Asked again: a sheet dragged down as it opens (a turned phone) counts as hidden without a refusal.
     val gesture = { if (ReportRules.closesByGesture(model.state.value)) model.dismiss() }
     AppSheet(onDismissRequest = gesture, modifier = Modifier.sheetTitle(tr(ReportRules.title(target))), sheetState = sheet) {
-        SheetStays(state.busy)
-        val stays by rememberUpdatedState(!ReportRules.closesByGesture(state))
-        LaunchedEffect(sheet) { sheet.keepShown { stays } }
-        // Material's Back asks to hide the sheet, which is refused over a typed text.
-        BackHandler(enabled = !state.busy && !ReportRules.closesByGesture(state), onBack = model::dismiss)
+        SheetStays(sheet, !ReportRules.closesByGesture(state), onBack = model::dismiss)
         Column(
             Modifier
                 .fillMaxWidth()

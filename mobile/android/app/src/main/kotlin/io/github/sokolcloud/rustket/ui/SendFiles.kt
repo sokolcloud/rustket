@@ -333,21 +333,22 @@ fun SendFilesSheet(session: RoomSession, route: FileRoute?, question: Encryption
     val sheet = session.sheet
     val state by sheet.state.collectAsStateWithLifecycle()
     if (!state.open) return
-    val sending by rememberUpdatedState(state.sending)
     // Full height or hidden (no half sheet under the keyboard); not closed while a send is under
-    // way: its answers belong to these files.
+    // way, whose answers belong to these files, nor by a gesture over a typed message.
     val sheetState = rememberBottomSheetState(
         SheetValue.Hidden,
         setOf(SheetValue.Hidden, SheetValue.Expanded),
-        confirmValueChange = { it != SheetValue.Hidden || !sending },
+        confirmValueChange = { it != SheetValue.Hidden || sheet.state.value.closesByGesture },
     )
     val window = LocalWindowLayout.current
     val message = remember { FocusRequester() }
     // With the keyboard's keys they stay where they are when the field leaves (its bar goes then): a button that moved would lose the focus.
     val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val buttonsScroll = SheetRules.buttonsScroll(window.heightDp, window.keyboard || keys)
-    AppSheet(onDismissRequest = sheet::dismiss, modifier = Modifier.sheetTitle(str(R.string.mobile_send_files_title)), sheetState = sheetState) {
-        SheetStays(state.sending)
+    // Asked again: a sheet dragged down as it opens (a turned phone) counts as hidden without a refusal.
+    val gesture = { if (sheet.state.value.closesByGesture) sheet.dismiss() }
+    AppSheet(onDismissRequest = gesture, modifier = Modifier.sheetTitle(str(R.string.mobile_send_files_title)), sheetState = sheetState) {
+        SheetStays(sheetState, !state.closesByGesture, onBack = sheet::dismiss)
         // Of this window: a stop made outside of the sheet would be looked for behind it.
         val messageStop = rememberReaderStop()
         // The question, where the files wait for it: its yes sends them, unencrypted; so does the button where files go readable. Of this window, too.

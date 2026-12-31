@@ -1226,7 +1226,10 @@ class AccessibilityGuardTest {
         }
         val sheet = function(ui("Sheets.kt"), "fun AppSheet(")
         assertTrue(sheet.contains("contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },"))
-        assertTrue(sheet.contains("Column(Modifier.steadyHeight(sheetState, BottomSheetDefaults.modalWindowInsets), content = content)"))
+        assertTrue(sheet.contains("Column(Modifier.steadyHeight(sheetState, BottomSheetDefaults.modalWindowInsets).watchHeld(inside)) {"))
+        assertTrue(sheet.contains("dragHandle = { BottomSheetDefaults.DragHandle(Modifier.watchHeld(handle)) },"))
+        assertTrue(sheet.contains("derivedStateOf { handle.value || inside.value }"))
+        assertTrue(sheet.contains("CompositionLocalProvider(LocalSheetHeld provides held) { content() }"))
         assertTrue(function(ui("Sheets.kt"), "private fun Modifier.steadyHeight(").contains("SheetRules.fills("))
     }
 
@@ -1241,9 +1244,21 @@ class AccessibilityGuardTest {
             assertFalse(file, code.contains("navigationBarsPadding()"))
             assertEquals(file, code.contains("confirmValueChange = "), code.contains("SheetStays("))
         }
-        assertTrue(ui("ReportSheet.kt").contains("SheetStays(state.busy)"))
-        assertTrue(ui("SendFiles.kt").contains("SheetStays(state.sending)"))
-        assertTrue(ui("Calls.kt").contains("SheetStays(!CallRules.canLeave(state))"))
+        assertTrue(ui("ReportSheet.kt").contains("SheetStays(sheet, !ReportRules.closesByGesture(state), onBack = model::dismiss)"))
+        assertTrue(ui("SendFiles.kt").contains("SheetStays(sheetState, !state.closesByGesture, onBack = sheet::dismiss)"))
+        assertTrue(ui("Calls.kt").contains("SheetStays(sheet, !CallRules.canLeave(state), onBack = model::dismiss)"))
+    }
+
+    /** Refused on its way down, each of them comes back, and Back does what its owner says. */
+    @Test
+    fun aSheetThatStaysIsKeptOnTheScreen() {
+        val stays = function(ui("Sheets.kt"), "fun SheetStays(")
+        assertTrue(stays.contains("val held by LocalSheetHeld.current"))
+        assertTrue(stays.contains("val now by rememberUpdatedState(stays)"))
+        assertTrue(stays.contains("LaunchedEffect(sheet) { sheet.keepShown({ held }) { now } }"))
+        // Seen on a device only: without the keyboard's part a Back meant for it closed the sheet with its text.
+        assertTrue(stays.contains("BackHandler(enabled = stays || WindowInsets.isImeVisible, onBack = onBack)"))
+        assertTrue(ui("Calls.kt").contains("confirmValueChange = { it != SheetValue.Hidden || CallRules.canLeave(model.sheet.value) },"))
     }
 
     /** What a screen saves in a `Scaffold` goes by the frame's place, which must not depend on what stands above it. */
