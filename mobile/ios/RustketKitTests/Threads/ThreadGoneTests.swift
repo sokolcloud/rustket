@@ -389,8 +389,11 @@ final class ThreadGoneTests: ThreadTestCase {
     }
 
     /// In a new process, whose server has neither the thread nor the replies.
-    private func comesBack() async throws -> Page {
-        a.onOpened { $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
+    private func comesBack(_ prepare: @escaping @Sendable (FakeRoom) -> Void = { _ in }) async throws -> Page {
+        a.onOpened {
+            $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+            prepare($0)
+        }
         app.open(.chat(Self.general))
         let room = try await page(Self.general, [question])
         try await waitUntil("told") { app.messages.current != nil }
@@ -635,6 +638,37 @@ final class ThreadGoneTests: ThreadTestCase {
         try await nothingIsLeft(in: room, "Almonds\nWalnuts\nZucchini")
     }
 
+    /// The core has nothing of the reply, and gives the draft back late: the reply waits, or the draft would stand before
+    /// it.
+    func testAReplyOfBeforeTheStartWaitsForTheDraft() async throws {
+        _ = try await leavesAll()
+        prepares = { $0.answerKept { [] } }
+        try await restart()
+        try await waitUntil("read") { isMarked() && a.takenKept > 0 }
+        let gate = Gate()
+        let room = try await comesBack { $0.onRecovered { await gate.pass() } }
+        try await waitUntil("asked") { room.room.count("recover p") == 1 }
+        try await quietWindow(0.1)
+        XCTAssertTrue(room.composer.text == "Zucchini")
+        try await written()
+        XCTAssertEqual(try file()?.messages.map(\.chat), [Self.thread], "the next process has the same order")
+        gate.open()
+        try await nothingIsLeft(in: room, "Almonds\nWalnuts\nZucchini")
+    }
+
+    /// It waits for no draft that does not come.
+    func testAReplyOfBeforeTheStartComesWithoutTheDraft() async throws {
+        _ = try await leavesAll()
+        prepares = { $0.answerKept { [] } }
+        try await restart()
+        try await waitUntil("read") { isMarked() && a.takenKept > 0 }
+        let room = try await comesBack { $0.onRecover { _ in throw FfiError.NotSignedIn } }
+        try await waitUntil("the reply") { room.composer.text == "Almonds\nZucchini" }
+        try await written()
+        has("Walnuts")
+        _ = log.taken()
+    }
+
     func testTheCoreAnswersBeforeOurFileIsRead() async throws { try await startsAnew(isAnswerFirst: true) }
 
     func testOurFileIsReadBeforeTheCoreAnswers() async throws { try await startsAnew(isAnswerFirst: false) }
@@ -810,7 +844,7 @@ final class ThreadGoneTests: ThreadTestCase {
             room = try await enterRoom()
         }
         try await waitUntil("moved, line \(line)") { room.composer.text == "Pecans\nWalnuts" }
-        XCTAssertEqual(room.room.recoveries, isOpen ? ["Walnuts", nil] : [nil], line: line)
+        XCTAssertEqual(room.room.recoveries, isOpen ? ["Walnuts", ""] : [""], line: line)
         XCTAssertFalse(room.room.calls.contains("locate \(id)"), line: line)
         _ = messages()
         try await nothingIsLeft(in: room, "Pecans\nWalnuts", line: line)
@@ -874,6 +908,181 @@ final class ThreadGoneTests: ThreadTestCase {
         try await nothingIsLeft(in: next, next.composer.text)
     }
 
+    /// The core still has the thread's draft, which the person took back after the thread's handle had ended.
+    func testADraftThatWasTakenBackDoesNotComeFromTheCore() async throws {
+        let (room, thread, _) = try await leavesAll()
+        a.outbox.draft("Walnuts", in: Self.thread)
+        room.room.onRecover { _ in throw FfiError.Timeout }
+        try await isGone(thread)
+        try await waitUntil("told") { !log.lines.isEmpty }
+        let opening = Gate()
+        a.onOpenChat { chat in if chat.thread != nil { await opening.pass() } }
+        app.openThread(of: "p", in: room.model)
+        XCTAssertTrue(thread.composer.text == "Walnuts")
+        type("", thread.composer)
+        leave()
+        opening.open()
+        a.onOpenChat(nil)
+        a.onOpened { $0.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) } }
+        let next = try await enterRoom()
+        a.onOpened(nil)
+        try await waitUntil("moved") { next.composer.text != "Zucchini" }
+        XCTAssertEqual(next.room.recoveries, [""])
+        _ = messages()
+        _ = log.taken()
+        try await nothingIsLeft(in: next, "Almonds\nZucchini")
+    }
+
+    /// The thread was there again after a call that failed, and goes once more while the room stays open.
+    func testAThreadThatWasThereAgainAfterACallThatThrew() async throws {
+        let (room, thread, id) = try await leavesAll()
+        room.room.onRecover { _ in throw FfiError.Timeout }
+        try await isGone(thread)
+        try await waitUntil("told") { !log.lines.isEmpty }
+        room.room.onRecover(nil)
+        let again = try await enterThread(from: room)
+        type("Walnuts and more", again.composer)
+        try await isGone(again)
+        try await waitUntil("asked") { a.outbox.recovered == [id] }
+        _ = messages()
+        _ = log.taken()
+        try await nothingIsLeft(in: room, "Almonds\nWalnuts and more\nZucchini")
+    }
+
+    private func onItsWay(_ text: String, in thread: Page) async throws -> String {
+        tap(text, thread.composer)
+        try await waitUntil("noted") { thread.composer.state == .waiting }
+        return try XCTUnwrap(thread.room.snapshot().onItsWay.first)
+    }
+
+    private func refused(_ id: String) {
+        a.outbox.saw([Records.message(id, mine: true, delivery: Self.failure, tmid: "p")])
+    }
+
+    /// The core names what it has now.
+    private func isNamed() async throws {
+        let taken = a.takenKept
+        a.set(kept: 5)
+        try a.publish()
+        try await waitUntil("its answer") { a.takenKept > taken }
+    }
+
+    /// The core gives a reply back before it has named it once.
+    func testAReplyThatTheCoreHadNotNamedComesOnce() async throws {
+        let late = Gate()
+        let room = try await enterRoom()
+        room.room.onLocate { _ in throw FfiError.Refused(refusal: .messageGone) }
+        let thread = try await enterThread(from: room)
+        a.answerKept { [outbox = a.outbox] in
+            await late.pass()
+            return outbox.kept
+        }
+        let id = try await onItsWay("Pecans", in: thread)
+        a.set(kept: 5)
+        try a.publish()
+        type("Walnuts", thread.composer)
+        try await written()
+        refused(id)
+        try await isGone(thread)
+        try await waitUntil("moved") { room.composer.text == "Pecans\nWalnuts" }
+        let taken = a.takenKept
+        late.open()
+        try await waitUntil("its answer") { a.takenKept > taken }
+        try await quietWindow(0.05)
+        _ = messages()
+        _ = log.taken()
+        try await nothingIsLeft(in: room, "Pecans\nWalnuts")
+    }
+
+    /// In the background the core would throw it away in memory alone.
+    func testNobodyAsksInTheBackground() async throws {
+        a.answerKept { [outbox = a.outbox] in outbox.kept }
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let id = try await onItsWay("Pecans", in: thread)
+        try await isGone(thread)
+        app.scene(.background)
+        refused(id)
+        try await isNamed()
+        // Nothing is left to write, nor does the core say anything new: the return alone is enough.
+        try await written()
+        try await quietWindow(0.05)
+        XCTAssertEqual(room.room.recoveries, [])
+        let late = Gate()
+        a.answerKept { [outbox = a.outbox] in
+            await late.pass()
+            return outbox.kept
+        }
+        app.scene(.active)
+        try await waitUntil("moved") { room.composer.text == "Pecans" }
+        late.open()
+        _ = messages()
+        try await nothingIsLeft(in: room, "Pecans")
+    }
+
+    /// The reply fails behind the core's answer, and the core names it before that is here.
+    func testAReplyThatFailsBehindTheAnswerFollows() async throws {
+        a.answerKept { [outbox = a.outbox] in outbox.kept }
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        let id = try await onItsWay("Pecans", in: thread)
+        type("Walnuts", thread.composer)
+        let gate = Gate()
+        room.room.onRecovered { await gate.pass() }
+        try await isGone(thread)
+        try await waitUntil("asked") { room.room.count("recover p") == 1 }
+        refused(id)
+        try await isNamed()
+        room.room.onRecovered(nil)
+        gate.open()
+        try await waitUntil("moved") { room.composer.text == "Pecans\nWalnuts" }
+        XCTAssertEqual(room.room.recoveries, ["Walnuts", ""])
+        _ = messages()
+        try await nothingIsLeft(in: room, "Pecans\nWalnuts")
+    }
+
+    /// Neither file takes the reply: waiting for ours would keep it from the person.
+    func testAReplyThatNoDiskTakes() async throws {
+        a.answerKept { [outbox = a.outbox] in
+            outbox.kept.map { CoreMessage(chat: $0.chat, id: $0.id, isOnDisk: false, isFailed: $0.isFailed) }
+        }
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        disk.refuseWrites(CocoaError(.fileWriteOutOfSpace))
+        _ = try await fails("Almonds", in: thread)
+        type("Walnuts", thread.composer)
+        try await isNamed()
+        try await isGone(thread)
+        try await waitUntil("moved") { room.composer.text == "Almonds\nWalnuts" }
+        disk.refuseWrites(nil)
+        _ = messages()
+        _ = log.taken()
+        try await nothingIsLeft(in: room, "Almonds\nWalnuts")
+    }
+
+    /// White space at the end of the draft of a thread that is tried once more: the core gives it back without.
+    func testADraftWithWhiteSpaceAtItsEndIsNotTakenForAReply() async throws {
+        let (room, thread, id) = try await leavesAll()
+        type("Walnuts \n", thread.composer)
+        let (answer, opening) = (Gate(), Gate())
+        room.room.onRecovered { await answer.pass() }
+        try await isGone(thread)
+        try await waitUntil("asked") { a.outbox.recovered == [id] }
+        a.onOpenChat { chat in if chat.thread != nil { await opening.pass() } }
+        app.openThread(of: "p", in: room.model)
+        answer.open()
+        try await waitUntil("moved") { room.composer.text != "Zucchini" }
+        XCTAssertTrue(room.composer.text == "Almonds\nZucchini")
+        XCTAssertTrue(thread.composer.text == "Walnuts \n")
+        room.room.onRecovered(nil)
+        back()
+        opening.open()
+        a.onOpenChat(nil)
+        try await waitUntil("the draft") { room.composer.text == "Walnuts\nAlmonds\nZucchini" }
+        _ = messages()
+        try await nothingIsLeft(in: room, "Walnuts\nAlmonds\nZucchini")
+    }
+
     /// The draft of a thread goes while its room is being opened under it.
     func testARoomThatOpensLateKnowsWhatWaitsInItsThreads() async throws {
         var room = try await enterRoom()
@@ -909,7 +1118,7 @@ final class ThreadGoneTests: ThreadTestCase {
             let room = try await comesBack()
             let text = hasCopy ? "Almonds\nZucchini" : "Almonds"
             try await waitUntil("moved") { room.composer.text == text }
-            XCTAssertEqual(room.room.recoveries, [nil])
+            XCTAssertEqual(room.room.recoveries, [""])
             XCTAssertFalse(room.room.calls.contains("locate \(id)"))
             a.set(kept: 5)
             try a.publish()

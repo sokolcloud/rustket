@@ -172,7 +172,84 @@ final class ThreadListModelTests: XCTestCase {
         XCTAssertEqual(lists.count, 2)
     }
 
+    func testTheSameWordsAreSearchedForAgainAfterAFailure() async throws {
+        make()
+        try await list(1, "p")
+        room.onThreadList { _ in throw FfiError.NotConnected }
+        model.type("plan")
+        try await pause()
+        try await waitUntil("failed") { model.footer.isFailure }
+        room.onThreadList(nil)
+        model.type("plan ")
+        try await pause()
+        try await list(2, "p")
+        XCTAssertTrue(lists[1].words == "plan")
+        _ = log.taken()
+    }
+
+    /// The clock or the language of the phone is another one: the core's rows are the same.
+    func testTheRowsAreMadeAnewForAnotherClockAndLanguage() async throws {
+        make()
+        try await waitUntil("the list") { lists.count == 1 }
+        try lists[0].publish(lists[0].next([Records.threadRow("p", at: RowRecords.at, replies: 7)]))
+        try await waitUntil("its rows") { ids == ["p"] }
+        let before = model.rows[0]
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Bangkok"))
+        model.draw(in: Records.setting(RowRecords.context(formats: RowRecords.formats(zone: zone))))
+        XCTAssertNotEqual(model.rows[0].time, before.time)
+        XCTAssertEqual(model.rows[0].replies, before.replies)
+        let texts = Texts(directory: KitFiles.strings, language: .ru) { _ in }
+        model.draw(in: Records.setting(RowRecords.context(texts: texts)))
+        XCTAssertEqual(model.rows[0].time, before.time)
+        XCTAssertEqual(model.rows[0].replies, texts.resolve(L10n.room_panel_replies(count: "7")))
+        XCTAssertNotEqual(model.rows[0].replies, before.replies)
+    }
+
     // Pages
+
+    /// Its answer comes while the next list stands there with a page of its own on its way.
+    func testAPageOfTheListBeforeFailsWithoutAWord() async throws {
+        make()
+        let old = try await list(1, "p", more: true)
+        let (first, second) = (Gate(), Gate())
+        old.onMore {
+            await first.pass()
+            throw FfiError.NotConnected
+        }
+        model.endReached(model.number)
+        try await waitUntil("asked") { old.count("more") == 1 }
+        model.choose(.following)
+        let next = try await list(2, "q", more: true)
+        next.onMore {
+            await second.pass()
+            return true
+        }
+        model.endReached(model.number)
+        try await waitUntil("asked") { next.count("more") == 1 }
+        first.open()
+        try await waitUntil("the old answer") { log.taken().contains { $0.hasPrefix("threads not loaded") } }
+        try await quietWindow(0.05)
+        XCTAssertEqual(model.footer, .loading, "the page of this list is on its way still")
+        XCTAssertEqual(model.failures, 0)
+        second.open()
+        try await waitUntil("answered") { model.footer == .none }
+        XCTAssertEqual(ids, ["q"])
+    }
+
+    /// The room hears of it by itself.
+    func testAPageOfARoomThatIsGoneLeavesWithoutAWord() async throws {
+        for error in [FfiError.UnknownRoom, .NotSignedIn] {
+            ends = 0
+            make()
+            let list = try await list(lists.count + 1, "p", more: true)
+            list.onMore { throw error }
+            model.endReached(model.number)
+            try await waitUntil("it leaves") { ends == 1 }
+            XCTAssertFalse(model.footer.isFailure)
+            XCTAssertEqual(model.failures, 0)
+        }
+        _ = log.taken()
+    }
 
     func testTheNextPageIsAskedForAtTheEndOneAtATimeAndAFailedOneWaitsForRetry() async throws {
         make()
@@ -229,6 +306,11 @@ final class ThreadListModelTests: XCTestCase {
         model.endReached(model.number)
         try await quietWindow(0.05)
         XCTAssertEqual(list.count("more"), 1)
+        // The list loads by itself: the failure is over.
+        try list.publish(list.next([Records.threadRow("p")], isLoading: true))
+        try await waitUntil("loading") { model.footer == .loading }
+        try list.publish(list.next([Records.threadRow("p")], more: true))
+        try await waitUntil("no failure") { model.footer == .none }
         _ = log.taken()
     }
 
@@ -376,6 +458,39 @@ final class ThreadListModelTests: XCTestCase {
         XCTAssertTrue(first.threadLists.allSatisfy { $0.count("detach") == 1 })
     }
 
+    /// The person stands at the end of the old rows, and a page of the old list is on its way.
+    func testTheRowsOfTheListBeforeAskForNoPage() async throws {
+        make()
+        let old = try await list(1, "p", total: 9, more: true)
+        let gate = Gate()
+        old.onMore {
+            await gate.pass()
+            return true
+        }
+        model.endReached(model.number)
+        try await waitUntil("asked") { old.count("more") == 1 }
+        let next = FakeRoom("general", observer: RoomFeed().relay)
+        model.roomChanged(next)
+        try await waitUntil("asked anew") { next.threadLists.count == 1 }
+        let new = next.threadLists[0]
+        try new.publish(new.next(isLoading: true))
+        // As the view does after each layout.
+        let number = model.number
+        for _ in 0..<20 {
+            model.endReached(model.number)
+            try await quietWindow(0.005)
+        }
+        XCTAssertEqual(new.count("more"), 0)
+        XCTAssertEqual(model.number, number, "a change that nobody sees is one more layout")
+        try new.publish(new.next([Records.threadRow("p")], total: 9, more: true))
+        try await waitUntil("its rows") { model.number > number && model.footer == .none }
+        model.endReached(model.number)
+        try await waitUntil("asked") { new.count("more") == 1 }
+        gate.open()
+        model.close()
+        XCTAssertEqual(new.count("detach"), 1)
+    }
+
     func testAListWaitsForTheRoom() async throws {
         model = ThreadListModel(
             rid: "general", room: nil, header: nil, tracker: tracker, clock: clock.model, changes: changes,
@@ -477,6 +592,33 @@ final class ThreadListModelTests: XCTestCase {
         XCTAssertNotNil(model.rows[1].waits)
         model.type("")
         XCTAssertEqual(ids, ["q", "far", "p", "o"])
+    }
+
+    /// The filter has none, and the row of a text that waits stands there.
+    func testNobodySaysNoThreadsUnderARow() async throws {
+        texts = [waiting("q")]
+        make()
+        try await waitUntil("the list") { lists.count == 1 }
+        try lists[0].publish(lists[0].next())
+        try await waitUntil("its end") { model.footer == .none }
+        XCTAssertEqual(ids, ["q"])
+        XCTAssertEqual(model.outcome?.text, L10n.mobile_find_found(count: 1))
+        // The search has none, and the row is not there.
+        model.type("x")
+        XCTAssertEqual(model.footer, .empty)
+        try await pause()
+        try await waitUntil("the search") { lists.count == 2 }
+        try lists[1].publish(lists[1].next())
+        try await waitUntil("its end") { model.outcome?.text == L10n.room_panel_no_threads }
+        XCTAssertEqual(model.footer, .empty)
+        model.type("")
+        XCTAssertEqual(ids, ["q"])
+        try await waitUntil("the list") { lists.count == 3 }
+        try lists[2].publish(lists[2].next())
+        try await waitUntil("its end") { model.footer == .none }
+        texts = []
+        model.textsChanged()
+        XCTAssertEqual(model.footer, .empty)
     }
 
     func testWhatWaitsIsThereWithoutANetwork() async throws {

@@ -190,6 +190,67 @@ final class ChatTextsTests: XCTestCase {
         XCTAssertEqual(store.threadsWithTexts("r1"), ["u"])
     }
 
+    /// What waits in a thread is its newest message that was not sent, also when the core keeps it and nobody hears of
+    /// its row. One that the core is sending is none, nor does a line say "Draft" of it.
+    func testTheNewestMessageOfAThreadThatWasNotSentWaits() async throws {
+        let store = TextStore(asksCore: true, clock: clock.model, log: { _ in })
+        store.signedIn("alice")
+        store.coreHas([], of: [])
+        func core(_ failed: Bool...) {
+            let all = failed.enumerated().map { index, isFailed in
+                CoreMessage(chat: thread, id: "own\(index)", isOnDisk: true, isFailed: isFailed)
+            }
+            store.coreHas(all, of: store.numbered)
+        }
+        for (index, text) in ["Pecans", "Walnuts"].enumerated() {
+            let number = try XCTUnwrap(store.took(thread, text, rest: ""))
+            store.noted(number, "own\(index)", isWatched: true)
+        }
+        let rows = (0..<2).map {
+            Records.message("own\($0)", mine: true, delivery: .failed(error: ErrorInfo(kind: .server, reason: nil)))
+        }
+        store.saw(thread, rows)
+        XCTAssertTrue(store.waiting("r1") == [WaitingText(thread: "t", text: "Walnuts", isFailed: true)])
+        core(true, true)
+        store.unwatched(thread)
+        XCTAssertTrue(store.waiting("r1") == [WaitingText(thread: "t", text: "Walnuts", isFailed: true)])
+        XCTAssertEqual(store.threads, [thread])
+        XCTAssertEqual(store.chats, [], "the core marks the room")
+        core(true, false)
+        XCTAssertTrue(store.waiting("r1") == [WaitingText(thread: "t", text: "Pecans", isFailed: true)])
+        core(false, false)
+        XCTAssertTrue(store.waiting("r1").isEmpty)
+        XCTAssertEqual(store.threads, [])
+        // One that only the core has marks the button.
+        store.coreHas([CoreMessage(chat: next, id: "far", isOnDisk: true, isFailed: true)], of: store.numbered)
+        XCTAssertEqual(store.threads, [next])
+        XCTAssertTrue(store.waiting("r1").isEmpty)
+    }
+
+    /// The core throws its copies away with the answer: not before ours is in the file, as long as that can be.
+    func testTheCoreIsNotAskedForTheOnlyCopyThatLasts() async throws {
+        for (header, isAsked) in [
+            (Records.header(), true), (Records.header(encrypted: true), true),
+            (Records.header(send: .encryptionRequired(block: .roomUnknown)), false),
+        ] {
+            let store = TextStore(server: "a", files: files, asksCore: true, clock: clock.model, log: { _ in })
+            store.signedIn("alice")
+            await store.idle()
+            _ = store.saw("r1", header, isFresh: true)
+            func core(isOnDisk: Bool) {
+                store.coreHas(
+                    [CoreMessage(chat: thread, id: "own", isOnDisk: isOnDisk, isFailed: true)], of: store.numbered)
+            }
+            let number = try XCTUnwrap(store.took(thread, "Pecans", rest: ""))
+            store.noted(number, "own", isWatched: false)
+            core(isOnDisk: true)
+            await save(store)
+            XCTAssertEqual(store.recovers(thread) != nil, isAsked)
+            core(isOnDisk: false)
+            XCTAssertNotNil(store.recovers(thread), "the core has it in memory only")
+        }
+    }
+
     // The composers
 
     func testEachHasAComposerAndALineOfItsOwn() async {

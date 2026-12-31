@@ -79,7 +79,7 @@ public final class RoomModel {
     public private(set) var parent: ThreadParent?
     /// The threads of this room in which a text of the person's waits, by their ids.
     @ObservationIgnored private var threadTexts: Set<String> = []
-    /// There is one.
+    /// There is one, or a reply that the core has and did not send: the mark of the button.
     private(set) var hasThreadText = false
 
     /// What of the room is read, and the ways through its unread messages.
@@ -438,11 +438,12 @@ public final class RoomModel {
         onThreadGone(sentence.map { around.said($0, of: around.row()?.name) })
     }
 
-    /// The threads in which a text of the person's waits are others.
-    func texts(in threads: Set<String>) {
-        guard chat.thread == nil, threads != threadTexts else { return }
+    /// The threads in which a text of the person's waits are others, or `hasAny`: `hasThreadText`.
+    func texts(in threads: Set<String>, hasAny: Bool) {
+        guard chat.thread == nil else { return }
+        if hasThreadText != hasAny { hasThreadText = hasAny }
+        guard threads != threadTexts else { return }
         threadTexts = threads
-        if hasThreadText == threads.isEmpty { hasThreadText = !threads.isEmpty }
         draw()
     }
 

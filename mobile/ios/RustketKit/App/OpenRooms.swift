@@ -96,6 +96,9 @@ final class OpenRooms {
         for (rid, list) in lists where top != .threads(rid: rid) { list.letGo() }
     }
 
+    /// The app goes to the background: nor may the end of a touch come then.
+    func letGoOfLists() { for list in lists.values { list.letGo() } }
+
     /// A question of the app comes.
     func closeOvers() { for model in models.values { model.closeOver() } }
 

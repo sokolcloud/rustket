@@ -154,10 +154,16 @@ final class ThreadWalkTests: ThreadTestCase {
 
     private func hasText(_ rid: String, _ id: String) -> Bool { number(rid, id) > 0 }
 
-    /// Of what the app itself marks: a reply that failed before the draft. Texts are numbered as they are typed.
+    /// What the app itself marks: not a reply that failed once its thread is left, for then the core does.
+    private func isMarkedHere(_ rid: String, _ id: String) -> Bool {
+        let chat = Chat(rid: rid, thread: id)
+        return texts[chat] != nil || isOpen(chat) && failed[chat] != nil
+    }
+
+    /// A reply that failed before the draft. Texts are numbered as they are typed.
     private func number(_ rid: String, _ id: String) -> Int {
         let chat = Chat(rid: rid, thread: id)
-        if isOpen(chat), failed[chat] != nil { return lastFailed[chat] ?? 0 }
+        if failed[chat] != nil { return lastFailed[chat] ?? 0 }
         return texts[chat].flatMap { Int($0.drop { $0 == "z" }) } ?? 0
     }
 
@@ -472,13 +478,13 @@ final class ThreadWalkTests: ThreadTestCase {
             guard chat.thread == nil else { continue }
             for id in Self.ids {
                 let line = model.view.lines.first { $0.id == TimelineLines.id(ofMessage: id) }
-                let has = self.hasText(chat.rid, id)
+                let has = isMarkedHere(chat.rid, id)
                 try same("the line of \(id)", line?.hasThreadText, has)
             }
         }
         for chat in models.keys where !isThere(chat) { models[chat] = nil }
         for rid in Self.rooms {
-            let hasAny = texts[Chat(rid: rid)] != nil || Self.ids.contains { hasText(rid, $0) }
+            let hasAny = texts[Chat(rid: rid)] != nil || Self.ids.contains { isMarkedHere(rid, $0) }
             try same("the mark", isMarked(rid), hasAny)
         }
         for chat in Set(a.opened.map(\.chat)) {

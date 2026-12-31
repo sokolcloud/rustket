@@ -187,7 +187,8 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     func looksForThreads() { missing?.go() }
 
     /// Of a room: takes from the core what was written in this thread, which is gone (`RoomCalls.recoverThread`).
-    func recover(_ thread: String, draft: String?) async throws -> String? {
+    /// `draft`: the thread's field, also when it is empty.
+    func recover(_ thread: String, draft: String) async throws -> String? {
         guard let calls, let tracker else { throw FfiError.UnknownRoom }
         coreDraft.give()
         return try await tracker.run { try await calls.recoverThread(thread, draft: draft) }

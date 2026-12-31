@@ -176,16 +176,48 @@ final class ThreadListPagesTests: ThreadTestCase {
         _ = log.taken()
     }
 
-    /// The words of a search are something the person does here: what was looked for from outside does not take the
+    /// Words, a filter and a row are something the person does here: what was looked for from outside does not take the
     /// page.
     func testWhoeverGoesOnInTheListKeepsIt() async throws {
         let room = try await enterRoom()
         let (model, _) = try await enterList(from: room, "p")
         var request = RoomRequest(server: "a", rid: "elsewhere", path: nil)
         request.isUnderPage = true
-        app.roomRequest = request
-        model.type("plan")
-        XCTAssertNil(app.roomRequest)
+        for (what, act) in [
+            ("words", { model.type("plan") }), ("a filter", { model.choose(.following) }),
+            (
+                "a row",
+                {
+                    XCTAssertEqual(model.rows.map(\.id), ["p"])
+                    self.app.openThread("p", from: model)
+                }
+            ),
+        ] as [(String, @MainActor () -> Void)] {
+            if what == "a row" {
+                try await waitUntil("the search") { room.room.threadLists.count == 2 }
+                let list = room.room.threadLists[1]
+                try list.publish(list.next([Records.threadRow("p")]))
+                try await waitUntil("its rows") { model.rows.count == 1 }
+            }
+            app.roomRequest = request
+            act()
+            XCTAssertNil(app.roomRequest, what)
+        }
+        isAt(places: .chat(Self.general), Self.list, .chat(Self.thread))
+    }
+
+    /// The list was closed and opened anew: a tap on the old one, which slides away, comes too late.
+    func testATapOnAnOlderListOfTheRoomDoesNothing() async throws {
+        let room = try await enterRoom()
+        let (old, _) = try await enterList(from: room, "p")
+        back()
+        let (model, _) = try await enterList(from: room, "p")
+        XCTAssertFalse(old === model)
+        XCTAssertEqual(old.rows.map(\.id), ["p"])
+        app.openThread("p", from: old)
+        isAt(places: .chat(Self.general), Self.list)
+        app.openThread("p", from: model)
+        isAt(places: .chat(Self.general), Self.list, .chat(Self.thread))
     }
 
     // The bell
@@ -262,6 +294,26 @@ final class ThreadListPagesTests: ThreadTestCase {
         XCTAssertEqual(model.rows.map(\.id), ["p", "q"])
         XCTAssertNil(model.rows[1].waits)
         XCTAssertNil(model.rows[1].mark)
+    }
+
+    /// iOS need not tell the end of a touch that the background has broken off.
+    func testAFingerOnTheListAsTheAppGoesAwayDoesNotHoldIt() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        tap("Pecans", thread.composer)
+        try await waitUntil("a row") { thread.room.snapshot().onItsWay.count == 1 }
+        let own = try XCTUnwrap(thread.room.snapshot().onItsWay.first)
+        back()
+        let (model, _) = try await enterList(from: room, "q", "p")
+        XCTAssertEqual(model.rows.map(\.id), ["q", "p"])
+        model.touch(true)
+        app.scene(.inactive)
+        try await FakeLife.returns("the background") { [app] in await app!.scene(.background)?.value }
+        app.scene(.active)
+        try thread.room.settle(own, Self.failure)
+        try await waitUntil("it stands first") { model.rows.map(\.id) == ["p", "q"] }
+        XCTAssertEqual(model.rows[0].mark, .notSent)
+        _ = (messages(), log.taken())
     }
 
     /// The newest first, from the disk, without an answer of the network.

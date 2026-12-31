@@ -99,11 +99,12 @@ public enum ThreadListRules {
             mark: RowRules.typedMark(nil, hasDraft: hasText))
     }
 
-    static func footer(_ state: ThreadListState) -> ThreadListFooter {
+    /// `shown`: the rows that stand there, also those of threads in which a text waits and that the list does not have.
+    static func footer(_ state: ThreadListState, shown: Int = 0) -> ThreadListFooter {
         if let why = state.failed { return .failed(why: why) }
         guard let list = state.list, !list.loading, !state.isPaging else { return .loading }
         if let why = state.error { return .error(why: why) }
-        return list.rows.isEmpty ? .empty : .none
+        return list.rows.isEmpty && shown == 0 ? .empty : .none
     }
 
     static func showsRows(_ state: ThreadListState) -> Bool {
@@ -116,11 +117,13 @@ public enum ThreadListRules {
         return list.hasMore && !list.loading && state.error == nil
     }
 
-    /// How the list has ended, to be heard. Nil: it has not, or it has failed, which is heard by itself.
-    static func outcome(_ state: ThreadListState) -> LocalizedText? {
+    /// How the list has ended, to be heard. Nil: it has not, or it has failed, which is heard by itself. `shown`: as in
+    /// `footer`; they count where the list has none.
+    static func outcome(_ state: ThreadListState, shown: Int = 0) -> LocalizedText? {
         guard let list = state.list, [.none, .empty].contains(footer(state)) else { return nil }
-        if list.rows.isEmpty, !list.hasMore { return L10n.room_panel_no_threads }
-        return L10n.mobile_find_found(count: max(Int64(clamping: list.total), Int64(list.rows.count)))
+        if list.rows.isEmpty, shown == 0, !list.hasMore { return L10n.room_panel_no_threads }
+        let count = list.rows.isEmpty ? shown : list.rows.count
+        return L10n.mobile_find_found(count: max(Int64(clamping: list.total), Int64(count)))
     }
 
     /// Why nobody searches here, in place of the field.

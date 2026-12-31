@@ -235,7 +235,10 @@ public final class AppModel {
     public func scene(_ phase: SceneTracker.Phase) -> Task<Void, Never>? {
         guard !closed else { return nil }
         let move = scenes.take(phase)
-        if phase == .background { leaveWays() }
+        if phase == .background {
+            leaveWays()
+            openRooms.letGoOfLists()
+        }
         // Hidden before the core is suspended: the lifecycle makes its calls later, in a loop of its own.
         openRooms.scene(isActive: phase == .active)
         push.sees(roomSeen)

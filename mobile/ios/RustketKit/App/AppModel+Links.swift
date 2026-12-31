@@ -60,7 +60,6 @@ extension AppModel {
     /// The room's button (`RoomModel.threadsButton`): the list of its threads, on "Unread" while some are.
     public func openThreads(of room: RoomModel) {
         guard room.threadsButton != nil, let (account, _, _) = setOut(from: room) else { return }
-        way.end()
         navigator.path = HomePath(server: account.id, places: PathRules.listing(room.rid, from: places))
     }
 

@@ -136,7 +136,8 @@ public final class AccountModel: Identifiable {
         composers.onMarks = { [weak rooms] in rooms?.offer(texts: $0) }
         composers.onThreads = { [weak composers] rid in
             guard let composers else { return }
-            for page in openPages(rid) { page.texts(in: composers.threads(of: rid)) }
+            let (threads, hasAny) = (composers.threads(of: rid), composers.hasThreads(in: rid))
+            for page in openPages(rid) { page.texts(in: threads, hasAny: hasAny) }
         }
         composers.onTexts = { for list in openThreads() { list.textsChanged() } }
         composers.onUnsaved = onUnsaved
@@ -321,7 +322,7 @@ public final class AccountModel: Identifiable {
                     chat: chat, by: opener, account: calls, tracker: tracker, around: around, desk: desk,
                     changes: changes, onGone: onGone, onThreadGone: onThreadGone, log: log)
             }
-        model.texts(in: composers.threads(of: chat.rid))
+        model.texts(in: composers.threads(of: chat.rid), hasAny: composers.hasThreads(in: chat.rid))
         return model
     }
 

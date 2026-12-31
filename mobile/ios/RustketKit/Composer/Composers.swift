@@ -23,6 +23,7 @@ final class Composers {
     /// Nil: nobody tells what the core has, or the account has closed.
     private var outbox: CoreOutbox?
     private var marked: Set<Chat> = []
+    private var threads: Set<Chat> = []
     /// Since the disk refuses: the rooms and threads whose field has said it, and whether `onUnsaved` was told.
     private var said: Set<Chat> = []
     private var isTold = false
@@ -42,7 +43,7 @@ final class Composers {
 
     /// The rooms in which a text of the person's waits are others.
     var onMarks: @MainActor (Set<String>) -> Void = { _ in }
-    /// The threads of this room in which one waits are others: `threads(of:)`.
+    /// The threads of this room in which one waits are others: `threads(of:)`, `hasThreads(in:)`.
     var onThreads: @MainActor (String) -> Void = { _ in }
     /// What waits in a thread may be another one: `waiting(in:)`.
     var onTexts: @MainActor () -> Void = {}
@@ -103,6 +104,8 @@ final class Composers {
             texts.threads = { [weak self] in self?.threadsWithoutPage(chat.rid) ?? [] }
             texts.threadIsGone = { [weak self] in self?.threadIsGone(Chat(rid: chat.rid, thread: $0)) }
         } else {
+            // It was there again: what the core refused before says nothing of its next end.
+            texts.opens = { [weak self] in self?.refused[chat] = nil }
             texts.goesOn = { [weak self] in
                 // While somebody tries to open it once more the text stays under the fingers.
                 if let self, !isOnTop(chat) { threadIsGone(chat) }
@@ -154,16 +157,21 @@ final class Composers {
         guard let id = thread.thread, !recovering.contains(thread) else { return }
         let (from, to) = (desk(thread), desk(thread.room))
         let whole = from.composer.whole
-        let draft = FieldRules.isBlank(whole.text) ? nil : whole.text
-        guard draft != nil || store.hasFailed(thread) else {
+        // The core's own draft may be older: it hears of none once the thread's handle has ended.
+        let draft = FieldRules.isBlank(whole.text) ? "" : whole.text
+        guard !draft.isEmpty || store.hasFailed(thread) else {
             if whole != .none {
                 from.composer.isEmptied()
                 store.typed(thread, .none)
+                // No reply waits for it any more.
+                store.threadIsGone(thread)
             }
             return
         }
+        // The core writes nothing in the background: what it throws away there comes back in the next process.
+        guard isInFront else { return }
         let opening = to.texts.openings
-        guard to.texts.isOpen, refused[thread] != opening, let replies = store.recovers(thread) else { return }
+        guard to.texts.isOpen, refused[thread] != opening, let asked = store.recovers(thread) else { return }
         recovering.insert(thread)
         Task {
             let answer: Result<String?, any Error>
@@ -176,11 +184,11 @@ final class Composers {
             guard desks[thread]?.composer === from.composer else { return }
             recovering.remove(thread)
             switch answer {
-            case .success(let text): recovered(thread, replies, text ?? "", whole: whole.text)
+            case .success(let text): recovered(thread, asked, text ?? "", whole: whole.text)
             case .failure(let error):
                 log("texts of a deleted thread not given back: \(ErrorName.of(error))")
                 refused[thread] = opening
-                store.notRecovered(replies)
+                store.notRecovered(thread, asked)
                 // The room may be open anew.
                 if !isOnTop(thread) { recovers(thread) }
             }
@@ -188,14 +196,14 @@ final class Composers {
     }
 
     /// `whole`: what stood in the thread's composer at the question.
-    private func recovered(_ thread: Chat, _ replies: [TextStore.Message], _ text: String, whole: String) {
+    private func recovered(_ thread: Chat, _ asked: TextStore.Asked, _ text: String, whole: String) {
         let (from, to) = (desk(thread), desk(thread.room))
         // Else it stays there, under the fingers or with what came since, and follows as a whole.
         let isAll = from.composer.whole.text == whole && !isOnTop(thread)
         let moved = isAll ? text : Self.replies(in: text, before: whole)
         if isAll { from.composer.isEmptied() }
         if !moved.isEmpty { to.composer.restore(Written(text: moved, quotes: [])) }
-        store.recovered(thread, replies, in: text, draft: isAll, to.composer.whole)
+        store.recovered(thread, asked, in: text, draft: isAll, to.composer.whole)
         to.texts.giveDraft()
     }
 
@@ -238,16 +246,21 @@ final class Composers {
         if !isOpening { recoversGone() }
         if isTold || !said.isEmpty, isAllSaved { isSaved() }
         defer { onTexts() }
-        let (before, chats) = (marked, store.chats)
-        guard chats != before else { return }
-        marked = chats
-        let rooms = Set(chats.map(\.rid))
+        let (before, old) = (marked, threads)
+        (marked, threads) = (store.chats, store.threads)
+        guard marked != before || threads != old else { return }
+        let rooms = Set(marked.map(\.rid))
         if rooms != Set(before.map(\.rid)) { onMarks(rooms) }
-        for rid in Set(chats.symmetricDifference(before).filter { $0.thread != nil }.map(\.rid)) { onThreads(rid) }
+        let others = marked.symmetricDifference(before).filter { $0.thread != nil }
+        for rid in Set(others.union(threads.symmetricDifference(old)).map(\.rid)) { onThreads(rid) }
     }
 
-    /// The threads of a room in which a text of the person's waits, by their ids.
+    /// The threads of a room in which a text of the person's waits, by their ids. A reply that the core has is not one:
+    /// the row of the first message tells of it.
     func threads(of rid: String) -> Set<String> { Set(marked.lazy.filter { $0.rid == rid }.compactMap(\.thread)) }
+
+    /// There is one, or a reply that the core has and did not send.
+    func hasThreads(in rid: String) -> Bool { threads.contains { $0.rid == rid } }
 
     /// The texts of the person's that wait in the threads of a room, for their rows.
     func waiting(in rid: String) -> [WaitingText] { store.waiting(rid) }
@@ -305,7 +318,10 @@ final class Composers {
             desk.texts.isInFront = inFront
         }
         // Whether a message is on the core's disk by now has no number, and the last answer may be an error.
-        if isBack { outbox?.look() }
+        if isBack {
+            outbox?.look()
+            recoversGone()
+        }
     }
 
     func online(_ on: Bool) {

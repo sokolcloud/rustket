@@ -1035,18 +1035,22 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   those that were left, whichever hears of the end first (`RoomSurroundings.lostByLeft`, `RoomWriting.losesWithThread`).
 - **What was typed in a thread that is gone goes to its room**: once the core says `threadGone`, when an opening by the
   thread's own first message is refused since that is gone, and when the room has found it out (below). The core joins
-  the texts (`Room.recover_thread`): its replies that failed, oldest first, then the draft, which is the thread's field
-  or nil when that is empty. They stand before what the room's composer has, on lines of their own, never in an open
-  edit of the room. The quotes, the box and the edits of the thread go.
+  the texts (`Room.recover_thread`): its replies that failed, oldest first, then the draft, which is the thread's field,
+  also when that is empty: the core's own draft may be older. They stand before what the room's composer has, on lines of
+  their own, never in an open edit of the room. The quotes, the box and the edits of the thread go.
   - *Once, whenever the process ends* (`Composers.recovers`): until the core has answered everything stays with the
     thread, in memory and in the file; then one step takes it into the room's draft and one write replaces the file. The
-    core throws its replies away with the answer, so it is not asked while the file has no copy of one of them, unless
-    the room is encrypted. A process that ends in between finds the texts in the file and the thread gone.
+    core throws its replies away with the answer, so it is not asked while it alone has one of them on the disk, unless
+    the room is encrypted, nor in the background, where it writes nothing. A process that ends in between finds the
+    texts in the file and the thread gone.
   - *When*: the room is open, now or later. Until then its mark in the list stays. After an error the next opening of
-    the room asks again; a call that nobody answers is not made twice in one process.
+    the room asks again, or the next end of the thread, if it was there meanwhile; a call that nobody answers is not made
+    twice in one process.
   - *Later ones*: a reply that the core still had on its way and gives up then (`KeptMessage.failed` with `tmid`) is
     asked for by the same call. A message at its call follows if it comes back. One that the core does not know after
-    all the room asks the server for (`Unsent`). A reply that was tried again in the room is the core's and stays there.
+    all the room asks the server for (`Unsent`), once the draft of the thread is in the room's field or the core has
+    refused to give it: whichever came first would stand behind the other. A reply that was tried again in the room is
+    the core's and stays there.
   - *What was typed meanwhile* keeps every letter: in the room it stands behind the texts; in the thread, also while it
     is tried once more, it stays there and follows when the page goes.
   - `restored` is always false: the core keeps no drafts on the disk for this app (`KeepUnsent.drafts`), so none that
@@ -1083,16 +1087,15 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   sends it nowhere.
 - **Marks.** A text that waits in a thread marks its room in the list and the thread's line under its first message
   (`TimelineLine.hasThreadText`), and the button of the list (`RoomModel.threadsButton`). So does a reply that the core
-  has and did not send (`MessageRow.threadUnsent`). It is one mark by the rule of the list (`RowRules.typedMark`), in
-  place of "Last reply", also where the thread has no reply yet.
+  has and did not send: the core marks the room and the line (`MessageRow.threadUnsent`), and `KeptMessage.failed` the
+  button (`Composers.hasThreads`), also when no row of it is loaded. One that the core is still sending marks nothing
+  here. It is one mark by the rule of the list (`RowRules.typedMark`), in place of "Last reply", also where the thread
+  has no reply yet.
 - An edit ends, and a deletion counts, on every page of the room: the same message can be shown in the room and its
   thread.
-- Known: a reply that the core still has when its thread goes, and that then fails, stays with the core, which marks the
-  room, and no page shows it or can throw it away. So does one that had failed before the app was started: then only the
-  thread's draft moves. `KeptMessage` does not say that a message has failed, and only a row does. The core's copy of a
-  text that was moved stays the same way when the process ends before the room was open: the words are in the field and
-  in the core. A first message that the room has not shown since it was opened and has asked for already can be deleted
-  without the room noticing before it is opened again.
+- Known: a first message that the room has not shown since it was opened and has asked for already can be deleted without
+  the room noticing before it is opened again. A failed reply of which only the core has a copy is lost when the process
+  ends between the core's answer (`Room.recover_thread`) and our write, which a full disk puts off.
 
 ### The list of a room's threads
 
@@ -1105,14 +1108,16 @@ In `RustketKit/Threads/`; the rules both apps share are in `ThreadRules` and hel
   place. The room under it is open and hidden.
 - **One list of the core at a time.** Another filter, or other words once the typing pauses, are another list: the old
   one is detached as the new one is asked for, a late one when it comes. During the pause the old rows stay, then they
-  go, as on Android. Only when the room has another handle the old rows stay until the new list has some, and nothing is
-  said.
+  go, as on Android. Only when the room has another handle the old rows stay until the new list has some, ask for no
+  page, and nothing is said.
 - **The view** names `number` when the end of the list is in view (`endReached`, after each layout), begins at the top
   with each `listNumber`, says each `outcome` once, and tells of the finger (`touch`) and the movement (`scroll`).
 - **What waits unsent stands first**, over the rows of the filter, from `TextStore` alone (`waiting`): also without a
-  network and for threads that the list has not loaded. A thread that the filter shows too is one row, and while
-  something is searched for each stands in its place. These rows come and go only while no finger is on the list and it
-  stands still.
+  network and for threads that the list has not loaded. A reply that was not sent is among them whether its thread is
+  open, was left before or after the failure, or the app was started since; one that the core is still sending is not,
+  once its thread is left. A thread that the filter shows too is one row, and while something is searched for each stands
+  in its place. These rows come and go only while no finger is on the list and it stands still; the background ends a
+  finger, as another page does. Nobody says "No threads" while such a row stands there.
 - **The bell** of a row asks the list and not the room, which knows only the threads among its own rows and refuses one
   whose first message is deleted. It is a change of `MessageChanges`, so the thread's page, the menu and the row show
   the same one on its way.

@@ -46,6 +46,8 @@ final class ThreadListFlowTests: WritingFlowTestCase {
         return model
     }
 
+    private func back() { app.setPath(app.places.dropLast(), for: account.id) }
+
     func testTheFiltersAndTheSecondPage() async throws {
         let list = try await enterList()
         try await shows(list, 2)
@@ -121,7 +123,8 @@ final class ThreadListFlowTests: WritingFlowTestCase {
         try await shows(list, 38)
         let thread = try await open("t01", from: list)
         thread.writing.composer.typed("Half a reply", base: thread.writing.composer.version)
-        app.back()
+        back()
+        XCTAssertEqual(app.places.count, 2)
         XCTAssertTrue(app.threads(of: Self.rid) === list)
         XCTAssertTrue(list.rows.first?.id == "\(Self.rid)-t01")
         XCTAssertEqual(list.rows.first?.mark, .draft)
@@ -160,6 +163,100 @@ final class ThreadListFlowTests: WritingFlowTestCase {
         XCTAssertTrue(again.writing.composer.text == "Half a reply")
         again.writing.composer.typed("", base: again.writing.composer.version)
         try await waitUntil("not first any more", timeout: 30) { next.rows.first?.id != "\(Self.rid)-t01" }
+    }
+
+    // A reply that was not sent
+
+    /// It stands first in the list and marks the room's button.
+    private func isFirst(_ list: ThreadListModel, _ what: String, line: UInt = #line) async throws {
+        try await waitUntil("first \(what), line \(line)", timeout: 30) {
+            list.rows.first?.id == "\(Self.rid)-t01" && list.rows.first?.mark == .notSent
+        }
+        let text = Texts.english.resolve(L10n.mobile_thread_unsent(text: "Never told"))
+        XCTAssertTrue(list.rows.first?.waits == text, what, line: line)
+        XCTAssertEqual(list.rows.filter { $0.id == "\(Self.rid)-t01" }.count, 1, what, line: line)
+        XCTAssertEqual(app.room(Self.rid)?.threadsButton?.mark, .draft, what, line: line)
+    }
+
+    private func send(in thread: RoomModel) {
+        let composer = thread.writing.composer
+        composer.typed("Never told", base: composer.version)
+        composer.send("Never told", base: composer.version)
+    }
+
+    /// From the list on top: the room, the list opened anew, and another process, until the reply is thrown away.
+    private func staysFirst() async throws {
+        back()
+        XCTAssertEqual(app.room(Self.rid)?.threadsButton?.mark, .draft)
+        app.openThreads(of: try XCTUnwrap(app.room(Self.rid)))
+        let again = try XCTUnwrap(app.threads(of: Self.rid))
+        again.draw(in: Records.setting())
+        // The filter does not show the thread.
+        XCTAssertEqual(again.filter, .unread)
+        try await shows(again, 3)
+        try await isFirst(again, "opened anew")
+        await account.saveTexts().value
+        try await stopSaved()
+        try await phone.start()
+        account = try XCTUnwrap(app.accounts.first)
+        try await live()
+        let next = try await openList()
+        try await shows(next, 3)
+        try await isFirst(next, "after a new start")
+        next.choose(.all)
+        // It is on the second page.
+        try await shows(next, 26)
+        try await isFirst(next, "of all")
+        let thread = try await open("t01", from: next)
+        try await waitUntil("its row", timeout: 30) { thread.newest?.rows.contains(where: \.isFailed) == true }
+        XCTAssertTrue(thread.writing.composer.text.isEmpty)
+        back()
+        try await isFirst(next, "seen and left")
+        let last = try await open("t01", from: next)
+        try await waitUntil("its row", timeout: 30) { last.newest?.rows.contains(where: \.isFailed) == true }
+        last.writing.discard(try XCTUnwrap(last.newest?.rows.first(where: \.isFailed)).id)
+        try await waitUntil("thrown away", timeout: 30) { next.rows.count == 25 }
+        XCTAssertNil(app.room(Self.rid)?.threadsButton?.mark)
+    }
+
+    func testAReplyThatFailsInItsThreadStandsFirstInTheList() async throws {
+        let list = try await enterList()
+        list.choose(.all)
+        try await shows(list, 25)
+        list.endReached(list.number)
+        try await shows(list, 38)
+        let thread = try await open("t01", from: list)
+        try await mock.answer(.send, .refused)
+        send(in: thread)
+        try await waitUntil("failed", timeout: 30) { thread.newest?.rows.contains(where: \.isFailed) == true }
+        try await isFirst(list, "while the thread is open")
+        back()
+        try await mock.answer(.send, .ok)
+        // The core is asked once nobody hears of the row.
+        try await quietWindow(0.5)
+        try await isFirst(list, "once it was left")
+        try await staysFirst()
+    }
+
+    func testAReplyThatFailsAfterItsThreadWasLeftStandsFirstInTheList() async throws {
+        let list = try await enterList()
+        list.choose(.all)
+        try await shows(list, 25)
+        list.endReached(list.number)
+        try await shows(list, 38)
+        let thread = try await open("t01", from: list)
+        // It is tried again and again.
+        try await mock.answer(.send, .cut)
+        send(in: thread)
+        try await waitUntil("not yet", timeout: 30) { thread.newest?.rows.contains(where: \.isWaiting) == true }
+        back()
+        try await mock.answer(.send, .refused)
+        try await isFirst(list, "failed unseen")
+        try await waitUntil("the sentence", timeout: 30) { app.messages.current != nil }
+        app.messages.close(app.messages.current?.id ?? -1)
+        try await mock.answer(.send, .ok)
+        try await staysFirst()
+        XCTAssertNil(app.messages.current)
     }
 
     /// A page that does not come: the rows stay, and nothing is asked for until "Retry".

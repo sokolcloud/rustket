@@ -9868,7 +9868,7 @@ again comes with another `viewing`, which asks for the rows on screen
   permalink of a room the account does not have goes to the browser, as on
   the desktop.
 
-- Threads (F4): the iOS app uses none of it yet. A thread list shows no
+- Threads (F4): both apps use it. A thread list shows no
   thread started after it was opened and keeps the order of its pages
   (Rocket.Chat lists by the last reply); a new list shows them. The read
   rule has two windows no client closes: a reply the server saves after a

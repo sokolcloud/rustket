@@ -482,8 +482,67 @@ final class RoomThreadTests: RoomReadingTestCase {
         stage.window.frame = frame
         try await waitUntil("the box") { !self.composer.also.isHidden }
         XCTAssertEqual(told, [label(L10n.room_panel_thread_also_send)], "nobody hears why nothing went out")
+        // It comes again, and nobody has waited for it. The tap has closed the keyboard, which took the room.
+        page.field.becomeFirstResponder()
+        try await waitUntil("the keyboard") { self.isKeyboardUp }
+        stage.window.frame.size.height = 160
+        stage.window.layoutIfNeeded()
+        try await waitUntil("no room for the box") { self.composer.also.isHidden }
+        stage.window.frame = frame
+        try await waitUntil("the box") { !self.composer.also.isHidden }
+        XCTAssertEqual(told.count, 1, "said again")
         page.sendButton.sendActions(for: .primaryActionTriggered)
         try await waitUntil("sent") { self.room.alsoToRoom == [true] }
+    }
+
+    /// The box is on in the model, and "Send" is tapped before the page shows it.
+    func testNothingGoesToTheRoomBeforeTheBoxIsDrawnOn() async throws {
+        try await openRoom()
+        try await openThread()
+        composer.now = { .now + QuestionGate.delay }
+        page.field.insertText("words")
+        try await waitUntil("the button is on") { self.page.sendButton.isEnabled }
+        stage.model?.sendAlsoToRoom(true)
+        XCTAssertEqual(composer.value.also?.isOn, false)
+        page.sendButton.sendActions(for: .primaryActionTriggered)
+        try await waitUntil("drawn on") { self.composer.value.also?.isOn == true }
+        try await stage.frames(20)
+        XCTAssertEqual(room.count("send"), 0, "sent unseen")
+        XCTAssertTrue(page.field.text == "words", "the text has gone")
+        try await waitUntil("the button is on") { self.page.sendButton.isEnabled }
+        page.sendButton.sendActions(for: .primaryActionTriggered)
+        try await waitUntil("sent") { self.room.alsoToRoom == [true] }
+    }
+
+    /// It moves the lines above it: "Retry" comes under a finger that was meant for something else.
+    func testNoButtonOfAMessageRightAfterTheBoxCame() async throws {
+        try await openRoom()
+        let failed = Records.message(
+            "a3", at: 24_000, body: R.plain("words"), mine: true,
+            delivery: .failed(error: ErrorInfo(kind: .network, reason: nil)), tmid: "p")
+        func timeline(_ send: SendAvailability) -> TimelineSnapshot {
+            let base = self.timeline(info(), send: send)
+            return base.with(rows: base.rows + [failed])
+        }
+        try await openThread(timeline(.askUnencrypted(why: .roomOff, keyLocked: false)))
+        try await waitUntil("the question") { self.part("composer.question") != nil }
+        XCTAssertNil(composer.value.also)
+        var (now, done) = (ContinuousClock.now, 0)
+        let acts = acts
+        acts.now = { now }
+        acts.retry = { _ in done += 1 }
+        func retry() throws {
+            let row = try XCTUnwrap(Ear.elements(list).last { $0.id == "row.a3" })
+            try XCTUnwrap(row.actions.first { $0.name != label(L10n.room_timeline_discard) }).act()
+        }
+        now += QuestionGate.delay
+        try await stage.publish(timeline(.allowed), in: room)
+        try await waitUntil("the box") { self.composer.value.also != nil }
+        try retry()
+        XCTAssertEqual(done, 0, "right after the box came")
+        now += QuestionGate.delay
+        try retry()
+        XCTAssertEqual(done, 1)
     }
 
     // What lies over it

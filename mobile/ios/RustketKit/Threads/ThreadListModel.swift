@@ -135,9 +135,9 @@ public final class ThreadListModel {
     }
 
     /// The end of what stands there is in view, in the lines of `number`. To be told after each layout: whether a page
-    /// is asked for is decided here.
+    /// is asked for is decided here. Not under the rows of the list before: each no would be a change, and asked again.
     public func endReached(_ number: Int) {
-        if number == self.number, ThreadListRules.asksMore(state) { loadMore() }
+        if number == self.number, !isRenewed, ThreadListRules.asksMore(state) { loadMore() }
     }
 
     /// The bell of a row; nil: there is none.
@@ -355,14 +355,14 @@ public final class ThreadListModel {
     /// `isAnswer`: also when nothing looks different, for the end may still be in view.
     private func draw(isAnswer: Bool = false) {
         guard !isClosed else { return }
-        let footer = ThreadListRules.footer(state)
         let rows = values()
+        let footer = ThreadListRules.footer(state, shown: rows.count)
         guard isAnswer || rows != self.rows || footer != self.footer else { return }
         if footer.isFailure, !self.footer.isFailure { failures += 1 }
         if self.rows != rows { self.rows = rows }
         if self.footer != footer { self.footer = footer }
         number += 1
-        if isOutcomeDue, let text = ThreadListRules.outcome(state) {
+        if isOutcomeDue, let text = ThreadListRules.outcome(state, shown: rows.count) {
             isOutcomeDue = false
             outcome = SearchOutcome(id: listNumber, text: text)
         }
