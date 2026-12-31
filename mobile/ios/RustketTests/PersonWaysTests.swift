@@ -39,6 +39,21 @@ final class PersonWaysTests: PersonPageTestCase {
         XCTAssertTrue(beside.isEmpty, "a tap beside the name")
     }
 
+    /// At a larger text size the picture stands beside the name alone, and its place there is not kept.
+    func testNothingIsLeftOfALargerTextSize() async throws {
+        let last = R.row(R.rich(R.block(.paragraph, R.span("words that go on for a while, in more than one line"))))
+        try await openRoom(last: last.named("29", atMs: 29_000))
+        let small = try frame("29").height
+        stage.window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+        try await waitUntil("the row grows") { (try? self.frame("29").height).map { $0 > small + 20 } ?? false }
+        stage.window.traitOverrides.preferredContentSizeCategory = .large
+        try await waitUntil("the row shrinks") { (try? self.frame("29").height).map { abs($0 - small) < 1 } ?? false }
+        let row = try frame("29")
+        let hits = try await column(75, row.minY...row.maxY)
+        XCTAssertGreaterThanOrEqual(hits.count, 43)
+        XCTAssertLessThanOrEqual(hits.count, 46)
+    }
+
     func testAMessageWithoutAHeadAsksForNobody() async throws {
         try await openRoom()
         let row = try frame("29")

@@ -110,7 +110,7 @@ struct RowView: View, Unprinted {
     private var card: String? { header?.author.id }
 
     private func tapped(_ place: CGPoint) {
-        if card != nil, author.has(place) {
+        if card != nil, author.has(place, withPicture: textSize.isAccessibilitySize) {
             asksForAuthor()
         } else if isCovered {
             acts.uncover(row.id)
@@ -295,9 +295,10 @@ final class AuthorPlaces {
 
     static func more(around side: CGFloat) -> CGFloat { max(0, (finger - side) / 2) }
 
-    /// The row begins at 0: nothing reaches into the one above.
-    func has(_ place: CGPoint) -> Bool {
-        [picture, name].contains { one in
+    /// The row begins at 0: nothing reaches into the one above. Without `withPicture` the picture stands elsewhere, and
+    /// `picture` is where it was at a larger text size.
+    func has(_ place: CGPoint, withPicture: Bool) -> Bool {
+        [withPicture ? picture : nil, name].contains { one in
             guard let one else { return false }
             let area = one.insetBy(dx: -Self.beside, dy: min(0, (one.height - Self.finger) / 2))
             let top = max(0, area.minY)
