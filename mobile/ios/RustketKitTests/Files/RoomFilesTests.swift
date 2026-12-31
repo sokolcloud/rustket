@@ -210,6 +210,26 @@ final class RoomFilesTests: WritingAppTestCase {
         XCTAssertNil(model.files.handed, "nor later")
     }
 
+    func testNothingOpensOnceTheWayToFilesIsChosen() async throws {
+        try await nothingOpens { $0.goesToAttach() }
+    }
+
+    func testNothingOpensUnderFilesThatAreChosen() async throws {
+        try await nothingOpens { _ = $0.sheet.expect(1, from: .clipboard) }
+    }
+
+    private func nothingOpens(after way: (RoomModel) -> Void) async throws {
+        gives("application/pdf", held: true)
+        let (model, _) = try await enter(file())
+        model.files.tap(place)
+        way(model)
+        gate.open()
+        try await waitLoaded(model)
+        try await quietWindow(0.1)
+        XCTAssertNil(model.files.handed)
+        XCTAssertEqual(loadedFiles.names, [])
+    }
+
     func testNothingOpensOverAnotherPage() async throws {
         gives("application/pdf", held: true)
         let (model, _) = try await enter(file())

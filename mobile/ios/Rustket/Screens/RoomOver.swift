@@ -194,7 +194,7 @@ final class RoomOver {
             sharing.sheet.end()
             shareHasGone()
         }
-        guard isIdle, let model, model.isCovered else { return }
+        guard isIdle, let model, model.isOverMessages else { return }
         guard !model.isUnderPage else { return model.closeOver() }
         if let viewer = model.viewer { return show(viewer, of: model, over: page) }
         if let handed = model.files.handed { return show(handed, of: model, over: page) }

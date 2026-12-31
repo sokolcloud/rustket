@@ -110,6 +110,9 @@ public final class RoomModel {
     public let uploads: UploadStrip
     /// The button beside the field that offers to choose files.
     public var mayAttach: Bool { AttachRules.mayAttach(header, isEditing: writing.edit.isOpen) }
+
+    /// The person chooses files: one of a message that is still loading does not open any more.
+    public func goesToAttach() { acts() }
     @ObservationIgnored private var sending: UploadHandle?
     @ObservationIgnored let cover: RoomCover
     /// Whatever of this room lies over it.
@@ -260,7 +263,11 @@ public final class RoomModel {
 
     private func joinFiles(_ calls: any RoomCalls, _ feed: RoomFeed) {
         sending = files.account.outgoing.join(calls, feed.uploads, uploads)
-        sheet.opened = { [weak self] in self?.coverChanged() }
+        sheet.opened = { [weak self] in
+            guard let self else { return }
+            if sheet.isOpen { files.goesOn() }
+            coverChanged()
+        }
         if sheet.isOpen { coverChanged() }
     }
 

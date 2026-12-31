@@ -48,6 +48,7 @@ final class SendOver {
     func choose(_ way: FileWay) {
         guard !isBusy, let model, model.mayAttach, !model.isCovered else { return }
         (isBegun, isFromButton) = (true, true)
+        model.goesToAttach()
         page?.keepCovered()
         opening = Task { [weak self] in
             // The menu is still there: the system would show nothing over it.

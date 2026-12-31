@@ -271,12 +271,15 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         parts.loading += 1
         let put: @Sendable (String?, (any Error)?) -> Void = { [weak self] text, error in
             let hasText = text?.isEmpty == false
-            if hasText, let text { item.setResult(string: text) } else { item.setNoResult() }
             // The person has stopped it themselves, as they can while it comes from another device. The provider hands
             // on its own error, with that one in it.
             let errors = error.map { [$0] + ($0 as NSError).underlyingErrors } ?? []
             let isStopped = errors.contains { ($0 as? CocoaError)?.code == .userCancelled }
-            Task { @MainActor in self?.partEnded(isFine: hasText || isStopped) }
+            Task { @MainActor in
+                if hasText, let text { item.setResult(string: text) } else { item.setNoResult() }
+                // The system puts it in first.
+                Task { self?.partEnded(isFine: hasText || isStopped) }
+            }
         }
         let (provider, styled) = (item.itemProvider, UTType.rtf.identifier)
         if provider.canLoadObject(ofClass: NSString.self) {

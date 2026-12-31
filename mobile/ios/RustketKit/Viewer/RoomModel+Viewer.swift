@@ -9,7 +9,10 @@ final class RoomCover {
 /// The files and the viewer of a room.
 extension RoomModel {
     /// A page, a sheet or a question lies over the messages.
-    public var isCovered: Bool { over != nil || viewer != nil || files.handed != nil || sheet.isOpen }
+    public var isCovered: Bool { isOverMessages || sheet.isOpen }
+
+    /// Something of a message lies there; the files that are chosen are no such thing.
+    public var isOverMessages: Bool { over != nil || viewer != nil || files.handed != nil }
 
     /// Opens the viewer at a picture of a drawn row, also at one in a quote, which is shown alone. False: it is not there,
     /// or has no whole file. In place of what lay over the messages.
