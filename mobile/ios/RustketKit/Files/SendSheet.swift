@@ -136,7 +136,7 @@ public final class SendSheet {
         if count > 0 { note = count > taken ? L10n.mobile_send_files_only_first(count: "\(AttachRules.most)") : nil }
         let wasOpen = isOpen
         let limit = AttachRules.limit(header)
-        let seats = (0..<taken).map { _ in
+        let seats: [FileSeat] = (0..<taken).map { _ in
             lastId += 1
             let id = lastId
             let (disk, session) = (owner.disk, session)

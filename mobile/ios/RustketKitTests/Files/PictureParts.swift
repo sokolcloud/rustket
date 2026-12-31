@@ -10,7 +10,9 @@ enum PictureParts {
 
     static func big(_ value: Int, _ count: Int) -> Data { Data(little(value, count).reversed()) }
     static func little(_ value: Int, _ count: Int) -> Data {
-        Data((0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) })
+        var data = Data()
+        for place in 0..<count { data.append(UInt8(truncatingIfNeeded: value >> (8 * place))) }
+        return data
     }
 
     // JPEG

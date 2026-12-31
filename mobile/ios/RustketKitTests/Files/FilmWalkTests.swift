@@ -21,8 +21,10 @@ final class FilmWalkTests: XCTestCase {
     }
 
     private func notes(_ keys: String..., space: String = "mdta") -> Data {
-        let all = keys.enumerated().map { number, key in
-            P.join(P.big(16 + key.utf8.count + 4, 4), P.big(number + 1, 4), box("keyd", Data((space + key).utf8)))
+        var all: [Data] = []
+        for (number, key) in keys.enumerated() {
+            let (size, name) = (key.utf8.count + 20, Data((space + key).utf8))
+            all.append(P.join(P.big(size, 4), P.big(number + 1, 4), box("keyd", name)))
         }
         return track("meta", box("mebx", Data(count: 8), box("keys", P.join(all))))
     }

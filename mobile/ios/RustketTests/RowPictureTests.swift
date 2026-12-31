@@ -241,9 +241,12 @@ final class RowPictureTests: XCTestCase {
                     }
                     guard width == 480, height == 360, size == .large else { continue }
                     // Below the symbol, which stands alone in the middle otherwise.
-                    let below = try (0..<wide - 6).contains { x in
-                        try Pixel(image, x: x + 3, y: top + high / 2 + 24).red < 200
-                            || Pixel(image, x: x + 3, y: top + high / 2 + 18).red < 200
+                    let (middle, columns) = (top + high / 2, 3..<wide - 3)
+                    var below = false
+                    for x in columns where !below {
+                        let upper = try Pixel(image, x: x, y: middle + 18)
+                        let lower = try Pixel(image, x: x, y: middle + 24)
+                        below = upper.red < 200 || lower.red < 200
                     }
                     XCTAssertTrue(below, "no words: \(what)")
                 }
