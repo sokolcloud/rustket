@@ -1972,7 +1972,7 @@ instead. Nine more have a likely cause, not a proven one:
   | 10 | 107 |
   | 11 | 104 |
   | 12 | 51 |
-  | 13 | 56 |
+  | 13 | 114 |
   | 14 | 9 |
   | 15 | 45 |
   | 16 | 9 |
