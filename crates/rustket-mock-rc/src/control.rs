@@ -105,7 +105,8 @@ pub fn start() -> MockRc {
             "on must be options, login, code, mail, me, rooms, avatars, history, read, sync, \
              info, message, thread, threads, send, change, react, edit, delete, pin, star, \
              unread, follow, people, roles, member, role, mute, remove, ignore, block, \
-             create, hide, report, file, media or confirm",
+             create, hide, report, file, media, confirm, fetch-keys, save-keys, reset-keys or \
+             room-keys",
         )?;
         let how = How::named(&param("how")).ok_or(
             "how must be ok, hold, cut, not-found, error or limit, for a write, people and roles \
@@ -142,7 +143,10 @@ pub fn start() -> MockRc {
             | "Message_ShowDeletedStatus"
             | "Threads_enabled"
             | "FileUpload_Enabled"
-            | "FileUpload_Enabled_Direct" => {
+            | "FileUpload_Enabled_Direct"
+            | "E2E_Enable"
+            | "E2E_Allow_Unencrypted_Messages"
+            | "E2E_Enable_Encrypt_Files" => {
                 let on = value.parse::<bool>();
                 json!(on.map_err(|_| "value must be true or false")?)
             }
@@ -177,7 +181,7 @@ pub fn start() -> MockRc {
     on_server(&control, &servers, "POST", "pushServer", |s, r| {
         s.push.set_server(r)
     });
-    let lists: [(&str, List); 7] = [
+    let lists: [(&str, List); 8] = [
         ("reads", World::reads),
         ("sent", World::sent),
         ("changes", World::changes),
@@ -185,6 +189,7 @@ pub fn start() -> MockRc {
         ("reports", World::reports),
         ("uploads", World::uploads),
         ("downloads", World::downloads),
+        ("plain", World::plain),
     ];
     for (name, list) in lists {
         on_server(&control, &servers, "GET", name, move |s, _| {
@@ -192,7 +197,7 @@ pub fn start() -> MockRc {
             Ok(list(world.ok_or("this scene has no rows of its own")?))
         });
     }
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 10] = [
         ("echo", World::set_echo),
         ("rooms", World::change_room),
         ("presence", World::change_presence),
@@ -200,6 +205,9 @@ pub fn start() -> MockRc {
         ("push", World::push),
         ("preference", World::set_preference),
         ("version", World::set_version),
+        ("keys", World::change_keys),
+        ("roomKey", World::change_room_key),
+        ("factor", World::set_factor),
     ];
     for (name, change) in changes {
         on_server(&control, &servers, "POST", name, move |s, r| {

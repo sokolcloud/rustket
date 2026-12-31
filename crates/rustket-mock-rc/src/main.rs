@@ -12,6 +12,7 @@ mod changeable;
 mod control;
 mod crew;
 mod files;
+mod keys;
 mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
 mod mock_rc;
@@ -99,15 +100,20 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              file       the bytes of an uploaded file or its thumbnail (/file-upload/…)
              media      rooms.media, the first step of an upload: the bytes
              confirm    rooms.mediaConfirm, the second: the message
+             fetch-keys the user's encryption keys (e2e.fetchMyKeys)
+             save-keys  e2e.setUserPublicAndPrivateKeys: new keys, or another password
+             reset-keys users.resetE2EKey
+             room-keys  every other request of e2e.*, about the keys of rooms
         how  ok         as the scene does; also lets go what is held. For the writes (send,
-                        the changes, member and its five, create, hide, report, media and
-                        confirm), cut and lost end what is held under the same name
+                        the changes, member and its five, create, hide, report, media,
+                        confirm, save-keys, reset-keys and room-keys), cut and lost end what is held under the same name
                         too: its connection breaks off, and what it did stays
              hold       the answer waits for ok (the request is listed at once, and has
                         its effect at once: a held read marks the room and tells the
                         sockets, a held send is in the room, a held change is done, and
                         echo says when the sockets hear); the app gives up after 60
-                        seconds, so let it go before. A file: its length and the first
+                        seconds, so let it go before. A held reset-keys has deleted the
+                        keys and ended every session: only its answer waits. A file: its length and the first
                         half of its bytes come, the last 10 KiB of a half over 64 KiB
                         in small pieces for as long as it is held, so that the app
                         counts nearly half; the rest waits for ok, and cut breaks it
@@ -136,7 +142,16 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        sent; tshow: the room shows it too.
                                        stored: whether this request put the message into
                                        the room: false for one cut, failed, limited or
-                                       refused, and for an id that is there already
+                                       refused, and for an id that is there already.
+                                       In \"keys\" and \"keys-new\" it has \"encrypted\" too, how
+                                       it came, and \"plain\": readable into a room that was
+                                       encrypted then. A sealed one has \"kid\", the id of its
+                                       key, and \"opened\": true, with the opened text as text;
+                                       false: the key does not open it; null: the mock does
+                                       not have the key. \"current\": that key was the room's
+                                       when it came. A walk checks both: an earlier key opens
+                                       too, and nothing may go out under it. Plain is also a
+                                       sealed one with anything readable beside its content
     GET  /__mock/changes?id=1          every request of answer's change that came in whole, in
                                        order: {\"changes\":[{\"what\",\"rid\",\"id\",\"done\",
                                        \"atMs\"}]}. what: the last part of the endpoint's name
@@ -149,7 +164,10 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        found nothing to change. A react that says so has
                                        \"on\", but not its emoji; an update instead of the text
                                        its \"length\" in UTF-16 units and its \"digest\": FNV-1a,
-                                       64 bits, of its UTF-8 bytes in 16 hex digits
+                                       64 bits, of its UTF-8 bytes in 16 hex digits. In \"keys\"
+                                       and \"keys-new\" an update has what a send has there
+                                       (encrypted, plain, kid, opened, current); a sealed one has its
+                                       opened \"text\" too, with the length and digest of that
     GET  /__mock/members?id=1          every request of answer's member, create and hide that
                                        came in whole, in order: {\"members\":[{\"what\",
                                        \"rid\",\"user\",\"done\",\"atMs\"}]}. what: the last part of
@@ -184,7 +202,24 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        Unicode code points, never a name or a text;
                                        tmid: as the confirm said it;
                                        confirms: how many came for this file; confirmed:
-                                       whether one of them made the message
+                                       whether one of them made the message.
+                                       In \"keys\" and \"keys-new\" also \"encrypted\", \"kid\",
+                                       \"opened\" and \"current\" as in sent (current: both requests
+                                       under the key of their time), \"plain\" and \"readable\":
+                                       which of name, type, description and bytes came readable
+                                       in the two requests; bytes: the file itself, also when
+                                       there is no sealed content or no SHA-256 in it, since
+                                       nothing says then that it is sealed. A sealed one has \"inside\", what is in it once
+                                       opened: {\"name\",\"mime\",\"size\",\"sha256\",\"text\",
+                                       \"description\"}; the size and sha256 beside it are of
+                                       the bytes that came. opened: the opened bytes have the
+                                       SHA-256 that the app says; false without one
+    GET  /__mock/plain?id=1            what came readable into a room that was encrypted then,
+                                       also what was refused: {\"sends\":0,\"edits\":0,
+                                       \"files\":0}. A send or an edit counts once it came in
+                                       whole, a file also when it broke off after a readable
+                                       name, type or description. A file counts once. Always 0 but in
+                                       \"keys\" and \"keys-new\"
     GET  /__mock/downloads?id=1        how often each file was asked for, by its id:
                                        {\"downloads\":[{\"file\",\"count\"}]}, those cut,
                                        held, failed and unknown too
@@ -220,6 +255,10 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                                            default: files come without their
                                                            length, since it compresses them.
                                                            The app hears nothing of it
+              E2E_Enable                                   true or false: encryption at all
+              E2E_Allow_Unencrypted_Messages               true: a readable text is taken in
+                                                           an encrypted room
+              E2E_Enable_Encrypt_Files                     false: a sealed file is refused
     GET  /__mock/pushTokens?id=1       the devices' push tokens the server holds, the oldest
                                        registration first: {\"tokens\":[{\"user\",\"app\",
                                        \"kind\",\"token\"}]}. kind: apn or gcm; token: its first
@@ -237,9 +276,10 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                    another token (not after official) or after a new sign-in; what was
                    Registered or OfficialGateway stays so in a new session.
 
-The next controls, rooms to version, change what the server holds and tell the live
-sockets. They, reads, sent, changes, members, reports, uploads, downloads and echo work
-in the scenes with rows of their own: all but \"fixtures\" and \"wrong-password\". Percent-encode the values.
+The next controls, rooms to factor, change what the server holds and tell the live
+sockets. They, reads, sent, changes, members, reports, uploads, downloads, plain and echo work
+in the scenes with rows of their own: all but \"fixtures\" and \"wrong-password\"; keys,
+roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
                                        a message, the room's last one from now on:
@@ -252,8 +292,10 @@ in the scenes with rows of their own: all but \"fixtures\" and \"wrong-password\
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
                                        (refused in \"reading\", \"changes\", \"threads\",
-                                       \"people\", \"files\" and \"many-messages\", which have
-                                       a clock of their own)
+                                       \"people\", \"files\", \"keys\", \"keys-new\" and
+                                       \"many-messages\", which have a clock of their own)
+                                       In a room whose key the mock has, message, reply and
+                                       edit seal the text; &plain=1 sends it readable
     POST /__mock/rooms?id=1&do=reply&rid=<rid>&tmid=<message id>&from=<username>&text=<text>
                                        a reply in the thread of this message, or of the one
                                        it is a reply to: {\"id\":\"<message id>\"}. &mention=
@@ -285,8 +327,9 @@ in the scenes with rows of their own: all but \"fixtures\" and \"wrong-password\
                                        is unread already
     POST /__mock/rooms?id=1&do=state&rid=<rid>&<state>=1|0
                                        who may write into the room, one state at a time:
-                                       ro, archived, muted (the user), encrypted (with a
-                                       key nobody has); in a direct message of two blocked
+                                       ro, archived, muted (the user), encrypted (with the
+                                       room's key where the mock has it, else with one that
+                                       nobody has); in a direct message of two blocked
                                        (by the partner) and blocker (the user blocked the
                                        partner), but not archived or muted. An archived
                                        room leaves the room list. No line about it appears
@@ -328,6 +371,30 @@ in the scenes with rows of their own: all but \"fixtures\" and \"wrong-password\
                                        the app hears of it at its next session. Before 8.6 it
                                        blocks by the methods blockUser and unblockUser. The
                                        server itself stays as it is
+    POST /__mock/roomKey?id=1&how=<how>&rid=<rid>
+                                       the user gets the room's key, or without rid the key
+                                       of every room that has one: {\"rooms\":[\"<rid>\"]},
+                                       those that the user did not have
+        how  offer      as from the client of another member: the app has to take it
+             set        it is there at once
+             change     another member gives this room a new key: {\"kid\":\"…\"}. The server
+                        keeps the old one for the user, who waits for the new one until
+                        the next offer or set. rid is needed
+    POST /__mock/keys?id=1&do=password&value=<password>
+                                       the user's keys have another password from now on; the
+                                       app asks for it only where it does not hold the keys
+    POST /__mock/keys?id=1&do=reset    the user has no keys any more: reset in another
+                                       client, which ends every session
+    POST /__mock/keys?id=1&do=pair     the same, and new keys were made there at once:
+                                       {\"password\":\"…\"} opens them, and the rooms' keys are
+                                       there for them
+    POST /__mock/factor?id=1&value=none|password|app|mail
+                                       what users.resetE2EKey asks the user for: nothing, the
+                                       password (the SHA-256 of any but \"wrong\"), as from the
+                                       start, a code of the app or one by mail (123456). With
+                                       app and mail a login asks for the code too
+
+The password of the encryption keys in \"keys\" is: interop pass phrase words here
 
 Scenes: src/scenes.rs says what each one holds; a start with an unknown name lists them.
 Those whose name starts with \"services\" have login services, and the server has web pages
@@ -335,8 +402,8 @@ to sign in on: the web app at /home?loginClient=desktop and a page for each serv
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
-messages of \"reading\", \"changes\", \"threads\", \"people\" and \"files\" (example.com and
-example.org).
+messages of \"reading\", \"changes\", \"threads\", \"people\", \"files\", \"keys\" and \"keys-new\"
+(example.com and example.org).
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

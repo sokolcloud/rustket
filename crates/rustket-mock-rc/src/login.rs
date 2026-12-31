@@ -2,7 +2,7 @@
 //! second factor and `users.2fa.sendEmailCode`, in the order and the shapes of
 //! Rocket.Chat 8.9.1 (`server/lib/2fa/code`).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -55,28 +55,107 @@ struct Mailbox {
     code: Option<Option<Code>>,
 }
 
+/// The second factor of the user and the mail with their code, which a login
+/// and a protected call share.
+#[derive(Clone)]
+pub struct Guard(Arc<Mutex<(Factor, Mailbox)>>);
+
+impl Guard {
+    pub fn new(factor: Factor) -> Self {
+        let old = match factor {
+            Factor::Mail(old) => old,
+            _ => OldMail::None,
+        };
+        Self(Arc::new(Mutex::new((factor, Mailbox { old, code: None }))))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (Factor, Mailbox)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The user has a code of an app from now on, one by mail, or neither.
+    pub fn set(&self, app: bool, mail: bool) {
+        self.lock().0 = match (app, mail) {
+            (true, _) => Factor::App,
+            (_, true) => Factor::Mail(OldMail::None),
+            _ => Factor::None,
+        };
+    }
+
+    /// Why a login with the right password is refused.
+    fn of_login(&self, username: &str, code: Option<&str>) -> Option<Reply> {
+        let (factor, mailbox) = &mut *self.lock();
+        match factor {
+            Factor::None => None,
+            Factor::App => check("totp", code, |c| c == CODE || BACKUP_CODES.contains(&c)),
+            // The server lists no available method here: the password is its
+            // fallback for a user without one.
+            Factor::Password => check("password", code, |c| c != WRONG_SHA256 && c != WRONG),
+            Factor::Mail(_) => mailbox.check(username, code, Utc::now()),
+        }
+    }
+
+    /// Why a call that needs a second factor is refused (`checkCodeForUser`):
+    /// without one of the user's own the password is asked for. A code without
+    /// a method is checked with the user's first one, and a method that the
+    /// user does not have is right with none.
+    pub fn of_call(&self, username: &str, r: &Request) -> Option<Reply> {
+        let method = r.header("x-2fa-method").filter(|m| !m.is_empty());
+        let code = r.header("x-2fa-code").filter(|c| !c.is_empty());
+        let refusal = {
+            let (factor, mailbox) = &mut *self.lock();
+            let own = match factor {
+                Factor::App => "totp",
+                Factor::Mail(_) => "email",
+                Factor::None | Factor::Password => "password",
+            };
+            match method.filter(|m| matches!(*m, "totp" | "email")) {
+                Some(other) if other != own => {
+                    let methods = if own == "password" {
+                        json!([])
+                    } else {
+                        json!([own])
+                    };
+                    let details = json!({"method": other, "codeGenerated": false,
+                                         "availableMethods": methods});
+                    Some(match code {
+                        Some(_) => refusal("totp-invalid", "TOTP Invalid", &details),
+                        None => refusal("totp-required", "TOTP Required", &details),
+                    })
+                }
+                _ if own == "totp" => check(own, code, |c| c == CODE || BACKUP_CODES.contains(&c)),
+                _ if own == "email" => mailbox.check(username, code, Utc::now()),
+                // The server compares it as a digest, whatever it is.
+                _ => check(own, code, |c| {
+                    let digest = c.len() == 64 && c.bytes().all(|b| b.is_ascii_hexdigit());
+                    digest && !c.eq_ignore_ascii_case(WRONG_SHA256)
+                }),
+            }
+        }?;
+        // The same error as a login's, in the shape of the other calls.
+        let body: Value = serde_json::from_str(&refusal.body).unwrap_or_default();
+        let kind = body["error"].as_str().unwrap_or_default();
+        let text = body["message"].as_str().unwrap_or_default();
+        let error = format!("{text} [{kind}]");
+        Some(Reply::json(
+            400,
+            json!({"success": false, "error": error, "errorType": kind,
+                   "details": body["details"]}),
+        ))
+    }
+}
+
 /// Routes the sign-in of the user `username`; `accept` makes the answer of a
 /// login that succeeds. `browser` holds what the pages of a scene with login
 /// services gave out: such a login needs no second factor here.
 pub fn install(
     mock: &MockRc,
     username: &'static str,
-    factor: Factor,
+    guard: Guard,
     browser: Option<Credentials>,
     accept: impl Fn() -> Reply + Send + Sync + 'static,
 ) {
-    let mailbox = Arc::new(Mutex::new(Mailbox {
-        old: match factor {
-            Factor::Mail(old) => old,
-            _ => OldMail::None,
-        },
-        code: None,
-    }));
-    let lock = |m: &Mutex<Mailbox>, f: &dyn Fn(&mut Mailbox) -> Option<Reply>| {
-        f(&mut m.lock().unwrap_or_else(PoisonError::into_inner))
-    };
-
-    let mail = mailbox.clone();
+    let mail = guard.clone();
     mock.route_fn("POST", "/api/v1/login", move |r| {
         let body = r.json();
         let (login, code) = parts(&body);
@@ -86,22 +165,12 @@ pub fn install(
         if !password_is_right(login) {
             return Reply::fixture(401, "login_unauthorized.json");
         }
-        let refused = match factor {
-            Factor::None => None,
-            Factor::App => check("totp", code, |c| c == CODE || BACKUP_CODES.contains(&c)),
-            // The server lists no available method here: the password is its
-            // fallback for a user without one.
-            Factor::Password => check("password", code, |c| c != WRONG_SHA256 && c != WRONG),
-            Factor::Mail(_) => lock(&mail, &|m| m.check(username, code, Utc::now())),
-        };
+        let refused = guard.of_login(username, code);
         refused.unwrap_or_else(&accept)
     });
 
     mock.route_fn("POST", "/api/v1/users.2fa.sendEmailCode", move |_| {
-        lock(&mailbox, &|m| {
-            m.send(Utc::now());
-            None
-        });
+        mail.lock().1.send(Utc::now());
         Reply::json(200, json!({"success": true}))
     });
 }

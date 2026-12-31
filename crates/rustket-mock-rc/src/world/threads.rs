@@ -38,6 +38,8 @@ pub(super) struct Said<'a> {
     pub(super) shown: bool,
     /// The user follows the thread from now on.
     pub(super) follows: bool,
+    /// The text is sealed with it.
+    pub(super) key: Option<&'a RoomKey>,
 }
 
 fn strings(v: &Value) -> Vec<Value> {
@@ -409,6 +411,9 @@ impl State {
         let mut m = message(&id, self.rows[row].rid(), from, &now, &What::Text(of.text));
         if let Some(who) = of.who {
             mention(&mut m, who, &self.people[0].user);
+        }
+        if let Some(key) = of.key {
+            keys::seal_text(&mut m, key);
         }
         m["tmid"] = tmid.clone();
         if of.shown {

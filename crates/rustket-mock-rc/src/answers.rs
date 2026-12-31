@@ -1,6 +1,7 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
 //! of the room list, of an open room, of threads, of a send, of the changes of
-//! a message, of people, of reports, of the pictures and of files from now on.
+//! a message, of people, of reports, of the pictures, of files and of keys from
+//! now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -71,6 +72,14 @@ pub enum On {
     Media,
     /// `rooms.mediaConfirm`.
     Confirm,
+    /// `e2e.fetchMyKeys`.
+    FetchKeys,
+    /// `e2e.setUserPublicAndPrivateKeys`.
+    SaveKeys,
+    /// `users.resetE2EKey`.
+    ResetKeys,
+    /// Every other request of `e2e.*`.
+    RoomKeys,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -135,7 +144,9 @@ impl Answers {
     /// other way, so a 404 is a failure like another.
     pub fn set(&self, on: On, how: How) -> Result<(), &'static str> {
         let step = matches!(on, On::Media | On::Confirm);
-        let writes = step || matches!(on, On::Send | On::Report) || on.is_change() || on.is_act();
+        let keys = matches!(on, On::SaveKeys | On::ResetKeys | On::RoomKeys);
+        let writes =
+            step || keys || matches!(on, On::Send | On::Report) || on.is_change() || on.is_act();
         let of_people = matches!(on, On::People | On::Roles);
         if ((writes && !step) || on == On::History) && how == How::NotFound {
             return Err("how must not be not-found for history or a write");
@@ -258,6 +269,10 @@ impl On {
             "file" => Self::File,
             "media" => Self::Media,
             "confirm" => Self::Confirm,
+            "fetch-keys" => Self::FetchKeys,
+            "save-keys" => Self::SaveKeys,
+            "reset-keys" => Self::ResetKeys,
+            "room-keys" => Self::RoomKeys,
             _ => return None,
         })
     }
@@ -294,6 +309,10 @@ impl On {
             ("GET", path) if path.starts_with("/file-upload/") => Self::File,
             ("POST", path) if path.starts_with("/api/v1/rooms.media/") => Self::Media,
             ("POST", path) if path.starts_with("/api/v1/rooms.mediaConfirm/") => Self::Confirm,
+            ("GET", "/api/v1/e2e.fetchMyKeys") => Self::FetchKeys,
+            ("POST", "/api/v1/e2e.setUserPublicAndPrivateKeys") => Self::SaveKeys,
+            ("POST", "/api/v1/users.resetE2EKey") => Self::ResetKeys,
+            (_, path) if path.starts_with("/api/v1/e2e.") => Self::RoomKeys,
             (method, path) => return Self::of_people(method, path.strip_prefix("/api/v1/")?),
         })
     }

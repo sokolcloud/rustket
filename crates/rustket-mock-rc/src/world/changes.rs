@@ -215,6 +215,14 @@ impl World {
             entry["length"] = json!(text.encode_utf16().count());
             entry["digest"] = json!(digest(text));
         }
+        if what == Some("update") {
+            let said = state.judge_edit(&sent);
+            merge(&mut entry, &said);
+            if let Some(text) = said["text"].as_str() {
+                entry["length"] = json!(text.encode_utf16().count());
+                entry["digest"] = json!(digest(text));
+            }
+        }
         state.changes.push((r.at, entry));
     }
 
@@ -322,6 +330,11 @@ impl State {
         const METHOD: &str = "updateMessage";
         let (rid, id) = (asked(sent, "roomId")?, asked(sent, "msgId")?);
         let content = Some(&sent["content"]).filter(|content| content.is_object());
+        // The schema has a sealed edit and a readable one, never both.
+        let mut readable = ["text", "previewUrls", "customFields"].into_iter();
+        if self.keys.is_some() && content.is_some() && readable.any(|key| sent.get(key).is_some()) {
+            return Err(invalid("must match exactly one schema in oneOf"));
+        }
         let text = match content {
             Some(_) => None,
             None => Some(asked(sent, "text")?),
@@ -363,6 +376,9 @@ impl State {
         let mut m = self.at(at).clone();
         if let Some(content) = content {
             m["content"] = content.clone();
+            if sent["e2eMentions"].is_object() {
+                m["e2eMentions"] = sent["e2eMentions"].clone();
+            }
         } else if let Some(text) = text {
             if caption_of(&m) {
                 m["attachments"][0]["description"] = json!(text);

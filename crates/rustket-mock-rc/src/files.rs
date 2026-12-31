@@ -32,6 +32,8 @@ pub enum Content {
     /// So many bytes that repeat late.
     Rule(usize),
     Sent(Arc<Vec<u8>>),
+    /// An encrypted file of a scene.
+    Sealed(Arc<Vec<u8>>),
 }
 
 impl Content {
@@ -39,7 +41,7 @@ impl Content {
         match self {
             Self::Whole(bytes) => bytes.len(),
             Self::Padded(_, len) | Self::Rule(len) => *len,
-            Self::Sent(bytes) => bytes.len(),
+            Self::Sent(bytes) | Self::Sealed(bytes) => bytes.len(),
         }
     }
 
@@ -52,7 +54,7 @@ impl Content {
                 all
             }
             Self::Rule(len) => (0..*len).map(|i| (i * 31 + (i >> 8)) as u8).collect(),
-            Self::Sent(bytes) => bytes.to_vec(),
+            Self::Sent(bytes) | Self::Sealed(bytes) => bytes.to_vec(),
         }
     }
 }

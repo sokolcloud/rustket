@@ -90,14 +90,18 @@ impl World {
         if !whole(r) {
             return;
         }
-        let m = &r.json()["message"];
+        let body = r.json();
+        let m = &body["message"];
         let mut entry = json!({"rid": m["rid"], "id": m["_id"], "text": m["msg"], "stored": false,
                                "atMs": came(r).timestamp_millis()});
         if m["tmid"].is_string() {
             entry["tmid"] = m["tmid"].clone();
             entry["tshow"] = json!(m["tshow"] == true);
         }
-        self.lock().sent.push((r.at, entry));
+        let mut state = self.lock();
+        let said = state.judge_send(&body);
+        merge(&mut entry, &said);
+        state.sent.push((r.at, entry));
     }
 
     pub(super) fn send(&self, r: &Request) -> Reply {
@@ -386,7 +390,7 @@ impl State {
             }
             "encrypted" => {
                 of_room = json!({"encrypted": on});
-                if on {
+                if on && !(self.keys.is_some() && room["e2eKeyId"].is_string()) {
                     // A key nobody has: the app has none to make.
                     of_room["e2eKeyId"] = json!(NOBODYS_KEY);
                 }

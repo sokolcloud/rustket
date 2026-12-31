@@ -7218,7 +7218,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
   of theirs. The same goes for the messages of `demo-blocks` in `reading`,
-  `changes`, `threads`, `people` and `files` (`example.com`, `example.org`).
+  `changes`, `threads`, `people`, `files`, `keys` and `keys-new` (`example.com`,
+  `example.org`).
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7228,8 +7229,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   preview and a private room that refuses. `many-messages` has a room of 3,000
   messages, `changes` is `reading` with six rooms more, `threads` is
   `changes` with another room of threads, `people` is `threads` with four
-  rooms more and `files` is `people` with four more (all below). The six have a
-  clock that shows 21 December 2026 12:00 UTC when the
+  rooms more, `files` is `people` with four more, and `keys` and `keys-new` are
+  `files` with four encrypted ones (all below). The eight have a clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
   `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
@@ -7267,7 +7268,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm`
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm|fetch-keys|save-keys|reset-keys|room-keys`
   with `&how=ok|hold|cut|not-found|error|limit` (for the writes, `people` and
   `roles` also `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
@@ -7339,7 +7340,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   and the subscription as Rocket.Chat 8.9.1 does and refuse in its order, words
   and codes; what they did is in `rooms.history`, `chat.syncMessages` and
   `chat.getMessage`. The permissions are those that `permissions.listAll`
-  tells the app. Only the scenes `changes`, `threads` and `people` have the server's
+  tells the app. Only `changes` and the scenes on top of it have the server's
   defaults for messages: elsewhere nobody may pin or delete. The rooms of `changes` (the
   table at the head of `scenes.rs`) differ in what the user may do: owner, no
   role, too late to edit and delete, read-only with and without reactions, a
@@ -7422,6 +7423,48 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   - `version?value=8.5.0` changes only what `/api/info` says: before 8.6 the core
     blocks by the methods `blockUser` and `unblockUser`. Set it before the app
     signs in.
+- **Encryption against the mock** (`keys.rs`, `world/keys.rs`; the scenes `keys`
+  and `keys-new`, their tables at the head of `scenes.rs`). In `keys` the server
+  holds the user's pair and its backup, with the password
+  `interop pass phrase words here`; in `keys-new` it keeps the pair that the app
+  makes. `demo-party` has a sealed message of every kind and more than a page of
+  them, `demo-dm-ines` is a short direct message, `demo-gifts` waits for its key
+  and `demo-choir` has none until the app makes it. All requests of `e2e.*` and
+  `users.resetE2EKey` answer, refuse and tell the sockets as Rocket.Chat 8.9.1
+  does. A reset ends the sessions before its answer: the sockets close without
+  a `force_logout`, and the app finds its token refused (`SessionExpired`, also
+  while the answer is held), unless the answer comes first.
+  - What the app sends is opened. `sent`, `changes` and `uploads` say
+    `encrypted`, `kid`, `current` and `opened` (`true`; `false`: the key does not open it;
+    `null`: the mock does not have the key, which is so for a key that the app
+    of `keys-new` makes), with the opened text, and for a file `inside`: name,
+    type, size, description and the SHA-256 of the opened bytes. `current` says
+    that the key was the room's at that moment: a walk checks it beside
+    `opened`, since an earlier key opens too and nothing may go out under it.
+    `plain?id=1` answers `{"sends":0,"edits":0,"files":0}`, what came readable
+    into a room that was encrypted then, refused or not: every walk through an
+    encrypted room ends with a look that it is all 0. A room that a walk has
+    switched to readable is not encrypted, and nothing of it counts; files sent
+    readable while `E2E_Enable_Encrypt_Files` is off do count. A sealed message
+    with anything readable beside its content counts, and so does a file whose
+    bytes came as they are or without a SHA-256 to check them by, and an upload
+    that broke off after a readable name, type or description.
+  - Others write sealed: `rooms?do=message|reply|edit` seal the text in a room
+    whose key the mock has, `&plain=1` sends it readable. A file message of
+    somebody else cannot be made, as in a plain room.
+  - `roomKey?how=offer|set[&rid=…]` brings the key of one room or of all,
+    `how=change&rid=…` is a new key by another member, for which the user waits
+    until the next `offer` or `set`. `keys?do=password&value=…`, `do=reset` and
+    `do=pair` are what the user did in another client; the last two end every
+    session, and `pair` answers the new password.
+  - `factor?value=none|password|app|mail` is what a reset asks for. The app sees
+    it in its profile once it has read `/api/v1/me` again. With `app` and `mail`
+    the logins ask too.
+  - `setting?key=E2E_Enable`, `E2E_Allow_Unencrypted_Messages` and
+    `E2E_Enable_Encrypt_Files` with `true` or `false`.
+  - `answer?on=fetch-keys`, `save-keys`, `reset-keys` and `room-keys` (the
+    requests about rooms' keys as one); the last three are writes, so `lost`
+    does what is asked and breaks off.
 - **The mock's rooms and people** (`rows.rs`, `world.rs`, `avatars.rs`). Every
   scene but `fixtures` and `wrong-password` has one state of rooms,
   subscriptions and people. `rooms` has one room of every kind and mark (the
@@ -7444,7 +7487,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   suspended reaches it only by its catch-up. Unread numbers follow the server's
   defaults: a direct message counts, in a channel only a mention does
   (`&mention=me|all`). Changes are stamped with the real clock (in `reading`,
-  `changes`, `threads`, `people` and `many-messages` with the scene's), the scenes' rows with days in December
+  `changes` and the scenes on top of it, and `many-messages` with the scene's), the scenes' rows with days in December
   2026; `&at=…` sets only the time a message shows (refused in a scene with a
   clock). The text of `message` and `edit` is taken as it is, a paragraph for
   each line, without markup or mentions, where a real server parses it: only

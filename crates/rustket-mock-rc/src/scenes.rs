@@ -15,6 +15,8 @@
 //! | `threads` | `changes` with another `demo-threads`, below: `changes` has the permissions, settings and rooms in which a message of a thread is edited and deleted, `reading` alone has not |
 //! | `people` | `threads` with four rooms more, below, the permissions of the server's roles over members and direct messages, and Nils |
 //! | `files` | `people` with pictures and files to look at, open and send in four rooms more, below, and the server's settings for uploads |
+//! | `keys` | `files` with encryption on and four encrypted rooms more, below; the user's keys are on the server, their password is `interop pass phrase words here` |
+//! | `keys-new` | the same, but the user has no keys: the server keeps the pair that the app makes, and the rooms' keys are offered to it, but that of `demo-gifts` |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
 //! | `two-factor-app` | then a code of the app: `123456` or the backup code `ABCD-1234` |
 //! | `two-factor-mail` | then a mailed code; the first login mails it |
@@ -68,7 +70,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes`, `threads`, `people`, `files` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads`, `people`, `files`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -231,6 +233,46 @@
 //! the type, it says `application/octet-stream`, the server makes
 //! `x-msdos-program` of that and the name, and it is the server that refuses.
 //!
+//! The rooms that `keys` and `keys-new` have on top of `files` (`keys.rs`,
+//! `world/keys.rs`), all read. `E2E_Enable` and `E2E_Enable_Encrypt_Files` are
+//! on, `E2E_Allow_Unencrypted_Messages` is off. The encrypted rooms of the
+//! scenes below them keep their key that nobody has. The keys of the user are
+//! the pair of the fixture `webcrypto_interop.json`; Leo and Priya have public
+//! keys, the others none.
+//!
+//! | Id, name | What it is |
+//! |---|---|
+//! | `demo-party`, "surprise-party" | a private group of Priya, the owner, Inês, Leo and Sam; Maya has the key; 66 messages of the 21st from 07:00, three minutes apart |
+//! | `demo-dm-ines`, "Inês Duarte" | a direct message with its key: `ines`, `own`, `last` |
+//! | `demo-gifts`, "gift-list" | a private group whose key Maya does not have until `/__mock/roomKey`: `priya`, `leo`, `last` |
+//! | `demo-choir`, "choir" | an encrypted private group without a key and without a message; Maya is its owner, Leo a moderator, Sam a member. The app makes the key |
+//!
+//! | Word in `demo-party`, in this order | The message |
+//! |---|---|
+//! | `h01` … `h44` | of everybody in turn, every fifth a long one |
+//! | `long` | 40 lines |
+//! | `leo`, `quote` | a text, and Priya's quote of it, the link inside the ciphertext |
+//! | `thread` | Sam's "When do we meet?" with the replies `thread-r1`, `thread-r2` and `thread-r3`, which the room shows too |
+//! | `edited` | changed, and still sealed |
+//! | `plain-edit` | changed by a client that sent the new text readable |
+//! | `markup` | bold, a code, emoji |
+//! | `no-key` | sealed with a key nobody has |
+//! | `broken` | the ciphertext does not open |
+//! | `own` | Maya's |
+//! | `picture`, `document`, `sound`, `own-file` | sealed files: "blue cup.jpg" with a text, "garden plan.pdf", "bell.mp3", Maya's "guests.txt" |
+//! | `no-hash`, `wrong-hash` | "songs.txt" without a hash, "receipt.pdf" with another file's |
+//! | `no-file-key` | "red cup.jpg" without the key of the file: the app shows a file like any other and gets the sealed bytes |
+//! | `last`, `own-last` | Priya's and Maya's |
+//!
+//! | Requests of these two scenes | |
+//! |---|---|
+//! | `e2e.fetchMyKeys` | the pair and its backup, nothing after a reset |
+//! | `e2e.setUserPublicAndPrivateKeys` | keeps a pair; `error-keys-already-set` for a second one without `force` |
+//! | `e2e.setRoomKeyID`, `e2e.updateGroupKey`, `e2e.resetRoomKey`, `e2e.getUsersOfRoomWithoutKey`, `e2e.fetchUsersWaitingForGroupKey`, `e2e.provideUsersSuggestedGroupKeys`, `e2e.acceptSuggestedGroupKey`, `e2e.rejectSuggestedGroupKey`, `e2e.requestSubscriptionKeys` | by the server's rules, in its shapes and words. The other members have their clients open: who is given a key has it at once |
+//! | a key that the app makes | is known to the mock when it is wrapped for the user's pair and the mock has the private key: the fixture's, or the one of `/__mock/keys?do=pair`. In `keys-new` it is not known, and `opened` is `null` |
+//! | `chat.sendMessage`, `chat.update`, `rooms.media`, `rooms.mediaConfirm` | are opened and checked (`/__mock/sent`, `/__mock/changes`, `/__mock/uploads`, `/__mock/plain`) |
+//! | `users.resetE2EKey` | asks for the factor of `/__mock/factor`; then the keys of the user are gone, those of the rooms too, every token is revoked and the sockets are closed, all before the answer |
+//!
 //! What the people say of themselves, in every scene with rows of its own:
 //!
 //! | Who | Status text | Bio | Time zone |
@@ -240,7 +282,7 @@
 //! | Tomás | none | "Keeps the store room." | 1 hour ahead |
 //! | Inês | "On the train" | none | UTC |
 //! | Sam, `person-01` … | none | none | not said |
-//! | Nils (`demo-nils`, `nils`), only in `people` and `files` | none | none | not said; he has no name but the user name |
+//! | Nils (`demo-nils`, `nils`), only in `people` and the scenes on top of it | none | none | not said; he has no name but the user name |
 //!
 //! What a server with rows of its own answers, that is every scene but
 //! `fixtures` and `wrong-password` (`world.rs`). `/__mock/rooms`,
@@ -276,8 +318,8 @@
 //! | `users.info` (`userId`, `username`; either finds by both) | the person with status, status text, bio and time zone, `canViewAllInfo` false: no mail address, no server roles. Of Maya herself both. 400 "User not found." |
 //! | `channels.roles`, `groups.roles` | who has a role in the room, by user name. 400 for an unknown, an archived or the other kind of room |
 //! | `rooms.membersOrderedByRole`, `im.members` | the members, by role, status and name, and by user name; `filter`, `status[]`, `offset`, `count` |
-//! | `channels.addOwner` … `groups.removeLeader`, `rooms.muteUser`, `rooms.unmuteUser`, `channels.kick`, `groups.kick`, `teams.removeMember`, `chat.ignoreUser`, `im.create`, `im.blockUser` and the methods `blockUser` and `unblockUser`, `rooms.hide`, `rooms.open` | by the server's rules (`world/people.rs`), with its lines in the room, and refused in its order and words. Who may comes from `permissions.listAll`: outside `people` and `files` nobody may but ignore, block and hide. Told to the sockets as `/__mock/echo` says; listed by `/__mock/members`, but for `rooms.open` |
-//! | `/file-upload/<id>/<name>` | the file with its type, its length and `attachment` with its name. 404 for an unknown id; then 403 without the user's credentials (`rc_uid` and `rc_token` in the query or as cookies, or the headers) and for a file of a room Maya is not in. A deleted message takes its files along, unless it has replies. The files of the scenes other than `files` are not there. No ranges |
+//! | `channels.addOwner` … `groups.removeLeader`, `rooms.muteUser`, `rooms.unmuteUser`, `channels.kick`, `groups.kick`, `teams.removeMember`, `chat.ignoreUser`, `im.create`, `im.blockUser` and the methods `blockUser` and `unblockUser`, `rooms.hide`, `rooms.open` | by the server's rules (`world/people.rs`), with its lines in the room, and refused in its order and words. Who may comes from `permissions.listAll`: outside `people` and the scenes on top of it nobody may but ignore, block and hide. Told to the sockets as `/__mock/echo` says; listed by `/__mock/members`, but for `rooms.open` |
+//! | `/file-upload/<id>/<name>` | the file with its type, its length and `attachment` with its name. 404 for an unknown id; then 403 without the user's credentials (`rc_uid` and `rc_token` in the query or as cookies, or the headers) and for a file of a room Maya is not in. A deleted message takes its files along, unless it has replies. The files of the scenes that do not stand on `files` are not there. No ranges |
 //! | `rooms.media/<rid>` | keeps the file in memory, all of them up to 64 MiB, then the oldest go. Refused in this order: 403 for an unknown room and a private one Maya is not in; no file; `error-file-too-large`; `error-file-upload-disabled`; `error-direct-message-file-upload-not-allowed`; `error-invalid-file-type`; an empty one (`file-too-small`); a JPEG, PNG, GIF or WebP by its type whose bytes are none, and any BMP. (The server also takes an SVG that is called one of these, as in `svg`; the mock does not.) Whether Maya may write there is asked by the confirm |
 //! | `rooms.mediaConfirm/<rid>/<file id>` | the file's message, with `msg` as its text and `description` as its caption, in the thread of `tmid`; it does and is told what one of `chat.sendMessage` is, and refused like it. 403 as above, `invalid-file` for an unknown id. A second confirm makes a second message and answers with the first, as the server does. A thumbnail here is the picture itself under an id of its own with the sides of a thumbnail; `image_preview` is left out; the turn in a JPEG's EXIF data is not looked at |
 //! | `chat.reportMessage`, `moderation.reportUser` | taken, and nothing changes; listed by `/__mock/reports`. 400 for blank words (of a person only for none), an unknown message or person, a message in a private room Maya is not in |
@@ -355,7 +397,8 @@ use crate::avatars::{self, Look};
 use crate::changeable;
 use crate::crew;
 use crate::files;
-use crate::login::{self, Factor, OldMail};
+use crate::keys::{self, Pair, first_pair};
+use crate::login::{self, Factor, Guard, OldMail};
 use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
 use crate::rows::{self, INES, LEO, MAYA, NILS, PRIYA, Row, SAM, TOMAS, User};
@@ -366,7 +409,7 @@ use crate::world::{OWN_EMOJI, Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 22] = [
+const SCENES: [(&str, Setup); 24] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -406,24 +449,9 @@ const SCENES: [(&str, Setup); 22] = [
     }),
     ("threads", |m| Some(threads(m, vec![], vec![]))),
     ("people", |m| Some(people(m, vec![]))),
-    ("files", |m| {
-        let (rooms, held) = files::rooms(&m.url());
-        let world = people(m, rooms);
-        world.hold(held);
-        for (id, value) in [
-            ("FileUpload_Enabled", json!(true)),
-            ("FileUpload_Enabled_Direct", json!(false)),
-            ("FileUpload_MaxFileSize", json!(5 << 20)),
-            ("FileUpload_MediaTypeWhiteList", json!("")),
-            (
-                "FileUpload_MediaTypeBlackList",
-                json!("image/svg+xml,application/x-msdownload,application/x-msdos-program"),
-            ),
-        ] {
-            m.set_setting(id, value);
-        }
-        Some(world)
-    }),
+    ("files", |m| Some(files(m, vec![]))),
+    ("keys", |m| keys(m, Some(first_pair()))),
+    ("keys-new", |m| keys(m, None)),
     ("many-messages", |m| {
         Some(with_history(m, reading::many_messages(), vec![]))
     }),
@@ -509,8 +537,12 @@ fn sign_in(mock: &MockRc, factor: Factor) -> Option<World> {
 }
 
 fn with_form(mock: &MockRc, world: &World, factor: Factor) {
+    guarded(mock, world, Guard::new(factor));
+}
+
+fn guarded(mock: &MockRc, world: &World, guard: Guard) {
     let (server, state) = (mock.clone(), world.clone());
-    login::install(mock, "maya", factor, None, move || {
+    login::install(mock, "maya", guard, None, move || {
         accept(&server.new_token(), &state)
     });
 }
@@ -520,7 +552,7 @@ fn with_services(mock: &MockRc, modern: bool) -> Option<World> {
     let world = demo(mock);
     let browser = Some(services::install(mock, modern));
     let (server, state) = (mock.clone(), world.clone());
-    login::install(mock, "maya", Factor::None, browser, move || {
+    login::install(mock, "maya", Guard::new(Factor::None), browser, move || {
         accept(&server.new_token(), &state)
     });
     Some(world)
@@ -628,6 +660,49 @@ fn people(mock: &MockRc, rooms: Vec<Row>) -> World {
         ("view-d-room", &["admin", "user", "bot", "app", "guest"]),
     ]);
     world
+}
+
+/// `people` with the rooms of `files.rs` and `rooms` more, what the server
+/// holds for the former, and its settings for uploads.
+fn files(mock: &MockRc, rooms: Vec<Row>) -> World {
+    let (mut rows, held) = files::rooms(&mock.url());
+    rows.extend(rooms);
+    let world = people(mock, rows);
+    world.hold(held);
+    for (id, value) in [
+        ("FileUpload_Enabled", json!(true)),
+        ("FileUpload_Enabled_Direct", json!(false)),
+        ("FileUpload_MaxFileSize", json!(5 << 20)),
+        ("FileUpload_MediaTypeWhiteList", json!("")),
+        (
+            "FileUpload_MediaTypeBlackList",
+            json!("image/svg+xml,application/x-msdownload,application/x-msdos-program"),
+        ),
+    ] {
+        mock.set_setting(id, value);
+    }
+    world
+}
+
+/// `files` with encryption on, the rooms of `keys.rs` and the user's `pair`.
+fn keys(mock: &MockRc, pair: Option<Pair>) -> Option<World> {
+    // The room keys and texts are fixed: that they can be sealed is tested.
+    let sealed = keys::rooms(&mock.url()).ok()?;
+    let world = files(mock, sealed.rows);
+    world.hold(sealed.files);
+    world.allow(&[("toggle-room-e2e-encryption", &["owner"])]);
+    for (id, value) in [
+        ("E2E_Enable", true),
+        ("E2E_Allow_Unencrypted_Messages", false),
+        ("E2E_Enable_Encrypt_Files", true),
+        ("Accounts_TwoFactorAuthentication_Enabled", true),
+    ] {
+        mock.set_setting(id, json!(value));
+    }
+    let guard = Guard::new(Factor::None);
+    guarded(mock, &world, guard.clone());
+    world.install_keys(mock, pair, sealed.keys, guard);
+    Some(world)
 }
 
 /// The people of `demo` and `more` with other rows, on the clock of

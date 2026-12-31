@@ -74,12 +74,26 @@ fn parameter(value: &str, name: &str) -> Option<String> {
     None
 }
 
-/// The first part of `r` that is a file. `None` without one, and for a body
-/// that did not come whole.
-fn part(r: &Request) -> Option<Part<'_>> {
-    if !whole(r) {
-        return None;
+/// One part of a multipart body.
+pub(super) struct Raw<'a> {
+    pub(super) field: String,
+    /// The name and type of a file.
+    pub(super) file: Option<(String, String)>,
+    pub(super) bytes: &'a [u8],
+}
+
+/// The parts of `r`, up to one that is broken. None of a body that did not
+/// come whole.
+fn parts(r: &Request) -> Vec<Raw<'_>> {
+    let mut all = vec![];
+    if whole(r) {
+        read_parts(r, false, &mut all);
     }
+    all
+}
+
+/// `cut`: the last part may have no end, and is what came of it.
+fn read_parts<'a>(r: &'a Request, cut: bool, all: &mut Vec<Raw<'a>>) -> Option<()> {
     let boundary = parameter(r.header("content-type")?, "boundary")?;
     let line = format!("\r\n--{boundary}");
     let line = line.as_bytes();
@@ -91,7 +105,10 @@ fn part(r: &Request) -> Option<Part<'_>> {
         .or_else(|| find(&r.raw, line, 0).map(|at| at + line.len()))?;
     while !r.raw[at..].starts_with(b"--") {
         let head = find(&r.raw, b"\r\n\r\n", at)?;
-        let end = find(&r.raw, line, head + 4)?;
+        let end = match find(&r.raw, line, head + 4) {
+            None if cut => r.raw.len(),
+            end => end?,
+        };
         let headers = String::from_utf8_lossy(&r.raw[at..head]);
         let header = |name: &str| {
             let mut all = headers.lines().filter_map(|line| line.split_once(':'));
@@ -99,20 +116,34 @@ fn part(r: &Request) -> Option<Part<'_>> {
             Some(hit.1.trim().to_owned())
         };
         let about = header("content-disposition")?;
-        if let Some(name) = parameter(&about, "filename") {
-            return Some(Part {
-                field: parameter(&about, "name").unwrap_or_default(),
-                mime: header("content-type").map_or("text/plain".into(), |kind| {
-                    let kind = kind.split(';').next().unwrap_or_default();
-                    kind.trim().to_ascii_lowercase()
-                }),
-                name,
-                bytes: r.raw.get(head + 4..end).unwrap_or_default(),
-            });
-        }
+        let mime = header("content-type").map_or("text/plain".into(), |kind| {
+            let kind = kind.split(';').next().unwrap_or_default();
+            kind.trim().to_ascii_lowercase()
+        });
+        all.push(Raw {
+            field: parameter(&about, "name").unwrap_or_default(),
+            file: parameter(&about, "filename").map(|name| (name, mime)),
+            bytes: r.raw.get(head + 4..end).unwrap_or_default(),
+        });
         at = end + line.len();
+        if at > r.raw.len() {
+            break;
+        }
     }
-    None
+    Some(())
+}
+
+/// The first part that is a file.
+fn part<'a>(parts: &[Raw<'a>]) -> Option<Part<'a>> {
+    parts.iter().find_map(|part| {
+        let (name, mime) = part.file.clone()?;
+        Some(Part {
+            field: part.field.clone(),
+            name,
+            mime,
+            bytes: part.bytes,
+        })
+    })
 }
 
 /// `getMimeType`: a type that says nothing gives way to the one of the name's
@@ -227,29 +258,44 @@ impl World {
     }
 
     /// Notes a `rooms.media` before anything answers it. One without a file or
-    /// whose body did not come whole is left out.
+    /// whose body did not come whole is left out, but what it showed counts.
     pub fn media_came(&self, r: &Request) {
-        let Some(part) = part(r) else {
+        let rid = r.path.strip_prefix(MEDIA).unwrap_or_default();
+        if !whole(r) {
+            let mut all = vec![];
+            read_parts(r, true, &mut all);
+            self.lock().judge_cut_media(rid, &all);
+            return;
+        }
+        let all = parts(r);
+        let Some(part) = part(&all) else {
             return;
         };
         let digest = Sha256::digest(part.bytes);
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        let entry = json!({"rid": r.path.strip_prefix(MEDIA), "file": null, "tmid": null,
+        let mut entry = json!({"rid": rid, "file": null, "tmid": null,
                            "size": part.bytes.len(), "sha256": digest,
                            "sentMime": part.mime, "mime": mime_of(&part.mime, &part.name),
                            "nameLength": part.name.chars().count(), "textLength": 0,
                            "captionLength": 0, "confirms": 0, "confirmed": false,
                            "atMs": came(r).timestamp_millis()});
-        self.lock().uploads.push((r.at, entry));
+        let mut state = self.lock();
+        let said = state.judge_media(rid, &digest, &all);
+        merge(&mut entry, &said);
+        state.uploads.push((r.at, entry));
     }
 
     /// The same of a `rooms.mediaConfirm`, in the entry of its file.
     pub fn confirm_came(&self, r: &Request) {
-        let Some((_, id)) = confirmed(r).filter(|_| whole(r)) else {
+        let Some((rid, id)) = confirmed(r).filter(|_| whole(r)) else {
             return;
         };
         let sent = r.json();
-        if let Some(entry) = self.lock().upload(id) {
+        let mut state = self.lock();
+        let before = state.upload(id).cloned().unwrap_or_default();
+        let said = state.judge_confirm(rid, id, r, &before);
+        if let Some(entry) = state.upload(id) {
+            merge(entry, &said);
             let confirms = entry["confirms"].as_u64().unwrap_or(0) + 1;
             merge(
                 entry,
@@ -381,12 +427,21 @@ impl State {
             return forbidden();
         };
         let direct = row.room["t"] == "d";
-        let Some(part) = part(r) else {
+        let all = parts(r);
+        let Some(part) = part(&all) else {
             return refused("error-no-file", "No file uploaded");
         };
-        let mime = mime_of(&part.mime, &part.name);
+        let mut mime = mime_of(&part.mime, &part.name);
+        let sealed = self.is_sealed_file(&all);
         if let Some(refusal) = self.refuses(&part, &mime, direct) {
             return refusal;
+        }
+        if sealed {
+            if self.mock.setting("E2E_Enable_Encrypt_Files") != Some(json!(true)) {
+                let text = "Encrypted file not allowed";
+                return refused("error-invalid-file-type", text);
+            }
+            mime = "application/octet-stream".into();
         }
         let picture = picture(part.bytes);
         // Those of `uploadsOnValidate`.
@@ -556,7 +611,7 @@ mod tests {
                     filename=\"a \\\"b\\\"; c\\\\é.txt\"\r\nContent-Type: text/plain\r\n\r\n\
                     one\r\n--x\r\n\r\ntwo\r\n--xy--\r\n";
         let r = request("xy", body.as_bytes());
-        let file = part(&r).unwrap();
+        let file = part(&parts(&r)).unwrap();
         assert_eq!(file.name, "a \"b\"; c\\é.txt");
         assert_eq!(file.bytes, b"one\r\n--x\r\n\r\ntwo");
         assert_eq!(
@@ -568,21 +623,24 @@ mod tests {
         let empty = "--xy\r\nContent-Disposition: form-data; name=\"file\"; filename=\"e\"\r\n\
                      Content-Type: Text/CSV; charset=utf-8\r\n\r\n\r\n--xy--\r\n";
         let r = request("xy", empty.as_bytes());
-        let file = part(&r).unwrap();
+        let file = part(&parts(&r)).unwrap();
         assert_eq!((file.bytes, file.mime.as_str()), (&b""[..], "text/csv"));
 
         // Cut anywhere, or another boundary: no file, and no panic.
         let end = body.find("\r\n--xy--").unwrap();
         for cut in 0..end {
             assert!(
-                part(&request("xy", &body.as_bytes()[..cut])).is_none(),
+                part(&parts(&request("xy", &body.as_bytes()[..cut]))).is_none(),
                 "{cut}"
             );
         }
-        assert!(part(&request("yx", body.as_bytes())).is_none());
+        assert!(part(&parts(&request("yx", body.as_bytes()))).is_none());
         let mut short = request("xy", body.as_bytes());
         short.raw.pop();
-        assert!(part(&short).is_none(), "a body that did not come whole");
+        assert!(
+            part(&parts(&short)).is_none(),
+            "a body that did not come whole"
+        );
     }
 
     #[test]

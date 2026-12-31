@@ -255,15 +255,31 @@ impl State {
             .ok_or("the second id must be a message of the room")
     }
 
-    /// Its author gives a message another text.
-    pub(super) fn edit(&mut self, row: usize, id: &str, text: &str) -> Result<(), Refused> {
+    /// Its author gives a message another text; `readable`: also a sealed one,
+    /// whose old content then stays beside it.
+    pub(super) fn edit(
+        &mut self,
+        row: usize,
+        id: &str,
+        text: &str,
+        readable: bool,
+    ) -> Result<(), Refused> {
         let i = self.message_of(row, id)?;
-        if self.rows[row].messages[i].get("t").is_some() {
+        let mut m = self.rows[row].messages[i].clone();
+        let key = self.key_of(row).filter(|_| m["t"] == "e2e");
+        if m.get("t").is_some() && key.is_none() {
             return Err("the second id must be a message with a text to edit");
         }
-        let mut m = self.rows[row].messages[i].clone();
-        merge(&mut m, &texts(text));
-        drop_quotes(&mut m);
+        match key.filter(|_| !readable) {
+            Some(key) => {
+                let known = self.known(self.rows[row].rid());
+                keys::reseal(&mut m, known, &key, text);
+            }
+            None => {
+                merge(&mut m, &texts(text));
+                drop_quotes(&mut m);
+            }
+        }
         let by = m["u"].clone();
         let news = self.rewrite((row, i), m, &by);
         self.tell_all(row, &news);

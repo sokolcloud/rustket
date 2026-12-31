@@ -74,10 +74,11 @@ impl World {
                     tmid,
                     shown: false,
                     follows: true,
+                    key: None,
                 };
                 state.reply(row, &from, &said)?
             }
-            (None, Kind::Encrypted) => state.post(row, &from, &What::Encrypted, None, None),
+            (None, Kind::Encrypted) => state.post(row, &from, &What::Encrypted, (None, None), None),
             (None, _) => state.message(row, &from, &text, None, None),
         };
         // The thread of a reply that `tmid` named.

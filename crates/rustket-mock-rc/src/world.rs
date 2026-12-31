@@ -6,10 +6,11 @@
 //! `messaging/unread/unreadMessages.ts`, `lib/rooms`). The requests and controls of single messages: `messages`;
 //! what the user sends: `sending`; what the user changes: `changes`; people,
 //! what is done to them and reports: `people`; threads:
-//! `threads`; files: `files`; what a phone is told of: `pushing`.
+//! `threads`; files: `files`; encryption: `keys`; what a phone is told of: `pushing`.
 
 mod changes;
 mod files;
+mod keys;
 mod messages;
 mod people;
 mod pushing;
@@ -21,6 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use chrono::{DateTime, SubsecRound as _, TimeDelta, Utc};
+use rocketchat::e2e::RoomKey;
 use serde_json::{Value, json};
 use url::form_urlencoded;
 
@@ -116,6 +118,8 @@ struct State {
     downloads: Vec<(String, u32)>,
     /// Files come without their length ([`World::set_storage`]).
     grid: bool,
+    /// `None`: a scene without keys.
+    keys: Option<keys::Keys>,
     /// Those of `permissions.listAll`.
     permissions: Vec<Value>,
     echo: Echo,
@@ -181,6 +185,7 @@ impl World {
             most_sent: files::KEPT,
             downloads: vec![],
             grid: false,
+            keys: None,
             permissions: permissions["update"]
                 .as_array()
                 .cloned()
@@ -283,8 +288,14 @@ impl World {
                 .ok_or("a second id must be a message of the room")?;
             Ok::<_, Refused>(id.1.into_owned())
         };
+        // In a room whose key the mock has a text is sealed.
+        let readable = || match param("plain").as_deref() {
+            None | Some("0") => Ok(false),
+            Some("1") => Ok(true),
+            Some(_) => Err("plain must be 1 or 0"),
+        };
         match param("do").as_deref() {
-            Some("edit") => state.edit(row, &id()?, &text()?)?,
+            Some("edit") => state.edit(row, &id()?, &text()?, readable()?)?,
             Some("delete") => state.delete(row, &id()?)?,
             Some("react") => {
                 let from = state.author(row, param("from"))?;
@@ -314,6 +325,7 @@ impl World {
                     Some("all") => Some(Mention::All),
                     Some(_) => return Err("mention must be me or all"),
                 };
+                let key = if readable()? { None } else { state.key_of(row) };
                 if param("do").as_deref() == Some("reply") {
                     let said = Said {
                         text: &text,
@@ -325,6 +337,7 @@ impl World {
                             Some(_) => return Err("shown must be 1 or 0"),
                         },
                         follows: false,
+                        key: key.as_ref(),
                     };
                     return Ok(json!({"id": state.reply(row, &from, &said)?}));
                 }
@@ -335,7 +348,7 @@ impl World {
                     }
                     Some(at) => Some(time(&at).ok_or("at must be a time: 2026-12-21T11:59:00Z")?),
                 };
-                let id = state.message(row, &from, &text, who, at);
+                let id = state.post(row, &from, &What::Text(&text), (who, at), key.as_ref());
                 return Ok(json!({"id": id}));
             }
         }
@@ -614,16 +627,17 @@ impl State {
         who: Option<Mention>,
         at: Option<DateTime<Utc>>,
     ) -> String {
-        self.post(row, from, &What::Text(text), who, at)
+        self.post(row, from, &What::Text(text), (who, at), None)
     }
 
+    /// `key`: the text is sealed with it.
     fn post(
         &mut self,
         row: usize,
         from: &User,
         what: &What,
-        who: Option<Mention>,
-        at: Option<DateTime<Utc>>,
+        (who, at): (Option<Mention>, Option<DateTime<Utc>>),
+        key: Option<&RoomKey>,
     ) -> String {
         let me = self.people[0].user.clone();
         let own = from.id == me.id;
@@ -635,6 +649,9 @@ impl State {
         m["_updatedAt"] = json!(iso(now));
         if let Some(who) = who {
             mention(&mut m, who, &me);
+        }
+        if let Some(key) = key {
+            keys::seal_text(&mut m, key);
         }
 
         let sub = self.rows[row].sub.clone().unwrap_or_default();
