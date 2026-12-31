@@ -2732,6 +2732,9 @@ public enum L10n {
     /// The files chosen before were not sent.
     public static let mobile_send_files_left = LocalizedText(key: "mobile.send_files.left", args: [])
 
+    /// Not enough free space on this device to prepare the file.
+    public static let mobile_send_files_no_room = LocalizedText(key: "mobile.send_files.no_room", args: [])
+
     /// At most %{count} files at a time: the others were not taken.
     public static func mobile_send_files_only_first(count: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.send_files.only_first", args: [TextArg(name: "count", value: count.textValue)])
@@ -2750,6 +2753,9 @@ public enum L10n {
 
     /// Send files
     public static let mobile_send_files_title = LocalizedText(key: "mobile.send_files.title", args: [])
+
+    /// The place where it was taken could not be removed, so it is not sent.
+    public static let mobile_send_files_unclean = LocalizedText(key: "mobile.send_files.unclean", args: [])
 
     /// Not editable
     public static let mobile_settings_locked = LocalizedText(key: "mobile.settings.locked", args: [])
@@ -2956,6 +2962,9 @@ public enum L10n {
     public static func mobile_uploads_sending(count: Int64) -> LocalizedText {
         LocalizedText(key: "mobile.uploads.sending", args: [TextArg(name: "count", value: .count(value: count))])
     }
+
+    /// File sent
+    public static let mobile_uploads_sent = LocalizedText(key: "mobile.uploads.sent", args: [])
 
     /// Files being sent
     public static let mobile_uploads_title = LocalizedText(key: "mobile.uploads.title", args: [])

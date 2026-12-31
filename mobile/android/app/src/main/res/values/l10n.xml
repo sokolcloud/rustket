@@ -864,11 +864,13 @@
     <string name="mobile_search_all_too_many">Too many results: narrow the search.</string>
     <string name="mobile_search_all_waiting">Waiting for the server…</string>
     <string name="mobile_send_files_left">The files chosen before were not sent.</string>
+    <string name="mobile_send_files_no_room">Not enough free space on this device to prepare the file.</string>
     <string name="mobile_send_files_only_first">At most %1$s files at a time: the others were not taken.</string>
     <string name="mobile_send_files_preparing">Preparing…</string>
     <string name="mobile_send_files_read_failed">This file could not be read.</string>
     <string name="mobile_send_files_remove">Remove %1$s</string>
     <string name="mobile_send_files_title">Send files</string>
+    <string name="mobile_send_files_unclean">The place where it was taken could not be removed, so it is not sent.</string>
     <string name="mobile_settings_locked">Not editable</string>
     <string name="mobile_settings_make_private">Make this room private?</string>
     <string name="mobile_settings_make_private_body">Only people who are invited can join it, and it is no longer listed in the directory.</string>
@@ -939,6 +941,7 @@
         <item quantity="one">Sending %1$d file</item>
         <item quantity="other">Sending %1$d files</item>
     </plurals>
+    <string name="mobile_uploads_sent">File sent</string>
     <string name="mobile_uploads_title">Files being sent</string>
     <string name="mobile_uploads_waiting">Waiting to be sent</string>
     <string name="mobile_video_unplayable">This video can\'t be played here; open it with another app.</string>

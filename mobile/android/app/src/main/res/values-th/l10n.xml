@@ -848,11 +848,13 @@
     <string name="mobile_search_all_too_many">ผลลัพธ์มากเกินไป: โปรดจำกัดการค้นหาให้แคบลง</string>
     <string name="mobile_search_all_waiting">กำลังรอเซิร์ฟเวอร์…</string>
     <string name="mobile_send_files_left">ไฟล์ที่เลือกไว้ก่อนหน้านี้ไม่ได้ถูกส่ง</string>
+    <string name="mobile_send_files_no_room">พื้นที่ว่างในอุปกรณ์นี้ไม่พอสำหรับเตรียมไฟล์</string>
     <string name="mobile_send_files_only_first">ได้สูงสุด %1$s ไฟล์ต่อครั้ง: ไฟล์อื่นไม่ได้ถูกเลือก</string>
     <string name="mobile_send_files_preparing">กำลังเตรียม…</string>
     <string name="mobile_send_files_read_failed">อ่านไฟล์นี้ไม่ได้</string>
     <string name="mobile_send_files_remove">นำ %1$s ออก</string>
     <string name="mobile_send_files_title">ส่งไฟล์</string>
+    <string name="mobile_send_files_unclean">นำข้อมูลสถานที่ถ่ายออกไม่ได้ จึงไม่ส่งไฟล์นี้</string>
     <string name="mobile_settings_locked">แก้ไขไม่ได้</string>
     <string name="mobile_settings_make_private">ตั้งห้องนี้เป็นส่วนตัวใช่ไหม</string>
     <string name="mobile_settings_make_private_body">เฉพาะผู้ที่ได้รับเชิญเท่านั้นที่เข้าร่วมได้ และห้องจะไม่แสดงในไดเรกทอรีอีกต่อไป</string>
@@ -919,6 +921,7 @@
     <plurals name="mobile_uploads_sending">
         <item quantity="other">กำลังส่ง %1$d ไฟล์</item>
     </plurals>
+    <string name="mobile_uploads_sent">ส่งไฟล์แล้ว</string>
     <string name="mobile_uploads_title">ไฟล์ที่กำลังส่ง</string>
     <string name="mobile_uploads_waiting">รอส่ง</string>
     <string name="mobile_video_unplayable">ไม่สามารถเล่นวิดีโอนี้ที่นี่ได้ ให้เปิดด้วยแอปอื่น</string>

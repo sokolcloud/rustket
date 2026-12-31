@@ -896,11 +896,13 @@
     <string name="mobile_search_all_too_many">Слишком много результатов: уточните поиск.</string>
     <string name="mobile_search_all_waiting">Ожидание сервера…</string>
     <string name="mobile_send_files_left">Выбранные раньше файлы не отправлены.</string>
+    <string name="mobile_send_files_no_room">На этом устройстве не хватает свободного места, чтобы подготовить файл.</string>
     <string name="mobile_send_files_only_first">Не более %1$s файлов за раз: остальные не взяты.</string>
     <string name="mobile_send_files_preparing">Подготовка…</string>
     <string name="mobile_send_files_read_failed">Не удалось прочитать файл.</string>
     <string name="mobile_send_files_remove">Убрать %1$s</string>
     <string name="mobile_send_files_title">Отправка файлов</string>
+    <string name="mobile_send_files_unclean">Не удалось убрать данные о месте съёмки, поэтому файл не будет отправлен.</string>
     <string name="mobile_settings_locked">Нельзя изменить</string>
     <string name="mobile_settings_make_private">Сделать комнату приватной?</string>
     <string name="mobile_settings_make_private_body">Вступить в неё смогут только приглашённые, и она пропадёт из каталога.</string>
@@ -979,6 +981,7 @@
         <item quantity="many">Отправка файлов: %1$d</item>
         <item quantity="other">Отправка файлов: %1$d</item>
     </plurals>
+    <string name="mobile_uploads_sent">Файл отправлен</string>
     <string name="mobile_uploads_title">Отправляемые файлы</string>
     <string name="mobile_uploads_waiting">Ждёт отправки</string>
     <string name="mobile_video_unplayable">Это видео нельзя воспроизвести здесь; откройте его в другом приложении.</string>

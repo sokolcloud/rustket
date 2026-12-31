@@ -1669,6 +1669,19 @@ mobile.send_files.read_failed:
   es: "No se pudo leer este archivo."
   th: "อ่านไฟล์นี้ไม่ได้"
   zh: "无法读取此文件。"
+# iPhone: under a photo or a film whose place could not be taken out.
+mobile.send_files.unclean:
+  en: "The place where it was taken could not be removed, so it is not sent."
+  ru: "Не удалось убрать данные о месте съёмки, поэтому файл не будет отправлен."
+  es: "No se pudo quitar el lugar donde se tomó, así que no se envía."
+  th: "นำข้อมูลสถานที่ถ่ายออกไม่ได้ จึงไม่ส่งไฟล์นี้"
+  zh: "无法移除拍摄地点信息，因此不会发送。"
+mobile.send_files.no_room:
+  en: "Not enough free space on this device to prepare the file."
+  ru: "На этом устройстве не хватает свободного места, чтобы подготовить файл."
+  es: "No hay suficiente espacio libre en este dispositivo para preparar el archivo."
+  th: "พื้นที่ว่างในอุปกรณ์นี้ไม่พอสำหรับเตรียมไฟล์"
+  zh: "此设备的可用空间不足，无法准备该文件。"
 mobile.send_files.left:
   en: "The files chosen before were not sent."
   ru: "Выбранные раньше файлы не отправлены."
@@ -1766,6 +1779,13 @@ mobile.uploads.cancel:
   es: "Cancelar el envío de %{name}"
   th: "ยกเลิกการส่ง %{name}"
   zh: "取消发送 %{name}"
+# Only spoken, when the last of the files that were on their way has gone.
+mobile.uploads.sent:
+  en: "File sent"
+  ru: "Файл отправлен"
+  es: "Archivo enviado"
+  th: "ส่งไฟล์แล้ว"
+  zh: "文件已发送"
 mobile.uploads.sending_one:
   en: "Sending %{count} file"
   ru: "Отправка файлов: %{count}"

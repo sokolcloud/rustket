@@ -880,11 +880,13 @@
     <string name="mobile_search_all_too_many">Demasiados resultados: acota la búsqueda.</string>
     <string name="mobile_search_all_waiting">Esperando al servidor…</string>
     <string name="mobile_send_files_left">Los archivos elegidos antes no se enviaron.</string>
+    <string name="mobile_send_files_no_room">No hay suficiente espacio libre en este dispositivo para preparar el archivo.</string>
     <string name="mobile_send_files_only_first">Como máximo %1$s archivos a la vez: los demás no se tomaron.</string>
     <string name="mobile_send_files_preparing">Preparando…</string>
     <string name="mobile_send_files_read_failed">No se pudo leer este archivo.</string>
     <string name="mobile_send_files_remove">Quitar %1$s</string>
     <string name="mobile_send_files_title">Enviar archivos</string>
+    <string name="mobile_send_files_unclean">No se pudo quitar el lugar donde se tomó, así que no se envía.</string>
     <string name="mobile_settings_locked">No editable</string>
     <string name="mobile_settings_make_private">¿Hacer privada esta sala?</string>
     <string name="mobile_settings_make_private_body">Solo podrán unirse las personas invitadas y dejará de aparecer en el directorio.</string>
@@ -959,6 +961,7 @@
         <item quantity="many">Enviando %1$d archivos</item>
         <item quantity="other">Enviando %1$d archivos</item>
     </plurals>
+    <string name="mobile_uploads_sent">Archivo enviado</string>
     <string name="mobile_uploads_title">Archivos en envío</string>
     <string name="mobile_uploads_waiting">Esperando para enviarse</string>
     <string name="mobile_video_unplayable">Este vídeo no se puede reproducir aquí; ábrelo con otra aplicación.</string>

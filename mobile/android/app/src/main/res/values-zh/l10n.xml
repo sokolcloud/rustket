@@ -848,11 +848,13 @@
     <string name="mobile_search_all_too_many">结果过多：请缩小搜索范围。</string>
     <string name="mobile_search_all_waiting">正在等待服务器…</string>
     <string name="mobile_send_files_left">之前选择的文件未发送。</string>
+    <string name="mobile_send_files_no_room">此设备的可用空间不足，无法准备该文件。</string>
     <string name="mobile_send_files_only_first">一次最多 %1$s 个文件：其余文件未被选取。</string>
     <string name="mobile_send_files_preparing">正在准备…</string>
     <string name="mobile_send_files_read_failed">无法读取此文件。</string>
     <string name="mobile_send_files_remove">移除 %1$s</string>
     <string name="mobile_send_files_title">发送文件</string>
+    <string name="mobile_send_files_unclean">无法移除拍摄地点信息，因此不会发送。</string>
     <string name="mobile_settings_locked">不可编辑</string>
     <string name="mobile_settings_make_private">将此聊天室设为私有？</string>
     <string name="mobile_settings_make_private_body">只有受邀者才能加入，并且它将不再显示在目录中。</string>
@@ -919,6 +921,7 @@
     <plurals name="mobile_uploads_sending">
         <item quantity="other">正在发送 %1$d 个文件</item>
     </plurals>
+    <string name="mobile_uploads_sent">文件已发送</string>
     <string name="mobile_uploads_title">正在发送的文件</string>
     <string name="mobile_uploads_waiting">等待发送</string>
     <string name="mobile_video_unplayable">此处无法播放此视频，请用其他应用打开。</string>
