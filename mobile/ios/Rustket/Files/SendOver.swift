@@ -10,16 +10,25 @@ final class SendOver {
     private static let pause = Duration.milliseconds(100)
     /// So long the menu of the button may take to go.
     private static let mostWait = Duration.seconds(3)
+    /// So often, once in a `pause`, a page of the system is looked for until it is there: it comes from another process,
+    /// and 1.8 s were seen on a Mac. Not by the clock, which runs on while the app is away.
+    private static let mostLooks = 100
+    /// And so often one of "Files" that has gone: what was chosen may come right behind.
+    private static let lastLooks = 3
 
     private weak var page: WritingController?
     private weak var model: RoomModel?
     /// Nothing of a message lies over the page.
     private let isFree: () -> Bool
-    private var chooser: FileChooser?
+    private var chooser: FileChooser? { didSet { coverChanged() } }
     /// A way was chosen, and its page is not there yet.
     private var opening: Task<Void, Never>?
     /// The question about the camera's permission.
-    private var blocked: UIViewController?
+    private var blocked: UIViewController? { didSet { coverChanged() } }
+    /// One of these two was on screen.
+    private var hasCome = false
+    /// How often it is still looked for while it is not.
+    private var looks = 0
     private var shown: HostedPage?
     private var watch: Task<Void, Never>?
     /// The field had the keyboard before the button was touched. It gets it back at the end of all that follows.
@@ -41,6 +50,8 @@ final class SendOver {
     /// Nothing is there, nor on its way.
     var isIdle: Bool { !isBusy && model?.sheet.isOpen != true }
     private var isBusy: Bool { chooser != nil || opening != nil || blocked != nil || shown != nil }
+
+    private func coverChanged() { model?.isUnderSystem = chooser != nil || blocked != nil }
 
     /// The button's menu comes, before the system may take the keyboard away for it.
     func touched() { if !isBusy { hadKeyboard = page?.field.isFirstResponder == true } }
@@ -73,8 +84,10 @@ final class SendOver {
             page.view.window != nil
         else { return ends() }
         page.field.closeKeyboard()
+        (hasCome, looks) = (false, Self.mostLooks)
         if mayOpen {
             let chooser = FileChooser(way, for: model.sheet)
+            chooser.ended = { [weak self] in self?.follow() }
             self.chooser = chooser
             page.present(chooser.page, animated: true)
         } else if let texts = drawing?.texts {
@@ -108,12 +121,15 @@ final class SendOver {
     func follow() {
         guard let page else { return }
         if let other = chooser?.page ?? blocked {
-            if other.presentingViewController == nil {
-                (chooser, blocked) = (nil, nil)
-            } else {
-                if isAway { RoomOver.leave(other) }
+            let isOver = chooser?.isOver == true
+            if other.presentingViewController != nil {
+                (hasCome, looks) = (true, other is UIDocumentPickerViewController ? Self.lastLooks : 0)
+                if isAway || isOver { RoomOver.leave(other) }
                 return look()
             }
+            // One that is on its way is not there either.
+            if looks > 0, !isOver { return look() }
+            letGo()
         }
         let isWanted = model?.sheet.isOpen == true && !isAway
         if let shown {
@@ -167,12 +183,34 @@ final class SendOver {
         }
     }
 
+    /// Of a page of the system, wherever it is.
+    private func letGo() {
+        if let page = chooser?.page ?? blocked, !hasCome || page.presentingViewController != nil {
+            Self.leaves(page, chooser)
+        }
+        (chooser, blocked) = (nil, nil)
+    }
+
+    /// Nobody waits for this page any more, and it may still come. Until it has gone its chooser is there: what is chosen
+    /// meanwhile finds no sheet, and its copies go.
+    private static func leaves(_ page: UIViewController, _ chooser: FileChooser?) {
+        Task {
+            for _ in 0..<mostLooks where page.presentingViewController == nil { try? await Task.sleep(for: pause) }
+            for _ in 0..<mostLooks where page.presentingViewController != nil {
+                RoomOver.leave(page)
+                try? await Task.sleep(for: pause)
+            }
+            withExtendedLifetime(chooser) {}
+        }
+    }
+
     private func look() {
         guard watch == nil else { return }
         watch = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: Self.pause) } catch { return }
                 guard let self else { return }
+                if looks > 0 { looks -= 1 }
                 follow()
                 // A sheet that waits under another page is asked for when that has gone.
                 guard isBusy || model?.sheet.isOpen == true && !isAway else { break }
@@ -185,8 +223,8 @@ final class SendOver {
     func goes() {
         watch?.cancel()
         opening?.cancel()
-        let pages = [shown, chooser?.page, blocked].compactMap { $0 }
-        (shown, chooser, blocked, opening) = (nil, nil, nil, nil)
-        for page in pages { RoomOver.leave(page, keepsAsking: true) }
+        letGo()
+        if let shown { RoomOver.leave(shown, keepsAsking: true) }
+        (shown, opening) = (nil, nil)
     }
 }

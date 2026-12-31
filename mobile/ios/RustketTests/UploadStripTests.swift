@@ -74,6 +74,45 @@ final class UploadStripTests: SendFilesStageCase {
         XCTAssertEqual(calls("discardUpload u2"), 1)
     }
 
+    /// And not on the first one.
+    func testEachButtonActsOnItsOwnLine() async throws {
+        try await open()
+        try await show(
+            row(1), row(2), row(3), row(4, Self.failure), row(5, Self.failure), row(6, Self.failure))
+        for (button, call) in [
+            ("5.retry", "retryUpload u5"), ("6.discard", "discardUpload u6"),
+            ("2.cancel", "cancelUpload u2"),
+        ] {
+            try await rested()
+            try XCTUnwrap(part("upload.\(button)")).activate()
+            try await waitUntil(button) { self.calls(call) == 1 }
+        }
+        let made = room.calls.filter { ["cancel", "retryU", "discard"].contains(where: $0.hasPrefix) }
+        XCTAssertEqual(made, ["retryUpload u5", "discardUpload u6", "cancelUpload u2"])
+    }
+
+    /// A line comes, grows with why it failed, or goes: another message is under the finger.
+    func testTheListTakesNoTapsWhileTheStripChanges() async throws {
+        try await open()
+        let acts = try XCTUnwrap(stage.controller).drawing.acts
+        var now = ContinuousClock.now
+        acts.now = { now }
+        let changes: [(String, UploadState?)] = [
+            ("comes", .uploading), ("fails", Self.failure), ("goes out again", .waiting), ("goes", nil),
+        ]
+        for (what, state) in changes {
+            now += QuestionGate.delay * 2
+            XCTAssertFalse(acts.isResting, "before it \(what)")
+            if what == "comes" { try room.publish(uploads: [row(1)]) } else { try room.upload("u1", state) }
+            try await waitUntil("it \(what)") { acts.isResting }
+        }
+        try await show(row(1))
+        now += QuestionGate.delay * 2
+        try room.upload("u1", .uploading, sent: 420)
+        try await waitUntil("its share") { self.part("upload.1")?.object.accessibilityValue?.contains("42") == true }
+        XCTAssertFalse(acts.isResting, "nothing has moved")
+    }
+
     func testOneThatWaitsForTheQuestionHasNoRetry() async throws {
         try await open()
         try await show(row(1, Self.failure, asks: true), row(2, Self.failure, maybe: true))

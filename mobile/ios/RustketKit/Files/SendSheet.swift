@@ -223,6 +223,8 @@ public final class SendSheet {
         let file = files.remove(at: index)
         letGo(file)
         if files.count < AttachRules.most { note = nil }
+        // The sheet goes with its last file, and the words were for that one.
+        if files.isEmpty { empty() }
     }
 
     private func letGo(_ file: SheetFile) {

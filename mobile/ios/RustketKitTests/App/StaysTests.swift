@@ -138,6 +138,11 @@ final class StaysTests: WritingAppTestCase {
         XCTAssertTrue(app.isRoomCovered)
         model.closeOver()
         XCTAssertFalse(app.isRoomCovered)
+        model.isUnderSystem = true
+        XCTAssertTrue(app.isRoomCovered, "photos or files are chosen")
+        XCTAssertFalse(app.mayAskForNotifications)
+        model.isUnderSystem = false
+        XCTAssertFalse(app.isRoomCovered)
         model.selectText("m1")
         app.select("b")
         XCTAssertFalse(app.isRoomCovered, "the page has gone with its room")

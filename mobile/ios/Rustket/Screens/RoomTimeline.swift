@@ -329,7 +329,8 @@ final class RoomKeeper {
         // So do those that come or go by themselves: a tap that was meant for "Cancel" may find a message.
         if old.line?.cancel != nil && value.line?.cancel == nil
             || Set(old.bars.map(\.id)) != Set(value.bars.map(\.id)) || (old.also == nil) != (value.also == nil)
-            || old.uploads.map(\.id) != value.uploads.map(\.id)
+            // A line grows with why it failed.
+            || old.uploads != value.uploads
         {
             linesMove()
         }

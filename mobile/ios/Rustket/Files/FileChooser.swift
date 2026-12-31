@@ -27,14 +27,18 @@ struct TakenPhoto: @unchecked Sendable, Unprinted {
     let facts: [String: Any]
 }
 
-/// One of the system's pages on which files are chosen, and the way of what was chosen into the sheet. It lives as long
-/// as the page is on screen.
+/// One of the system's pages on which files are chosen, and the way of what was chosen into the sheet. The page does not
+/// keep it: whoever shows the page has to, until that has gone.
 @MainActor
 final class FileChooser: NSObject {
     static var camera: any PhotoCamera = PhoneCamera()
 
     private let sheet: SendSheet
     let page: UIViewController
+    /// The person has chosen, or does not want to: the page is to go.
+    private(set) var isOver = false
+    /// Nobody else closes the page then.
+    var ended: () -> Void = {}
 
     init(_ way: FileWay, for sheet: SendSheet) {
         self.sheet = sheet
@@ -64,16 +68,26 @@ final class FileChooser: NSObject {
 
 extension FileChooser: PHPickerViewControllerDelegate {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        chose(results.map(\.itemProvider))
+    }
+
+    /// Of the page for photos and films.
+    func chose(_ photos: [NSItemProvider]) {
         // First: a page that asks for the sheet finds it open once this one has gone.
-        ChosenFiles.take(results.map(\.itemProvider), from: .photos, into: sheet)
-        picker.presentingViewController?.dismiss(animated: true)
+        ChosenFiles.take(photos, from: .photos, into: sheet)
+        isOver = true
+        ended()
     }
 }
 
+/// The system closes this page itself.
 extension FileChooser: UIDocumentPickerDelegate {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         ChosenFiles.take(urls, into: sheet)
+        isOver = true
     }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { isOver = true }
 }
 
 /// Fills the places of the sheet: each of them ends in `take` or in `fail`.
@@ -115,6 +129,15 @@ enum ChosenFiles {
                 seat?.take(file, type: type?.preferredMIMEType)
             }
         }
+    }
+
+    /// The copies that nobody took before an earlier process ended. To be called before a page can be shown.
+    static func sweep(of bundle: String? = Bundle.main.bundleIdentifier) {
+        guard let bundle else { return }
+        // So the system names its folder for them.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(bundle)-Inbox", isDirectory: true)
+        let left = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        for file in left ?? [] { drop(file) }
     }
 
     /// The system's page leaves a copy in the app's folder for passing files (`asCopy`), and nobody else deletes it.

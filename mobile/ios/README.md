@@ -538,19 +538,22 @@ there are and what stays in place, the views only draw.
     folder goes when its upload has left the core's list, its file was taken out of the sheet, the room or thread has
     ended, or the person signs out. A failed upload keeps its file for "Retry". At a start all go that an earlier
     process has left: the core goes on with none of them. The copy that the system's page for files makes in the app's
-    folder for passing files goes as soon as ours is made.
+    folder for passing files goes as soon as ours is made; one of an earlier process goes at the start
+    (`ChosenFiles.sweep`).
   - `RoomModel.sheet` is one for each room and thread and lives as long as its account's model, also while the page is
-    away; its words are on no disk. The field, its quotes and an open edit are not touched. One call is made after the
-    other, the words go with the first file that the core takes, and refused words stop the rest. While it sends it
-    cannot be closed. What a tap agrees to is what was drawn (`SheetTap`): after each change of the button's meaning to
-    "Send unencrypted", and after each sending, it rests as the button of a field does. When the room asks for more
-    than was agreed to while files go out, they stop.
+    away; its words are on no disk. They go with the last file that is taken out. The field, its quotes and an open edit
+    are not touched. One call is made after the other, the words go with the first file that the core takes, and refused
+    words stop the rest. While it sends it cannot be closed. What a tap agrees to is what was drawn (`SheetTap`): after
+    each change of the button's meaning to "Send unencrypted", and after each sending, it rests as the button of a field
+    does. When the room asks for more than was agreed to while files go out, they stop.
   - Which folder is needed only a list of an open room tells, and one that the core has not filled yet would say
     "none". So the handle of a page that was left stays open as long as a file of this app is in its list, also one that
     has failed (`UploadHandle`): its message can come by itself. The core gives no notice of a failure meanwhile:
     `OutgoingFiles` tells it then, as for a page that lies under another one. The end of a thread leaves its list as
     it was, so it is heard by itself (`UploadNews`).
-  - `RoomModel.uploads` is the strip (`UploadStrip`). Its `said` is for VoiceOver, and only while the page is seen. When the
+  - `RoomModel.uploads` is the strip (`UploadStrip`). Its `said` is for VoiceOver, and only while the page is seen. What
+    fails while something lies over it, or the app is away, is told once afterwards if it still has failed; when the page
+    goes before that, and always under another page, the message of a failure elsewhere tells it instead. When the
     last file on its way has left the list it says "File sent", a moment later: the list is emptied also when the room
     ends, and the core tells of that right behind.
   - A failure elsewhere is a message with "Show" (`ShownMessage.button`, `AppModel.show`). What the end of a process cut
@@ -566,11 +569,14 @@ there are and what stays in place, the views only draw.
     and only the text is pasted.
   - `SendOver` shows these pages and the sheet over the room's page, one at a time, and brings the keyboard back at the
     end of all of it if the field had it before. While the room is not the page on top nothing of it is there; the
-    sheet is back with its page while `SendSheet.isOpen`. A pull closes it only when neither files nor words would be
-    lost.
+    sheet is back with its page while `SendSheet.isOpen`. A page of the system comes from another process, a while after it
+    was asked for, and holds its delegate weakly: `SendOver` keeps the `FileChooser` until the page has gone, looks for
+    one on its way for 10 seconds that the app is in front, and sends one away that comes after its room has gone.
+    `RoomModel.isUnderSystem` says meanwhile that the room is covered. A pull closes the
+    sheet only when neither files nor words would be lost.
   - The strip is the uppermost part of `ComposerView`, with a field or without, a third of the page's height at most.
     It gives way to the field, its line and one row of the list. `UploadShare` alone moves with a word of progress, so
-    that only that line is drawn anew. Its buttons rest after each change of the lines.
+    that only that line is drawn anew. Its buttons rest after each change of the lines, and so do those in the list.
 - **The viewer** (`RustketKit/Viewer`, `Rustket/Viewer`). `RoomModel.viewer` is a page over the room beside `OverRoom`, and
   `isCovered` says that something lies there. It goes through the pictures that the drawn rows show, oldest first;
   one in a quote is shown alone. The place is the message and the number of its attachment (`FilePlace`): the

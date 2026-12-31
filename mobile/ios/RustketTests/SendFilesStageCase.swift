@@ -26,6 +26,8 @@ class SendFilesStageCase: XCTestCase {
         var answer = true
         var asked = 0
         var taken: ((TakenPhoto?) -> Void)?
+        /// Its page is made, and is about to be shown.
+        var isMade: () -> Void = {}
 
         func ask() async -> Bool {
             asked += 1
@@ -39,6 +41,7 @@ class SendFilesStageCase: XCTestCase {
                 taken($0)
                 page?.presentingViewController?.dismiss(animated: true)
             }
+            isMade()
             return page
         }
     }

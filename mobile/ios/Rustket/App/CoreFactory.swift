@@ -96,6 +96,7 @@ final class Launch {
         #if DEBUG
             if LaunchOptions.current.withoutCore { return .withoutCore }
         #endif
+        Task.detached { ChosenFiles.sweep() }
         do {
             let pictures = PictureLoaders()
             let app = try CoreFactory.make(pictures: pictures, log: log)

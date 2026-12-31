@@ -115,6 +115,10 @@ public final class RoomModel {
     public func goesToAttach() { acts() }
     @ObservationIgnored private var sending: UploadHandle?
     @ObservationIgnored let cover: RoomCover
+    /// Of the page: one of the system's lies over it on which files are chosen, or is on its way.
+    public var isUnderSystem = false {
+        didSet { if oldValue != isUnderSystem { coverChanged() } }
+    }
     /// Whatever of this room lies over it.
     @ObservationIgnored let isAppInFront: @MainActor () -> Bool
 

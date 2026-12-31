@@ -9,7 +9,12 @@ struct SceneLifecycle: ViewModifier {
     let app: AppModel
 
     @Environment(\.scenePhase) private var phase
-    @State private var uploads = UploadTime()
+    @State private var uploads: UploadTime
+
+    init(app: AppModel, uploads: UploadTime = UploadTime()) {
+        self.app = app
+        _uploads = State(initialValue: uploads)
+    }
 
     func body(content: Content) -> some View {
         content.onChange(of: phase, initial: true) { _, phase in

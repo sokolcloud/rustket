@@ -113,12 +113,12 @@ public final class AppModel {
     /// it goes with the process. `push` and `pushName` (`PushEnvironment`): without one of them there are no
     /// notifications. `shared`: a folder for the copies of files that are given to other apps, `shared` in the caches
     /// unless it is named; what is in it goes at each start. `outgoing`: the same for the files that are to be sent,
-    /// `outgoing` in the caches; what is older than a day goes at a start. `cleaner`: without one no picture and no film
-    /// can be sent, but from "Files". `sound`: without one nothing is played.
+    /// `outgoing` in the caches; what is older than a day goes at a start. `cleaner`: takes the place out of pictures and
+    /// films, but for those from "Files". `sound`: without one nothing is played.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
         messagePictures: PictureLoader<Picture>, sendingTime: (any SendingTime)? = nil, texts: URL? = nil,
-        shared: URL? = nil, outgoing: URL? = nil, cleaner: FileCleaner? = nil, sound: (any SoundDriver)? = nil,
+        shared: URL? = nil, outgoing: URL? = nil, cleaner: @escaping FileCleaner, sound: (any SoundDriver)? = nil,
         push: (any PushPlatform)? = nil, pushName: String? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(

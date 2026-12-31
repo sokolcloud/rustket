@@ -99,6 +99,22 @@ final class ChosenFilesTests: SendFilesStageCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: other.path), "what lies elsewhere is not ours")
     }
 
+    /// The app was ended before it had taken them.
+    func testCopiesOfAnEarlierProcessGo() throws {
+        let (tmp, app) = (FileManager.default.temporaryDirectory, "test.\(UUID().uuidString)")
+        let folder = tmp.appendingPathComponent("\(app)-Inbox", isDirectory: true)
+        let other = tmp.appendingPathComponent("\(app)-Other", isDirectory: true)
+        defer { for one in [folder, other] { try? FileManager.default.removeItem(at: one) } }
+        for one in [folder, other] {
+            try FileManager.default.createDirectory(at: one, withIntermediateDirectories: true)
+            try Data("words".utf8).write(to: one.appendingPathComponent("a.txt"))
+        }
+        ChosenFiles.sweep(of: app)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: other.path), ["a.txt"])
+        ChosenFiles.sweep(of: "\(app).none")
+    }
+
     func testAPhotoKeepsItsTurnAndItsDate() throws {
         let image = UIImage(cgImage: try XCTUnwrap(Self.picture(40, 30).cgImage), scale: 1, orientation: .right)
         let day = "2026:12:30 10:20:30"

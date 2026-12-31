@@ -212,6 +212,20 @@ final class SendSheetTests: SendFilesTestCase {
         try await gone()
     }
 
+    /// They were for the file that is not there any more.
+    func testTheWordsGoWithTheLastFileThatIsTakenOut() async throws {
+        let (model, _) = try await open()
+        let sheet = model.sheet
+        try await choose("a", "b", in: sheet)
+        sheet.type("Look")
+        sheet.remove(sheet.files[0].id)
+        XCTAssertEqual(sheet.words, "Look")
+        sheet.remove(sheet.files[0].id)
+        XCTAssertFalse(sheet.isOpen)
+        try await choose("c", in: sheet)
+        XCTAssertEqual(sheet.words, "")
+    }
+
     func testNothingIsClosedOrSentTwiceWhileItSends() async throws {
         let (model, room) = try await open()
         let sheet = model.sheet

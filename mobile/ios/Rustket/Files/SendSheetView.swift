@@ -93,7 +93,8 @@ struct SendSheetView: View, Unprinted {
         .onChange(of: sheet.words) { _, new in if new != words { words = new } }
         .onChange(of: isHeld, initial: true) { _, new in holds(new) }
         .onChange(of: sheet.files.map(\.id)) { changedAt = .now }
-        .onChange(of: problem) { _, new in if let new { Say.sentence(new, in: texts) } }
+        // Also of one that has failed before the sheet was there.
+        .onChange(of: problem, initial: true) { _, new in if let new { Say.sentence(new, in: texts) } }
         .onChange(of: sheet.note, initial: true) { _, new in if let new { Say.sentence(new, in: texts) } }
     }
 

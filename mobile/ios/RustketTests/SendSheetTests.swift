@@ -130,23 +130,15 @@ final class SendSheetTests: SendFilesStageCase {
         let alert = try XCTUnwrap(page.presentedOver.first as? UIAlertController)
         XCTAssertEqual(alert.actions.last?.title, texts.resolve(L10n.mobile_push_open_system))
         try await waitUntil("it has come") { !alert.isBeingPresented }
-        alert.dismiss(animated: false)
+        try await settle()
+        let words = texts.resolve(L10n.mobile_push_open_system)
+        let button = try XCTUnwrap(Ear.elements(alert.view).first { $0.label == words }?.object.accessibilityFrame)
+        try await TestFinger.tap(CGPoint(x: button.midX, y: button.midY), in: stage.window)
+        try await waitUntil("the settings") {
+            self.stage.shown.links.map(\.absoluteString) == [UIApplication.openSettingsURLString]
+        }
         try await nothingIsThere()
         XCTAssertFalse(sheet.isOpen)
-    }
-
-    func testTheSystemsPickersCome() async throws {
-        try await open()
-        for way in [FileWay.photos, .files] {
-            composer.attaches(way)
-            try await waitUntil("a page of the system") { self.page.isPresentedOver }
-            let picker = try XCTUnwrap(page.presentedOver.first)
-            XCTAssertEqual(picker is UIDocumentPickerViewController, way == .files)
-            try await waitUntil("it has come") { !picker.isBeingPresented }
-            picker.presentingViewController?.dismiss(animated: false)
-            try await nothingIsThere()
-            try await settle()
-        }
     }
 
     // The sheet
@@ -172,15 +164,28 @@ final class SendSheetTests: SendFilesStageCase {
 
     func testAFileThatCannotGoSaysWhyAndMayBePulledAway() async throws {
         try await open()
+        var told: [LocalizedText] = []
+        Say.said = { told.append($0) }
         ChosenFiles.take([NSItemProvider()], from: .photos, into: sheet)
         try await sheetIsThere()
         let why = texts.resolve(L10n.mobile_send_files_read_failed)
         try await waitUntil("why") { self.part("send.file.1")?.label.contains(why) == true }
+        try await waitUntil("by ear too") { told == [L10n.mobile_send_files_read_failed] }
         try await waitUntil("a pull loses nothing") { self.sheets.first?.isModalInPresentation == false }
         let next = try XCTUnwrap(sheets.first)
         next.pulledDown()
         XCTAssertFalse(sheet.isOpen)
         try await nothingIsThere()
+    }
+
+    func testAFileThatFailsUnderTheEyesIsTold() async throws {
+        try await open()
+        try await choose("a.jpg")
+        try await sheetIsThere()
+        var told: [LocalizedText] = []
+        Say.said = { told.append($0) }
+        ChosenFiles.take([NSItemProvider()], from: .photos, into: sheet)
+        try await waitUntil("told") { told == [L10n.mobile_send_files_read_failed] }
     }
 
     /// The words are the sheet's, and the field keeps its own.

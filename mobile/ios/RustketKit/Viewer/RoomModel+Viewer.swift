@@ -70,10 +70,11 @@ extension RoomModel {
     }
 
     func coverChanged() {
-        cover.isOver = viewer != nil || files.handed != nil || sheet.isOpen
+        cover.isOver = viewer != nil || files.handed != nil || sheet.isOpen || isUnderSystem
         reading.refresh()
-        // A message that has failed under it is told now.
+        // A message or a file that has failed under it is told now.
         writing.refresh()
+        uploads.refresh()
     }
 
     /// Of the messages as they are drawn.

@@ -73,7 +73,7 @@ extension RoomModel {
         if let laid, number == nil || laid.number == number { self.laid = nil }
         if number == nil {
             files.close()
-            viewer = nil
+            closeViewer()
         }
         guard writing.edit.room === self, let question = writing.edit.question else { return }
         if number == nil || question.over == number { answer(question.id, yes: false) }

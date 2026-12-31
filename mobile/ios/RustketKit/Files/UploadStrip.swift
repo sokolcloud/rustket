@@ -100,6 +100,8 @@ public final class UploadStrip {
     @ObservationIgnored private var discarded: Set<String> = []
     /// "File sent" is about to be told.
     @ObservationIgnored private var telling: Task<Void, Never>?
+    /// Those that have failed on top of the app, but not before the person's eyes.
+    @ObservationIgnored private var untold: Set<String> = []
     @ObservationIgnored private var limit: UInt64?
     @ObservationIgnored private var handle: UploadHandle?
     @ObservationIgnored private let around: RoomSurroundings
@@ -169,6 +171,7 @@ public final class UploadStrip {
     /// What it showed last stays, for a page that slides away.
     func end() {
         handle = nil
+        untold = []
         roomEnds()
     }
 
@@ -181,8 +184,8 @@ public final class UploadStrip {
         draw()
     }
 
-    /// `failed`: so many have failed since the last time.
-    func show(_ rows: [UploadRow], failed: Int) {
+    /// `failed`: those that have failed since the last time.
+    func show(_ rows: [UploadRow], failed: Set<String>) {
         let there = Set(rows.map(\.id))
         let ended = self.rows.filter { !there.contains($0.id) && !dropped.contains($0.id) && !$0.isFailed }.count
         // It had begun again by then, with the yes to the room's question, and the core has left it alone.
@@ -197,8 +200,23 @@ public final class UploadStrip {
         // A row that is gone takes its ring along.
         busy.formIntersection(there)
         draw()
-        if failed > 0 { say(.notSent, failed) }
-        if failed > 0 || !rows.allSatisfy(\.isFailed) { telling?.cancel() } else if ended > 0 { saySent(ended) }
+        // Of a room under another page a message tells it (`AppModel.uploadFailed`).
+        if around.isOnTop() { untold.formUnion(failed) }
+        refresh()
+        if !failed.isEmpty || !rows.allSatisfy(\.isFailed) { telling?.cancel() } else if ended > 0 { saySent(ended) }
+    }
+
+    private var untoldRows: Int { rows.count { $0.isFailed && untold.contains($0.id) } }
+
+    /// Files have failed, and nobody has heard it.
+    var hasUntold: Bool { untoldRows > 0 }
+
+    /// Whether the messages are seen may have changed: what has failed meanwhile, and still has, is told now.
+    func refresh() {
+        guard !untold.isEmpty, around.isInFront() else { return }
+        let count = untoldRows
+        untold = []
+        if count > 0 { say(.notSent, count) }
     }
 
     private func saySent(_ count: Int) {

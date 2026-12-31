@@ -124,6 +124,7 @@ final class OpenRooms {
         for model in models.values {
             model.reading.refresh()
             model.writing.refresh()
+            model.uploads.refresh()
         }
     }
 

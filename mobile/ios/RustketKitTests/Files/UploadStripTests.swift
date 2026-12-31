@@ -247,9 +247,56 @@ final class UploadStripTests: SendFilesTestCase {
         try await shows(model, "upload-1", .failed)
         XCTAssertNil(model.uploads.said)
         XCTAssertTrue(model.sheet.close())
+        XCTAssertEqual(model.uploads.said, UploadSaid(number: 1, what: .notSent, count: 1), "now it can be heard")
         try room.upload("upload-2", Self.network)
-        try await waitUntil("said") { model.uploads.said?.count == 1 }
+        try await waitUntil("said") { model.uploads.said?.number == 2 }
+        XCTAssertEqual(model.uploads.said?.count, 1, "not the first one again")
         XCTAssertNil(app.messages.current)
+    }
+
+    func testWhatFailsUnderSomethingIsToldOnceAfterwards() async throws {
+        let (model, room) = try await waiting("a", "b", "c", "d")
+        let covers: [(what: String, set: (Bool) -> Void)] = [
+            ("a page of the system", { model.isUnderSystem = $0 }),
+            ("another app", { [app] in app?.scene($0 ? .inactive : .active) }),
+        ]
+        let strip = model.uploads
+        for (number, cover) in covers.enumerated() {
+            cover.set(true)
+            for id in ["upload-1", "upload-2", "upload-3"] {
+                try room.upload(id, Self.network)
+                try await shows(model, id, .failed)
+            }
+            // It goes out again by itself.
+            try room.upload("upload-3", .uploading, sent: 10)
+            try await shows(model, "upload-3", .progress)
+            XCTAssertEqual(strip.said?.number ?? 0, number, "\(cover.what): nobody hears it")
+            cover.set(false)
+            try await waitUntil("\(cover.what): told") { strip.said?.number == number + 1 }
+            XCTAssertEqual(strip.said?.count, 2, cover.what)
+            model.isUnderSystem = true
+            model.isUnderSystem = false
+            XCTAssertEqual(strip.said?.number, number + 1, "\(cover.what): told again")
+            for id in ["upload-1", "upload-2", "upload-3"] {
+                try room.upload(id, .waiting)
+                try await shows(model, id, .waiting)
+            }
+        }
+        XCTAssertNil(app.messages.current, "by another voice too")
+    }
+
+    /// By a link: the strip is not seen again.
+    func testARoomThatIsLeftBeforeItsFailureWasTold() async throws {
+        let (model, room) = try await waiting("a")
+        model.isUnderSystem = true
+        try room.upload("upload-1", Self.network)
+        try await shows(model, "upload-1", .failed)
+        XCTAssertNil(app.messages.current)
+        app.navigator.path = HomePath(server: "a", places: [.room(rid: "random")])
+        XCTAssertEqual(app.messages.current?.button, L10n.mobile_notice_show)
+        XCTAssertNil(model.uploads.said)
+        model.isUnderSystem = false
+        XCTAssertNil(model.uploads.said, "told twice")
     }
 
     /// Under another page a message says it, with the way to the room.
@@ -262,6 +309,11 @@ final class UploadStripTests: SendFilesTestCase {
         let message = try XCTUnwrap(app.messages.current)
         XCTAssertEqual(message.button, L10n.mobile_notice_show)
         XCTAssertNil(model.uploads.said)
+        app.setPath([.chat(Chat(rid: "general"))], for: "a")
+        XCTAssertTrue(app.chatInFront == Chat(rid: "general"))
+        XCTAssertNil(model.uploads.said, "the message has told it")
+        app.navigator.path = HomePath(
+            server: "a", places: [.chat(Chat(rid: "general")), .chat(Chat(rid: "general", thread: "t1"))])
         try room.upload("upload-2", Self.network)
         try await shows(model, "upload-2", .failed)
         XCTAssertEqual(app.messages.current, message)

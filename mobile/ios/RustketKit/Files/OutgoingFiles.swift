@@ -126,12 +126,14 @@ final class OutgoingFiles {
     func leave(_ handle: UploadHandle) {
         guard handles.contains(where: { $0 === handle }), !handle.isLeft, let calls = handle.calls else { return }
         handle.isLeft = true
+        let isUntold = handle.strip?.hasUntold == true
         handle.strip?.end()
         handle.strip = nil
         sheet(handle.chat).leave(handle)
         calls.beginChange()
         handle.news.isKept = true
         look(handle)
+        if isUntold { onFailed(handle.chat) }
     }
 
     /// The core has ended the handle. An open page tells of it itself, and the list of a room is empty by then. That of
@@ -174,9 +176,9 @@ final class OutgoingFiles {
             let known = failed[chat]
             failed[chat] = nowFailed
             retried.subtract(there.subtracting(nowFailed))
-            let new = known.map { nowFailed.subtracting($0).count } ?? 0
+            let new = known.map { nowFailed.subtracting($0) } ?? []
             handle.strip?.show(rows, failed: new)
-            if new > 0 { onFailed(chat) }
+            if !new.isEmpty { onFailed(chat) }
         }
         let isNeeded = rows.contains { !$0.isFailed } || sent.values.contains { $0.chat == chat }
         // The one of a page tells as much.

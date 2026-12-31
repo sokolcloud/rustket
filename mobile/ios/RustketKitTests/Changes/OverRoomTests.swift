@@ -1,3 +1,5 @@
+import Foundation
+import Observation
 import RustketCore
 import XCTest
 
@@ -58,6 +60,21 @@ final class OverRoomTests: WritingAppTestCase {
             show(model)
             XCTAssertNil(model.over, "\(what): in a room that is gone")
         }
+    }
+
+    /// Each write makes the next layout, which may ask for the same again.
+    func testToCloseNothingWritesNothing() async throws {
+        let (model, _) = try await drawn()
+        let written = Counted()
+        withObservationTracking {
+            _ = (model.over == nil, model.viewer == nil, model.files.handed == nil, model.isCovered, app.isRoomCovered)
+        } onChange: {
+            written.add()
+        }
+        model.closeOver()
+        XCTAssertEqual(written.count, 0)
+        model.selectText("m")
+        XCTAssertEqual(written.count, 1, "nobody watches")
     }
 
     /// The question could not be shown, and what lies over a page that is covered would lie over the other one.
@@ -416,4 +433,13 @@ final class OverRoomTests: WritingAppTestCase {
             said(.react(key: "x", emoji: "👍", on: true)), said(.react(key: "x", emoji: "👍", on: false)))
         XCTAssertTrue(said(.react(key: "x", emoji: "👍", on: true)).contains("👍"))
     }
+}
+
+private final class Counted: @unchecked Sendable {
+    private let lock = NSLock()
+    private var number = 0
+
+    var count: Int { lock.withLock { number } }
+
+    func add() { lock.withLock { number += 1 } }
 }

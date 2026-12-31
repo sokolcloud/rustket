@@ -77,10 +77,10 @@ extension AppModel {
             places, isActive: openRooms.isActive, isCovered: browser.isUp || leave.ask != nil || warning != nil)
     }
 
-    /// A page, a sheet or a question of the room on top lies over the app.
+    /// A page, a sheet or a question of the room on top lies over the app, also one of the system's for choosing files.
     public var isRoomCovered: Bool {
         guard case .chat(let chat)? = places.last else { return false }
-        return openRooms.model(chat)?.isCovered == true || people?.over != nil
+        return openRooms.model(chat).map { $0.isCovered || $0.isUnderSystem } == true || people?.over != nil
     }
 
     /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.
