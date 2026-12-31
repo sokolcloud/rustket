@@ -60,6 +60,27 @@ final class CardModelTests: PeopleTestCase {
         }
     }
 
+    func testNothingOfAPersonComesOverFilesThatAreChosen() async throws {
+        asked.shows(P.card())
+        func refuses(_ what: String) {
+            app.openCard(ofAuthor: "u-bob", in: model)
+            app.openCard(named: "bob", in: model)
+            app.report(message: "m", in: model)
+            app.report(authorOf: "m", in: model)
+            XCTAssertNil(people.over, what)
+        }
+        XCTAssertEqual(model.sheet.expect(1, from: .clipboard).count, 1)
+        refuses("the sheet")
+        model.sheet.close()
+        model.isUnderSystem = true
+        refuses("a page of the system")
+        model.isUnderSystem = false
+        XCTAssertEqual(asked.cards, 0)
+        app.openCard(ofAuthor: "u-bob", in: model)
+        XCTAssertNotNil(card, "once they have gone")
+        try await waitUntil("read") { card?.person != nil }
+    }
+
     func testAnUnknownUserSaysSoWithoutRetry() async throws {
         app.openCard(ofAuthor: "u-bob", in: model)
         try await waitUntil("failed") { card?.failure != nil }

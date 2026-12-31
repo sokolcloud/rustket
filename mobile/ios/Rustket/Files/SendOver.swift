@@ -57,7 +57,7 @@ final class SendOver {
     func touched() { if !isBusy { hadKeyboard = page?.field.isFirstResponder == true } }
 
     func choose(_ way: FileWay) {
-        guard !isBusy, let model, model.mayAttach, !model.isCovered else { return }
+        guard !isBusy, let model, model.mayAttach, !isTaken else { return }
         (isBegun, isFromButton) = (true, true)
         model.goesToAttach()
         page?.keepCovered()
@@ -80,7 +80,7 @@ final class SendOver {
     }
 
     private func open(_ way: FileWay, mayOpen: Bool) {
-        guard let page, let model, !isAway, model.mayAttach, !model.isCovered, !page.isPresentedOver,
+        guard let page, let model, !isAway, model.mayAttach, !isTaken, !page.isPresentedOver,
             page.view.window != nil
         else { return ends() }
         page.field.closeKeyboard()
@@ -106,12 +106,15 @@ final class SendOver {
 
     /// Pictures were pasted into the field.
     func paste(_ pictures: [NSItemProvider]) {
-        guard !isBusy, let model, model.mayAttach, !model.isCovered else { return }
+        guard !isBusy, let model, model.mayAttach, !isTaken else { return }
         hadKeyboard = page?.field.isFirstResponder == true
         isFromButton = false
         ChosenFiles.take(pictures, from: .clipboard, into: model.sheet)
         follow()
     }
+
+    /// Something lies over the messages, or the card of a person.
+    private var isTaken: Bool { model.map { $0.isCovered || $0.isUnderPerson } ?? true }
 
     /// The room is not the page on top any more, or goes.
     private var isAway: Bool { model.map { $0.isUnderPage || $0.isLeft || $0.isEnded } ?? true }

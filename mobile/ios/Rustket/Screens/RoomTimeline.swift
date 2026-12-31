@@ -170,7 +170,9 @@ final class RoomKeeper {
             linesMove()
             model?.reading.goToNewest()
         }
-        page.isFree = { [weak self] in self.map { $0.over.isIdle && $0.files.isIdle && $0.model?.isUnderPerson != true } ?? true }
+        page.isFree = { [weak self] in
+            self.map { $0.over.isIdle && $0.files.isIdle && $0.model?.isUnderPerson != true } ?? true
+        }
         page.composer.attachOpened = { [weak self] in self?.files.touched() }
         page.composer.attaches = { [weak self] in self?.files.choose($0) }
         field.pastedPictures = { [weak self] in self?.files.paste($0) }

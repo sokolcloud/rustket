@@ -19,7 +19,7 @@ extension AppModel {
     }
 
     private func openCard(_ who: UserRef, in room: RoomModel) {
-        guard let account = account(onTop: room) else { return }
+        guard let account = account(over: room) else { return }
         makeWay(in: room)
         account.people.openCard(who, in: room)
     }
@@ -33,7 +33,7 @@ extension AppModel {
     }
 
     private func openReport(_ about: ReportAbout, in room: RoomModel) {
-        guard let account = account(onTop: room) else { return }
+        guard let account = account(over: room) else { return }
         makeWay(in: room)
         account.people.openReport(about, in: PersonRoom(room))
     }
@@ -74,10 +74,11 @@ extension AppModel {
         if case .chat(let chat)? = places.last { openRooms.model(chat)?.reading.stopSeek() }
     }
 
-    /// Of the page when it is the one on screen.
-    private func account(onTop room: RoomModel) -> AccountModel? {
-        guard !closed, let path = navigator.path, path.places.last == .chat(room.chat),
-            openRooms.model(room.chat) === room, screen == .home(id: path.server)
+    /// Of the page when it is the one on screen. Nil also while files are chosen for it: those are not let go of for a
+    /// card, and only one of the two can lie there.
+    private func account(over room: RoomModel) -> AccountModel? {
+        guard !closed, !room.sheet.isOpen, !room.isUnderSystem, let path = navigator.path,
+            path.places.last == .chat(room.chat), openRooms.model(room.chat) === room, screen == .home(id: path.server)
         else { return nil }
         return account(path.server)
     }

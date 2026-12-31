@@ -167,6 +167,27 @@ final class SystemPagesTests: SendFilesStageCase {
         try await waitUntil("it has come and gone", timeout: 20) { !model.isUnderSystem && !self.isAnythingOver }
     }
 
+    func testNoFilesAreChosenOverTheCardOfAPerson() async throws {
+        try await open()
+        let model = try XCTUnwrap(stage.model)
+        let people = try XCTUnwrap(stage.app.people)
+        // At the last moment: the button's menu has just gone.
+        composer.attaches(.photos)
+        stage.app.openCard(ofAuthor: "u-bob", in: model)
+        XCTAssertNotNil(people.over)
+        try await settle()
+        XCTAssertFalse(model.isUnderSystem)
+        composer.attaches(.photos)
+        page.field.paste(itemProviders: [try photo("a.jpg")])
+        try await settle()
+        XCTAssertFalse(model.isUnderSystem || sheet.isOpen)
+        XCTAssertFalse(page.presentedOver.contains { $0 is PHPickerViewController || $0 is SendPage })
+        people.closeOver()
+        try await isFree()
+        cancel(try await come(.photos))
+        try await isFree()
+    }
+
     /// The system shows no page over one that is on its way itself.
     func testAPageThatNeverComes() async throws {
         try await open()
