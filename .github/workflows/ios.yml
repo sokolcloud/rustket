@@ -159,7 +159,7 @@ jobs:
     # Apple silicon runner: the library has arm64 slices only.
     # The Xcode is pinned like in release.yml and app-store.yml (docs/app-store.md: Xcode pin).
     runs-on: macos-26
-    # Five Macs: all walks on one would take nine hours, and their limits together more than the 360
+    # Six Macs: all walks on one would take ten hours, and their limits together more than the 360
     # minutes that GitHub gives a job. Each builds the app, and the library when the cache has none.
     # `minutes`: above the sum of the part's step limits.
     strategy:
@@ -185,6 +185,10 @@ jobs:
           - part: a message
             passes: ' 26 27 28 29 30 33 34 '
             pictures: ios-pictures-5
+            minutes: 360
+          - part: threads
+            passes: ' 31 35 '
+            pictures: ios-pictures-6
             minutes: 360
     # The steps that can hang have a limit of their own: one that does leaves the job time for the
     # others and for the pictures. A usual run takes less than half of it.
@@ -597,6 +601,13 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 30
+      - name: Walk 31 (threads and their list; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 31 ') }}
+        timeout-minutes: 60
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 31
       - name: Walk 33 (the pictures of messages; light, English)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 33 ') }}
         timeout-minutes: 40
@@ -611,6 +622,13 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 34
+      - name: Walk 35 (threads; dark, Russian, the largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 35 ') }}
+        timeout-minutes: 40
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 35
       # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
       # here fails the job.
       - name: Facts about this Xcode

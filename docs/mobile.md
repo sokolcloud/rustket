@@ -7678,17 +7678,19 @@ weekly and by hand; the same log and annotations):
   the app is linked with it there, unsigned. On a branch nothing compiles the C
   code or links for the device (the clippy above writes empty files for the C
   code): such a break shows on `main`, or earlier in a device build on a Mac.
-- **Five Macs** share the walks (the matrix of the job `app`): the tests and
+- **Six Macs** share the walks (the matrix of the job `app`; GitHub runs five
+  at once, the sixth waits for the first to end): the tests and
   the passes 1 to 6 and 24 on one, the rooms with the passes 8 to 11, 17 and 23
   on the second, a room with 12 to 16 and 25 on the third, writing with 7 and 18
   to 22 on the fourth, what is done to a message with 26 to 30 and its pictures with
-  33 and 34 on the fifth. The step limits of each come near the 360 minutes that GitHub
-  gives a job, and may not go over them. A new pass gets a step, its number in
-  one of the five lists and room under that part's limit, or a sixth part. The hosted tests of
+  33 and 34 on the fifth, threads with 31 and 35 on the sixth. The step limits of the
+  first five come near the 360 minutes that GitHub gives a job, and may not go over
+  them. A new pass gets a step, its number in one of the six lists and room under that
+  part's limit, or a seventh part. The hosted tests of
   writing are too long for the first and run on the fourth (`walks.sh tests
   writing`; the first runs `tests others`): a class that `walks.sh` does not
   list runs with the others.
-- The artifacts `ios-pictures-1` to `-5` (14 days, uploaded also after a
+- The artifacts `ios-pictures-1` to `-6` (14 days, uploaded also after a
   failure): the walks' pictures and trees, where the lines of a room stood in
   each frame (ids and numbers), `test.log`, `sizes.txt` (the library, the app,
   the cache entry) and `facts.txt` (what this Xcode and simulator do).
