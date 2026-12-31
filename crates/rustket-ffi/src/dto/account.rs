@@ -451,7 +451,8 @@ pub enum Encryption {
     /// messages already encrypted can still be read, nothing is encrypted.
     ReadOnly,
     /// The keys could not be loaded. `retrying`: another attempt is
-    /// scheduled by itself, or runs; otherwise `Account.encryption_retry` tries again.
+    /// scheduled by itself, or runs. `Account.encryption_retry` tries again
+    /// at once in both cases.
     Failed {
         failure: EncryptionFailure,
         retrying: bool,

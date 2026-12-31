@@ -4779,7 +4779,7 @@ below).
 | `PassphraseToSave` | new keys were made on this device with a generated passphrase, the only way to open them on another device | show the passphrase (`encryption_passphrase`) until the person confirms (`encryption_passphrase_saved`); encrypted rooms work meanwhile |
 | `Ready` | the keys are loaded | nothing |
 | `ReadOnly` | the server turned encryption off while the device has the keys: old encrypted messages can be read, nothing is encrypted; a generated passphrase not saved yet is not offered meanwhile (the desktop's banner says "disabled") | nothing, or a note |
-| `Failed { failure, retrying }` | the keys could not be loaded: `Network`, `Server`, `Storage` (the device's secure storage), `KeysUnusable`, `Internal`; `retrying`: another attempt is scheduled by itself (5 s, doubling to 5 min; a resync retries too) or that attempt runs: it stays true from one try to the next | a line with the kind; a retry button (`encryption_retry`) when not `retrying` |
+| `Failed { failure, retrying }` | the keys could not be loaded: `Network`, `Server`, `Storage` (the device's secure storage), `KeysUnusable`, `Internal`; `retrying`: another attempt is scheduled by itself (5 s, doubling to 5 min; a resync retries too) or that attempt runs: it stays true from one try to the next | a line with the kind; a retry button (`encryption_retry`), also while `retrying`: the pause can last minutes |
 
 `insecure` is true while `encryption` is not `Off` and the server's address
 is `http://` and not this device: the key backup and the room keys travel
@@ -4805,8 +4805,9 @@ session runs; `Refused { EncryptionNotWaiting }` when the snapshot's
 - `encryption_passphrase_saved()`, in `PassphraseToSave`: the device
   forgets the passphrase; `Ready` after it. A local deletion: it completes
   and answers by its outcome also when the session stops meanwhile.
-- `encryption_retry()`, in `Failed`: loads the keys again and answers when
-  that attempt ended (the state shows how); `Internal` at once when the
+- `encryption_retry()`, in `Failed`: loads the keys again, at once in place of
+  a scheduled attempt (one that already runs by itself is not doubled), and
+  answers when that attempt ended (the state shows how); `Internal` at once when the
   keys' worker has ended (not expected).
 - `encryption_pending_passphrase()`: whether a generated passphrase that
   the removal of the server would delete still waits to be saved; ask it

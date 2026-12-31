@@ -59,7 +59,7 @@ class EncryptionRulesTest {
         assertEquals(text("e2e.banner_save_password_action"), save.action)
         assertFalse(save.later)
         assertEquals(EncryptionOpen.SAVE, EncryptionRules.opens(Encryption.PassphraseToSave))
-        // Failed: why, and Retry, off while the facade or we retry.
+        // Failed: why, and Retry, off only while one of ours runs.
         val failed = EncryptionRules.banner(Encryption.Failed(EncryptionFailure.STORAGE, false), hidden = false, retryInFlight = false)!!
         assertEquals(EncryptionBannerKind.FAILED, failed.kind)
         assertEquals(text("e2e.banner_error"), failed.text)
@@ -67,7 +67,7 @@ class EncryptionRulesTest {
         assertEquals(text("e2e.retry"), failed.action)
         assertTrue(failed.actionEnabled)
         assertNull(EncryptionRules.opens(Encryption.Failed(EncryptionFailure.STORAGE, false)))
-        assertFalse(EncryptionRules.banner(Encryption.Failed(EncryptionFailure.STORAGE, true), false, false)!!.actionEnabled)
+        assertTrue(EncryptionRules.banner(Encryption.Failed(EncryptionFailure.STORAGE, true), false, false)!!.actionEnabled)
         assertFalse(EncryptionRules.banner(Encryption.Failed(EncryptionFailure.STORAGE, false), false, true)!!.actionEnabled)
         val readOnly = EncryptionRules.banner(Encryption.ReadOnly, hidden = false, retryInFlight = false)!!
         assertEquals(text("e2e.banner_disabled_by_admin"), readOnly.text)

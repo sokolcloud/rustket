@@ -230,8 +230,8 @@ pub(super) struct E2eState {
     /// The start the automatic retry queued last, by its number: until it
     /// ended the snapshot says `retrying`, as while the timer runs.
     auto_start: Option<u64>,
-    /// `encryption_retry` callers, answered once the start they queued (by
-    /// its number) ended.
+    /// `encryption_retry` callers, answered once the start they queued, or
+    /// found under way (by its number), ended.
     retry_waiters: Vec<(u64, Reply<()>)>,
     /// Unlocks running, with their callers: aborted and answered at a stop
     /// (the passphrase goes with the aborted task).
@@ -779,6 +779,20 @@ fn queue_start(actor: &mut Actor) -> Option<u64> {
     Some(actor.e2e.starts_queued)
 }
 
+/// The start of an `encryption_retry`, by its number: at once in place of the
+/// automatic retry's timer; the attempt which that retry has already queued is
+/// not doubled.
+fn start_now(actor: &mut Actor) -> Option<u64> {
+    let st = &mut actor.e2e;
+    st.start_failures = 0;
+    st.manual_retry_only = false;
+    if let Some(t) = st.retry.take() {
+        t.abort();
+    }
+    let under_way = st.auto_start.filter(|n| *n > st.starts_done);
+    under_way.or_else(|| queue_start(actor))
+}
+
 /// A room key request of the session (`{rid}/e2e.keyRequest`): the manager
 /// hands the room's key to the members waiting for it.
 pub(super) fn key_request(actor: &Actor, ev: &SessionEvent) {
@@ -978,13 +992,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: E2eCmd) {
             if let Err(e) = manager_in(actor, |e| matches!(e, Encryption::Failed { .. })) {
                 return answer(actor, reply, Err(e));
             }
-            let st = &mut actor.e2e;
-            st.start_failures = 0;
-            st.manual_retry_only = false;
-            if let Some(t) = st.retry.take() {
-                t.abort();
-            }
-            match queue_start(actor) {
+            match start_now(actor) {
                 Some(n) => actor.e2e.retry_waiters.push((n, reply)),
                 None => answer(actor, reply, Err(failure_error(E2eFailureKind::Internal))),
             }
@@ -1491,6 +1499,8 @@ impl Account {
 
     /// Loads the keys again after `Failed`: returns once that attempt ended
     /// and `state()` shows how (`Failed` again, or the state it reached).
+    /// It runs at once in place of a scheduled one, and an attempt that
+    /// already runs by itself is not doubled.
     /// `Refused { EncryptionNotWaiting }` in another state; `NotSignedIn`;
     /// `NotConnected` while no session runs (also when the session stops
     /// before the attempt ended); `Internal` when the keys' worker ended.
@@ -1800,6 +1810,39 @@ mod tests {
         assert!(actor.e2e.retrying());
         stop(&mut actor);
         assert!(!actor.e2e.retrying());
+    }
+
+    /// A person's retry starts at once in place of the timer; while an
+    /// automatic attempt runs it waits for that one and starts no other.
+    #[test]
+    fn a_retry_takes_the_place_of_the_automatic_one() {
+        let (mut actor, _rk) = actor_at("http://127.0.0.1:1");
+        let mut rx = with_manager(&mut actor, true).unwrap();
+        let mut starts = move || {
+            let mut n = 0;
+            while let Ok(input) = rx.try_recv() {
+                n += usize::from(matches!(input, Input::Start));
+            }
+            n
+        };
+        let _rt = crate::runtime::runtime().unwrap().enter();
+        actor.e2e.start_failures = 6;
+        schedule_retry(&mut actor);
+        assert!(actor.e2e.retrying());
+        assert_eq!(start_now(&mut actor), Some(1));
+        assert_eq!(starts(), 1, "at once");
+        assert!(actor.e2e.retry.is_none(), "in place of the timer");
+        assert_eq!(actor.e2e.start_failures, 0, "the pauses begin anew");
+        started(&mut actor, None);
+
+        actor.e2e.auto_start = queue_start(&mut actor);
+        assert_eq!(starts(), 1);
+        assert_eq!(start_now(&mut actor), Some(2));
+        assert_eq!(starts(), 0, "that one is under way");
+        started(&mut actor, None);
+        assert_eq!(start_now(&mut actor), Some(3));
+        assert_eq!(starts(), 1, "it has ended");
+        stop(&mut actor);
     }
 
     fn api_error() -> rocketchat::Error {

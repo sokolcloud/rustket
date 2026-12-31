@@ -108,6 +108,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keys were loading.
 - Desktop and Android apps: a message in the oldest encrypted format no longer carries the
   note that a part of it was not encrypted.
+- Android app: when the encryption keys could not be loaded, "Retry" tries again at
+  once. The button took no tap in the pause before the app's own next attempt, up to
+  five minutes.
 
 ## [0.7.0] - 2026-12-30
 

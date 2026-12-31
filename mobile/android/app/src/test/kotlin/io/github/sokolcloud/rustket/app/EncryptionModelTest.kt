@@ -166,13 +166,11 @@ class EncryptionModelTest {
 
     @Test
     fun retryRunsOnceAtATimeAndOnlyWhenOffered() = runBlocking<Unit> {
-        val m = model(Encryption.Failed(EncryptionFailure.NETWORK, retrying = true))
+        val m = model(Encryption.Ready)
         m.retry()
         assertEquals(0, retries.get())
-        m.stateChanged(Encryption.Ready)
-        m.retry()
-        assertEquals(0, retries.get())
-        m.stateChanged(Encryption.Failed(EncryptionFailure.SERVER, retrying = false))
+        // Also in the pause before the next attempt by itself, which can last minutes.
+        m.stateChanged(Encryption.Failed(EncryptionFailure.NETWORK, retrying = true))
         val gate = CompletableDeferred<Unit>().also { retryGate = it }
         m.retry()
         m.retrying.await("retry running") { it }

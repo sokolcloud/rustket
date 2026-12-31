@@ -217,7 +217,7 @@ object EncryptionRules {
             text("e2e.banner_error"),
             detail = failureText(e.failure),
             action = text("e2e.retry"),
-            actionEnabled = !e.retrying && !retryInFlight,
+            actionEnabled = !retryInFlight,
         )
         Encryption.ReadOnly -> EncryptionBanner(EncryptionBannerKind.READ_ONLY, text("e2e.banner_disabled_by_admin"))
         Encryption.Off, Encryption.Loading, Encryption.Ready -> null
@@ -645,11 +645,10 @@ class EncryptionModel(
         if (u.open && !u.busy) unlockFlow.value = UnlockState(visit = u.visit)
     }
 
-    /** The banner's Retry: one `encryption_retry` at a time, only in `Failed` while the facade does not retry by itself. */
+    /** The banner's Retry: one `encryption_retry` at a time, only in `Failed`; it goes before the facade's own next attempt. */
     fun retry() {
         synchronized(lock) {
-            val s = state
-            if (s !is Encryption.Failed || s.retrying || retryFlow.value) return
+            if (state !is Encryption.Failed || retryFlow.value) return
             retryFlow.value = true
         }
         actionScope.launch {
