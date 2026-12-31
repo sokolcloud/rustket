@@ -253,12 +253,12 @@ public final class ComposerModel {
             return
         }
         guard let out, let room else { return }
-        goes(text, out, room, out.takePlace())
+        goes(text, alsoSend.tap(), out, room, out.takePlace())
     }
 
-    /// The field has given `text` away.
-    private func goes(_ text: String, _ out: any RoomOut, _ room: TimelineSnapshot, _ place: Int) {
-        let message = Written(text: text, quotes: quotes, alsoToRoom: alsoSend.isOn)
+    /// The field has given `text` away. `also`: the box at the tap.
+    private func goes(_ text: String, _ also: Bool, _ out: any RoomOut, _ room: TimelineSnapshot, _ place: Int) {
+        let message = Written(text: text, quotes: quotes, alsoToRoom: also)
         forgetError()
         quotes = []
         inFlight = message
@@ -326,7 +326,7 @@ public final class ComposerModel {
         let number = number
         loading = Loading(
             number: number, place: out.takePlace(), out: out,
-            message: Written(text: content.text, quotes: quotes, alsoToRoom: alsoSend.isOn))
+            message: Written(text: content.text, quotes: quotes, alsoToRoom: alsoSend.tap()))
         Task {
             guard let loading, loading.number == number else { return }
             let end = await out.load(loading.message.quotes)
@@ -350,7 +350,7 @@ public final class ComposerModel {
         guard content.sent(text, base: content.version, mayGo: true) == nil else {
             return loading.out.leave(loading.place, .cameBack(isCertain: true))
         }
-        goes(text, loading.out, room, loading.place)
+        goes(text, loading.message.alsoToRoom, loading.out, room, loading.place)
     }
 
     /// "Cancel", and whatever else ends the waiting: nothing goes out, and nothing has to come back.

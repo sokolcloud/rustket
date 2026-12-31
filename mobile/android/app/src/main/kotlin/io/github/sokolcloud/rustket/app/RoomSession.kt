@@ -1129,7 +1129,7 @@ class RoomSession(
     fun send(composer: Composer, send: SendAvailability, drawn: ButtonDrawn = composer.state.value.button): Boolean {
         val h = synchronized(lock) { handle.takeUnless { closed } } ?: return false
         val out = composer.begin(send, drawn) ?: return false
-        val alsoToRoom = thread != null && alsoSend.checked.value
+        val alsoToRoom = thread != null && alsoSend.tap()
         // The core ends only the very draft it is sent: not the start of this text, as it was at
         // the last pause. And a send that waits for a quote's page keeps the whole of it there.
         // And a command: its failure is told to a room that may be left by then.

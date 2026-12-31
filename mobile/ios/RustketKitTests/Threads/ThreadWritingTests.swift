@@ -43,6 +43,35 @@ final class ThreadWritingTests: ThreadTestCase {
         XCTAssertEqual(room.room.alsoToRoom, [false])
     }
 
+    /// For the next reply, while the call of the one before has not returned.
+    func testAChoiceMadeWhileAReplyIsOnItsWayStays() async throws {
+        let room = try await enterRoom()
+        let thread = try await enterThread(from: room)
+        try await rows(thread, [first, second], also: true)
+        let other = Records.thread("p", parent: parent, also: true)
+        for (number, on) in [true, false].enumerated() {
+            thread.model.sendAlsoToRoom(on)
+            let gate = Gate()
+            thread.room.onSent { await gate.pass() }
+            tap("Walnuts", thread.composer)
+            try await waitUntil("called") { thread.room.count("send") == number + 1 }
+            thread.model.sendAlsoToRoom(!on)
+            gate.open()
+            try await waitUntil("returned") { thread.composer.state == .waiting }
+            XCTAssertEqual(thread.model.alsoToRoom, !on)
+            try thread.room.settle(try XCTUnwrap(thread.room.snapshot().onItsWay.first))
+            try await waitUntil("sent") { thread.composer.state == .ready }
+            try await publish([first, second], in: thread, thread: other)
+            XCTAssertEqual(thread.model.alsoToRoom, !on)
+        }
+        thread.room.onSent {}
+        tap("Pecans", thread.composer)
+        try await waitUntil("called") { thread.room.count("send") == 3 }
+        XCTAssertEqual(thread.room.alsoToRoom, [true, false, true])
+        try await waitUntil("returned") { thread.composer.state == .waiting }
+        XCTAssertEqual(thread.model.alsoToRoom, true, "the server's word")
+    }
+
     func testTheBoxFollowsTheServerUnlessThePersonHasChosen() async throws {
         let room = try await enterRoom()
         var thread = try await enterThread(from: room)

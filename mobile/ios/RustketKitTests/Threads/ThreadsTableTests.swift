@@ -45,6 +45,7 @@ final class ThreadsTableTests: XCTestCase {
                 switch step {
                 case .says(let value): box.says(value)
                 case .set(let on): box.set(on)
+                case .tap(let goes): XCTAssertEqual(box.tap(), goes, "\(one.name), step \(number)")
                 case .sent(let value): box.sent(value)
                 }
                 XCTAssertEqual(box.isOn, checked, "\(one.name), step \(number)")
@@ -142,7 +143,8 @@ final class ThreadsTableTests: XCTestCase {
             ("\"thread\": \"p\"", "\"thread\": \"p\", \"x\": 1"), ("\"name\": \"follow\"", "\"name\": \"ring\""),
             ("\"following\": null", "\"following\": \"maybe\""), ("\"says\"", "\"hears\""), ("[false]", "[]"),
             ("\"kind\": \"direct\"", "\"kind\": \"crowd\""), ("\"kind\": \"direct\"", "\"kind\": \"direct\", \"x\": 1"),
-            ("{\"says\": null}", "{\"set\": null}"), ("\"name\": \"gone\"", "\"name\": \"lost\""),
+            ("{\"says\": null}", "{\"set\": null}"),
+            ("{\"says\": null}", "{\"tap\": null}"), ("\"name\": \"gone\"", "\"name\": \"lost\""),
             ("\"room\": true", "\"room\": true, \"x\": 1"),
         ] {
             let other = whole.replacingOccurrences(of: old, with: new)

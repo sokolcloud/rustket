@@ -147,9 +147,11 @@ struct AlsoSendCase: Decodable {
     enum Step: Decodable {
         case says(Bool?)
         case set(Bool)
+        /// On "Send", with what goes with the message.
+        case tap(Bool)
         case sent(Bool?)
 
-        private enum Member: String, CodingKey { case says, set, sent }
+        private enum Member: String, CodingKey { case says, set, tap, sent }
 
         init(from decoder: Decoder) throws {
             // The library leaves out what it does not know.
@@ -160,7 +162,8 @@ struct AlsoSendCase: Decodable {
             case (.says, _): self = .says(value)
             case (.sent, _): self = .sent(value)
             case (.set, let value?): self = .set(value)
-            case (.set, nil): throw Unknown(what: "choice")
+            case (.tap, let value?): self = .tap(value)
+            case (.set, nil), (.tap, nil): throw Unknown(what: "choice")
             }
         }
     }

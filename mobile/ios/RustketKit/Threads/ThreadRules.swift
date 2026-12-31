@@ -57,11 +57,13 @@ enum ThreadRules {
 }
 
 /// "Also send to channel" under the field of a thread. The server's word fills it in once for each message, unless the
-/// person has chosen.
+/// person has chosen, also while the message before is on its way.
 struct AlsoSendBox: Equatable, Sendable {
     private(set) var isOn = false
     private(set) var isChosen = false
     private var isFilledIn = false
+    /// Since the last tap on "Send".
+    private var isChosenSince = false
 
     /// `ThreadInfo.alsoSendDefault` of a timeline; nil: not known yet.
     mutating func says(_ value: Bool?) {
@@ -70,10 +72,17 @@ struct AlsoSendBox: Equatable, Sendable {
         if !isChosen { isOn = value }
     }
 
-    mutating func set(_ on: Bool) { (isOn, isChosen) = (on, true) }
+    mutating func set(_ on: Bool) { (isOn, isChosen, isChosenSince) = (on, true, true) }
 
-    /// A message was sent; `value`: as for `says`, now.
+    /// The tap on "Send": what goes with its message. A choice from now on is for the next one.
+    mutating func tap() -> Bool {
+        isChosenSince = false
+        return isOn
+    }
+
+    /// The message of the last tap was sent; `value`: as for `says`, now.
     mutating func sent(_ value: Bool?) {
+        guard !isChosenSince else { return }
         (isChosen, isFilledIn) = (false, false)
         says(value)
     }

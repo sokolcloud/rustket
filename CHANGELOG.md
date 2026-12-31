@@ -71,6 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removed" in the list of threads, as in the room. It said "System message" there.
 - Android app: a report that you are writing is no longer lost by a drag down or a tap
   outside of its sheet. "Cancel" and Back close it.
+- Android app: "Also send to channel", ticked or cleared while your last reply is still
+  being sent, stays as you set it for the next one.
 
 ## [0.7.0] - 2026-12-30
 

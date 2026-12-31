@@ -38,9 +38,14 @@
     {"name": "the person's word before the server's", "steps": [{"set": true}, {"says": false}], "checked": [true, true]},
     {"name": "cleared by the person before the server's yes", "steps": [{"set": true}, {"set": false}, {"says": true}], "checked": [true, false, false]},
     {"name": "the person's word after the server's", "steps": [{"says": true}, {"set": false}, {"says": true}], "checked": [true, false, false]},
-    {"name": "a send: from the server's value again", "steps": [{"says": true}, {"set": false}, {"sent": true}], "checked": [true, false, true]},
-    {"name": "a send: another value meanwhile", "steps": [{"says": true}, {"sent": false}], "checked": [true, false]},
-    {"name": "a send before the value is known: the next word applies", "steps": [{"set": true}, {"sent": null}, {"says": false}], "checked": [true, true, false]}
+    {"name": "a send: from the server's value again", "steps": [{"says": true}, {"set": false}, {"tap": false}, {"sent": true}], "checked": [true, false, false, true]},
+    {"name": "a send: another value meanwhile", "steps": [{"says": true}, {"tap": true}, {"sent": false}], "checked": [true, true, false]},
+    {"name": "a send before the value is known: the next word applies", "steps": [{"set": true}, {"tap": true}, {"sent": null}, {"says": false}], "checked": [true, true, true, false]},
+    {"name": "cleared while the reply is on its way: for the next one", "steps": [{"says": true}, {"tap": true}, {"set": false}, {"sent": true}, {"says": true}, {"tap": false}, {"sent": true}], "checked": [true, true, false, false, false, false, true]},
+    {"name": "ticked while the reply is on its way", "steps": [{"says": false}, {"tap": false}, {"set": true}, {"sent": false}, {"tap": true}, {"sent": false}], "checked": [false, false, true, true, true, false]},
+    {"name": "chosen anew while the reply is on its way, as the server has it", "steps": [{"says": true}, {"tap": true}, {"set": false}, {"set": true}, {"sent": false}], "checked": [true, true, false, true, true]},
+    {"name": "chosen while the reply is on its way, before the value is known", "steps": [{"tap": false}, {"set": true}, {"sent": null}, {"says": false}], "checked": [false, true, true, true]},
+    {"name": "a send that failed leaves the box, and a choice before the next tap goes with that", "steps": [{"says": true}, {"set": false}, {"tap": false}, {"set": true}, {"tap": true}, {"sent": false}], "checked": [true, false, false, true, true, false]}
   ],
   "alsoSendTo": [
     {"name": "no header yet", "kind": null, "key": "room_panel.thread_also_send"},

@@ -30,12 +30,15 @@ sealed interface ThreadFocus {
 /**
  * The composer's "Also send to channel" box of a thread: unchecked while the facade's
  * `also_send_default` is null, set from it the first time it is not (unless the user changed the
- * box meanwhile), and again after each send.
+ * box meanwhile), and again after each send, unless the user changed it while that was on its way.
  */
 class AlsoSendBox {
     private val checkedFlow = MutableStateFlow(false)
     private var touched = false
     private var applied = false
+
+    /** The user changed the box since the last tap on "Send". */
+    private var changed = false
 
     val checked: StateFlow<Boolean> = checkedFlow.asStateFlow()
 
@@ -51,12 +54,21 @@ class AlsoSendBox {
     @Synchronized
     fun set(on: Boolean) {
         touched = true
+        changed = true
         checkedFlow.value = on
     }
 
-    /** A send returned: the box follows the facade's value again ([now]: the latest). */
+    /** The tap on "Send": what goes with its message. A choice made from now on is for the next one. */
+    @Synchronized
+    fun tap(): Boolean {
+        changed = false
+        return checkedFlow.value
+    }
+
+    /** The send of the last tap returned: the box follows the facade's value again ([now]: the latest), unless the user chose since. */
     @Synchronized
     fun sent(now: Boolean?) {
+        if (changed) return
         touched = false
         applied = false
         observe(now)

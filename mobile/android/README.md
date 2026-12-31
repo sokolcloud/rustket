@@ -496,7 +496,8 @@ thread then goes to that reply, paging back to it), the menu's "Reply in thread"
 takes the focus), and the thread list. The thread screen (`Screen.Thread`, `NavState.thread`
 over `NavState.room`) is the room screen's code over a second `RoomSession` on the thread's
 handle (`AppCore.threadSession`): the parent above the replies, paging, the composer with "Also
-send to channel" (`AlsoSendBox`), the message actions. A thread has one composer however it was
+send to channel" (`AlsoSendBox`: read at the tap on "Send"; a choice made while that send is on its
+way is for the next one), the message actions. A thread has one composer however it was
 opened (keyed by its `tmid`), and its text, quotes and edit are kept in the activity's saved
 state as the room's are. Back returns to where the thread was opened from (the room or the
 list) as it was; the room's handle is not visible meanwhile.

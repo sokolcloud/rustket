@@ -9514,8 +9514,10 @@ entry of it, `filters` in its order.
   a tap asks for it; two, and a tap opens a menu of them.
 - `alsoSend`, the box "Also send to channel" (`AlsoSendBox`): `steps`, each with
   one member: `says`, the thread's `also_send_default` (null, true or false) in a
-  snapshot; `set`, the person ticks or clears the box; `sent`, a send returned,
-  with the value of that moment. `checked`: the box after each step.
+  snapshot; `set`, the person ticks or clears the box; `tap`, the tap on "Send",
+  with what goes with its message; `sent`, the send of the last tap returned, with
+  the server's value of that moment: a choice made since the tap stays, for the
+  next message. A send that fails has no step. `checked`: the box after each step.
 - `alsoSendTo`, the words of that box (`ThreadRules.alsoSend`): their `key` by the
   room's `kind` as in `room-list.json` (null: its header is not there yet).
 - `button`, the room's button of its threads (`ThreadListRules.button` and

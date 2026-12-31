@@ -82,6 +82,7 @@ class ThreadsTableTest {
             when (what) {
                 "says" -> box.observe(value)
                 "set" -> box.set(value ?: RuleTable.unknown(what, json))
+                "tap" -> assertEquals("what goes with the message", value ?: RuleTable.unknown(what, json), box.tap())
                 "sent" -> box.sent(value)
                 else -> RuleTable.unknown("step", what)
             }

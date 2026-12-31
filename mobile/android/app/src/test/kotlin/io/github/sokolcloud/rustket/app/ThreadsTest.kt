@@ -106,6 +106,7 @@ class ThreadsTest {
         touched.set(true)
         touched.observe(false)
         assertTrue("the user's change wins", touched.checked.value)
+        assertTrue(touched.tap())
         touched.sent(null)
         assertTrue(touched.checked.value)
         touched.observe(false)
@@ -198,6 +199,32 @@ class ThreadsTest {
         s.composer.edit("hi", s.composer.state.value.version, 2, 2)
         s.send(s.composer, SendAvailability.Allowed)
         waitUntil("sent") { "send:hi|also" in handle.calls }
+        s.close()
+    }
+
+    /** Catches: a choice for the next reply lost when the call of the one before returns. */
+    @Test
+    fun aChoiceMadeWhileAReplyIsOnItsWayStays() = runBlocking<Unit> {
+        val s = threadSession()
+        s.phase.await("open") { it == RoomPhase.Open }
+        handle.publish(timeline(message("r1", 2), thread = info(default = true), unreadThreads = listOf("P")))
+        s.alsoSend.checked.await("box from the facade") { it }
+        val gate = java.util.concurrent.CountDownLatch(1)
+        handle.sendAnswer = {
+            gate.await()
+            "id"
+        }
+        s.composer.edit("one", s.composer.state.value.version, 3, 3)
+        s.send(s.composer, SendAvailability.Allowed)
+        waitUntil("called") { "send:one|also" in handle.calls }
+        s.alsoSend.set(false)
+        gate.countDown()
+        s.composer.state.await("returned") { !it.sending }
+        assertFalse(s.alsoSend.checked.value)
+        s.composer.edit("two", s.composer.state.value.version, 3, 3)
+        s.send(s.composer, SendAvailability.Allowed)
+        waitUntil("sent") { "send:two" in handle.calls }
+        s.alsoSend.checked.await("the facade's again") { it }
         s.close()
     }
 
