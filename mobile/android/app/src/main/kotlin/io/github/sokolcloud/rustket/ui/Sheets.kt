@@ -16,6 +16,7 @@ import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.layout
@@ -27,6 +28,12 @@ import androidx.compose.ui.unit.offset
 import androidx.compose.ui.window.DialogWindowProvider
 import io.github.sokolcloud.rustket.app.OldAndroidRules
 import io.github.sokolcloud.rustket.app.SheetRules
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 
 /**
  * The state of a modal sheet that opens afresh after a configuration change (a rotation), as on
@@ -107,6 +114,41 @@ private fun Modifier.steadyHeight(state: SheetState, insets: WindowInsets): Modi
  */
 @Composable
 fun SheetStays(stays: Boolean) = BackHandler(enabled = stays) {}
+
+/**
+ * Runs in the content of a sheet whose `confirmValueChange` can come to refuse its hiding. Refused while
+ * Material already moves the sheet, it can end off the screen but open, under a window that takes every
+ * tap: while [stays], a sheet resting there is shown again. A finger that moves it is left alone.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+suspend fun SheetState.keepShown(stays: () -> Boolean) {
+    while (true) {
+        val place = snapshotFlow { if (stays()) downAt() else null }.filterNotNull().first()
+        delay(SHEET_RESTS_MS)
+        if (downAt() != place) continue
+        try {
+            show()
+        } catch (e: CancellationException) {
+            // A finger took the sheet (it goes before an animation), or the sheet is gone.
+            currentCoroutineContext().ensureActive()
+        }
+    }
+}
+
+/** Where the sheet stands when it is nearer to its hidden place and no animation moves it; null otherwise. */
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SheetState.downAt(): Float? {
+    if (targetValue != SheetValue.Hidden || isAnimationRunning) return null
+    return try {
+        requireOffset()
+    } catch (e: IllegalStateException) {
+        // Not placed yet.
+        null
+    }
+}
+
+/** How long a sheet stands still before [keepShown] moves it. */
+private const val SHEET_RESTS_MS = 100L
 
 /**
  * On a sheet's content: clear of what covers the sheet at its sides, three buttons or the cut-out of a turned

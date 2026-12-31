@@ -162,6 +162,30 @@ class ReportsTest {
 
     // The sheet
 
+    /** A drag or a tap outside loses no text; "Cancel" and Back close the sheet over it. */
+    @Test
+    fun aGestureClosesOnlyASheetWithoutText() {
+        fun state(text: String, busy: Boolean = false) = ReportState(target = message, text = text, busy = busy)
+        assertTrue(ReportRules.closesByGesture(state("")))
+        assertTrue("blank", ReportRules.closesByGesture(state(" \n\u3000")))
+        assertFalse(ReportRules.closesByGesture(state("s")))
+        assertFalse(ReportRules.closesByGesture(state("spam", busy = true)))
+        assertFalse(ReportRules.closesByGesture(state("", busy = true)))
+        val m = model()
+        m.open(message, null)
+        m.type("spam")
+        m.dismiss()
+        assertFalse(m.state.value.open)
+        val sheet = source("ui/ReportSheet.kt")
+        assertTrue(sheet.contains("confirmValueChange = { it != SheetValue.Hidden || ReportRules.closesByGesture(model.state.value) },"))
+        assertTrue(sheet.contains("BackHandler(enabled = !state.busy && !ReportRules.closesByGesture(state), onBack = model::dismiss)"))
+        assertTrue(sheet.contains("TextButton(onClick = model::dismiss, enabled = !state.busy"))
+        assertTrue(sheet.contains("val gesture = { if (ReportRules.closesByGesture(model.state.value)) model.dismiss() }"))
+        assertTrue(sheet.contains("AppSheet(onDismissRequest = gesture,"))
+        assertTrue(sheet.contains("val stays by rememberUpdatedState(!ReportRules.closesByGesture(state))"))
+        assertTrue(sheet.contains("LaunchedEffect(sheet) { sheet.keepShown { stays } }"))
+    }
+
     @Test
     fun reportIsEnabledForATextTheFacadeTakesAndSendsItOnce() = runBlocking<Unit> {
         val m = model(max = 10)

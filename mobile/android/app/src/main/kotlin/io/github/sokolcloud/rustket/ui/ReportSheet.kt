@@ -1,5 +1,6 @@
 package io.github.sokolcloud.rustket.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,8 +50,8 @@ import io.github.sokolcloud.rustket.app.text
  * title and explanation, the description's field (limited to the facade's bound, with the
  * characters left when few are), "Report" and Cancel. While its report is being sent it says so,
  * takes no tap and does not close (a change of the navigation still closes it; the report goes
- * on). How a send ended is said in the sheet and announced. The text lives in the model only: no
- * saved state.
+ * on). Over a typed text only "Cancel" and Back close it ([ReportRules.closesByGesture]). How a
+ * send ended is said in the sheet and announced. The text lives in the model only: no saved state.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,10 +59,21 @@ fun ReportSheetHost(entry: AccountEntry) {
     val model = entry.report
     val state by model.state.collectAsStateWithLifecycle()
     val target = state.target ?: return
-    // A report being sent keeps the sheet: a drag or Back does not close it.
-    val sheet = rememberSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || !model.state.value.busy })
-    AppSheet(onDismissRequest = model::dismiss, modifier = Modifier.sheetTitle(tr(ReportRules.title(target))), sheetState = sheet) {
+    // Refused, Material puts a dragged sheet back in its place and does nothing for a tap outside. The dismiss
+    // action of the sheet's handle asks the same and cannot be told from that tap: over a typed text a screen
+    // reader closes the sheet with "Cancel" or Back.
+    val sheet = rememberSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || ReportRules.closesByGesture(model.state.value) },
+    )
+    // Asked again: a sheet dragged down as it opens (a turned phone) counts as hidden without a refusal.
+    val gesture = { if (ReportRules.closesByGesture(model.state.value)) model.dismiss() }
+    AppSheet(onDismissRequest = gesture, modifier = Modifier.sheetTitle(tr(ReportRules.title(target))), sheetState = sheet) {
         SheetStays(state.busy)
+        val stays by rememberUpdatedState(!ReportRules.closesByGesture(state))
+        LaunchedEffect(sheet) { sheet.keepShown { stays } }
+        // Material's Back asks to hide the sheet, which is refused over a typed text.
+        BackHandler(enabled = !state.busy && !ReportRules.closesByGesture(state), onBack = model::dismiss)
         Column(
             Modifier
                 .fillMaxWidth()

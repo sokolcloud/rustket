@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shows that it is loading. Its place was empty until the answer came.
 - Desktop and Android apps: a deleted first message that still has replies says "Message
   removed" in the list of threads, as in the room. It said "System message" there.
+- Android app: a report that you are writing is no longer lost by a drag down or a tap
+  outside of its sheet. "Cancel" and Back close it.
 
 ## [0.7.0] - 2026-12-30
 

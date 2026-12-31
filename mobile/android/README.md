@@ -1145,7 +1145,11 @@ Rust trims it (`ReportRules.trimmed`), is not empty. The call (`Room.report_mess
 `Room.report_author` on the handle of the timeline the row was shown in, `Account.report_user`)
 is sent once per tap in the app's scope; meanwhile the sheet says "Sending the report…", takes no
 tap and does not close (a drag and Back are refused; a change of the navigation still closes it,
-the report goes on). Sent: the sheet closes and a notice says the desktop's "Report sent" (a
+the report goes on). Over a typed text a drag and a tap outside do nothing
+(`ReportRules.closesByGesture`): "Cancel" and Back close the sheet, and the text goes. The dismiss
+action of the sheet's handle does nothing then either: Material gives it the same callback as the tap
+outside. A refusal that comes while Material already moves the sheet can leave it off the screen but
+open: `keepShown` (`ui/Sheets.kt`) shows it again. Sent: the sheet closes and a notice says the desktop's "Report sent" (a
 message) or "Report sent to the moderators" (a user). A refusal (`NotAllowed`, `MessageGone`,
 `UnknownUser`, `NotSignedIn`, the cleartext rule, a room no longer open, a rate limit) keeps the
 sheet and the text and says the desktop's "Couldn't send the report" or "Couldn't report the
