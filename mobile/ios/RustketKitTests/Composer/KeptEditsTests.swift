@@ -256,7 +256,8 @@ final class KeptEditsTests: EditTestCase {
         app.scene(.active)
         try await waitUntil("written") { disk.holds("Pecans") }
         try await enter()
-        XCTAssertNil(model.composerNote)
+        // The model hears of the write a moment after the disk has it.
+        try await waitUntil("told no more") { model.composerNote == nil }
         // Of one that was left before the disk refused no field has told.
         disk.refuseWrites(CocoaError(.fileWriteOutOfSpace))
         field.type("!")
