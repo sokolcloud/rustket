@@ -110,6 +110,8 @@ final class ThreadWritingTests: ThreadTestCase {
         let room = try await enterRoom()
         app.openThread(of: "p", in: room.model)
         XCTAssertEqual(app.room(Self.thread)?.writing.wantsField, false)
+        // An opening that ends after the next one would be taken for it.
+        try await waitUntil("open") { app.room(Self.thread)?.phase == .open }
         back()
         app.openThread(of: "p", in: room.model, toWrite: true)
         let thread = try await page(Self.thread, [first, second])

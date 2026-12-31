@@ -36,8 +36,10 @@ final class ChangesFlowTests: TimelineFlowTestCase {
         let (leo, starred, sam) = ("demo-owner-leo", "demo-owner-starred", "demo-owner-sam")
         for one in room.picks(["🎉"], for: leo) { room.react(one, to: leo) }
         try await waitUntil("a reaction", timeout: 30) { mine(leo).count == 2 }
-        // The row can show it before the answer is here, and a second tap until then counts for nothing.
+        // The row can show it before the answer is here, and a second tap until then counts for nothing. The page takes
+        // the core's rows a moment later.
         try await ended()
+        try await waitUntil("on the page", timeout: 30) { room.picks(["🎉"], for: leo).allSatisfy(\.isGiven) }
         for one in room.picks(["🎉"], for: leo) { room.react(one, to: leo) }
         try await waitUntil("taken back", timeout: 30) { mine(leo).count == 1 }
         XCTAssertTrue(room.change(sam, .pin(true)))
