@@ -138,6 +138,23 @@ final class SendSheetTests: SendFilesTestCase {
         XCTAssertEqual(room.files.first?.file.mime, "image/jpeg")
     }
 
+    func testAVeryLargePictureStandsAsASymbol() async throws {
+        let (model, _) = try await open()
+        let sheet = model.sheet
+        for size in [SheetFile.mostDrawn, SheetFile.mostDrawn + 1] {
+            let seat = try XCTUnwrap(sheet.expect(1, from: .files).first)
+            let file = try source("a.png")
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: size)
+            try handle.close()
+            await Task.detached { seat.take(file, type: "image/png") }.value
+            try await waitUntil("prepared") { !sheet.files.contains(where: \.isPreparing) }
+        }
+        XCTAssertEqual(sheet.files.map(\.state), [.ready, .ready])
+        XCTAssertEqual(sheet.files.map { $0.picture != nil }, [true, false])
+        XCTAssertEqual(sheet.files.map(\.symbol), [.picture, .picture])
+    }
+
     func testAPictureThatIsNotCleanDoesNotGo() async throws {
         try await closeInTime(app)
         cleaner = nil

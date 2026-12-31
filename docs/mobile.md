@@ -5271,10 +5271,8 @@ without `readable`: that question names them. Send those without it: that yes
 ends when encryption is back, and a file still waiting then is asked about anew.
 `readable` never makes a file go out readable that can go encrypted.
 
-The iPhone app sends no files yet. Once it does, it shows the warning and its
-own button by this table, with the time the question's button takes, and sends
-with `readable` from there only; until then such a file ends with the sentence
-of `EncryptionChanged`.
+The iPhone app shows the warning and its own button by this table too, with the
+time the question's button takes, and sends with `readable` from there only.
 
 An encrypted upload (`e2e::files::upload`):
 
@@ -5956,7 +5954,8 @@ sending files):
     wants them to finish in the background keeps the process alive its own
     way (Lifecycle) for as long as `uploads_active` is above 0, and shows
     `uploads_summary()` meanwhile. Android does from version 14 on
-    (Uploads in the background); iOS does not yet.
+    (Uploads in the background); the iPhone app asks iOS for the time it gives
+    an app that leaves the screen, some tens of seconds.
 14. A waiting upload is checked again when its turn comes (and a retry
     too): a room that turned encrypted, read-only or without uploads
     meanwhile, or a file that is no longer a regular file, turns the row
@@ -5969,8 +5968,8 @@ sending files):
 16. `FileToSend.path` must be absolute: a relative path is
     `InvalidArgument`.
 17. A row `Failed` with `Network` or `Timeout` may already be posted (the
-    confirm's answer was lost): a retry posts the file again. Check the
-    timeline before offering the retry.
+    confirm's answer was lost): a retry looks for it first and never posts a
+    file again unseen (`maybe_sent`).
 18. A downloaded file is keyed by the signed-in user too: after another
     user signed in on the account, the same address is downloaded again
     (the earlier user's files are removed anyway).

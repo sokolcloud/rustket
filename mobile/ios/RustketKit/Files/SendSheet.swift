@@ -12,6 +12,8 @@ public struct SheetFile: Identifiable, Equatable, Sendable, Unprinted {
         case failed
     }
 
+    static let mostDrawn: UInt64 = 64 << 20
+
     public let id: Int
     /// As it goes to the server, or would have gone; nil: not known.
     public var name: String? { staged?.name ?? given }
@@ -22,9 +24,11 @@ public struct SheetFile: Identifiable, Equatable, Sendable, Unprinted {
     public var size: UInt64? { staged?.size }
     /// As it is shown; nil: not known.
     public var sides: (width: Int, height: Int)? { staged?.sides.map { (Int($0.width), Int($0.height)) } }
-    /// Itself, where it can stand as a small picture.
+    /// Itself, where it can stand as a small picture. Its bytes are read whole for that: no more than the viewer takes.
     public var picture: URL? {
-        guard state == .ready, let staged, FileTypes.isDrawn(staged.type) else { return nil }
+        guard state == .ready, let staged, FileTypes.isDrawn(staged.type), staged.size <= Self.mostDrawn else {
+            return nil
+        }
         return staged.url
     }
     public fileprivate(set) var state = State.preparing(nil)
