@@ -211,7 +211,7 @@ final class RichRulesTests: XCTestCase {
             let runs = face.text[0].runs
             XCTAssertEqual(runs.last, RichRun("…"))
             XCTAssertEqual(runs.filter { $0.role == .linkHost }.count, 1)
-            let ways = face.spoken.ways.count
+            let ways = face.spoken.ways.filter { $0.kind != .person("bob") }.count
             XCTAssertEqual(ways, runs.filter { $0.link != nil }.count)
             return runs.filter { $0.link != nil }.map(\.text)
         }

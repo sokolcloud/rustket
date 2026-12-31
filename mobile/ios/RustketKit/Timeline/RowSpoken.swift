@@ -29,6 +29,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case more
         /// Opens the card of its author, of this id.
         case author(String)
+        /// Opens the card of somebody whom it mentions, by the user name.
+        case person(String)
     }
 
     public let name: String
@@ -48,7 +50,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
     /// What a double tap on the row does: it shows what is collapsed or covered. Nil: nothing.
     public var shows: RowAction.Kind? { actions.last { $0.kind == .show || $0.kind == .uncover }?.kind }
 
-    /// The most links and quotes that become actions.
+    /// The most links, quotes and mentions that become actions.
     static let maxLinks = 50
     private static let maxName = 100
 
@@ -105,7 +107,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         return RowSpoken(lines, threadAt: threadAt, actions: actions)
     }
 
-    /// A link or a quote before its name is settled.
+    /// A link, a quote or a mention before its name is settled.
     private struct Way: Equatable {
         let kind: RowAction.Kind
         let name: String
@@ -291,6 +293,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             while index < runs.endIndex, links.count < maxLinks {
                 let start = index
                 index += 1
+                if let person = runs[start].person { add(person: person) }
                 guard let link = runs[start].link else { continue }
                 // The styled parts of one link.
                 while index < runs.endIndex, runs[index].link == link { index += 1 }
@@ -304,6 +307,13 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         private func host(_ beside: RichRun?, leads: Bool) -> String? {
             guard let beside, beside.role == .linkHost, beside.leads == leads else { return nil }
             return beside.text.trimmingCharacters(in: .whitespaces)
+        }
+
+        /// By the user name: the words beside it can be anybody's.
+        private mutating func add(person: String) {
+            let name = "@" + person
+            let what = texts.resolve(L10n.room_panel_user_info)
+            offer(Way(kind: .person(person), name: SpokenRules.about(shortened(name) ?? name, what)))
         }
 
         private mutating func add(link: URL, _ words: String, place: String?) {

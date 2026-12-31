@@ -164,6 +164,25 @@ final class ReportModelTests: PeopleTestCase {
         XCTAssertTrue(report.maySend)
     }
 
+    /// The model has the word only once it is done: until then the button and the sheet go by the field's own report.
+    func testAWordThatIsBeingComposedCounts() async throws {
+        let report = try opened("")
+        XCTAssertTrue(report.mayGo && !report.maySend)
+        report.isComposing = true
+        XCTAssertTrue(!report.mayGo && report.maySend)
+        report.send()
+        XCTAssertFalse(report.isSending, "a text without a word")
+        report.isComposing = false
+        XCTAssertTrue(report.mayGo && !report.maySend)
+        report.edit(" ")
+        XCTAssertFalse(report.mayGo || report.maySend)
+        report.edit("words")
+        XCTAssertTrue(!report.mayGo && report.maySend)
+        report.isComposing = true
+        people.dismiss(report.number)
+        XCTAssertTrue(people.over == nil && !report.isComposing, "\"Cancel\" takes it away all the same")
+    }
+
     func testNothingOfAReportIsPrintedOrKept() async throws {
         let report = try opened()
         var printed = ""

@@ -7,8 +7,7 @@ second factor or in the browser, several workspaces side by side, and the list o
 live and saved, with a search, avatars and links to a room. A room shows its messages and marks them as read;
 messages can be written, quoted and edited. The menu of a message edits and quotes it, copies its text or its link, pins and
 stars it, marks it unread and deletes it, and one can react to it and see who did. The rest of what the facade offers for a
-message (`MessageAction`: forward, a discussion and others) is shown nowhere yet. A thread has a page of its own. The card of
-a person and the sheet of a report (`RustketKit/People/`) have no views yet.
+message (`MessageAction`: forward, a discussion and others) is shown nowhere yet. A thread has a page of its own.
 
 ## Prerequisites
 
@@ -549,7 +548,8 @@ there are and what stays in place, the views only draw.
   what is still called the same, a link too, has a number after it. The name of a link begins with "Link:", since its
   words are anybody's and could sound like another action; the host that the facade names is said behind them, and
   brackets of the sender are not taken for one. A name of more than 100 letters ends behind a whole word, and a longer
-  word is said with its address. Quotes and links are at most 50 together. The double tap shows what is folded or covered
+  word is said with its address. Somebody who is mentioned is an action too, "@leo: User info", by the user name, once in
+  a message; it opens the card. Quotes, links and mentions are at most 50 together. The double tap shows what is folded or covered
   and else does nothing: without an action of its own it would be a tap in the middle of the row, on whatever link is
   there.
 - **The line that was gone to** is lit for three seconds (`ReadingModel.lit`): the ground of its cell, by the line's id
@@ -564,7 +564,7 @@ there are and what stays in place, the views only draw.
   nothing.
 - **An open lock** beside the time, or at the end of the text in a row without a header, stands on a message that did not
   come encrypted in an encrypted room. The facade alone says which (`MessageRow.openLock`); the closed one is the key.
-- To VoiceOver a row is one element: `RowSpoken` is its label; "Retry" and "Discard", its links and quotes (the first 50),
+- To VoiceOver a row is one element: `RowSpoken` is its label; "Retry" and "Discard", its links, quotes and mentions (the first 50),
   "show" and the spoilers are its actions, in this order. While a retry waits the first two are none, and the label ends
   with "Sending…". After "Discard" the cursor goes to the next message, else to the one above (`DiscardedLine`), once the
   list has let go of the line; never to the field, whose keyboard would open. After one that changes the row the cursor stays and the new label is read (`Say.changed`). Days, and
@@ -1252,7 +1252,18 @@ In `RustketKit/People/`, opened through `AppModel+People.swift`. What the rules 
 - A button on a card rests for `QuestionGate.delay` once anything has come, gone or changed there, and "Report" after a
   report that failed: a second tap would do something else, or the same again.
 - `ReportField` hands its text to `ReportModel.edit` only while no word is being composed; "Report" ends the word first,
-  and sends nothing if its end had no room. Like every field it does not open the keyboard by itself.
+  and sends nothing if its end had no room. That there is such a word the model knows (`isComposing`): "Report" is on with
+  it alone. Like every field it does not open the keyboard by itself, and it changes nothing by itself: no smart quotes or
+  dashes, no Writing Tools.
+- **What was typed into a report goes only by the person's own "Cancel"**, without a question (`ReportModel.mayGo`): a drag
+  leaves the sheet where it is, also for a word that is being composed, and any scroll puts the keyboard away (`.immediately`: with `.interactively` the
+  field would scroll back to its cursor after each drag). An empty one goes by a
+  drag. Android does the same. VoiceOver's escape is no slip of a finger, so it is "Cancel" (`SheetPage.escapes`); while the report is on its way
+  it does nothing and says "Sending…".
+- How something has ended comes into sight, at the accessibility sizes with its beginning at the top, for it can be higher
+  than the screen; again when the phone is turned while it is in sight (`brings`, `comesIntoSight`).
+- The grey buttons of a card have a ground of their own (`SecondaryButton.hasOwnGround`): on a sheet of half height the
+  system draws none.
 - The question of a card is `QuestionAlert`, as that before a message is deleted.
 - The bar does not grow with the text and would cut a long title, so the report has its title in the text, and the card
   has none at the accessibility sizes. A sheet without a title gets a hard edge at its bar (`SheetFrame`).
@@ -1527,7 +1538,8 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
 - `RustketTests`: `FacadeTests` (bindings, ping, the secret stores, `serverInfo`), `AccountTests` (a
   workspace without servers, and an account of a REST stub that runs inside the test), `HostFoldersTests`,
   people (`PersonWaysTests`: the ways to a card; `CardSheetTests`, `ReportSheetTests`; `PersonOverTests`: what lies below
-  and what takes them away; `PersonPicturesTests`, only with the folder of the pictures),
+  and what takes them away; `PeopleOverTests`: when one comes and goes; `PersonThreadTests`: over a thread's page;
+  `PersonPicturesTests`, only with the folder of the pictures),
   the list of the rooms (`RoomCollectionTests`: changes; `RoomScrollTests`: touches, scrolls, a pulled list;
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
   a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to

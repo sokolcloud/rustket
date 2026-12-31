@@ -227,9 +227,19 @@ struct SecondaryButton: View {
     var busy = false
     var enabled = true
     var role: ButtonRole?
+    /// On a sheet: at half height the system draws its own ground there not at all (seen on iOS 26.5 and 27.3).
+    var hasOwnGround = false
     let action: () -> Void
 
     var body: some View {
+        if hasOwnGround {
+            button.buttonStyle(OwnGround()).disabled(!enabled && !busy)
+        } else {
+            button.buttonStyle(.bordered).wideButton().disabled(!enabled && !busy)
+        }
+    }
+
+    private var button: some View {
         Button(role: role) {
             if !busy { action() }
         } label: {
@@ -238,13 +248,35 @@ struct SecondaryButton: View {
             if role == .destructive {
                 // The system dims only words in a colour of its own.
                 text.foregroundStyle(Color(.errorText)).opacity(enabled || busy ? 1 : 0.4)
+            } else if hasOwnGround {
+                text.foregroundStyle(Color.accentColor).opacity(enabled || busy ? 1 : 0.4)
             } else {
                 text
             }
         }
-        .buttonStyle(.bordered)
-        .wideButton()
-        .disabled(!enabled && !busy)
+    }
+}
+
+/// As the system's large bordered button, on a ground that lets nothing through.
+private struct OwnGround: ButtonStyle {
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = Self.shape(textSize.isAccessibilitySize)
+        configuration.label
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .frame(minHeight: 50)
+            .background(Color(.buttonGround), in: shape)
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+
+    private static func shape(_ isLarge: Bool) -> AnyShape {
+        if isLarge { return AnyShape(.rect(cornerRadius: 20)) }
+        if #available(iOS 26, *) { return AnyShape(.capsule) }
+        return AnyShape(.rect(cornerRadius: 12))
     }
 }
 

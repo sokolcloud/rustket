@@ -379,7 +379,7 @@ final class PersonWalk: WalkCase {
 
     private static let words = "This is not about the key at all."
 
-    /// Of a message: "Cancel", then written with the keys, refused, held and sent.
+    /// Of a message: a drag that takes nothing away and "Cancel", then written with the keys, refused, held and sent.
     @MainActor
     func testReports() async throws {
         let (walk, server) = try await Walk.inCrew(self)
@@ -390,6 +390,9 @@ final class PersonWalk: WalkCase {
         XCTAssertEqual(close.label, try walk.words("room_timeline.cancel"))
         try await walk.shoot("report-01-empty")
         try await walk.writeReport("Not this one")
+        try await walk.pullSheetDown()
+        XCTAssertTrue(walk.element("report.sheet").exists, "a drag takes away what was written")
+        XCTAssertTrue(walk.reported == "Not this one", "the text is not as it was before the drag")
         try await walk.touch(close, "sheet.close")
         try await walk.needNoReport()
         try await walk.expectReports(server, [])

@@ -24,7 +24,7 @@ enum TestFinger {
 
     /// Along these places, one in each frame or so. `onWay`: at each of them.
     static func drag(
-        _ places: [CGPoint], in window: UIWindow, onWay: () throws -> Void
+        _ places: [CGPoint], in window: UIWindow, onWay: () throws -> Void = {}
     ) async throws {
         let (first, last) = (try XCTUnwrap(places.first), try XCTUnwrap(places.last))
         let touch = try begin(first, in: window)

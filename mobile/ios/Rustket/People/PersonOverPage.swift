@@ -231,7 +231,10 @@ final class PeopleOver {
             let next = HostedPage(
                 ReportSheet(report: report, close: close).environment(\.texts, texts), id: "report.sheet",
                 isWhole: true, isWanted: isWanted, closed: closed)
-            next.mayClose = { [weak report] in report?.isSending != true }
+            next.mayClose = { [weak report] in report?.mayGo != false }
+            next.escapes = { [weak report] in
+                if report?.isSending == true { Say.sentence(L10n.mobile_report_sending, in: texts) } else { close() }
+            }
             next.hasCome = { [weak report] in
                 report?.seen { if isWanted() { Say.sentence($0, in: texts) } }
             }

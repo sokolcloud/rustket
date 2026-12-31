@@ -116,7 +116,10 @@ final class PersonGalleryWalk: WalkCase {
         try await walk.agree(to: "moderation.block", server)
         let half = ["user": Self.sam, "why": try walk.words("admin.not_allowed")]
         try await walk.needSaid(try walk.words("mobile.block.half", half), "half done")
-        try await both(walk) { turned in try await walk.shoot("ends-05-half\(turned)") }
+        try await both(walk) { turned in
+            try await walk.expectSaidBegins("half done\(turned)")
+            try await walk.shoot("ends-05-half\(turned)")
+        }
         try await walk.closeCard()
         try await walk.expectDeeds(
             server,

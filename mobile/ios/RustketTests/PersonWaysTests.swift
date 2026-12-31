@@ -32,7 +32,9 @@ final class PersonWaysTests: PersonPageTestCase {
             let hits = try await column(x, row.minY - 6...min(row.maxY, row.minY + 70))
             XCTAssertGreaterThanOrEqual(hits.count, 43, what)
             XCTAssertLessThanOrEqual(hits.count, 46, what)
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(hits.first), row.minY, "\(what): it reaches into another row")
+            let first = try XCTUnwrap(hits.first)
+            XCTAssertGreaterThanOrEqual(first, row.minY, "\(what): it reaches into another row")
+            XCTAssertLessThan(first, row.minY + 8, "\(what): it begins too low")
         }
         // Beside both.
         let beside = try await column(300, row.minY...row.minY + 50)
@@ -117,8 +119,50 @@ final class PersonWaysTests: PersonPageTestCase {
         let row = try frame("29")
         try await TestFinger.tap(CGPoint(x: 300, y: row.maxY - 8), in: stage.window)
         XCTAssertEqual([uncovered, asks], [1, 0])
-        try await TestFinger.tap(CGPoint(x: 30, y: row.minY + 28), in: stage.window)
-        XCTAssertEqual([uncovered, asks], [1, 1])
+        for (index, x) in [CGFloat(30), 75].enumerated() {
+            try await TestFinger.tap(CGPoint(x: x, y: row.minY + 28), in: stage.window)
+            XCTAssertEqual([uncovered, asks], [1, index + 1], "at \(x)")
+        }
+    }
+
+    /// The author's gesture lies under the whole row: what has buttons of its own keeps every tap on them, also where
+    /// they reach over what is drawn, and nothing below the name asks for the author.
+    func testTheWholeRowKeepsItsButtons() async throws {
+        let chips = (0..<8).map { R.reaction(["👍", "🎉", "❤️", "😀"][$0 % 4], key: ":e\($0):") }
+        let failed = Delivery.failed(error: ErrorInfo(kind: .network, reason: nil))
+        let covered = R.rich(R.block(.paragraph, R.span("some words that are covered", spoiler: true)))
+        for (what, row) in [
+            ("a thread", R.row(R.plain("w"), thread: Records.summary(3), reactions: chips)),
+            ("covered", R.row(covered, thread: Records.summary(3), reactions: chips)),
+            ("not sent", R.row(R.plain("w"), reactions: chips, delivery: failed)),
+        ] {
+            try await openRoom(last: row.named("29", atMs: 29_000))
+            var hits: [String] = []
+            acts.person = { _, _ in hits.append("author") }
+            acts.chip = { chip, _ in hits.append("chip") }
+            acts.openThread = { _, _ in hits.append("thread") }
+            acts.uncover = { _ in hits.append("uncover") }
+            acts.retry = { _ in hits.append("retry") }
+            acts.discard = { _ in hits.append("discard") }
+            let frame = try frame("29")
+            var found: [String] = []
+            for y in stride(from: frame.minY + 1, to: frame.maxY, by: 2) {
+                hits = []
+                try await TestFinger.tap(CGPoint(x: 80, y: y), in: stage.window)
+                XCTAssertLessThanOrEqual(hits.count, 1, "\(what): one tap does two things")
+                if let hit = hits.first { found.append(hit) }
+            }
+            let order = found.reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }
+            switch what {
+            case "a thread": XCTAssertEqual(order, ["author", "chip", "thread"])
+            case "covered": XCTAssertEqual(order.filter { $0 != "uncover" }, ["author", "chip", "thread"])
+            default: XCTAssertEqual(order, ["author", "chip", "retry"])
+            }
+            XCTAssertGreaterThanOrEqual(found.count { $0 == "chip" }, 42, "\(what): two lines of 44 points")
+            XCTAssertLessThanOrEqual(found.count { $0 == "author" }, 23, what)
+            try await stage.close()
+            stage = nil
+        }
     }
 
     func testTheMenuIsStillThereOnPictureAndName() async throws {
@@ -138,12 +182,24 @@ final class PersonWaysTests: PersonPageTestCase {
         XCTAssertTrue(server.calls == [.card(.id(userId: "u-bob"), RoomStage.rid)])
     }
 
+    func testAMentionOpensItsCardByEar() async throws {
+        let body = R.rich(R.block(.paragraph, R.span("@leo", mention: MentionRef(kind: .user, target: "leo"))))
+        try await openRoom(last: R.row(body).named("29", atMs: 29_000))
+        server.shows(Self.everything())
+        let row = try XCTUnwrap(Ear.element("row.29", in: stage.window))
+        let action = try XCTUnwrap(row.actions.first { $0.name.hasPrefix("@leo") })
+        XCTAssertNotEqual(row.card?.name, action.name, "the author's own is another one")
+        action.act()
+        try await waitUntil("the card") { self.isThere("card.sheet") }
+        XCTAssertTrue(server.calls == [.card(.username(username: "leo"), RoomStage.rid)])
+    }
+
     private func title() throws -> Ear.Element { try XCTUnwrap(Ear.element("room.title", in: stage.window)) }
 
     func testTheTitleIsAButtonOnlyInADirectMessage() async throws {
         try await openRoom()
         XCTAssertFalse(try title().object.accessibilityTraits.contains(.button))
-        try title().activate()
+        XCTAssertFalse(try title().activate(), "it offers an action that does nothing")
         try await TestFinger.tap(try title().object.accessibilityFrame.middle, in: stage.window)
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertTrue(server.calls.isEmpty && over.isEmpty)
@@ -188,6 +244,8 @@ final class PersonWaysTests: PersonPageTestCase {
                 ], moreReactions: 0)
         }
         server.shows(Self.everything())
+        var heard: [UIView] = []
+        Say.heard = { heard.append($0) }
         acts.showWho("29")
         try await waitUntil("who") { self.isThere("sheet.reacted") }
         let who = try XCTUnwrap(sheet)
@@ -197,6 +255,7 @@ final class PersonWaysTests: PersonPageTestCase {
         try XCTUnwrap(row("Leo")).activate()
         try await waitUntil("the card") { self.isThere("card.sheet") }
         XCTAssertNil(who.presentingViewController)
+        XCTAssertTrue(heard.isEmpty, "the ear was sent to the row under the card")
         XCTAssertTrue(server.calls == [.card(.username(username: "leo"), RoomStage.rid)])
     }
 }

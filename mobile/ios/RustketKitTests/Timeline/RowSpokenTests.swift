@@ -283,6 +283,42 @@ final class RowSpokenTests: XCTestCase {
         XCTAssertNil(spoken(R.row(attachments: [R.quote()])).shows)
     }
 
+    /// In the order of the text, by the user name, and each once.
+    func testWhoIsMentionedHasACardByEar() throws {
+        func at(_ name: String, _ words: String? = nil, spoiler: Bool = false) -> TextSpan {
+            R.span(words ?? "@" + name, spoiler: spoiler, mention: MentionRef(kind: .user, target: name))
+        }
+        let info = Texts.english.resolve(L10n.room_panel_user_info)
+        func ways(_ row: MessageRow, spoilers: Bool = false) -> [RowAction] {
+            spoken(row, spoilers: spoilers).actions.filter {
+                switch $0.kind {
+                case .person, .open: true
+                default: false
+                }
+            }
+        }
+        let row = R.row(
+            R.rich(
+                R.block(
+                    .paragraph, at("leo", "Retry"), R.span(" and "), R.span("here", link: "https://example.org/a"),
+                    at("ann"), at("leo")),
+                R.block(
+                    .paragraph, at("maya"), R.span("@all", mention: MentionRef(kind: .all, target: "all")))))
+        XCTAssertEqual(
+            ways(row).map(\.kind).filter { if case .person = $0 { true } else { false } },
+            [.person("leo"), .person("ann")])
+        XCTAssertEqual(ways(row).map(\.name).filter { $0.hasSuffix(info) }, ["@leo: \(info)", "@ann: \(info)"])
+        XCTAssertEqual(ways(row).count, 3)
+        let hidden = R.row(R.rich(R.block(.paragraph, at("leo", spoiler: true))))
+        XCTAssertEqual(ways(hidden), [], "covered")
+        XCTAssertEqual(ways(hidden, spoilers: true).map(\.kind), [.person("leo")])
+        // They share the most of the links, and a long name is cut.
+        let many = R.row(R.rich(TextBlock(kind: .paragraph, quoteDepth: 0, spans: (0..<80).map { at("u\($0)") })))
+        XCTAssertEqual(ways(many).count, RowSpoken.maxLinks)
+        let long = ways(R.row(R.rich(R.block(.paragraph, at(String(repeating: "x", count: 300))))))
+        XCTAssertLessThan(try XCTUnwrap(long.first).name.count, 130)
+    }
+
     /// Never what shows the row or its spoilers.
     func testQuotesCountAsLinks() {
         let quotes = (0..<32).map { R.quote(author: "q\($0)", text: nil, id: "q\($0)") }

@@ -17,8 +17,13 @@ final class ReportField: UITextView, UITextViewDelegate {
         backgroundColor = .clear
         isScrollEnabled = false
         textContainerInset = UIEdgeInsets(top: 11, left: 8, bottom: 11, right: 8)
+        smartQuotesType = .no
+        smartDashesType = .no
         inlinePredictionType = .no
-        if #available(iOS 18.0, *) { supportsAdaptiveImageGlyph = false }
+        if #available(iOS 18.0, *) {
+            writingToolsBehavior = .none
+            supportsAdaptiveImageGlyph = false
+        }
         allowsEditingTextAttributes = false
         accessibilityIdentifier = "report.field"
         text = model.text
@@ -36,15 +41,25 @@ final class ReportField: UITextView, UITextViewDelegate {
     }
 
     private func take() {
-        guard !isPutting, markedTextRange == nil else { return }
+        guard !isPutting else { return }
+        let isComposing = markedTextRange != nil
+        if model.isComposing != isComposing { model.isComposing = isComposing }
+        guard !isComposing else { return }
         let cursor = model.edit(text)
         guard !model.text.utf8.elementsEqual(text.utf8) else { return }
         isPutting = true
-        text = model.text
-        selectedRange = NSRange(location: cursor ?? textStorage.length, length: 0)
+        let cut = model.text
+        text = cut
+        let place = NSRange(location: cursor ?? textStorage.length, length: 0)
+        selectedRange = place
         // Shaking the phone would bring back what had no room.
         undoManager?.removeAllActions()
         isPutting = false
+        // After a paste UIKit puts the cursor behind all that was pasted, also what had no room.
+        Task { [weak self] in
+            guard let self, markedTextRange == nil, text.utf8.elementsEqual(cut.utf8) else { return }
+            selectedRange = place
+        }
     }
 
     /// Ends a word that is being composed. False: its end had no room, which nobody has seen yet.

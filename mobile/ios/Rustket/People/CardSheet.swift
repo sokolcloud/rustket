@@ -12,8 +12,6 @@ struct CardSheet: View, Unprinted {
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var rests = false
 
-    private enum Place: Hashable { case said }
-
     /// What decides where a button stands.
     private struct Stand: Equatable {
         let hasPerson, hasFailure, hasSaid: Bool
@@ -30,7 +28,7 @@ struct CardSheet: View, Unprinted {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if let person = card.person { parts(rows[..<end], person) }
-                        if let said = card.said { line(said).id(Place.said) }
+                        if let said = card.said { line(said).comesIntoSight(scroll) }
                         if let person = card.person { parts(rows[end...], person) }
                         if card.person == nil {
                             if card.isReading { ring.frame(maxWidth: .infinity).padding(.vertical, 24) }
@@ -41,9 +39,7 @@ struct CardSheet: View, Unprinted {
                     .padding(20)
                     .frame(maxWidth: .infinity)
                 }
-                .onChange(of: card.said) { _, said in
-                    if said != nil { withAnimation { scroll.scrollTo(Place.said) } }
-                }
+                .brings(card.said, scroll)
             }
         }
         .rests($rests, afterChangeOf: stand) { $0.hasPerson || $0.hasFailure }
@@ -66,8 +62,12 @@ struct CardSheet: View, Unprinted {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("card.failure")
         if failure.offersRetry {
-            SecondaryButton(label: L10n.login_retry, enabled: card.mayRetry && !rests) { card.retry() }
-                .accessibilityIdentifier("card.retry")
+            SecondaryButton(
+                label: L10n.login_retry, enabled: card.mayRetry && !rests, hasOwnGround: true
+            ) {
+                card.retry()
+            }
+            .accessibilityIdentifier("card.retry")
         }
     }
 
@@ -98,12 +98,16 @@ struct CardSheet: View, Unprinted {
                 if card.isReading { ring }
             }
         case .name:
-            Text(verbatim: person.name)
+            Text(NameDrawing.unhyphenated(person.name))
                 .font(.title2.bold())
                 .whole()
+                .accessibilityLabel(Text(verbatim: person.name))
                 .accessibilityAddTraits(.isHeader)
         case .username:
-            Text(verbatim: person.handle).whole().foregroundStyle(Color(.secondaryText))
+            Text(NameDrawing.unhyphenated(person.handle))
+                .whole()
+                .foregroundStyle(Color(.secondaryText))
+                .accessibilityLabel(Text(verbatim: person.handle))
         case .status: PresenceLine(person: person)
         case .roles: RoleLine(roles: person.roles)
         case .time: LocalTimeLine(person: person)
@@ -124,7 +128,7 @@ struct CardSheet: View, Unprinted {
                     let isBusy = card.underWay == offer.action
                     SecondaryButton(
                         label: offer.label, busy: isBusy, enabled: card.takesTap && !rests,
-                        role: offer.isDestructive ? .destructive : nil
+                        role: offer.isDestructive ? .destructive : nil, hasOwnGround: true
                     ) {
                         card.choose(offer.action)
                     }
@@ -134,12 +138,23 @@ struct CardSheet: View, Unprinted {
             }
         case .report:
             SecondaryButton(
-                label: L10n.moderation_act_report_user, enabled: card.takesTap && !rests, role: .destructive
+                label: L10n.moderation_act_report_user, enabled: card.takesTap && !rests, role: .destructive,
+                hasOwnGround: true
             ) {
                 app.report(from: card)
             }
             .accessibilityIdentifier("card.report")
         }
+    }
+}
+
+/// A name that has no room in one line is broken at any letter. For words of a language the system would put a hyphen
+/// there, and it takes names for such: then it reads as another name.
+private enum NameDrawing {
+    static func unhyphenated(_ name: String) -> AttributedString {
+        var text = AttributedString(name)
+        text.languageIdentifier = "und"
+        return text
     }
 }
 
@@ -262,6 +277,62 @@ private struct RestAfterChange<Key: Equatable>: ViewModifier {
                 guard turn > 0 else { return }
                 do { try await Task.sleep(for: QuestionGate.delay) } catch { return }
                 isResting = false
+            }
+    }
+}
+
+/// The line of a sheet that says how something has ended.
+private enum SaidLine: Hashable {
+    case place
+
+    /// At the largest text it can be higher than the screen: its beginning is what is read first.
+    static func show(_ scroll: ScrollViewProxy, _ textSize: DynamicTypeSize) {
+        withAnimation { scroll.scrollTo(Self.place, anchor: textSize.isAccessibilitySize ? .top : nil) }
+    }
+}
+
+extension View {
+    /// Of the scroll view: a new `said` comes into sight. Its line has `comesIntoSight`.
+    func brings(_ said: (some Equatable)?, _ scroll: ScrollViewProxy) -> some View {
+        modifier(BringsSaid(said: said, scroll: scroll))
+    }
+
+    func comesIntoSight(_ scroll: ScrollViewProxy) -> some View { modifier(StaysInSight(scroll: scroll)) }
+}
+
+private struct BringsSaid<Said: Equatable>: ViewModifier {
+    let said: Said?
+    let scroll: ScrollViewProxy
+
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    func body(content: Content) -> some View {
+        content.onChange(of: said) { _, said in if said != nil { SaidLine.show(scroll, textSize) } }
+    }
+}
+
+/// Again when the phone was turned, if it was in sight before.
+private struct StaysInSight: ViewModifier {
+    let scroll: ScrollViewProxy
+
+    private struct Stand: Equatable {
+        let width: CGFloat
+        let isSeen: Bool
+    }
+
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var stand: Stand?
+
+    func body(content: Content) -> some View {
+        content
+            .id(SaidLine.place)
+            .onGeometryChange(for: Stand.self) { line in
+                let page = line.bounds(of: .scrollView) ?? .zero
+                return Stand(width: page.width, isSeen: page.intersects(CGRect(origin: .zero, size: line.size)))
+            } action: { new in
+                let old = stand
+                stand = new
+                if let old, old.width != new.width, old.isSeen { SaidLine.show(scroll, textSize) }
             }
     }
 }

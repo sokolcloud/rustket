@@ -9,6 +9,8 @@ public final class ReportModel: Identifiable {
     public let title: LocalizedText
     public let body: LocalizedText
     public private(set) var text = ""
+    /// A word is being composed in the field: `text` has it once it is done.
+    public var isComposing = false
     /// The field takes nothing, and the person cannot close the sheet.
     public private(set) var isSending = false
     /// Of the last try.
@@ -46,7 +48,12 @@ public final class ReportModel: Identifiable {
     public var left: Int? { ReportRules.left(text, most: most) }
 
     /// "Send" takes a tap.
-    public var maySend: Bool { calls != nil && !isSending && ReportRules.sendable(text, most: most) }
+    public var maySend: Bool { calls != nil && !isSending && (isComposing || isSendable) }
+
+    private var isSendable: Bool { ReportRules.sendable(text, most: most) }
+
+    /// Only "Cancel" may take away what somebody has typed, and nothing a report that is on its way.
+    public var mayGo: Bool { !isSending && !isComposing && text.isEmpty }
 
     /// The field after an edit of the person. Where its cursor goes, in UTF-16 units, when not all of it fitted; nil: it
     /// stays. The field shows `text` afterwards.
@@ -60,7 +67,7 @@ public final class ReportModel: Identifiable {
 
     /// Once for each tap, never again by itself.
     public func send() {
-        guard maySend, let calls else { return }
+        guard maySend, isSendable, let calls else { return }
         isSending = true
         said = nil
         let (about, text, handle) = (about, text, room?.model?.calls)
@@ -103,6 +110,7 @@ public final class ReportModel: Identifiable {
     func close() {
         calls = nil
         text = ""
+        isComposing = false
         said = nil
         say = nil
     }

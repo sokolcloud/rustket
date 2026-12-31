@@ -14,6 +14,8 @@ class SheetPage: UIViewController, UIAdaptivePresentationControllerDelegate {
     var hasCome: () -> Void = {}
     /// Whether the person may close it.
     var mayClose: () -> Bool = { true }
+    /// VoiceOver's own gesture for "close". Nil: the system answers it, by `mayClose` as a drag.
+    var escapes: (() -> Void)?
     /// It is not on screen any more.
     var gone: () -> Void = {}
     /// It is to go once nobody pulls at it.
@@ -75,6 +77,12 @@ class SheetPage: UIViewController, UIAdaptivePresentationControllerDelegate {
             self?.waiting = nil
             self?.goes()
         }
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        guard let escapes else { return super.accessibilityPerformEscape() }
+        escapes()
+        return true
     }
 
     func presentationControllerShouldDismiss(

@@ -179,6 +179,16 @@ extension Walk {
         XCTAssertTrue(isSeen, "\(what): its end is not in sight", file: file, line: line)
     }
 
+    /// It may be higher than the screen: its first words stand right under the bar.
+    func expectSaidBegins(_ what: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let isSeen = try await wait(5) {
+            guard element("card.said").exists else { return false }
+            let (top, bar) = (element("card.said").frame.minY, button("sheet.close").frame.maxY)
+            return (bar - 1...bar + 60).contains(top)
+        }
+        XCTAssertTrue(isSeen, "\(what): its beginning is not in sight", file: file, line: line)
+    }
+
     // Scrolling in a sheet
 
     /// Between its bar and the lower end of the screen, or the keyboard.

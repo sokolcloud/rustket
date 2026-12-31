@@ -493,7 +493,7 @@ private struct RoomTitle: View {
             .accessibilityValue(Text(verbatim: words.map(texts.resolve).joined(separator: ", ")))
             .accessibilityAddTraits(hasCard ? [.isHeader, .isButton] : .isHeader)
             .accessibilityHint(Text(verbatim: hasCard ? texts.resolve(L10n.room_panel_user_info) : String()))
-            .accessibilityAction { open() }
+            .doubleTap(isOn: hasCard, open)
             .accessibilityFocused($isStop)
             .accessibilityIdentifier("room.title")
         }
@@ -528,4 +528,11 @@ private struct RoomTitle: View {
     }
 
     private func open() { if model.partner != nil { acts.partner { isStop = true } } }
+}
+
+extension View {
+    /// Off, VoiceOver does not offer it either.
+    @ViewBuilder fileprivate func doubleTap(isOn: Bool, _ act: @escaping () -> Void) -> some View {
+        if isOn { accessibilityAction { act() } } else { self }
+    }
 }

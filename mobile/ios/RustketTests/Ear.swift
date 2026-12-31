@@ -16,11 +16,12 @@ enum Ear {
         /// Not their names alone: these can be done.
         var actions: [UIAccessibilityCustomAction] { object.accessibilityCustomActions ?? [] }
 
-        /// What the row does by itself, without what its menu offers and its author's card.
+        /// What the row does by itself, without what its menu offers and the cards of people.
         var own: [UIAccessibilityCustomAction] {
             actions.filter { !Ear.menu.contains($0.name) && !Ear.isCard($0) }
         }
-        var card: UIAccessibilityCustomAction? { actions.first(where: Ear.isCard) }
+        /// The author's: those of the mentioned stand before it.
+        var card: UIAccessibilityCustomAction? { actions.last(where: Ear.isCard) }
 
         /// The double tap.
         @discardableResult

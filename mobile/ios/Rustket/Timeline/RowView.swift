@@ -140,6 +140,7 @@ struct RowView: View, Unprinted {
         case .selectText: acts.choose(.selectText, row.id, atMs: row.atMs)
         case .more: acts.more(row.id, row.atMs, nil)
         case .author(let id): acts.person(.author(id), row.id)
+        case .person(let name): acts.person(.named(name), row.id)
         }
     }
 
@@ -173,24 +174,11 @@ struct RowView: View, Unprinted {
         }
     }
 
-    /// The author's gesture ends above the lines whose buttons reach over what is drawn of them.
+    /// A finger needs more height than the author's name has, and finds it over the first words of the text. Links and
+    /// buttons come first.
     private func lines(avatar: Bool = false) -> some View {
-        let all = face.parts
-        let end = all.firstIndex(where: \.isBelow) ?? all.endIndex
-        return VStack(alignment: .leading, spacing: 4) {
-            if end > all.startIndex {
-                takesAuthor(VStack(alignment: .leading, spacing: 4) { parts(all[..<end], avatar: avatar) })
-            }
-            parts(all[end...])
-        }
-    }
-
-    /// A finger needs more height than the author's name has, and finds it over the first words of the text, where a
-    /// link comes first.
-    private func takesAuthor(_ view: some View) -> some View {
         let (side, top) = (AuthorPlaces.beside, startsGroup ? 8 + air : air)
-        return
-            view
+        return VStack(alignment: .leading, spacing: 4) { parts(face.parts[...], avatar: avatar) }
             .padding(.horizontal, side)
             .padding(.top, top)
             .contentShape(.rect)
@@ -266,16 +254,6 @@ struct RowView: View, Unprinted {
             wayToThread("thread") { ThreadParts(line: line) }
         default:
             PartView(part: part, show: { acts.show(row.id) })
-        }
-    }
-}
-
-extension RowPart {
-    /// Its buttons reach over what is drawn of them, and it stands under the words.
-    fileprivate var isBelow: Bool {
-        switch self {
-        case .reactions, .thread, .failed: true
-        default: false
         }
     }
 }

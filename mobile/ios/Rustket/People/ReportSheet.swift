@@ -11,8 +11,6 @@ struct ReportSheet: View, Unprinted {
     @State private var hold = ReportFieldHold()
     @State private var rests = false
 
-    private enum Place: Hashable { case said }
-
     var body: some View {
         SheetFrame(closeName: L10n.room_timeline_cancel, closes: !report.isSending, close: close) {
             ScrollViewReader { scroll in
@@ -25,7 +23,7 @@ struct ReportSheet: View, Unprinted {
                             .accessibilityAddTraits(.isHeader)
                         Text(verbatim: texts.resolve(report.body)).whole()
                         field
-                        if let said = report.said { line(said).id(Place.said) }
+                        if let said = report.said { line(said).comesIntoSight(scroll) }
                         SubmitButton(
                             label: L10n.room_timeline_report_send, busyLabel: L10n.mobile_report_sending,
                             busy: report.isSending, enabled: report.maySend && !rests
@@ -38,9 +36,10 @@ struct ReportSheet: View, Unprinted {
                     .padding(20)
                     .frame(maxWidth: .infinity)
                 }
-                .onChange(of: report.said) { _, said in
-                    if said != nil { withAnimation { scroll.scrollTo(Place.said) } }
-                }
+                // Not interactively: with each drag UIKit says anew that the keyboard has come, and the field then
+                // scrolls back to its cursor. Behind a long text nobody would reach "Send".
+                .scrollDismissesKeyboard(.immediately)
+                .brings(report.said, scroll)
             }
         }
         // After one that failed a second tap on "Send" would send it once more.

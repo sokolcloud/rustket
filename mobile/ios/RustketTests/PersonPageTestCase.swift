@@ -112,11 +112,40 @@ class PersonPageTestCase: RoomReadingTestCase {
         unsafeBitCast(handler, to: Handler.self)(action)
     }
 
+    /// It takes no tap now, and does after a while: it has come to the place of another button.
+    func expectRest(_ id: String, line: UInt = #line) async throws {
+        XCTAssertFalse(isOn(id), "\(id) takes the second tap", line: line)
+        let start = ContinuousClock.now
+        try await waitUntil("\(id) is on", line: line) { self.isOn(id) }
+        XCTAssertGreaterThan(start.duration(to: .now), .milliseconds(200), line: line)
+    }
+
     /// The place of an element on the window that nothing of the sheet covers.
     func isInSight(_ id: String) -> Bool {
         guard let element = element(id), let view = sheet?.view else { return false }
         let frame = element.object.accessibilityFrame
         let bar = view.convert(CGRect(x: 0, y: 0, width: 1, height: 56), to: nil).maxY
         return !frame.isEmpty && frame.minY >= bar - 1 && frame.minY < stage.window.bounds.maxY
+    }
+
+}
+
+extension UIImage {
+    /// Of a picture of the window, at this point of it.
+    func color(at place: CGPoint) -> UIColor? {
+        guard let image = cgImage,
+            let one = image.cropping(
+                to: CGRect(x: (place.x * scale).rounded(), y: (place.y * scale).rounded(), width: 1, height: 1))
+        else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 4)
+        guard
+            let context = CGContext(
+                data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(one, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let parts = bytes.map { CGFloat($0) / 255 }
+        return UIColor(red: parts[0], green: parts[1], blue: parts[2], alpha: 1)
     }
 }
