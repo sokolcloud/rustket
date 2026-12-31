@@ -73,6 +73,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   outside of its sheet. "Cancel" and Back close it.
 - Android app: the same for "Send files" once you have typed a message there: the files
   and the message stay.
+- Android app: a password, an address or a passphrase that you are typing is no longer lost
+  by a drag down or a tap outside its sheet: the change of a password or an address (it has
+  a "Cancel" now), the end-to-end encryption password, its change, and the deletion of
+  your account.
 - Android app: a sheet that must stay open while a call is started or files are handed
   over can no longer slip off the screen and leave a page that takes no taps.
 - Android app: "Also send to channel", ticked or cleared while your last reply is still

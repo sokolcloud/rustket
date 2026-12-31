@@ -699,6 +699,12 @@ object SheetRules {
      */
     fun closesByGesture(busy: Boolean, text: String): Boolean = !busy && text.isBlank()
 
+    /**
+     * The same for a sheet of [secrets] or an address, whose spaces count too. It may close while it is
+     * [sending]: what was sent goes on without it and says elsewhere how it ended.
+     */
+    fun closesByGesture(sending: Boolean, secrets: List<String>): Boolean = sending || secrets.all(String::isEmpty)
+
     /** Whether a tall sheet opens at its whole height: what lies below a half one is reached neither by Tab nor surely by a screen reader. */
     fun whole(touchExploration: Boolean, keyboard: Boolean): Boolean = touchExploration || keyboard
 

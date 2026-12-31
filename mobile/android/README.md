@@ -2357,6 +2357,10 @@ it is from the window's sides (`sheetSides`).
   draws the sheet smaller and does not take that back when the closing is refused. Its Back handler is on with the
   keyboard up too: Material's goes off while the sheet is dragged below its half, and the window's callback, made anew
   then, stood above the keyboard's, so that the Back meant for the keyboard closed the sheet with its text.
+  So stay, over a typed text, the report's sheet, "Send files" and the four of secrets: the change of a password or
+  an address and the encryption's reset, the account's deletion, the passphrase and its change
+  (`SheetRules.closesByGesture`; what they are sending goes on without them, and then they close). Each has a button that closes it.
+  The status sheet does not: nearly all in it is done with one tap, and a drag is how one leaves it.
 - **What a screen saves** (`rememberSaveable`) goes by its place in the composition, and a `Scaffold`
   keeps its place's key as it was when it was made. The shell's frame is in a `key` of its own, so that
   this does not change with what stands above it (no account yet, then one): otherwise the first turn

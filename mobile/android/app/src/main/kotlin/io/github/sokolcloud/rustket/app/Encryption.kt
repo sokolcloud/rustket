@@ -134,6 +134,9 @@ class QuestionArming(private val clock: () -> Long) {
 data class UnlockOutcome(val said: LocalizedText, val detail: LocalizedText?, val clear: Boolean, val wrong: Boolean)
 
 object EncryptionRules {
+    /** Whether a gesture may close the passphrase sheet [s] ([SheetRules.closesByGesture]). */
+    fun closesByGesture(s: UnlockState): Boolean = SheetRules.closesByGesture(s.busy, listOf(s.typed.value))
+
     /** The most UTF-16 code units the passphrase field takes. */
     const val MAX_PASSPHRASE = 1024
 

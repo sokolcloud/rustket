@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -110,12 +111,19 @@ fun CredentialSheet(core: AppCore, entry: AccountEntry) {
             CredentialKind.ENCRYPTION_RESET -> R.string.e2e_account_reset_title
         },
     )
+    // Over a typed text only a button and Back close it, as the report's sheet.
+    val sheet = rememberSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || CredentialRules.closesByGesture(model.state.value) },
+    )
+    val close = { core.closeCredentials(entry.serverId) }
     AppSheet(
-        onDismissRequest = { core.closeCredentials(entry.serverId) },
+        onDismissRequest = { if (CredentialRules.closesByGesture(model.state.value)) close() },
         modifier = Modifier.sheetTitle(title),
-        sheetState = rememberSheetState(skipPartiallyExpanded = true),
+        sheetState = sheet,
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        SheetStays(sheet, !CredentialRules.closesByGesture(s), onBack = close)
         Column(
             Modifier
                 .fillMaxWidth()
@@ -137,6 +145,8 @@ fun CredentialSheet(core: AppCore, entry: AccountEntry) {
                 s.readFailure != null -> ReadFailure(s.readFailure!!, s.loading, retry)
                 else -> LoadingBar(Modifier.fillMaxWidth().padding(vertical = 16.dp))
             }
+            // Always there: also where the form gave way to a line, over what was typed before.
+            TextButton(onClick = close, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(str(R.string.app_cancel)) }
         }
     }
 }

@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,12 +84,18 @@ fun DeleteAccountSheet(core: AppCore, entry: AccountEntry) {
     // The profile screen's one write slot: another write under way holds the deletion back.
     val screen by entry.profile.state.collectAsStateWithLifecycle()
     if (!s.open) return
+    // Over a typed text only a button and Back close it, as the report's sheet.
+    val sheet = rememberSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || DeleteRules.closesByGesture(model.state.value) },
+    )
     AppSheet(
-        onDismissRequest = { core.closeDeletion(entry.serverId) },
+        onDismissRequest = { if (DeleteRules.closesByGesture(model.state.value)) core.closeDeletion(entry.serverId) },
         modifier = Modifier.sheetTitle(str(R.string.legal_delete_title)),
-        sheetState = rememberSheetState(skipPartiallyExpanded = true),
+        sheetState = sheet,
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        SheetStays(sheet, !DeleteRules.closesByGesture(s), onBack = { core.closeDeletion(entry.serverId) })
         val scroll = rememberScrollState()
         // A sheet longer than the screen (a large font) shows the warning from its start.
         val warned = s.owner != null

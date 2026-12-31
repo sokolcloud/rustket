@@ -69,6 +69,9 @@ sealed interface DeleteEnd {
 }
 
 object DeleteRules {
+    /** Whether a gesture may close the sheet of [s] ([SheetRules.closesByGesture]). */
+    fun closesByGesture(s: DeletionState): Boolean = SheetRules.closesByGesture(s.sending, listOf(s.secret))
+
     /** The label of the one field. */
     fun fieldLabel(confirm: DeletionConfirm): LocalizedText = when (confirm) {
         DeletionConfirm.PASSWORD -> text("legal.delete_password")

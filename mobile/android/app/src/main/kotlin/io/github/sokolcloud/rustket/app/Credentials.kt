@@ -123,6 +123,9 @@ data class CredentialOutcome(
 )
 
 object CredentialRules {
+    /** Whether a gesture may close the sheet of [s] ([SheetRules.closesByGesture]). */
+    fun closesByGesture(s: CredentialState): Boolean = SheetRules.closesByGesture(s.sending, CredentialField.entries.map(s.form::of))
+
     /** The most UTF-16 code units of a password field (the facade takes 1,024 bytes of UTF-8 at most). */
     const val MAX_PASSWORD = 1024
 

@@ -50,6 +50,9 @@ data class KeyRuleLine(val text: LocalizedText, val met: Boolean)
 data class ChangeOutcome(val said: LocalizedText, val detail: LocalizedText?)
 
 object KeyRules {
+    /** Whether a gesture may close the change's sheet [s] ([SheetRules.closesByGesture]). */
+    fun closesByGesture(s: ChangeState): Boolean = SheetRules.closesByGesture(s.busy, listOf(s.typed.value, s.confirm.value))
+
     /**
      * The section's offers in state [e] of a signed-in account ([signedIn]), as the facade allows
      * them (`encryption_change_passphrase`: `Ready` or `PassphraseToSave`): the change; while the

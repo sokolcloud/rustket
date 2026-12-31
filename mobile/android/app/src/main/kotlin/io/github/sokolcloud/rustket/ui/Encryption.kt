@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -264,12 +265,18 @@ fun EncryptionHost(core: AppCore, entry: AccountEntry, timed: TimedSnapshot?) {
 @Composable
 private fun ChangeSheet(model: KeysModel) {
     val s by model.change.collectAsStateWithLifecycle()
+    // Over a typed text only a button and Back close it, as the report's sheet.
+    val sheet = rememberSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || KeyRules.closesByGesture(model.change.value) },
+    )
     AppSheet(
-        onDismissRequest = model::closeChange,
+        onDismissRequest = { if (KeyRules.closesByGesture(model.change.value)) model.closeChange() },
         modifier = Modifier.sheetTitle(str(R.string.e2e_account_change_title)),
-        sheetState = rememberSheetState(skipPartiallyExpanded = true),
+        sheetState = sheet,
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        SheetStays(sheet, !KeyRules.closesByGesture(s), onBack = model::closeChange)
         Column(
             Modifier
                 .fillMaxWidth()
@@ -359,12 +366,18 @@ fun encryptionCovers(entry: AccountEntry?): Boolean {
 private fun UnlockSheet(model: EncryptionModel, insecure: Boolean, onForgot: (() -> Unit)?) {
     val s by model.unlock.collectAsStateWithLifecycle()
     val field = remember { FocusRequester() }
+    // Over a typed text only a button and Back close it, as the report's sheet.
+    val sheet = rememberSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || EncryptionRules.closesByGesture(model.unlock.value) },
+    )
     AppSheet(
-        onDismissRequest = model::closeUnlock,
+        onDismissRequest = { if (EncryptionRules.closesByGesture(model.unlock.value)) model.closeUnlock() },
         modifier = Modifier.sheetTitle(str(R.string.e2e_enter_password_title)),
-        sheetState = rememberSheetState(skipPartiallyExpanded = true),
+        sheetState = sheet,
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
     ) {
+        SheetStays(sheet, !EncryptionRules.closesByGesture(s), onBack = model::closeUnlock)
         val stop = rememberReaderStop()
         val errorStop = rememberReaderStop()
         // The texts and the field scroll; the buttons stay under them, above the keyboard (a
