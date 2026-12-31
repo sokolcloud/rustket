@@ -27,7 +27,7 @@ struct Mock {
     /// Whose answers `answer` sets, and how they come from then on. `ok` also lets go what is held.
     /// `change`: all of those behind it.
     enum Asked: String {
-        case options, login, rooms, avatars, history, read, sync, message, send
+        case options, login, rooms, avatars, history, read, sync, message, send, file
         case change, react, edit, delete, pin, star, unread
     }
     /// `lost` and `refused`: of a send or a change alone. `limit`: of the next request alone.

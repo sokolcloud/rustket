@@ -1238,7 +1238,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..30> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..30|33|34> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1301,6 +1301,10 @@ last is `stuck-<test>`.
 | `28-change-largest-ru` | dark, Russian (the longest words), the largest text: the menu from end to end, the question, the picker, who reacted, a ring, the sentence of a failure; all but the ring also on a turned phone |
 | `29-edit-light-en` | light, English: the edit of a message (below): over a draft with a quote, which is back afterwards; in the middle of the messages, where no line moves; a blank text and its question; words typed while it is saved; the sentence of each failure, without a network and while the app catches up; the message changed elsewhere meanwhile; given up unchanged and changed, by the cross and for "Quote" and "Edit" of another one; a room left with it, over a new start; two quick taps on "Save" and on the cross, and fingers that come down as "Send" becomes "Save" and the other way round |
 | `30-edit-largest-ru` | dark, Russian, the largest text: the edit's bar with the keyboard and without, of a long message too; changed elsewhere, under way and an answer that was lost; both questions; all also on a turned phone |
+| `33-pictures-light-en` | light, English, each test on a server of its own: the pictures of messages (below): from the newest to the oldest and back, each asked for once and only near the screen; a tap on the one in a quote; places that stand before their pictures come; one that failed, by an error and by a broken connection, and a tap that brings it; what is no picture; the home screen and the way back, a server that goes away and comes back; on iOS 27 "Retry" for VoiceOver |
+| `34-pictures-largest-ru` | dark, Russian (the longest words), the largest text: the same room from end to end; on a turned phone a picture that is there, one that is on its way, one that failed and one that can never be shown |
+
+31 and 32 are kept for walks that are not here yet.
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1390,6 +1394,16 @@ second finger on the edit's cross, whose place the cross of the draft's first qu
 change the app draws no animations: XCTest waits a second for their end before the next tap. A walk does not see where
 VoiceOver was sent at the beginning and the end of an edit, nor what was said: `RoomEditTests` hold that.
 
+The walks through the pictures (passes 33 and 34; `Picturing.swift`, `MockFiles.swift`) have a table of the room
+`demo-pictures`: which file a row asks for, how large it stands there, and a point of it with its colour, which tells the
+right picture, whole and in its place, from another one, a part of it and an empty place. A row is one element, but XCTest
+has what is drawn in it: the symbol in a place tells whether a picture is on its way, failed or can never be shown, and
+the row's label has to say the same. How often each file was asked for is counted by the mock (`filesAsked`), so that a
+second request, one by the clock and one for a row far away are seen, and one that a repeated tap would hide.
+Which files are asked for with nothing of their message on screen depends on how many rows the list makes ahead: none
+that is further away than the list is high. XCTest does no action of VoiceOver: the walk holds that "Retry" is the row's
+first one, `RowPictureTests` that it asks again.
+
 The walks that write (`Writing.swift`, `MockWriting.swift`) compare at the end of each test of passes 18, 21 and 22, and wherever
 something was sent in 19 and 20, what the server was sent (`expectServer`): each request with its text and whether it was
 stored, in their order, and the person's messages in the room as `rooms.history` gives them, by id, each once. `needSent`
@@ -1474,6 +1488,8 @@ instead. Nine more have a likely cause, not a proven one:
   | 28 | 9 |
   | 29 | 56 |
   | 30 | 9 |
+  | 33 | 9 |
+  | 34 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
