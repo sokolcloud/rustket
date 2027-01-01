@@ -217,12 +217,14 @@ struct Kept {
             return context != nil
         }
         guard isDrawn else { return 1 }
-        let greys = stride(from: 0, to: bytes.count, by: 4).map {
-            (Int(bytes[$0]) + Int(bytes[$0 + 1]) + Int(bytes[$0 + 2])) / 3
+        let greys: [Int] = stride(from: 0, to: bytes.count, by: 4).map { (first: Int) -> Int in
+            let (red, green, blue) = (Int(bytes[first]), Int(bytes[first + 1]), Int(bytes[first + 2]))
+            return (red + green + blue) / 3
         }
         var counts = [Int](repeating: 0, count: 256)
         for grey in greys { counts[grey] += 1 }
         let ground = counts.indices.max { counts[$0] < counts[$1] } ?? 0
-        return Double(greys.count { abs($0 - ground) > 40 }) / Double(max(greys.count, 1))
+        let inked: Int = greys.count { abs($0 - ground) > 40 }
+        return Double(inked) / Double(max(greys.count, 1))
     }
 }
