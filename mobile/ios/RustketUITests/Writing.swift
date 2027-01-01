@@ -153,6 +153,19 @@ extension Walk {
         try await needPageRest()
     }
 
+    /// Until a further try of `id`, which waits for its next one, has failed. Right after it the next is farthest away:
+    /// a message that leaves by itself takes "Send now" from under the finger, and the name of its author comes there.
+    func needNextTry(_ server: Mock.Server, _ id: String) async throws {
+        func tries() async throws -> Int { try await mock.sent(server).filter { $0.id == id }.count }
+        let (before, end) = (try await tries(), Date().addingTimeInterval(90))
+        while try await tries() == before {
+            guard Date() < end else { throw Stuck(what: "a message that waits is not tried again") }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try await needPageRest()
+        try await needWaiting(id, "cache.waiting_retry")
+    }
+
     /// "Retry" or "Send now".
     func tapRetry(of id: String) async throws {
         let retry = button("row.\(id).retry")

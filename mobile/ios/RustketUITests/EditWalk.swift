@@ -420,6 +420,7 @@ final class EditWalk: WalkCase {
         try await walk.openField()
         try await walk.write(draft)
         var (text, asked, times) = (Self.last, [Asked](), [Double?]())
+        var sent: [(text: String, stored: Bool)] = []
         var place = walk.save.coordinate(withNormalizedOffset: .zero)
         for number in 1...tries {
             try await walk.edit(room.line("own-last"), holds: text)
@@ -433,19 +434,26 @@ final class EditWalk: WalkCase {
             let pause = 1.5 + 0.4 * Double(number - 1)
             let late = try await tapUntilSaved(walk, server, place, pause: pause, draft: draft)
             try walk.note("button", "try \(number)", "the first finger after it changed \(Int(late * 1000)) ms later")
-            try await walk.needDraftBack(draft)
             if late <= soon { break }
             times.append(late)
-            // A tap that came later may have been meant for "Send".
             guard number < tries else { throw Walk.noFinger("finger after the change", soon: soon, late: times) }
+            // One that came later may have been meant for "Send": then the draft is gone, and is written again.
+            if try await walk.wait(3, { walk.typed.isEmpty }) {
+                sent.append((draft, true))
+                try await walk.expectServer(server, room.rid, sent)
+                try await walk.needDraftBack("")
+                try await walk.write(draft)
+            }
+            try await walk.needDraftBack(draft)
         }
+        try await walk.needDraftBack(draft)
         // What the tap does would come by now.
         try await walk.expectChanges(server, asked)
-        try await walk.expectServer(server, room.rid, [])
+        try await walk.expectServer(server, room.rid, sent)
         XCTAssertTrue(walk.typed == draft, "a tap meant for \"Save\" sends the draft")
         place.tap()
         try await walk.need("the same place does not send later") { walk.typed.isEmpty }
-        try await walk.expectServer(server, room.rid, [(draft, true)])
+        try await walk.expectServer(server, room.rid, sent + [(draft, true)])
     }
 
     /// Saves under a held answer, lets it go after `pause` seconds, and taps until one finger came down after the draft was

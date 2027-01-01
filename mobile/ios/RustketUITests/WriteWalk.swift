@@ -163,6 +163,7 @@ final class WriteWalk: WalkCase {
         let cut = try await walk.send("The door is open.")
         try await walk.needWaiting(cut, "cache.waiting_retry")
         try await walk.shoot("lost-01-cut")
+        try await walk.needNextTry(server, cut)
         try await walk.mock.answer(server, on: .send, how: .ok)
         try await walk.tapRetry(of: cut)
         try await walk.needSent(cut)
