@@ -138,6 +138,38 @@ final class KeysFlowTests: WritingFlowTestCase {
         try await waitUntil("open again", timeout: 30) { row("last").map(isRead) == true }
     }
 
+    /// Messages that no key of this phone opens go on saying why, also while they are tried again.
+    func testAReturnKeepsTheWordsOfWhatStaysClosed() async throws {
+        try await enterParty()
+        try await unlock()
+        let closed: [(word: String, reason: EncryptedReason, text: LocalizedText)] = [
+            ("no-key", .noKey, L10n.e2e_msg_no_key), ("broken", .keyError, L10n.e2e_msg_key_error),
+        ]
+        func reason(_ word: String) -> EncryptedReason? {
+            let row = room.newest?.rows.first { $0.id == "\(Self.party)-\(word)" }
+            guard case .encrypted(let reason)? = row?.body else { return nil }
+            return reason
+        }
+        func check(_ when: String) {
+            for (word, kept, text) in closed {
+                XCTAssertEqual(reason(word), kept, "\(word), \(when)")
+                XCTAssertEqual(placeholder(word)?.text, Texts.english.resolve(text), "\(word), \(when)")
+            }
+        }
+        try await waitUntil("tried", timeout: 30) {
+            closed.allSatisfy { reason($0.word) == $0.reason && placeholder($0.word) != nil }
+        }
+        check("before")
+        try await heldReturn(check)
+        // Until they have been tried with the new keys, and a while longer.
+        try await waitUntil("open again", timeout: 30) { row("last").map(isRead) == true }
+        let end = Date().addingTimeInterval(1)
+        while Date() < end {
+            check("tried again")
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+
     func testAReturnWithoutThePasswordRestsTheButtonsAlone() async throws {
         try await enterParty()
         let words = keys.banner?.text
