@@ -1585,9 +1585,13 @@ fn an_id_the_server_has_already_is_found_by_the_next_process() {
     });
     w.killed();
     drop((room, r));
+    // Not before the room is open: its page does not have the message.
+    let gate = Gate::new();
+    w.mock.route("POST", SEND, refused().held(&gate));
     w.mock.reopen();
     let r = w.run();
     let (room, _obs) = look_at(&r, QUIET);
+    gate.open();
     wait_until("sent", || is_sent(&room.snapshot(), &id));
     assert_eq!(w.sends(&id), 1);
 }

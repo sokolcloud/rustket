@@ -31,6 +31,32 @@ struct User {
     limited: AtomicBool,
 }
 
+impl User {
+    /// The answer to one `/me`, as the user is now.
+    fn reply(self: &Arc<Self>) -> Reply {
+        if self.limited.load(Ordering::SeqCst) {
+            return Reply::rate_limited(60_000);
+        }
+        let status = *self.status.lock().unwrap();
+        let roles = if self.maker.load(Ordering::SeqCst) {
+            json!(["user", "maker"])
+        } else {
+            json!(["user"])
+        };
+        let me = json!({"_id": UID, "username": "alice", "name": *self.name.lock().unwrap(),
+                        "roles": roles, "status": status, "statusDefault": status,
+                        "active": true, "success": true});
+        let counted = self.clone();
+        let reply = Reply::json(200, me).then(move || {
+            counted.answered.fetch_add(1, Ordering::SeqCst);
+        });
+        match &*self.held.lock().unwrap() {
+            Some(gate) => reply.held(gate),
+            None => reply,
+        }
+    }
+}
+
 /// The mock with its user, a role "maker" that may create channels, and
 /// `rooms.get` in the hand of the test.
 struct Scene {
@@ -59,27 +85,11 @@ impl Scene {
         });
         let u = user.clone();
         mock.route_fn("GET", "/api/v1/me", move |_| {
+            let reply = u.reply();
+            // Last: a test that sees the count changes the user, and lets
+            // later requests go, which must not reach this one.
             u.asked.fetch_add(1, Ordering::SeqCst);
-            if u.limited.load(Ordering::SeqCst) {
-                return Reply::rate_limited(60_000);
-            }
-            let status = *u.status.lock().unwrap();
-            let roles = if u.maker.load(Ordering::SeqCst) {
-                json!(["user", "maker"])
-            } else {
-                json!(["user"])
-            };
-            let me = json!({"_id": UID, "username": "alice", "name": *u.name.lock().unwrap(),
-                            "roles": roles, "status": status, "statusDefault": status,
-                            "active": true, "success": true});
-            let counted = u.clone();
-            let reply = Reply::json(200, me).then(move || {
-                counted.answered.fetch_add(1, Ordering::SeqCst);
-            });
-            match &*u.held.lock().unwrap() {
-                Some(gate) => reply.held(gate),
-                None => reply,
-            }
+            reply
         });
         let may = json!([{"_id": "create-c", "roles": ["maker"],
                           "_updatedAt": "2024-01-01T00:00:00.000Z"}]);
