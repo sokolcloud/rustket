@@ -328,6 +328,7 @@ class PlacedListController<Line: PlacedLine>: UIViewController, UICollectionView
             frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: layout))
         list.delegate = self
         list.accessibilityIdentifier = identifier
+        list.passesUnderBar()
         // Under the lines and as large as the list: it covers the strip's place too.
         let place = TouchWatch.Place()
         place.touches.held = { [weak self, weak place] point in

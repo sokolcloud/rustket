@@ -47,8 +47,8 @@ actor RowBuilder {
         rows = next
         var lines = TimelineLines.of(
             snapshot.rows, divider: snapshot.thread == nil ? divider : nil, zone: setting.zone, now: setting.now(),
-            look: TimelineLine.look(ofRows: generation), values: next, parent: snapshot.thread?.parent,
-            instead: ThreadParent.of(snapshot))
+            years: context.formats.calendar, look: TimelineLine.look(ofRows: generation), values: next,
+            parent: snapshot.thread?.parent, instead: ThreadParent.of(snapshot))
         lines.loaded = LoadedRows(messages)
         return lines
     }

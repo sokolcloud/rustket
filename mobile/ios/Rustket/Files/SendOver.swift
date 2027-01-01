@@ -29,7 +29,7 @@ final class SendOver {
     private var hasCome = false
     /// How often it is still looked for while it is not.
     private var looks = 0
-    private var shown: HostedPage?
+    private var shown: SendPage?
     private var watch: Task<Void, Never>?
     /// The field had the keyboard before the button was touched. It gets it back at the end of all that follows.
     private var hadKeyboard = false
@@ -137,7 +137,11 @@ final class SendOver {
         let isWanted = model?.sheet.isOpen == true && !isAway
         if let shown {
             if shown.isShown {
-                if !isWanted { shown.goes() }
+                // What was chosen while it leaves gets a sheet of its own.
+                if !isWanted || shown.look.isOver {
+                    shown.look.isOver = true
+                    shown.goes()
+                }
                 return look()
             }
             self.shown = nil
@@ -161,15 +165,17 @@ final class SendOver {
         weak var page: SendPage?
     }
 
-    private func made(_ model: RoomModel, _ texts: Texts) -> HostedPage {
+    private func made(_ model: RoomModel, _ texts: Texts) -> SendPage {
         let sheet = model.sheet
         let box = PageBox()
+        let look = SendLook()
         let next = SendPage(
-            SendSheetView(sheet: sheet, sizes: sizes) { box.page?.isModalInPresentation = $0 }
+            SendSheetView(sheet: sheet, look: look, sizes: sizes) { box.page?.isModalInPresentation = $0 }
                 .environment(\.texts, texts),
             id: "send.sheet", isWhole: true,
             isWanted: { [weak self] in box.page != nil && self?.shown === box.page },
             closed: {})
+        next.look = look
         next.pulledDown = { [weak sheet] in sheet?.close() }
         box.page = next
         return next
@@ -227,7 +233,10 @@ final class SendOver {
         watch?.cancel()
         opening?.cancel()
         letGo()
-        if let shown { RoomOver.leave(shown, keepsAsking: true) }
+        if let shown {
+            shown.look.isOver = true
+            RoomOver.leave(shown, keepsAsking: true)
+        }
         (shown, opening) = (nil, nil)
     }
 }

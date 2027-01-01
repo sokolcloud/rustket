@@ -44,6 +44,28 @@ final class RoomFormatsTests: XCTestCase {
         XCTAssertTrue(text(.ru, .zeroToTwentyThree, before: 30 * day).contains("нояб"))
     }
 
+    func testADayHasItsYearOnlyWhenAsked() {
+        let words: [TextLanguage: [String]] = [
+            .en: ["December 21", "December 21, 2026"], .ru: ["21 декабря", "21 декабря 2026 г."],
+            .es: ["21 de diciembre", "21 de diciembre de 2026"], .th: ["21 ธันวาคม", "21 ธันวาคม 2026"],
+            .zh: ["12月21日", "2026年12月21日"],
+        ]
+        for language in TextLanguage.allCases {
+            let formats = formats(language, .zeroToTwentyThree)
+            let days = [false, true].map {
+                formats.day(now, hasYear: $0).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            }
+            XCTAssertEqual(days, words[language], "\(language)")
+        }
+        let british = RoomFormats(
+            .en, zone: .gmt, phone: Locale(identifier: "en_GB"), calendar: Calendar(identifier: .gregorian))
+        XCTAssertEqual(british.day(now, hasYear: false), "21 December")
+        // The day and the month are those of the phone's calendar.
+        let hebrew = RoomFormats(
+            .en, zone: .gmt, phone: Locale(identifier: "en_GB"), calendar: Calendar(identifier: .hebrew))
+        XCTAssertEqual(hebrew.day(now, hasYear: false), "11 Tevet")
+    }
+
     func testSavedRoomsOfAnotherDayHaveTheirDate() {
         for language in TextLanguage.allCases {
             let formats = formats(language, .zeroToTwentyThree)

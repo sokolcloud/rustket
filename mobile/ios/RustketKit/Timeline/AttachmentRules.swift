@@ -116,7 +116,7 @@ public enum AttachmentRules {
             return .quote(
                 QuoteLook(
                     author: SpokenRules.said(author), linkHost: inBrackets(host),
-                    time: tsMs.flatMap(context.formats.stamp),
+                    time: tsMs.flatMap(context.recent),
                     text: rich(text, in: context, budget: &budget), messageId: messageId.flatMap(SpokenRules.said)))
         case .card(let title, let link, let author, let text, let host):
             return card(title: title, link: link, host: host, source: author, budget: &budget) {

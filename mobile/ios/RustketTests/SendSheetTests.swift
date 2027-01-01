@@ -148,6 +148,7 @@ final class SendSheetTests: SendFilesStageCase {
         try await choose("a.jpg", "b.jpg")
         try await sheetIsThere()
         try await waitUntil("both files") { self.part("send.file.2") != nil }
+        try expectAnEdge(try XCTUnwrap(scrollView(in: sheets[0].view)))
         XCTAssertTrue(part("send.file.1")?.label.contains("a.jpg") == true)
         XCTAssertEqual(
             part("send.file.2.remove")?.label, texts.resolve(L10n.mobile_send_files_remove(name: "b.jpg")))

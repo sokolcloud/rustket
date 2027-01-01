@@ -49,6 +49,7 @@ struct AccountScreen: View {
                 }
                 .accessibilityIdentifier("home.remove")
             }
+            AppVersionLine()
         }
         .navigationTitle(Text(verbatim: texts.resolve(L10n.account_title)))
         .navigationBarTitleDisplayMode(.inline)
@@ -75,6 +76,18 @@ struct AccountScreen: View {
                     .accessibilityIdentifier("home.username")
             }
         }
+    }
+}
+
+/// Which build of the app this is, for a report. A long press copies it.
+private struct AppVersionLine: View {
+    var body: some View {
+        Text(verbatim: AppVersion.line(Bundle.main.infoDictionary ?? [:]))
+            .font(.footnote)
+            .foregroundStyle(Color(.secondaryText))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("home.build")
     }
 }
 

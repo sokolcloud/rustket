@@ -352,7 +352,7 @@
     "mobile.add_server.link_notice": "A link points to %{server}, which is not added yet.",
     "mobile.add_server.open_existing": "Open it",
     "mobile.add_server.probing": "Checking the server…",
-    "mobile.add_server.version": "Version %{version}",
+    "mobile.add_server.version": "Server version %{version}",
     "mobile.add_server.version_unknown": "The server does not report its version.",
     "mobile.admin.not_connected": "Not connected to the server: nothing was changed.",
     "mobile.age.adults_body": "%{store} says that the person who uses this device is under 18. Rustket is offered to people of 18 and over, so it stays closed.",

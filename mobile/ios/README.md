@@ -213,7 +213,7 @@ Rules:
 
 `HomeStack` is a `NavigationStack` over `AppModel.places`; the list, a room's page (`RoomScreen`) and
 "My account" (`AccountScreen`) are its screens. "My account" is behind one's own avatar in the bar and holds
-who is signed in, the connection, "Mark rooms as read", "Log out" and "Remove workspace". The stack is a
+who is signed in, the connection, "Mark rooms as read", "Log out", "Remove workspace" and the app's version. The stack is a
 `PageStack`: other pages can be lost while something else moves, and SwiftUI does not ask again. iOS 26 refuses them while
 an alert comes or the search field opens ("the navigation stack will not be updated" in its log); under a finger that has
 the page half-way back both systems lose them (a link answers just then); iOS 27 does so in other movements too. So the
@@ -326,8 +326,9 @@ lines of 78 "-" or "=" are headings, shown without these lines. Text can be sele
   While the question whether to leave stands, the link waits: after "Cancel" it leads to its room, after a "yes" only
   when that is in another workspace.
 - Dates follow the phone's region, calendar and 12 or 24 hours in the app's language (`RoomFormats`): in
-  Thailand the year is a Buddhist one. Which day is "Yesterday" is counted in the Gregorian calendar. The
-  time is read again every minute and at each return.
+  Thailand the year is a Buddhist one. Which day is "Yesterday" is counted in the Gregorian calendar. The day
+  between the messages has its year only when that is not the current one of the phone's calendar (`DayRules`), and a
+  quote of a message of today says the time alone (`RowContext.recent`). The time is read again every minute and at each return.
 - `mobile/rules/room-list.json` holds cases of these rules that Android's tests read too. The folder is a
   resource of `RustketKitTests`, under the name `rules`; an unknown member or word fails the test.
 - Nothing of a room reaches a log, a printed value or a test's failure: models and types that carry a row have
@@ -596,6 +597,11 @@ there are and what stays in place, the views only draw.
     one on its way for 10 seconds that the app is in front, and sends one away that comes after its room has gone.
     `RoomModel.isUnderSystem` says meanwhile that the room is covered. A pull closes the
     sheet only when neither files nor words would be lost.
+  - What the sheet draws is a copy (`SendLook`): from the tap on "Send", or on "Cancel", until it has left the screen it
+    looks as at the tap, whatever the core has taken meanwhile. A sheet that stays shows the files that did not go, with
+    why. While it sends nothing can be typed, and the field is not switched off for that: its keyboard would go before
+    the sheet. One that has been told to go is told so until it has gone (`SendLook.isOver`); what is chosen meanwhile
+    gets a new one.
   - The strip is the uppermost part of `ComposerView`, with a field or without, a third of the page's height at most.
     It gives way to the field, its line and one row of the list. `UploadShare` alone moves with a word of progress, so
     that only that line is drawn anew. Its buttons rest after each change of the lines, and so do those in the list.
@@ -658,6 +664,10 @@ there are and what stays in place, the views only draw.
 - **The line that was gone to** is lit for three seconds (`ReadingModel.lit`): the ground of its cell, by the line's id
   and never by the cell, so that nothing moves and a row made anew stays lit. `TimelineCell.strength` is as much
   accent as leaves every colour of the words 4.5:1. It fades, but not with Reduce Motion.
+- **The lines that lead to a thread** are 44 points high for a finger and take less of the layout (`WayRoom`): the one
+  under a message lies over the lower edge of its last words, unless something in them can be tapped, and what is empty
+  above and below its own words is the same for the eye. "Replied in a thread" stands above picture and name of its
+  message, at the edge of the text, and between the two the finger's areas end at each other.
 - A covered spoiler is a bar as long as at most twenty letters; the row is 44 points high at least while one is covered.
 - **A message that did not go out** (`FailedParts`) says so and why, or that it may have been sent, with another symbol.
   Below stand "Retry" and "Discard", each 44 points high and wide at least, at accessibility sizes under each other. Where
@@ -760,6 +770,11 @@ there are and what stays in place, the views only draw.
 - The rows are made anew when the language, the zone, the form of times, the reader or the day changes.
 - Before iOS 26 the bars of the rooms and of a room always have their ground (`barWithGround`). Not seen: there is no
   such simulator here.
+- On iOS 26 whatever goes under a bar, in a page or in a sheet, has the system's hard edge there
+  (`passesUnderBar`): by itself that system only dims what passes there, words could be read through the title, and a
+  photo turned the title white. What stands in for that edge while the list is moved (`WritingController.upperCover`)
+  has its colour there, or the bar would blink, and it stays where a strip stands below the bar: the system's edge ends
+  above the strip, and words could be read between the two. iOS 27 is left as it is.
 - Known: on a turned phone at the largest text the strip has no room and is not shown.
 - The list's last lines can be higher than the screen. Where they leave the newest message no room at the list's end,
   the reason ends where the free area does, exactly as without the note, which is reached by scrolling; where the reason
@@ -931,6 +946,7 @@ What the walks find on the pages by its identifier:
 | `thread.parent.loading`, `thread.parent.retry` | in place of a thread's first message |
 | `thread.replies` | the line with the number of the replies, under the first message; `timeline.retry` and `timeline.older` stand in it as in a room |
 | `row.<message id>.thread`, `row.<message id>.inThread` | the ways to the thread, within a row of the room: "3 replies" under a message, and "Replied in a thread" over a reply |
+| `home.version`, `home.build` | in "My account": the server's version, and at the end of the page the app's own with its build ("Rustket 0.7.0 (7)", `AppVersion`); a long press copies it |
 | `home.missing` | in "My account": what this version cannot do |
 | `home.keys`, `home.keys.act` | in "My account": the state of the encryption, and its button |
 | `home.notices`, `notices.<n>`, `notices.loading` | the way to the third-party notices in "My account"; their blocks, from 0, and the ring of a file that takes long |
@@ -1766,7 +1782,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   the list of the rooms (`RoomCollectionTests`: changes; `RoomScrollTests`: touches, scrolls, a pulled list;
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
   a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to
-  do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowPictureTests`:
+  do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowThreadLinesTests`: the ways to a thread; `RowPictureTests`:
   the pictures of messages in a list; `RoomMessagePicturesTests`: their loader in the app; `ViewerWaysTests`,
   `ViewerPageTests`, `ViewerShareTests`: the picture viewer; `ViewerMovingTests`: its moving pictures, and with
   `TEST_RUNNER_RUSTKET_MOVING_FILES=<folder>` those files in the player; `ViewerPictureSheetTests`: its states, only with

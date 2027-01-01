@@ -39,6 +39,23 @@ final class WritingPageTests: WritingTestCase {
         XCTAssertEqual(list.contentInset.bottom, page.composer.bounds.height + 20)
     }
 
+    /// The edge of iOS 26 ends above a strip that stands below the bar.
+    func testNoWordsBetweenTheBarAndAStrip() async throws {
+        try await open()
+        func isCovered() -> Bool {
+            let end = page.view.safeAreaInsets.top
+            return page.view.subviews.contains { view in
+                view is UIVisualEffectView && !view.isHidden && view.frame.minY == 0 && abs(view.frame.maxY - end) < 0.5
+            }
+        }
+        page.cover(top: 30, bottom: 0)
+        try await rest()
+        if #available(iOS 27, *) { XCTAssertFalse(isCovered()) } else { XCTAssertTrue(isCovered()) }
+        page.cover(top: 0, bottom: 0)
+        try await rest()
+        XCTAssertFalse(isCovered())
+    }
+
     // 9b
 
     func testWhatIsCoveredIsNotRead() async throws {

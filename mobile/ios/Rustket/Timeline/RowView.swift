@@ -65,7 +65,7 @@ struct RowView: View, Unprinted {
             } else {
                 message
                     .padding(.horizontal, 12)
-                    .padding(.top, startsGroup ? 8 + air : air)
+                    .padding(.top, top)
                     .padding(.bottom, air)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -148,18 +148,37 @@ struct RowView: View, Unprinted {
         }
     }
 
-    @ViewBuilder private var message: some View {
+    /// Over a reply its thread, so that picture and name stand beside each other as in every message.
+    private var message: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if case .inThread(let text)? = face.parts.first {
+                wayToThread("inThread", room: .overReply(top: top)) { InThreadParts(text: text) }
+                    .padding(.leading, textSize.isAccessibilitySize ? 0 : AuthorAvatar.side + Self.besideAvatar)
+                written(face.parts.dropFirst(), below: 0)
+            } else {
+                written(face.parts[...], below: top)
+            }
+        }
+    }
+
+    private static let besideAvatar: CGFloat = 12
+
+    /// What the row leaves empty at its top.
+    private var top: CGFloat { startsGroup ? 8 + air : air }
+
+    /// `below`: so far above the first line a finger still finds the author.
+    @ViewBuilder private func written(_ parts: ArraySlice<RowPart>, below: CGFloat) -> some View {
         let header = header
         if textSize.isAccessibilitySize {
             // Beside the avatar large words would have no room: only the name stands there.
-            lines(avatar: true)
+            lines(parts, below: below, avatar: true)
                 // Without a name nothing is free but the margin.
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .topTrailing) {
                     if header == nil { ring(side: 12, isFramed: false).offset(x: 12, y: 4) }
                 }
         } else {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: Self.besideAvatar) {
                 if let header {
                     let more = AuthorPlaces.more(around: AuthorAvatar.side)
                     avatar(header.author)
@@ -173,16 +192,16 @@ struct RowView: View, Unprinted {
                         .overlay(alignment: .top) { ring(side: 16, isFramed: false).offset(y: 3) }
                         .comesAtOnce()
                 }
-                lines().whole()
+                lines(parts, below: below).whole()
             }
         }
     }
 
     /// A finger needs more height than the author's name has, and finds it over the first words of the text. Links and
     /// buttons come first.
-    private func lines(avatar: Bool = false) -> some View {
-        let (side, top) = (AuthorPlaces.beside, startsGroup ? 8 + air : air)
-        return VStack(alignment: .leading, spacing: 4) { parts(face.parts[...], avatar: avatar) }
+    private func lines(_ parts: ArraySlice<RowPart>, below top: CGFloat, avatar: Bool = false) -> some View {
+        let side = AuthorPlaces.beside
+        return VStack(alignment: .leading, spacing: WayRoom.between) { self.parts(parts, avatar: avatar) }
             .padding(.horizontal, side)
             .padding(.top, top)
             .contentShape(.rect)
@@ -215,8 +234,14 @@ struct RowView: View, Unprinted {
             } else if case .reactions(let reactions) = parts[index] {
                 // Room for the finger: at the row's ends all of it, else what the parts' distance leaves.
                 self.reactions(reactions)
-                    .padding(.top, index == face.parts.startIndex ? ReactionsView.reach : 0)
-                    .padding(.bottom, index == face.parts.endIndex - 1 ? ReactionsView.reach : ReactionsView.reach - 4)
+                    .padding(.top, index == parts.startIndex ? ReactionsView.reach : 0)
+                    .padding(
+                        .bottom,
+                        index == parts.endIndex - 1 ? ReactionsView.reach : ReactionsView.reach - WayRoom.between)
+            } else if case .thread(let line) = parts[index] {
+                let room = WayRoom.underMessage(
+                    after: index == parts.startIndex ? nil : parts[index - 1], isLast: index == parts.endIndex - 1)
+                wayToThread("thread", room: room) { ThreadParts(line: line) }
             } else {
                 part(parts[index])
             }
@@ -233,16 +258,22 @@ struct RowView: View, Unprinted {
         }
     }
 
-    /// The whole line is the button.
-    private func wayToThread(_ name: String, @ViewBuilder words: () -> some View) -> some View {
+    /// The whole line is the button, and it reaches into the room that its neighbours leave.
+    private func wayToThread(_ name: String, room: WayRoom, @ViewBuilder words: () -> some View) -> some View {
         Button {
             act(.openThread)
         } label: {
             words()
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.top, room.top)
+                .padding(.bottom, room.bottom)
+                .frame(maxWidth: .infinity, minHeight: WayRoom.finger - room.above - room.below, alignment: .leading)
+                .padding(.top, room.above)
+                .padding(.bottom, room.below)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .padding(.top, -room.above)
+        .padding(.bottom, -room.below)
         .accessibilityIdentifier("row.\(row.id).\(name)")
     }
 
@@ -252,13 +283,50 @@ struct RowView: View, Unprinted {
             HeaderParts(header: header, id: row.id, places: author)
         case .failed(let line):
             FailedParts(line: line, id: row.id, isRetrying: isRetrying) { acts.act($0, on: row) }
-        case .inThread(let text):
-            wayToThread("inThread") { InThreadParts(text: text) }
-        case .thread(let line):
-            wayToThread("thread") { ThreadParts(line: line) }
         default:
             PartView(part: part, show: { acts.show(row.id) })
         }
+    }
+}
+
+/// The room of a line that leads to a thread. A finger needs 44 points; so much height the line would take from the
+/// layout only where another place to tap is right beside it.
+struct WayRoom: Equatable {
+    static let finger: CGFloat = 44
+    /// Between two parts of a message.
+    static let between: CGFloat = 4
+    /// Empty above and below its words as far as the eye sees, the next message's top included.
+    private static let gap: CGFloat = 14
+    /// So far it lies over words that nobody can tap. The author's name, which a finger finds over the first words,
+    /// leaves that much of a single line.
+    private static let overWords: CGFloat = 8
+
+    /// So far a finger finds it beyond its place in the layout.
+    var above: CGFloat
+    var below: CGFloat
+    /// Empty beside its words, in the layout.
+    var top: CGFloat
+    var bottom: CGFloat
+
+    /// Over a reply, `top` below the row's edge. The author's name follows, or the words.
+    static func overReply(top: CGFloat) -> WayRoom {
+        // The row before ends with the air that a group's follower begins with.
+        WayRoom(above: top, below: 0, top: max(0, gap - 2 - top), bottom: gap)
+    }
+
+    /// Under a message, at the end of its row or not. `after`: the part above it.
+    static func underMessage(after: RowPart?, isLast: Bool) -> WayRoom {
+        let above: CGFloat =
+            switch after {
+            // They reach down to it, and the first line has nothing above.
+            case .reactions?, nil: 0
+            case .text(let text)? where !text.blocks.contains(where: { $0.runs.contains { $0.tap != nil } }):
+                between + overWords
+            case .placeholder?, .note?, .warning?, .marks?: between + overWords
+            default: between
+            }
+        // Below the last line of the message no finger is asked for.
+        return WayRoom(above: above, below: isLast ? 0 : between, top: gap - between, bottom: 2)
     }
 }
 

@@ -29,7 +29,7 @@ final class AttachmentRulesTests: XCTestCase {
         XCTAssertEqual(nodes[1...3].map { $0.file?.details }, ["3.8 MB · MP3", "2.4 MB · MP4", "2.4 MB · PDF"])
         let quote = try XCTUnwrap(nodes[4].quote)
         XCTAssertEqual(quote.author, "Priya")
-        XCTAssertEqual(quote.time, "21 Dec 2026 at 10:30")
+        XCTAssertEqual(quote.time, "10:30")
         XCTAssertEqual(quote.text.plain, "quoted")
         XCTAssertEqual(quote.messageId, "q1")
         let card = try XCTUnwrap(nodes[5].card)
@@ -44,6 +44,17 @@ final class AttachmentRulesTests: XCTestCase {
         XCTAssertNil(preview.source)
         XCTAssertEqual(preview.text.plain, "About it")
         XCTAssertEqual(nodes[7].look, .removed("File removed"))
+    }
+
+    func testAQuoteOfAnotherDayHasItsDate() {
+        let day: Int64 = 86_400_000
+        func time(_ now: Int64) -> String? {
+            RowValue(R.row(R.plain(""), attachments: [R.quote()]), in: R.context(now: now))
+                .face(startsGroup: true).attachments[0].quote?.time
+        }
+        XCTAssertEqual(time(R.at), "10:30")
+        XCTAssertEqual(time(R.at + day), "21 Dec 2026 at 10:30")
+        XCTAssertEqual(time(R.at - day), "21 Dec 2026 at 10:30")
     }
 
     func testWhatTheServerLeftOutHasNoPlace() throws {

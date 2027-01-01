@@ -352,7 +352,7 @@
     "mobile.add_server.link_notice": "Ссылка ведёт на %{server}, которого ещё нет в списке.",
     "mobile.add_server.open_existing": "Открыть",
     "mobile.add_server.probing": "Проверка сервера…",
-    "mobile.add_server.version": "Версия %{version}",
+    "mobile.add_server.version": "Версия сервера %{version}",
     "mobile.add_server.version_unknown": "Сервер не сообщает свою версию.",
     "mobile.admin.not_connected": "Нет соединения с сервером: ничего не изменено.",
     "mobile.age.adults_body": "По данным %{store}, этим устройством пользуется человек младше 18 лет. Rustket предназначен для людей от 18 лет, поэтому приложение остаётся закрытым.",

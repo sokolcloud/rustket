@@ -79,6 +79,7 @@ private struct NoticesText: View {
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity)
         }
+        .passesUnderBar()
     }
 }
 

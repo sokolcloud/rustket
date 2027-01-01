@@ -5,12 +5,14 @@ import RustketCore
 /// 12 or 24 hours.
 public struct RowFormats: Equatable, Sendable, Unprinted {
     let zone: TimeZone
+    let calendar: Calendar
     private let locale: Locale
     private let timeStyle: Date.FormatStyle
     private let stampStyle: Date.FormatStyle
 
     public init(locale: Locale, calendar: Calendar, zone: TimeZone) {
         self.zone = zone
+        self.calendar = calendar
         self.locale = locale
         timeStyle = Date.FormatStyle(
             date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: zone)

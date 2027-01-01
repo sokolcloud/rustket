@@ -15,6 +15,13 @@ mobile.ios.terms.point_tools:
   es: "Puedes bloquear usuarios en los mensajes directos e ignorarlos en las salas."
   th: "คุณสามารถบล็อกผู้ใช้ในข้อความส่วนตัว และเพิกเฉยผู้ใช้ในห้อง"
   zh: "你可以在私信中屏蔽用户，并在房间中忽略用户。"
+# "My account" says the app's own version too: this one is the server's.
+mobile.ios.add_server.version:
+  en: "Server version %{version}"
+  ru: "Версия сервера %{version}"
+  es: "Versión del servidor %{version}"
+  th: "เวอร์ชันของเซิร์ฟเวอร์ %{version}"
+  zh: "服务器版本 %{version}"
 # The sign-in window lies over the app; closing it brings the panel with these.
 mobile.ios.login.pending_link:
   en: "The sign-in window is closed. Open it again to go on."

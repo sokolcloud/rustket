@@ -22,6 +22,7 @@ struct DisplaySheet: View {
                 choices(L10n.sidebar_menu_sort, PrefsRules.sorts, \.order, text: PrefsRules.text, id: Self.id)
                 choices(L10n.settings_names, PrefsRules.names, \.names, text: PrefsRules.text, id: Self.id)
             }
+            .passesUnderBar()
             .navigationTitle(Text(verbatim: texts.resolve(L10n.mobile_rooms_view_title)))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

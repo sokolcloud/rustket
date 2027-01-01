@@ -63,6 +63,8 @@ final class RoomCollectionTests: XCTestCase {
             })
     }
 
+    func testNoWordsCanBeReadUnderTheBar() async throws { try expectAnEdge(view) }
+
     /// The first line wholly below the bar, and where it stands on screen.
     private func top() throws -> (path: IndexPath, key: AnyHashable, y: CGFloat) {
         let bar = view.adjustedContentInset.top

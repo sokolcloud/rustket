@@ -65,6 +65,7 @@ mobile.add_server.probing:
   es: "Comprobando el servidor…"
   th: "กำลังตรวจสอบเซิร์ฟเวอร์…"
   zh: "正在检查服务器…"
+# The iPhone has its own wording, mobile.ios.add_server.version in ios.yml: change both.
 mobile.add_server.version:
   en: "Version %{version}"
   ru: "Версия %{version}"

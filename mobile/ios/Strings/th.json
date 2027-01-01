@@ -352,7 +352,7 @@
     "mobile.add_server.link_notice": "ลิงก์ชี้ไปที่ %{server} ซึ่งยังไม่ได้เพิ่มไว้",
     "mobile.add_server.open_existing": "เปิดเวิร์กสเปซนี้",
     "mobile.add_server.probing": "กำลังตรวจสอบเซิร์ฟเวอร์…",
-    "mobile.add_server.version": "เวอร์ชัน %{version}",
+    "mobile.add_server.version": "เวอร์ชันของเซิร์ฟเวอร์ %{version}",
     "mobile.add_server.version_unknown": "เซิร์ฟเวอร์ไม่ได้แจ้งเวอร์ชัน",
     "mobile.admin.not_connected": "ไม่ได้เชื่อมต่อกับเซิร์ฟเวอร์ ไม่มีการเปลี่ยนแปลงใด ๆ",
     "mobile.age.adults_body": "%{store} แจ้งว่าผู้ที่ใช้อุปกรณ์นี้อายุต่ำกว่า 18 ปี Rustket มีไว้สำหรับผู้ที่มีอายุ 18 ปีขึ้นไป แอปจึงยังปิดอยู่",

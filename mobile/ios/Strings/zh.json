@@ -352,7 +352,7 @@
     "mobile.add_server.link_notice": "链接指向尚未添加的 %{server}。",
     "mobile.add_server.open_existing": "打开该工作区",
     "mobile.add_server.probing": "正在检查服务器…",
-    "mobile.add_server.version": "版本 %{version}",
+    "mobile.add_server.version": "服务器版本 %{version}",
     "mobile.add_server.version_unknown": "服务器未报告其版本。",
     "mobile.admin.not_connected": "未连接到服务器：未做任何更改。",
     "mobile.age.adults_body": "%{store} 显示此设备的使用者未满 18 岁。Rustket 面向 18 岁及以上的用户，因此应用保持关闭。",

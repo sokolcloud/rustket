@@ -64,12 +64,12 @@ final class RowSpokenTests: XCTestCase {
         XCTAssertEqual(label(R.file(media: .audio, size: nil)), "Audio, report.pdf")
         XCTAssertEqual(label(R.image(size: nil, encrypted: true)), "Encrypted file, Image, cat.png")
         XCTAssertEqual(
-            label(R.quote(), R.removed(depth: 1)), "Quote of Priya, 21 Dec 2026 at 10:30\nquoted\nFile removed")
+            label(R.quote(), R.removed(depth: 1)), "Quote of Priya, 10:30\nquoted\nFile removed")
         XCTAssertEqual(label(R.quote(author: "", atMs: nil)), "Quote\nquoted")
         XCTAssertEqual(label(R.preview()), "A page, Example\nAbout it")
         XCTAssertEqual(
             label(R.quote(id: nil, host: "b.example")),
-            "Quote of Priya, (b.example), 21 Dec 2026 at 10:30\nquoted")
+            "Quote of Priya, (b.example), 10:30\nquoted")
         XCTAssertEqual(label(R.quote(author: "", id: nil, atMs: nil, host: "b.example")), "Quote, (b.example)\nquoted")
         let card = R.card(title: "a.example", link: "https://b.example/", author: "CI", host: "b.example")
         XCTAssertEqual(label(card), "a.example, (b.example), CI")
@@ -246,12 +246,12 @@ final class RowSpokenTests: XCTestCase {
             [
                 RowAction(name: "Jump to message (Priya)", kind: .goToQuoted("q1")),
                 RowAction(name: "Jump to message (Sam)", kind: .goToQuoted("q2")),
-                RowAction(name: "Jump to message (21 Dec 2026 at 10:30)", kind: .goToQuoted("q3")),
+                RowAction(name: "Jump to message (10:30)", kind: .goToQuoted("q3")),
                 RowAction(name: "Jump to message", kind: .goToQuoted("q4")),
             ])
         XCTAssertEqual(spoken.ways.count, 5)
         XCTAssertLessThan(spoken.ways[4].name.count, 130)
-        XCTAssertTrue(spoken.label.contains("\nQuote, 21 Dec 2026 at 10:30\nQuote\n"))
+        XCTAssertTrue(spoken.label.contains("\nQuote, 10:30\nQuote\n"))
     }
 
     func testNoTwoActionsHaveTheSameName() {
@@ -269,8 +269,8 @@ final class RowSpokenTests: XCTestCase {
             spoken(R.row(R.rich(text), attachments: quotes)).ways.map(\.name),
             [
                 "Link: Jump to message (Ann)", "Link: here", "Link: here 2", "Link: here 2 2",
-                "Jump to message (Sam, 21 Dec 2026 at 10:30)", "Jump to message (Sam, 21 Dec 2026 at 11:30)",
-                "Jump to message (Sam, 21 Dec 2026 at 11:30) 2", "Jump to message (Ann)", "Jump to message (Leo)",
+                "Jump to message (Sam, 10:30)", "Jump to message (Sam, 11:30)",
+                "Jump to message (Sam, 11:30) 2", "Jump to message (Ann)", "Jump to message (Leo)",
                 "Jump to message (Leo) 2",
             ])
     }

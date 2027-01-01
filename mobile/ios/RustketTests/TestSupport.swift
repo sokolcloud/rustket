@@ -292,3 +292,19 @@ struct Pixel {
         (red, green, blue) = (bytes[0], bytes[1], bytes[2])
     }
 }
+
+/// iOS 26 only dims what passes under a bar, unless it is asked for a hard edge. iOS 27 has a ground there and is left
+/// as it is.
+@MainActor
+func expectAnEdge(_ list: UIScrollView, file: StaticString = #filePath, line: UInt = #line) throws {
+    guard #available(iOS 26, *) else { throw XCTSkip("the bar has a ground of its own") }
+    var style = UIScrollEdgeEffect.Style.hard
+    if #available(iOS 27, *) { style = .automatic }
+    XCTAssertEqual(list.topEdgeEffect.style, style, file: file, line: line)
+}
+
+/// The outermost in this view.
+@MainActor
+func scrollView(in view: UIView) -> UIScrollView? {
+    view as? UIScrollView ?? view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+}

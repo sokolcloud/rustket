@@ -406,6 +406,12 @@ final class RoomPageTests: XCTestCase {
         XCTAssertEqual(shown, 1)
     }
 
+    func testNoWordsCanBeReadUnderItsBar() async throws {
+        stage = try await RoomStage()
+        try await stage.open(Records.timeline([R.row(R.plain("words")).named("0", atMs: 1000)]))
+        try expectAnEdge(try XCTUnwrap(stage.controller?.list))
+    }
+
     // What the phone tells
 
     /// Each of them alone draws the rows anew; without one a clock that went on does not.

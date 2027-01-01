@@ -52,12 +52,7 @@ final class NoticesPageTests: XCTestCase {
 
     private var isStill: Bool { pages?.transitionCoordinator == nil }
 
-    private var scroll: UIScrollView? {
-        func find(_ view: UIView) -> UIScrollView? {
-            view as? UIScrollView ?? view.subviews.lazy.compactMap(find).first
-        }
-        return pages?.topViewController?.viewIfLoaded.flatMap(find)
-    }
+    private var scroll: UIScrollView? { pages?.topViewController?.viewIfLoaded.flatMap { scrollView(in: $0) } }
 
     private func openAccount() async throws {
         stage.app.open(.account)
@@ -72,7 +67,8 @@ final class NoticesPageTests: XCTestCase {
 
     private func read() async throws {
         try await enter()
-        try await waitUntil("the text") { self.part("notices.0") != nil && self.isStill }
+        // The stack can bring the page once more (`goBack`): then for a moment there is no list on it.
+        try await waitUntil("the text") { self.part("notices.0") != nil && self.isStill && self.scroll != nil }
     }
 
     /// In the first moment of a page the stack takes its way back for a page that was refused, and brings it once more
@@ -98,6 +94,20 @@ final class NoticesPageTests: XCTestCase {
         XCTAssertTrue(line.object.accessibilityTraits.contains(.button))
         let way = try XCTUnwrap(part("home.signOut"))
         XCTAssertLessThanOrEqual(line.object.accessibilityFrame.maxY, way.object.accessibilityFrame.minY)
+    }
+
+    /// Two versions stand on the page, and each says whose it is.
+    func testTheAppsVersionIsTheLastLine() async throws {
+        stage = try await RoomStage(notices: file())
+        try await openAccount()
+        let line = try XCTUnwrap(part("home.build"), "no version")
+        let version = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        let build = try XCTUnwrap(Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+        XCTAssertEqual(line.label, "Rustket \(version) (\(build))")
+        let way = try XCTUnwrap(part("home.remove"))
+        XCTAssertGreaterThanOrEqual(line.object.accessibilityFrame.minY, way.object.accessibilityFrame.maxY)
+        let server = stage.shown.texts.resolve(L10n.mobile_add_server_version(version: "8.9"))
+        XCTAssertEqual(server, "Server version 8.9")
     }
 
     func testThePageOpensAndGoesBack() async throws {
@@ -206,6 +216,7 @@ final class NoticesPageTests: XCTestCase {
         try await read()
         try await toTheEnd("notices.\(blocks.count - 1)")
         XCTAssertNil(part("notices.0"), "every block is made")
+        try expectAnEdge(try XCTUnwrap(scroll))
     }
 
     private func toTheEnd(_ last: String) async throws {

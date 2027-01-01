@@ -93,6 +93,7 @@ final class CardSheetTests: PersonPageTestCase {
         XCTAssertTrue(words.contains { $0.contains(online) && $0.contains("in a meeting") })
         let owner = Texts.english.resolve(L10n.room_panel_role_owner)
         XCTAssertTrue(words.contains { $0.contains(owner) })
+        try expectAnEdge(try XCTUnwrap(scrollView(in: sheet.view)))
     }
 
     /// A hyphen of the system's own would read as one of the name's: then it is another person's.

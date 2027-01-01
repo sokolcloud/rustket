@@ -201,7 +201,7 @@ final class RowPicturesTests: XCTestCase {
         ]
         let items =
             tops.map { TimelineItem.top($0.0, offersOlder: $0.1) }
-            + [.day(.today), .day(.date(Date(timeIntervalSince1970: 1_797_000_000))), .divider]
+            + [.day(.today), .day(.date(Date(timeIntervalSince1970: 1_797_000_000), hasYear: true)), .divider]
         return items.enumerated().map {
             Drawn(id: $0, line: TimelineLine(id: "d:2026-12-21", atMs: 0, isMessage: false), item: $1)
         }

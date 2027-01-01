@@ -1110,7 +1110,7 @@ public enum L10n {
     /// Checking the server…
     public static let mobile_add_server_probing = LocalizedText(key: "mobile.add_server.probing", args: [])
 
-    /// Version %{version}
+    /// Server version %{version}
     public static func mobile_add_server_version(version: some TextArgument) -> LocalizedText {
         LocalizedText(key: "mobile.add_server.version", args: [TextArg(name: "version", value: version.textValue)])
     }

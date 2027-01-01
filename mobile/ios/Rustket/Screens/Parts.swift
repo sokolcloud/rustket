@@ -168,7 +168,7 @@ private struct ClearStatusBar: ViewModifier {
         if #available(iOS 27, *) {
             content
         } else if hasBar {
-            content
+            content.passesUnderBar()
         } else {
             content.safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear
@@ -404,6 +404,30 @@ extension View {
     /// Before iOS 26 the bar looks at a list only when it knows it: the lists here lie deeper than it looks, and
     /// their lines would pass under a bar without a ground. From iOS 26 on every list has the bar's own edge.
     func barWithGround() -> some View { modifier(BarWithGround()) }
+
+    /// As the one of `UIScrollView`.
+    func passesUnderBar() -> some View { modifier(PassesUnderBar()) }
+}
+
+extension UIScrollView {
+    /// By itself iOS 26 only dims what passes under a bar: words could be read through its title, and a photo turned the
+    /// title white. iOS 27 gives the bar a ground by itself.
+    func passesUnderBar() {
+        if #available(iOS 27, *) { return }
+        if #available(iOS 26, *) { topEdgeEffect.style = .hard }
+    }
+}
+
+private struct PassesUnderBar: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 27, *) {
+            content
+        } else if #available(iOS 26, *) {
+            content.scrollEdgeEffectStyle(.hard, for: .top)
+        } else {
+            content
+        }
+    }
 }
 
 private struct BarWithGround: ViewModifier {

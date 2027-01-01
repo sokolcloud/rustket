@@ -39,6 +39,7 @@ extension TimelineController {
         list.allowsSelection = false
         list.backgroundColor = .systemBackground
         list.accessibilityIdentifier = "timeline"
+        list.passesUnderBar()
         let cell = UICollectionView.CellRegistration<TimelineCell, TimelineKey> { [weak self] cell, _, key in
             self?.draw(key.id, in: cell)
         }

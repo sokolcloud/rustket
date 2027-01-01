@@ -131,6 +131,10 @@ final class WritingController: UIViewController {
         }
         upperCover.isHidden = true
         upperCover.isUserInteractionEnabled = false
+        if #unavailable(iOS 27) {
+            // As light, or as dark, as the hard edge that it stands in for (`passesUnderBar`): else the bar would blink.
+            upperCover.contentView.backgroundColor = .systemBackground.withAlphaComponent(0.9)
+        }
         newest.isHidden = true
         if let timeline { putIn(timeline) }
         field.changed = { [weak self] in self?.fieldChanged() }
@@ -326,7 +330,7 @@ final class WritingController: UIViewController {
         lift = 0
         putHolder()
         holder.layer.removeAnimation(forKey: slack)
-        upperCover.isHidden = true
+        coverUpper(isMoving: false)
     }
 
     // The composer
@@ -613,10 +617,18 @@ final class WritingController: UIViewController {
                 lift(0)
             }
         }
-        if #available(iOS 26.0, *) {
-            upperCover.isHidden = lift == 0 && share == nil && holder.layer.animationKeys() == nil
-        }
+        coverUpper(isMoving: lift != 0 || share != nil || holder.layer.animationKeys() != nil)
         watch()
+    }
+
+    /// iOS 26 draws its edge a little lower than the bar, but not where a strip stands below the bar: words could be
+    /// read between the two.
+    private func coverUpper(isMoving: Bool) {
+        if #available(iOS 27, *) {
+            upperCover.isHidden = !isMoving
+        } else if #available(iOS 26, *) {
+            upperCover.isHidden = !isMoving && upperEnd == view.safeAreaInsets.top
+        }
     }
 
     /// So much lower than its place the composer still is on screen.
@@ -717,7 +729,7 @@ final class WritingController: UIViewController {
             lift = 0
             putHolder()
             holder.layer.removeAllAnimations()
-            upperCover.isHidden = true
+            coverUpper(isMoving: false)
             // No more than there is: the end of a list of which nothing is free would stand above its upper end.
             let most = max(0, view.bounds.height - view.safeAreaInsets.bottom - upperEnd)
             timeline?.cover(top: isTopShown ? top : 0, bottom: min(covered, most), lift: was)

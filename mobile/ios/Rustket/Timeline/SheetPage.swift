@@ -174,15 +174,16 @@ struct SheetFrame<Content: View>: View {
     }
 }
 
-/// Without a title the system gives the bar no edge, and words would pass under its button.
+/// Without a title the system gives the bar no edge, and words would pass under its button. Of iOS 26 see
+/// `passesUnderBar`.
 private struct BarEdge: ViewModifier {
     let isHard: Bool
 
     func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
+        if #available(iOS 27, *) {
             content.scrollEdgeEffectStyle(isHard ? .hard : nil, for: .top)
         } else {
-            content
+            content.passesUnderBar()
         }
     }
 }

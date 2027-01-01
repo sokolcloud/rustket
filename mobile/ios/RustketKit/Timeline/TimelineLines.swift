@@ -23,20 +23,21 @@ public enum TopState: Equatable, Sendable, Unprinted {
 public enum DayLabel: Equatable, Sendable {
     case today
     case yesterday
-    case date(Date)
+    /// `hasYear`: it is not the current one.
+    case date(Date, hasYear: Bool)
 
-    /// `long` formats a date in the app's language.
-    public func text(long: (Date) -> String) -> LocalizedText {
+    /// `long` formats a date in the app's language, with its year or without.
+    public func text(long: (Date, Bool) -> String) -> LocalizedText {
         switch self {
         case .today: L10n.room_timeline_today
         case .yesterday: L10n.room_timeline_yesterday
-        case .date(let date): L10n.mobile_text(text: long(date))
+        case .date(let date, let hasYear): L10n.mobile_text(text: long(date, hasYear))
         }
     }
 
     fileprivate var look: Int {
         switch self {
-        case .date: 0
+        case .date(_, let hasYear): hasYear ? 0 : 3
         case .today: 1
         case .yesterday: 2
         }
@@ -63,14 +64,18 @@ struct DayRules {
     private let calendar: Calendar
     private let days: Days
     private let now: Date
+    /// The phone's: its years are those that a date is written with.
+    private var years: Calendar
     private var current: (range: Range<Date>, key: String)?
 
-    init(zone: TimeZone, now: Date) {
+    init(zone: TimeZone, now: Date, years: Calendar = Calendar(identifier: .gregorian)) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = zone
         self.calendar = calendar
         days = Days(zone)
         self.now = now
+        self.years = years
+        self.years.timeZone = zone
     }
 
     /// The day as "2026-12-21".
@@ -89,7 +94,7 @@ struct DayRules {
         switch days.between(at, now) {
         case 0: .today
         case 1: .yesterday
-        default: .date(at)
+        default: .date(at, hasYear: !years.isDate(at, equalTo: now, toGranularity: .year))
         }
     }
 
@@ -125,11 +130,12 @@ struct TimelineLines: Sendable, Unprinted {
     var loaded = LoadedRows.none
 
     /// The first line is the top's; what it shows is not known here. Of a thread its first message or what stands for it
-    /// comes before that. `values`: the rows by message id. `look`:
+    /// comes before that. `years`: the calendar of the dates. `values`: the rows by message id. `look`:
     /// of every line, another one when all of them look different. The core names no message twice;
     /// should it do so, the first stands.
     static func of(
-        _ rows: [MessageRow], divider: String?, zone: TimeZone, now: Date, look: Int = 0, values: [String: RowValue],
+        _ rows: [MessageRow], divider: String?, zone: TimeZone, now: Date,
+        years: Calendar = Calendar(identifier: .gregorian), look: Int = 0, values: [String: RowValue],
         parent: MessageRow? = nil, instead: ThreadParent? = nil
     ) -> TimelineLines {
         var lines: [TimelineLine] = []
@@ -145,7 +151,7 @@ struct TimelineLines: Sendable, Unprinted {
             lines.append(TimelineLine(id: Self.parent, look: look, atMs: rows.first?.tsMs ?? 0, isMessage: false))
         }
         lines.append(TimelineLine(id: top, look: look, atMs: rows.first?.tsMs ?? 0, isMessage: false))
-        var days = DayRules(zone: zone, now: now)
+        var days = DayRules(zone: zone, now: now, years: years)
         var previous: String?
         var times: [String: Int] = [:]
         for row in rows {

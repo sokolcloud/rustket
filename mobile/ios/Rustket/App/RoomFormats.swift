@@ -5,6 +5,8 @@ import RustketKit
 /// Times and dates in the app's language, with the phone's region, calendar, zone and 12 or 24 hours.
 struct RoomFormats: Equatable {
     private let locale: Locale
+    /// The same with the region as a part of the language: iOS 26 orders day and month without a year by that alone.
+    private let regional: Locale
     private let calendar: Calendar
     private let zone: TimeZone
 
@@ -18,6 +20,8 @@ struct RoomFormats: Equatable {
         parts.region = phone.region
         parts.hourCycle = phone.hourCycle
         locale = Locale(components: parts)
+        parts.languageComponents.region = phone.region
+        regional = Locale(components: parts)
         self.calendar = calendar
         self.zone = zone
     }
@@ -25,7 +29,9 @@ struct RoomFormats: Equatable {
     func time(_ date: Date) -> String { date.formatted(style(time: .shortened)) }
 
     /// Between the messages of two days.
-    func day(_ date: Date) -> String { date.formatted(style(date: .long)) }
+    func day(_ date: Date, hasYear: Bool) -> String {
+        date.formatted(hasYear ? style(date: .long) : style().day().month(.wide).locale(regional))
+    }
 
     /// For the rows of messages.
     var rows: RowFormats { RowFormats(locale: locale, calendar: calendar, zone: zone) }

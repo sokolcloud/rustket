@@ -7,6 +7,7 @@ import UIKit
 final class SendPage: HostedPage {
     /// The person has pulled it down.
     var pulledDown: () -> Void = {}
+    var look = SendLook()
 
     override func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         pulledDown()
@@ -16,6 +17,7 @@ final class SendPage: HostedPage {
 /// The files that were chosen, the words with them, and "Send".
 struct SendSheetView: View, Unprinted {
     let sheet: SendSheet
+    let look: SendLook
     /// How a size is written.
     let sizes: RowContext?
     /// The sheet is to be closed by "Cancel" alone.
@@ -39,16 +41,19 @@ struct SendSheetView: View, Unprinted {
     }
 
     var body: some View {
+        let _ = look.follow(sheet)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let note = sheet.note {
+                    if let note = look.note {
                         SymbolLine(symbol: "info.circle", text: texts.resolve(note), color: Color(.secondaryText))
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("send.note")
                     }
-                    ForEach(Array(sheet.files.enumerated()), id: \.element.id) { index, file in
-                        SendFileRow(file: file, number: index + 1, sizes: sizes) { remove(file.id) }
+                    ForEach(Array(look.files.enumerated()), id: \.element.id) { index, file in
+                        SendFileRow(
+                            file: file, isUnderWay: look.isUnderWay(file), number: index + 1, sizes: sizes
+                        ) { remove(file.id) }
                     }
                     if !isPinned { end.padding(.top, 16) }
                 }
@@ -59,6 +64,7 @@ struct SendSheetView: View, Unprinted {
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.basedOnSize)
+            .passesUnderBar()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if isPinned {
                     end
@@ -80,20 +86,24 @@ struct SendSheetView: View, Unprinted {
                     } label: {
                         Text(verbatim: texts.resolve(L10n.room_composer_cancel))
                     }
-                    .disabled(sheet.isSending)
+                    .disabled(look.isBusy)
                     .accessibilityIdentifier("send.cancel")
                 }
             }
         }
         .onAppear { (words, changedAt) = (sheet.words, .now) }
         .onChange(of: words) { _, new in
+            if look.isLocked(sheet) {
+                if new != look.words { words = look.words }
+                return
+            }
             sheet.type(new)
             // Not the same again: a word that is being composed would end.
             if sheet.words != new { words = sheet.words }
         }
-        .onChange(of: sheet.words) { _, new in if new != words { words = new } }
+        .onChange(of: look.words) { _, new in if new != words { words = new } }
         .onChange(of: isHeld, initial: true) { _, new in holds(new) }
-        .onChange(of: sheet.files.map(\.id)) { changedAt = .now }
+        .onChange(of: look.files.map(\.id)) { changedAt = .now }
         // Also of one that has failed before the sheet was there.
         .onChange(of: problem, initial: true) { _, new in if let new { Say.sentence(new, in: texts) } }
         .onChange(of: sheet.note, initial: true) { _, new in if let new { Say.sentence(new, in: texts) } }
@@ -106,7 +116,7 @@ struct SendSheetView: View, Unprinted {
 
     private func remove(_ id: Int) {
         if let changedAt, .now - changedAt < QuestionGate.delay { return }
-        sheet.remove(id)
+        look.remove(id, from: sheet)
     }
 
     private var end: some View {
@@ -116,17 +126,16 @@ struct SendSheetView: View, Unprinted {
                 .accessibilityLabel(name)
                 .lineLimit(1...FieldRules.mostLines)
                 .focused($isTyped)
-                .disabled(sheet.isSending)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
                 .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 22))
                 .overlay { RoundedRectangle(cornerRadius: 22).stroke(Color(.fieldBorder)) }
                 // All of what is drawn as the field takes the tap: its text alone is 22 points high.
                 .contentShape(.rect)
-                .onTapGesture { isTyped = true }
+                .onTapGesture { if !look.isLocked(sheet) { isTyped = true } }
                 .accessibilityIdentifier("send.words")
-            if let why = sheet.wordsError { ErrorLine(sentence: why) }
-            if let warning = sheet.warning {
+            if let why = look.wordsError { ErrorLine(sentence: why) }
+            if let warning = look.warning {
                 SymbolLine(symbol: "lock.open", text: texts.resolve(warning), color: Color(.errorText))
                     .font(.footnote)
                     .accessibilityElement(children: .combine)
@@ -134,9 +143,9 @@ struct SendSheetView: View, Unprinted {
             }
             // As the button is drawn: a tap that comes after a change counts for nothing.
             let tap = sheet.button
-            SubmitButton(
-                label: sheet.sendText, busy: sheet.isSending, enabled: sheet.canSend && sheet.restsUntil == nil
-            ) { sheet.send(tap) }
+            SubmitButton(label: look.sendText, busy: look.isBusy, enabled: look.canSend) {
+                if !look.isOver { sheet.send(tap) }
+            }
             .accessibilityIdentifier("send.go")
         }
     }
@@ -144,6 +153,7 @@ struct SendSheetView: View, Unprinted {
 
 private struct SendFileRow: View, Unprinted {
     let file: SheetFile
+    let isUnderWay: Bool
     let number: Int
     let sizes: RowContext?
     let remove: () -> Void
@@ -164,7 +174,7 @@ private struct SendFileRow: View, Unprinted {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(id)
-            if file.isSending {
+            if isUnderWay {
                 ProgressView().frame(width: 44, height: 44)
             } else {
                 Button(action: remove) {

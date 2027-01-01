@@ -53,7 +53,7 @@ struct PartView: View, Unprinted {
             FlowLayout { MarksView(marks: marks) }
         case .attachments(let nodes):
             AttachmentsView(nodes: nodes)
-        // `RowView` draws them with what can be tapped in them.
+        // `RowView` draws them with what can be tapped in them, and the way over a reply above all parts.
         case .header, .reactions, .failed, .inThread, .thread: EmptyView()
         }
     }
