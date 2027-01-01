@@ -68,6 +68,17 @@ final class RoomQuotesTests: WritingAppTestCase {
         app.scene(.background)
         XCTAssertFalse(writing.wantsField)
         app.scene(.active)
+        // Something comes over the messages before the keyboard does.
+        model.quote("a")
+        model.selectText("b")
+        XCTAssertNotNil(model.selecting)
+        XCTAssertFalse(writing.wantsField)
+        model.closeOver()
+        XCTAssertFalse(writing.wantsField)
+        model.quote("a")
+        model.isUnderSystem = true
+        XCTAssertFalse(writing.wantsField)
+        model.isUnderSystem = false
         // No field is there any more.
         model.quote("a")
         XCTAssertTrue(writing.wantsField)

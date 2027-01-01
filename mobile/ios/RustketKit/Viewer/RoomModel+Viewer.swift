@@ -71,6 +71,8 @@ extension RoomModel {
 
     func coverChanged() {
         cover.isOver = viewer != nil || files.handed != nil || sheet.isOpen || isUnderSystem
+        // The keyboard would open late, when it has gone.
+        if cover.isOver { writing.fieldHasFocus() }
         reading.refresh()
         // A message or a file that has failed under it is told now.
         writing.refresh()

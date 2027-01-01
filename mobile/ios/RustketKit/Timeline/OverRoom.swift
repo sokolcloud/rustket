@@ -65,6 +65,8 @@ extension RoomModel {
         overs += 1
         viewer = nil
         files.close()
+        // The keyboard would open late, when this has gone.
+        writing.fieldHasFocus()
         laid = OverRoom(number: overs, message: id, atMs: atMs, kind: kind)
     }
 

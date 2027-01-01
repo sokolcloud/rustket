@@ -618,7 +618,6 @@ final class RoomEditTests: RoomReadingTestCase {
         }
     }
 
-    /// What is there first stays, and the question comes after it.
     /// The question first, then the quote, whose field has the keyboard.
     func testAQuoteOverAnEditOpensTheKeyboard() async throws {
         try await begin()
@@ -634,6 +633,7 @@ final class RoomEditTests: RoomReadingTestCase {
         XCTAssertTrue(heard.last === field)
     }
 
+    /// What is there first stays, and the question comes after it.
     func testNeverTwoThingsAtATime() async throws {
         try await begin()
         try await choose()

@@ -26,6 +26,7 @@ final class RowThreadLinesTests: XCTestCase {
         acts.person = { [unowned self] _, _ in tapped.append("person") }
         acts.open = { [unowned self] _ in tapped.append("link") }
         acts.uncover = { [unowned self] _ in tapped.append("uncover") }
+        acts.unlockRow = { [unowned self] _ in tapped.append("unlock") }
     }
 
     override func tearDown() async throws {
@@ -38,11 +39,19 @@ final class RowThreadLinesTests: XCTestCase {
         ThreadSummary(replies: 2, lastReplyMs: R.at, participants: [], following: .unknown, unread: unread)
     }
 
-    /// Shows the row at the top of the window. Its height.
+    /// Shows the row at the top of the window. Its height. `keys`: by them a locked one is told.
     @discardableResult
-    private func show(_ row: MessageRow, startsGroup: Bool = true) -> CGFloat {
+    private func show(_ row: MessageRow, startsGroup: Bool = true, keys: Encryption? = nil) -> CGFloat {
         let drawing = TimelineDrawing.made(.ru, acts: acts)
-        let value = RowValue(row, in: drawing.context())
+        var context = drawing.context()
+        if let keys {
+            // The room says above its messages what opens them: each of them is one short line.
+            context = RowContext(
+                R.header(body: .enterPassphrase), formats: drawing.formats.rows, texts: drawing.texts, me: "maya",
+                now: Date(timeIntervalSince1970: Double(R.at) / 1000))
+            context.keys = keys
+        }
+        let value = RowValue(row, in: context)
         let host = UIHostingController(
             rootView: RowView(
                 row: value, face: value.face(startsGroup: startsGroup), startsGroup: startsGroup, acts: acts
@@ -132,6 +141,22 @@ final class RowThreadLinesTests: XCTestCase {
         XCTAssertGreaterThan(linked, height)
         try await expect("thread", from: linked - 45, to: linked - 3, at: 90)
         try await expect("link", from: linked - 52, to: linked - 52, at: 90)
+    }
+
+    /// Words that are covered or locked are one place to tap: it ends where the thread's begins.
+    func testWhereAFingerFindsTheLineUnderAClosedMessage() async throws {
+        let covered = R.rich(R.block(.paragraph, R.span("hidden", spoiler: true)))
+        let rows: [(String, MessageBody, Encryption?)] = [
+            ("uncover", covered, nil), ("unlock", .encrypted(reason: .locked), .passphraseNeeded(lastWrong: false)),
+        ]
+        for (act, body, keys) in rows {
+            for startsGroup in [true, false] {
+                let height = show(R.row(body, thread: Self.thread()), startsGroup: startsGroup, keys: keys)
+                try await expect("thread", from: height - 45, to: height - 3, at: 200)
+                // All of the line of words.
+                try await expect(act, from: startsGroup ? 26 : 3, to: startsGroup ? 42 : 20, at: 200)
+            }
+        }
     }
 
     func testWhereAFingerFindsTheLineOverAReply() async throws {

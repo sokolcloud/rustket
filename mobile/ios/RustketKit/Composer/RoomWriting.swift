@@ -17,7 +17,8 @@ public final class RoomWriting {
     public private(set) var restsUntil: ContinuousClock.Instant?
     @ObservationIgnored private var rest: Task<Void, Never>?
     /// The person has come here to write, or has chosen a message to answer to: the field is to have the focus once it
-    /// can. `fieldHasFocus()` ends it, and anything that stands in the field's place, another page and the background.
+    /// can. `fieldHasFocus()` ends it, and so does what stands in the field's place or comes over the messages, another
+    /// page and the background.
     public private(set) var wantsField = false
 
     /// The tap on "Send" has taken a message.

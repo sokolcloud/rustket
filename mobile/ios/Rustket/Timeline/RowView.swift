@@ -240,7 +240,8 @@ struct RowView: View, Unprinted {
                         index == parts.endIndex - 1 ? ReactionsView.reach : ReactionsView.reach - WayRoom.between)
             } else if case .thread(let line) = parts[index] {
                 let room = WayRoom.underMessage(
-                    after: index == parts.startIndex ? nil : parts[index - 1], isLast: index == parts.endIndex - 1)
+                    after: index == parts.startIndex ? nil : parts[index - 1], takesTap: whole != nil,
+                    isLast: index == parts.endIndex - 1)
                 wayToThread("thread", room: room) { ThreadParts(line: line) }
             } else {
                 part(parts[index])
@@ -314,12 +315,14 @@ struct WayRoom: Equatable {
         WayRoom(above: top, below: 0, top: max(0, gap - 2 - top), bottom: gap)
     }
 
-    /// Under a message, at the end of its row or not. `after`: the part above it.
-    static func underMessage(after: RowPart?, isLast: Bool) -> WayRoom {
+    /// Under a message, at the end of its row or not. `after`: the part above it. `takesTap`: all of the message is one
+    /// place to tap, as it is where its words are covered or locked.
+    static func underMessage(after: RowPart?, takesTap: Bool, isLast: Bool) -> WayRoom {
         let above: CGFloat =
             switch after {
             // They reach down to it, and the first line has nothing above.
             case .reactions?, nil: 0
+            case _ where takesTap: between
             case .text(let text)? where !text.blocks.contains(where: { $0.runs.contains { $0.tap != nil } }):
                 between + overWords
             case .placeholder?, .note?, .warning?, .marks?: between + overWords

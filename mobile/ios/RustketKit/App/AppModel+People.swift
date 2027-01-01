@@ -61,6 +61,7 @@ extension AppModel {
     /// an edit waits.
     private func makeWay(in room: RoomModel) {
         endWays()
+        room.writing.fieldHasFocus()
         room.laid = nil
         room.closeViewer()
         // Nor does one come that is still loading.

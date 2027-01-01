@@ -295,8 +295,11 @@ final class RoomSlideTests: RoomReadingTestCase {
             XCTAssertTrue(room.hideButton.isHidden, "a button for no keyboard")
         }
         // iOS 27.3 can leave the guide where the thread's keyboard was, though none is on screen, until the next one.
+        // Then it looks open to the test before it is, and the page follows a frame later.
         try await stage.openKeyboard()
-        XCTAssertFalse(room.isApart || room.hideButton.isHidden)
-        XCTAssertEqual(room.composer.frame.maxY, room.view.keyboardLayoutGuide.layoutFrame.minY, accuracy: 0.5)
+        try await waitUntil("the composer on the keyboard") {
+            !room.isApart && !room.hideButton.isHidden
+                && abs(room.composer.frame.maxY - room.view.keyboardLayoutGuide.layoutFrame.minY) < 0.5
+        }
     }
 }

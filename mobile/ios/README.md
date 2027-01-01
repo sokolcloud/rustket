@@ -665,9 +665,10 @@ there are and what stays in place, the views only draw.
   and never by the cell, so that nothing moves and a row made anew stays lit. `TimelineCell.strength` is as much
   accent as leaves every colour of the words 4.5:1. It fades, but not with Reduce Motion.
 - **The lines that lead to a thread** are 44 points high for a finger and take less of the layout (`WayRoom`): the one
-  under a message lies over the lower edge of its last words, unless something in them can be tapped, and what is empty
-  above and below its own words is the same for the eye. "Replied in a thread" stands above picture and name of its
-  message, at the edge of the text, and between the two the finger's areas end at each other.
+  under a message lies over the lower edge of its last words, unless something in them can be tapped or all of them are
+  one place to tap (covered or locked words), and what is empty above and below its own words is the same for the eye.
+  "Replied in a thread" stands above picture and name of its message, at the edge of the text, and between the two the
+  finger's areas end at each other.
 - A covered spoiler is a bar as long as at most twenty letters; the row is 44 points high at least while one is covered.
 - **A message that did not go out** (`FailedParts`) says so and why, or that it may have been sent, with another symbol.
   Below stand "Retry" and "Discard", each 44 points high and wide at least, at accessibility sizes under each other. Where
@@ -819,7 +820,7 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   is not the yes. A finger that comes down meanwhile makes it wait again. The same holds for VoiceOver's double tap. Known:
   the button looks the same while it waits.
 - "Quote" gives the field the keyboard, as "Reply in thread" and "Edit" do (`RoomWriting.wantsField`): once the menu has
-  gone, and not later when another page or the background came first. Android leaves it closed there on purpose.
+  gone, and not later when another page, something over the messages or the background came first.
 - While a message or a saved edit is under way the button is off at once and says why by ear; the ring takes the arrow's
   or the tick's place only after 0.6 s (`OutLine.quick`), so a quick send does not blink.
 - The quotes stand as bars under the line (`HostedLine`, `QuoteBar`), an author's name in at most two lines and by ear
@@ -2317,6 +2318,7 @@ the rules below that can be read there.
 - "Room list display" is a sheet, not a menu.
 - The filters and the search field of the threads scroll with them.
 - The menu of a message is the system's and fills no more once it is open; its "More…" opens the whole of it as a sheet.
+- "Quote" opens the keyboard; Android leaves it closed.
 - A file is shared from the menu of its message; Android has that in a menu on the file.
 - A sound is held in the background and keeps its place.
 - For half a second after a tap on a reaction no other tap on one counts.
