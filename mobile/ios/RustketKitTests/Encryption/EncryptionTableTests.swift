@@ -78,8 +78,11 @@ final class EncryptionTableTests: XCTestCase {
             XCTAssertEqual(shown.unlock != nil, one.opensUnlock, one.name)
             XCTAssertEqual(face.spoken.shows == .unlock, one.opensUnlock, one.name)
         }
-        XCTAssertEqual(Set(cases.map(\.reason)), Set(EncryptionTable.PlaceholderCase.Reason.allCases))
+        typealias Case = EncryptionTable.PlaceholderCase
+        XCTAssertEqual(cases.count, 588)
+        XCTAssertEqual(Set(cases.map(\.reason)), Set(Case.Reason.allCases))
         XCTAssertEqual(Set(cases.map(\.state)), Set(EncryptionTable.State.allCases))
+        XCTAssertEqual(Set(cases.map(\.key)), Set(Case.Key.allCases.map(Optional.some) + [nil]))
     }
 
     func testWhatStandsInPlaceOfTheMessages() throws {

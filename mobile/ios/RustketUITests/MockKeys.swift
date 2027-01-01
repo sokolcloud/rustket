@@ -19,6 +19,11 @@ extension Mock {
         _ = try await ask("POST", "answer?id=\(server.id)&on=fetch-keys&how=\(how.rawValue)")
     }
 
+    /// How often the keys were asked for.
+    func keyFetches(_ server: Server) async throws -> Int {
+        try await asked(server).count { $0.path == "/api/v1/e2e.fetchMyKeys" }
+    }
+
     /// Somebody hands on the key of a room.
     func offerKey(_ server: Server, _ rid: String) async throws {
         _ = try await ask("POST", "roomKey?id=\(server.id)&how=offer&rid=\(rid)")

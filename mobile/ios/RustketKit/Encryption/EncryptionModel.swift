@@ -81,10 +81,13 @@ public final class EncryptionModel {
     public var opens: EncryptionPage? { EncryptionRules.opens(settled) }
 
     /// The page for the password is open, or its rooms may just be opening.
-    public var opensRooms: Bool {
+    public var opensRooms: Bool { hasKeys || page != nil || isUnlocking }
+
+    /// The keys are open: what stays closed now waits for something else than the password.
+    public var hasKeys: Bool {
         switch settled {
         case .ready, .readOnly, .passphraseToSave: true
-        case .off, .loading, .passphraseNeeded, .failed: page != nil || isUnlocking
+        case .off, .loading, .passphraseNeeded, .failed: false
         }
     }
 

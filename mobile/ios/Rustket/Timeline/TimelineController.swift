@@ -19,6 +19,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         var top: CGFloat
         /// As it stood when the person went away: they come back to that, whatever sizes there were meanwhile.
         let first: (look: Look, top: CGFloat, height: CGFloat, free: ClosedRange<CGFloat>)
+        /// The room may never open: what comes next ends it.
+        var isLoose = false
     }
 
     /// Told after each layout in which the top line is on screen, with the number of the lines that are laid out.
@@ -227,7 +229,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         let next = self.drawing.acts.stop(from: old?.lines, to: lines, isOver: isPresentedOver) { [unowned self] in
             cell($0).map(Say.stands) ?? false
         }
-        if isNew || tapped != nil { kept = nil }
+        let isNewer = lines.last(where: \.isMessage)?.id != old?.lines.last(where: \.isMessage)?.id
+        if isNew || tapped != nil || isNewer && kept?.isLoose == true { kept = nil }
         UIView.performWithoutAnimation {
             let old = self.old
             let stays = keptHold(in: lines) ?? TimelineAnchor.hold(old.standing, new: lines, tapped: tapped)
@@ -296,6 +299,8 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     func cover(top: CGFloat, bottom: CGFloat, lift: CGFloat = 0) -> CGFloat {
         loadViewIfNeeded()
         guard top != list.contentInset.top || bottom != list.contentInset.bottom || lift != 0 else { return 0 }
+        // The keyboard comes: the newest message goes with it where it was to be seen.
+        if bottom > list.contentInset.bottom, kept?.isLoose == true { kept = nil }
         let old = self.old
         var hold =
             isPlaced
@@ -395,10 +400,10 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         went = nil
     }
 
-    /// `opens`: the room may still open; `waits`: some of its rows never will.
-    func keepsOn(opens: Bool, waits: Bool) {
-        guard kept != nil, resized == nil, !opens || waits || !hasLockedLine else { return }
-        kept = nil
+    /// `opens`: the room may still open; `waits`: some of its rows never will; `mayWait`: nobody knows which it is.
+    func keepsOn(opens: Bool, waits: Bool, mayWait: Bool) {
+        guard kept != nil, resized == nil else { return }
+        if !opens || waits || !hasLockedLine { kept = nil } else { kept?.isLoose = mayWait }
     }
 
     private var look: Kept.Look {
@@ -702,7 +707,11 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { movement = .none }
 
-    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { movement = .none }
+    /// Nothing here scrolls so: somebody else has, without a finger on the glass, and reads there.
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        kept = nil
+        movement = .none
+    }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
         // At the top already nothing would tell the end.

@@ -134,9 +134,8 @@ final class KeysWalk: WalkCase {
         try await walk.needKeysBanner("e2e.banner_error")
         XCTAssertFalse(walk.button("rooms.keys.later").exists, "an error can be put off")
         try await walk.shoot("failed-01")
-        // The core tries by itself after 5, 10 and 20 seconds: while the server refuses, no try of its can put another
-        // button under the finger.
-        try await walk.touch(walk.button("rooms.keys.act"), "rooms.keys.act")
+        // While the server refuses, no try of the core's own can put another button under the finger.
+        try await walk.retryKeys(server)
         try await walk.needKeysBanner("e2e.banner_error")
         try await walk.mock.fetchKeys(server, how: .ok)
         try await walk.needKeysBanner("e2e.banner_enter_password")
@@ -167,6 +166,33 @@ extension Walk {
         try await touch(button("unlock.show"), "unlock.show")
         try await need("the words of the password: \(!isShown)") { element("unlock.words").exists == isShown }
         try await restingFrame(of: button("unlock.show"), "unlock.show")
+    }
+
+    /// "Retry" asks the server at once. The core tries by itself too, after 5, 10 and 20 seconds: the tap comes right
+    /// after such a try, and counts when it is answered before the next one is due.
+    func retryKeys(_ server: Mock.Server) async throws {
+        var asked = try await mock.keyFetches(server)
+        for _ in 1...3 {
+            let end = Date().addingTimeInterval(60)
+            while try await mock.keyFetches(server) == asked {
+                guard Date() < end else { throw stuck("the core does not try the keys again") }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            // Not the first of them: the next is at least 10 seconds away.
+            let tried = Date()
+            asked = try await mock.keyFetches(server)
+            try await touch(button("rooms.keys.act"), "rooms.keys.act")
+            var now = asked
+            while now == asked, Date().timeIntervalSince(tried) < 9 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                now = try await mock.keyFetches(server)
+            }
+            let took = Date().timeIntervalSince(tried)
+            try note("rooms.keys.act", "asked \(now - asked) times", "\(took) s after the core")
+            if now > asked, took < 9 { return }
+            asked = now
+        }
+        throw stuck("\"Retry\" does not ask the server")
     }
 
     /// "End-to-end encryption" in "My account" says this.

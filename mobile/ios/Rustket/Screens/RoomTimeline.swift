@@ -32,6 +32,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let sizes: RowContext?
     /// Of the account's encryption: its rooms may be opening.
     let opensKeys: Bool
+    /// It has its keys.
+    let hasKeys: Bool
     /// What lies over the page's upper end and over the composer.
     let top: CGFloat
     let bottom: CGFloat
@@ -255,8 +257,12 @@ final class RoomKeeper {
         over.replyInThread = { [weak self] in self?.opensThread($0, $1, toWrite: true) }
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
-        let key = model?.header?.encryption.key
-        page.timeline?.keepsOn(opens: new.opensKeys, waits: key == .waitingKeys || key == .failed)
+        let encryption = model?.header?.encryption
+        let key = encryption?.key
+        page.timeline?.keepsOn(
+            opens: new.opensKeys, waits: key == .waitingKeys || key == .failed,
+            // Encrypted no longer, it does not say whether its key is there for the old messages.
+            mayWait: encryption?.encrypted == false && new.hasKeys)
         show()
         (files.drawing, files.sizes, files.openSettings) = (new.drawing, new.sizes, new.openSettings)
         over.follow()

@@ -319,6 +319,99 @@ final class KeysRoomTests: KeysPageTestCase {
         XCTAssertEqual(try XCTUnwrap(top("m:40")), before + 100, accuracy: 1)
     }
 
+    /// Nobody's finger is on the glass: as VoiceOver's three fingers scroll.
+    func testWhoeverScrollsWithoutAFingerIsNotHeld() async throws {
+        try await start()
+        try await openLocked(locked(0..<61))
+        let item = try XCTUnwrap(controller.layout.table.index(of: "m:40"))
+        list.scrollToItem(at: IndexPath(item: item, section: 0), at: .centeredVertically, animated: false)
+        try await rest()
+        XCTAssertTrue(try XCTUnwrap(there("row.40")).activate())
+        let (_, field) = try await unlockPage()
+        let gate = gate()
+        stage.account.onUnlock { [weak account = stage.account] _ in
+            await gate.pass()
+            account?.set(.ready)
+        }
+        field.insertText(Self.password)
+        try await press("unlock.send")
+        try await waitUntil("it is checked") { self.keys.isUnlocking }
+        stage.app.closeKeys()
+        try await nothing("put off")
+        let place = list.contentOffset.y
+        list.setContentOffset(CGPoint(x: 0, y: place - 500), animated: true)
+        // The lines that come on screen get their heights on the way.
+        try await waitUntil("scrolled") { self.list.contentOffset.y < place - 300 }
+        try await rest()
+        let id = try XCTUnwrap(firstWhole())
+        let before = try XCTUnwrap(top(id))
+        gate.open()
+        try await waitUntil("unlocked") { !self.keys.isUnlocking }
+        let version = try XCTUnwrap(stage.model?.newest).version
+        let texts = Records.timeline(rows(0..<61, lines: 4), version: version + 1)
+        try await stage.publish(texts.with(header: Records.header(encrypted: true)), in: room)
+        try await rest()
+        XCTAssertEqual(try XCTUnwrap(top(id)), before, accuracy: 1)
+    }
+
+    // A room whose messages stay closed
+
+    private func waiting(_ numbers: Range<Int>) -> [MessageRow] {
+        numbers.map {
+            Records.message("\($0)", at: Int64($0) * 1000, body: .encrypted(reason: .waiting), follows: $0 % 3 != 0)
+        }
+    }
+
+    /// The right password, asked for by a tap above the newest message: that one is held, and no row opens.
+    private func unlockedInVain(_ before: RoomHeader, _ after: RoomHeader) async throws {
+        try await start()
+        try await openLocked(locked(0..<61), before)
+        XCTAssertTrue(controller.followsNewest)
+        XCTAssertTrue(try XCTUnwrap(there("row.56")).activate())
+        let (_, field) = try await unlockPage()
+        stage.account.onUnlock { [weak account = stage.account] _ in account?.set(.ready) }
+        field.insertText(Self.password)
+        try await press("unlock.send")
+        try await nothing("opened")
+        let version = try XCTUnwrap(stage.model?.newest).version
+        try await stage.publish(Records.timeline(waiting(0..<61), version: version + 1).with(header: after), in: room)
+        try await rest()
+    }
+
+    private func followsNewMessages(_ header: RoomHeader) async throws {
+        for end in 62...64 {
+            let version = try XCTUnwrap(stage.model?.newest).version
+            let more = Records.timeline(waiting(0..<61) + rows(61..<end, lines: 1), version: version + 1)
+            try await stage.publish(more.with(header: header), in: room)
+            try await rest()
+            XCTAssertTrue(controller.followsNewest, "\(end - 61) new")
+            XCTAssertNotNil(top("m:\(end - 1)"), "\(end - 61) new")
+        }
+    }
+
+    func testARoomThatWaitsForSomebodyIsFollowed() async throws {
+        let before = RowRecords.header(send: .encryptionRequired(block: .locked), encrypted: true, key: .locked)
+        let after = RowRecords.header(
+            body: .waitingKeys, send: .encryptionRequired(block: .waitingKeys), encrypted: true, key: .waitingKeys)
+        try await unlockedInVain(before, after)
+        try await followsNewMessages(after)
+    }
+
+    /// Encrypted no longer, and its old messages stay closed: nothing says so.
+    func testARoomThatWasEncryptedIsFollowed() async throws {
+        let header = Records.header(send: .allowed, sending: .agreed)
+        try await unlockedInVain(header, header)
+        try await followsNewMessages(header)
+    }
+
+    func testTheKeyboardCoversNoNewestMessageOfARoomThatWasEncrypted() async throws {
+        let header = Records.header(send: .allowed, sending: .agreed)
+        try await unlockedInVain(header, header)
+        try await stage.openKeyboard()
+        try await rest()
+        XCTAssertTrue(controller.followsNewest)
+    }
+
     /// Under the page the text gets other sizes, and the list has the keyboard over it.
     func testTheTappedRowStaysThroughOtherTextSizes() async throws {
         try await start()

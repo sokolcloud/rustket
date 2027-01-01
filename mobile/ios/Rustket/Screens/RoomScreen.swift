@@ -319,7 +319,7 @@ struct RoomPage: View, Unprinted {
                 model.over?.number, model.viewer?.number, model.files.handed?.number, model.sheet.isOpen ? 1 : nil,
                 model.isUnderPage ? 1 : nil,
             ],
-            sizes: sizes, opensKeys: account.encryption.opensRooms,
+            sizes: sizes, opensKeys: account.encryption.opensRooms, hasKeys: account.encryption.hasKeys,
             top: top, bottom: bottom
         ) { [place = $composer] in
             place.wrappedValue = $0

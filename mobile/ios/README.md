@@ -1090,13 +1090,14 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
   a locked message, and what a tap opens. `PassphraseToSave` has its row's words, but no banner and no action yet: the
   reader of the table names that difference.
 - **`EncryptionModel`**, one for each account, keeps the last state that was not `Loading`. The keys are loaded anew
-  after each return of the app, which takes from 60 ms to many seconds: until then everything stays as it was, a tap does
-  nothing, and only after half a second do the buttons look so. `HeldRoom` does the same for the header of a room, the
-  key beside its name and the state of the room's own key included. "Later" takes the banner away until the state is another one; the row in "My account"
-  stays.
-- **"Retry"** takes a tap in every failure, and is off only while a retry of ours runs, as the table has it. After a
-  failure of the server or the network the core tries by itself too, after 5 s, doubling to 5 minutes (`retrying`): a tap
-  takes the place of that wait, and never doubles a try that is under way.
+  after each return of the app, which takes from 60 ms to many seconds: until then everything stays as it was, a tap
+  does nothing, and only after half a second do the buttons look so. `HeldRoom` does the same for the header of a room,
+  the key beside its name and the state of the room's own key included. "Later" takes the banner away until the state is
+  another one; the row in "My account" stays.
+- **"Retry"** takes a tap in every failure, and is off only while a retry of ours runs, as the table has it, and while
+  any load of the keys lasts longer than half a second, the core's own tries too. After a failure of the server or the
+  network the core tries by itself too, after 5 s, doubling to 5 minutes (`retrying`): a tap takes the place of that
+  wait, and never doubles a try that is under way.
 - **The page** (`UnlockSheet`, `UnlockModel`) is one for the whole app (`AppModel.keysPage`), wherever it was opened: from
   the banner, "My account", the panel or strip of a room, the line in place of its field, or a locked message, all of
   which is one place for the finger. In a room it covers what a card covers (`KeysOverPage`). A link or a notification
@@ -1116,12 +1117,13 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
 - **The room stays where it was read** when its messages open, which it does in several steps: the strip leaves, the
   messages wait for the room's key, the texts come. `TimelineController.keeps` holds one line by its upper edge through
   all of them: the message that was tapped, or the first one that was seen whole when the page was opened by a button.
-  It lets go once no locked message is on screen (`keepsOn`), when the person scrolls, or when the page has gone and
-  nothing opens. A list that stood at its end stays there, unless a message above the newest one was tapped. VoiceOver
-  goes back to the message that opened the page. Known: a room whose key comes from another member while it is read,
-  with no page open, still holds a line anew at each step, and a message that the strip had covered can push down what
-  is read. After other text sizes under the page the line is back where it was; after a phone that was turned there and
-  back it is on screen, but not at the same place.
+  It lets go once no locked message is on screen (`keepsOn`), when the person scrolls, with a finger or without, or when
+  the page has gone and nothing opens. A room that is encrypted no longer does not say whether its old messages will
+  open: there the next new message or the keyboard ends it. A list that stood at its end stays there, unless a message
+  above the newest one was tapped. VoiceOver goes back to the message that opened the page. Known: a room whose key
+  comes from another member while it is read, with no page open, still holds a line anew at each step, and a message
+  that the strip had covered can push down what is read. After other text sizes under the page the line is back where it
+  was; after a phone that was turned there and back it is on screen, but not at the same place.
 - Known: for a moment after a return the core may close messages that were open. The app shows what it says.
 
 ### Writing in a room
