@@ -88,7 +88,7 @@ final class KeysOver {
                 let missed = page.isPresentedOver ? nil : now.isMissed ?? .now
                 now.isMissed = missed
                 shown = now
-                if let missed, missed.duration(to: .now) >= Self.mostMissed { now.page.show(over: page) }
+                if let missed, missed.duration(to: .now) >= Self.mostMissed { show(now.page, over: page) }
                 return
             }
             shown = nil
@@ -99,6 +99,12 @@ final class KeysOver {
         look()
         guard !page.isPresentedOver, page.viewIfLoaded?.window != nil, let next = made(number) else { return }
         shown = Shown(number: number, page: next)
+        show(next, over: page)
+    }
+
+    private func show(_ next: HostedPage, over page: UIViewController) {
+        // UIKit leaves a search or a message under such a page its keyboard, which would lie over the page.
+        if next.modalPresentationStyle == .overFullScreen { page.view.window?.endEditing(true) }
         next.show(over: page)
     }
 

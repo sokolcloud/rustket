@@ -88,6 +88,7 @@ final class SaveSheetTests: KeysPageTestCase {
         try await begin()
         try await opened()
         XCTAssertEqual(sheet?.modalPresentationStyle, .overFullScreen)
+        XCTAssertEqual(sheet?.view.accessibilityViewIsModal, true, "VoiceOver leaves it for what lies under it")
         let all = ([stage.window.rootViewController].compactMap { $0 } + over).flatMap { Ear.elements($0.view) }
         let with = all.filter {
             $0.label.contains("mushroom") || ($0.object.accessibilityValue ?? "").contains("mushroom")
@@ -96,6 +97,41 @@ final class SaveSheetTests: KeysPageTestCase {
         XCTAssertTrue(element("save.words")?.label == Self.long)
         XCTAssertEqual(element("save.here")?.label, text(L10n.mobile_e2e_only_here))
         XCTAssertNil(element("save.memory"))
+    }
+
+    /// It has no field of its own: who has the keyboard under it gives it up.
+    private func takesTheKeyboard(line: UInt = #line, _ opens: () async throws -> Void) async throws {
+        func first(_ view: UIView) -> UIView? {
+            view.isFirstResponder ? view : view.subviews.lazy.compactMap(first).first
+        }
+        try await waitUntil("the keyboard", line: line) { first(self.stage.window) != nil }
+        try await frames(30)
+        try await opens()
+        _ = try await page(line: line)
+        let page = try XCTUnwrap(sheet, line: line)
+        try await waitUntil("no keyboard", line: line) {
+            first(self.stage.window) == nil
+                && page.view.keyboardLayoutGuide.layoutFrame.height <= page.view.safeAreaInsets.bottom + 1
+        }
+        try await frames(30)
+        XCTAssertNil(first(stage.window), "it has been taken back", line: line)
+        stage.app.closeKeys()
+        try await nothing("closed", line: line)
+    }
+
+    func testASearchUnderItGivesTheKeyboardUp() async throws {
+        try await begin()
+        stage.app.accounts[0].rooms.openSearch()
+        try await takesTheKeyboard { stage.app.openKeys(of: "a") }
+        XCTAssertNotNil(stage.app.accounts[0].rooms.searchText, "the search has ended")
+    }
+
+    func testAMessageUnderItGivesTheKeyboardUp() async throws {
+        try await begin()
+        try await stage.open(Records.timeline([]).with(header: Records.header()))
+        try await stage.openKeyboard()
+        let room = try XCTUnwrap(stage.model)
+        try await takesTheKeyboard { stage.app.openKeys(in: room) }
     }
 
     /// Its own scene alone counts, and the page keeps its height.

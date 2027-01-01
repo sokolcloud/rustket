@@ -109,6 +109,8 @@ class HostedPage: SheetPage {
         // What lies under it stays where it is.
         if coversScreen { modalPresentationStyle = .overFullScreen }
         view.accessibilityIdentifier = id
+        // VoiceOver would go on to it.
+        view.accessibilityViewIsModal = coversScreen
     }
 
     override func viewDidLoad() {

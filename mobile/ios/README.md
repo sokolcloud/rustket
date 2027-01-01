@@ -1123,7 +1123,8 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
   Deleting the app loses it without a word.
   - **Its page** (`SaveSheet`, `SaveModel`) takes the place of the one above, by the same ways and the same rules, but
     for the locked messages, which no saving opens. It lies over the whole screen, and closes when the state is
-    another one than `PassphraseToSave`, except `Loading`.
+    another one than `PassphraseToSave`, except `Loading`. To VoiceOver nothing is under it, and a search or a message
+    under it gives the keyboard up first: UIKit would leave it over the page.
   - **The words** are asked for when the page is before the person's eyes and dropped when it is not: at
     `willDeactivateNotification` of its own scene, in `Loading`, with the page. Each return asks the core anew
     (`encryption_passphrase`), and only the answer to the last question counts. The empty box keeps their height. After
@@ -1132,10 +1133,10 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
     when the app has ended. The app neither reads nor clears the clipboard, and says "Copied" no longer than that.
   - **"I saved my password"** works once the words were in sight on this page or were copied, and rests while the screen
     is recorded or shared and they are hidden. It asks once more, by `QuestionAlert`: at the largest text the yes lies
-    where the button was, and works only after 0.8 s, so a second tap is none. Then the core forgets it, which it finishes whatever becomes of the
-    page; the call belongs to `EncryptionModel`, so a page that is opened again meanwhile is busy too. "Later" and the
-    close button wait for it 10 seconds. A failure stands over the button, which is "Retry" then, or is a short
-    message once the page has gone.
+    where the button was, and works only after 0.8 s, so a second tap is none. Then the core forgets it, which it
+    finishes whatever becomes of the page; the call belongs to `EncryptionModel`, so a page that is opened again
+    meanwhile is busy too. "Later" and the close button wait for it 10 seconds. A failure stands over the button, which
+    is "Retry" then, or is a short message once the page has gone.
   - A word that is wider than a line gets a hyphen from the system. So `SecretWords` takes the next smaller text size
     where the longest word needs it, which is on a phone 320 points wide at the largest text.
   - A screenshot with the words on it is told (`userDidTakeScreenshotNotification`), on the page and by voice; not when
