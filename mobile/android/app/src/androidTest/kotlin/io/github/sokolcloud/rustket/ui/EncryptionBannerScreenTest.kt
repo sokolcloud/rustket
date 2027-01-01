@@ -60,7 +60,10 @@ class EncryptionBannerScreenTest {
     private val pages = mapOf(
         "open" to listOf(Encryption.PassphraseToSave, Encryption.PassphraseNeeded(false), Encryption.ReadOnly),
         "failed" to listOf(Encryption.Failed(EncryptionFailure.STORAGE, false), Encryption.Failed(EncryptionFailure.KEYS_UNUSABLE, true)),
-    ).mapValues { (_, states) -> states.map { EncryptionRules.banner(it, hidden = false, retryInFlight = false)!! } }
+    ).mapValues { (_, states) ->
+        // Of the two failures the second one's retry runs: its button is off.
+        states.map { EncryptionRules.banner(it, hidden = false, retryInFlight = it is Encryption.Failed && it.failure == EncryptionFailure.KEYS_UNUSABLE)!! }
+    }
 
     @Test
     fun oneRowOfEachKind() {
