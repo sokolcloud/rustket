@@ -105,8 +105,8 @@ pub fn start() -> MockRc {
             "on must be options, login, code, mail, me, rooms, avatars, history, read, sync, \
              info, message, thread, threads, send, change, react, edit, delete, pin, star, \
              unread, follow, people, roles, member, role, mute, remove, ignore, block, \
-             create, hide, report, file, media, confirm, fetch-keys, save-keys, reset-keys or \
-             room-keys",
+             create, hide, report, file, media, confirm, fetch-keys, save-keys, reset-keys, \
+             room-keys, suggest, find, directory, name, join or new-room",
         )?;
         let how = How::named(&param("how")).ok_or(
             "how must be ok, hold, cut, not-found, error or limit, for a write, people and roles \
@@ -181,7 +181,7 @@ pub fn start() -> MockRc {
     on_server(&control, &servers, "POST", "pushServer", |s, r| {
         s.push.set_server(r)
     });
-    let lists: [(&str, List); 8] = [
+    let lists: [(&str, List); 10] = [
         ("reads", World::reads),
         ("sent", World::sent),
         ("changes", World::changes),
@@ -190,6 +190,8 @@ pub fn start() -> MockRc {
         ("uploads", World::uploads),
         ("downloads", World::downloads),
         ("plain", World::plain),
+        ("joins", World::joins),
+        ("made", World::made_rooms),
     ];
     for (name, list) in lists {
         on_server(&control, &servers, "GET", name, move |s, _| {

@@ -14,6 +14,7 @@
 //! | `changes` | `reading` with six rooms more, below, the permissions of the server's roles over messages, a time limit for editing and deleting, and the emoji `:tea_time:` |
 //! | `threads` | `changes` with another `demo-threads`, below: `changes` has the permissions, settings and rooms in which a message of a thread is edited and deleted, `reading` alone has not |
 //! | `people` | `threads` with four rooms more, below, the permissions of the server's roles over members and direct messages, and Nils |
+//! | `find` | `people` with people and rooms more that Maya's account does not hold, below, and the permissions to look for rooms, join and make them, and for `@all` and `@here` |
 //! | `files` | `people` with pictures and files to look at, open and send in four rooms more, below, and the server's settings for uploads |
 //! | `keys` | `files` with encryption on and four encrypted rooms more, below; the user's keys are on the server, their password is `interop pass phrase words here` |
 //! | `keys-new` | the same, but the user has no keys: the server keeps the pair that the app makes, and the rooms' keys are offered to it, but that of `demo-gifts` |
@@ -70,7 +71,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes`, `threads`, `people`, `files`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads`, `people`, `find`, `files`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -185,6 +186,38 @@
 //! id `demo-dm-<username>`. Nobody is blocked; Tomás is ignored in
 //! `demo-blocks`, as in `reading`.
 //!
+//! What `find` has on top of `people` (`found.rs`). Maya has no direct message
+//! and no room with these people:
+//!
+//! | Id, user name | Name | |
+//! |---|---|---|
+//! | `demo-gardenia`, `gardenia` | Gardenia Holt | her names begin like the rooms called "garden…" |
+//! | `demo-barnaby`, `barnaby` | Barnaby Octavian Featherstone-Applewhite of Lower Willowbrook | 61 characters |
+//! | `demo-otto`, `otto` | Otto Lindqvist | |
+//! | `demo-wren`, `wren` | none | |
+//! | `demo-edwin`, `edwin` | Edwin Marsh | the account is switched off: in no list; as on the server `spotlight` alone still gives him, and only for his whole user name |
+//!
+//! | Id, name | What it is |
+//! |---|---|
+//! | `demo-garden`, "garden" | a channel Maya is in, read: `ines`, `leo` |
+//! | `demo-garden-tools`, "garden-tools" | the same, hidden: `sam`, `ines` |
+//! | `demo-harvest`, "harvest" | the same, archived, so hidden too; 3 messages |
+//! | `demo-garden-party`, "garden-party" | a channel Maya is not in, as all that follow; 12 messages of the 20th |
+//! | `demo-greenhouse`, "greenhouse" | a channel that asks for a code: `tulip-42`; `barnaby`, `wren` |
+//! | `demo-gazette`, "gazette" | a read-only channel: `priya`, `tomas` |
+//! | `demo-coast`, "a-trip-to-the-coast-…" | a channel with a name of 109 characters: `otto` |
+//! | `demo-orchard`, "Orchard" | the main room of a public team: `gardenia` |
+//! | `demo-ladders`, "ladders" | a channel of this team: in the directory, never in `spotlight`; `leo` |
+//! | `demo-benches`, "Where do the benches go?" | a discussion in garden-party: in `spotlight`, never in the directory; `gardenia`, `leo` |
+//! | `demo-pond`, "pond" | an archived channel. As on the server `spotlight` and the directory have it, and it cannot be joined; `sam` |
+//! | `demo-safe`, "safe-keys" | a private group: nothing finds it, and `rooms.info` refuses it |
+//! | `demo-plot-01` … `demo-plot-60`, "plot-01" … | channels without a message, of 2, 3, 4, 5, 1, … members; with the other channels three pages and more of the directory |
+//!
+//! "garden" finds Gardenia, a room Maya sees, a hidden one and one she is not
+//! in; "gar" too. No other name begins with `plot`, and on the server nothing
+//! else has it; the app's own search goes by letters in their order, and for
+//! `plot` lists "platform-team" first.
+//!
 //! The rooms of `files` that `people` does not have (`files.rs`), all read.
 //! The messages are of the 21st from 08:00, four minutes apart, in the order in
 //! which they stand here, `<rid>-<word>`. The id of a message's file is
@@ -283,6 +316,7 @@
 //! | Inês | "On the train" | none | UTC |
 //! | Sam, `person-01` … | none | none | not said |
 //! | Nils (`demo-nils`, `nils`), only in `people` and the scenes on top of it | none | none | not said; he has no name but the user name |
+//! | Those of `find` alone | none | none | not said |
 //!
 //! What a server with rows of its own answers, that is every scene but
 //! `fixtures` and `wrong-password` (`world.rs`). `/__mock/rooms`,
@@ -317,8 +351,16 @@
 //! | Who is in a room | in a direct message its members. Elsewhere, but for the rooms of `people`, Tomás as its owner, who wrote in it, and of Leo, Priya, Tomás, Inês and Sam, in this order, as many as its number of members has room for |
 //! | `users.info` (`userId`, `username`; either finds by both) | the person with status, status text, bio and time zone, `canViewAllInfo` false: no mail address, no server roles. Of Maya herself both. 400 "User not found." |
 //! | `channels.roles`, `groups.roles` | who has a role in the room, by user name. 400 for an unknown, an archived or the other kind of room |
-//! | `rooms.membersOrderedByRole`, `im.members` | the members, by role, status and name, and by user name; `filter`, `status[]`, `offset`, `count` |
-//! | `channels.addOwner` … `groups.removeLeader`, `rooms.muteUser`, `rooms.unmuteUser`, `channels.kick`, `groups.kick`, `teams.removeMember`, `chat.ignoreUser`, `im.create`, `im.blockUser` and the methods `blockUser` and `unblockUser`, `rooms.hide`, `rooms.open` | by the server's rules (`world/people.rs`), with its lines in the room, and refused in its order and words. Who may comes from `permissions.listAll`: outside `people` and the scenes on top of it nobody may but ignore, block and hide. Told to the sockets as `/__mock/echo` says; listed by `/__mock/members`, but for `rooms.open` |
+//! | `rooms.membersOrderedByRole`, `im.members` | the members, by role, status and name, and by user name, without whose account is off; `filter`, `status[]`, `offset`, `count` |
+//! | `channels.addOwner` … `groups.removeLeader`, `rooms.muteUser`, `rooms.unmuteUser`, `channels.kick`, `groups.kick`, `teams.removeMember`, `chat.ignoreUser`, `im.create`, `im.blockUser` and the methods `blockUser` and `unblockUser`, `rooms.hide`, `rooms.open` | by the server's rules (`world/people.rs`), with its lines in the room, and refused in its order and words. Who may comes from `permissions.listAll`: outside `people` and the scenes on top of it nobody may but ignore, block and hide. Told to the sockets as `/__mock/echo` says; listed by `/__mock/members`, but for `rooms.open`. A new direct message with one whose account is off is read-only |
+//! | `users.autocomplete` | by user name and name, whatever the case: the partners of direct messages first (by their bio too), the one with the most of them before the others, then everybody else by user name, the user too; 10 in all. Without `view-outside-room` only who shares a room. `exceptions` and `conditions` of the `selector` count |
+//! | `rooms.autocomplete.channelAndPrivate` | the channels and groups Maya is in whose name begins so, hidden ones too, by name; 10. No archived one and no discussion |
+//! | `spotlight` | `#` asks for rooms alone, `@` for people alone. 5 channels Maya is not in, by name: discussions, teams and archived ones too, but no other room of a team; none without `view-outside-room` and `view-c-room`. 5 people, all `outside`: first the one with exactly this user name, then by name (by user name with `UI_Use_Real_Name` off), also by their bio, the user too; without `view-outside-room` and `view-d-room` only partners of direct messages |
+//! | `directory` | `type` `channels`: every channel and Maya's own groups, archived ones too, no team and no discussion, those of a team with `belongsTo`; `teams`: the public ones and her own; `users`: everybody whose account is on. `text`, `offset`, `count` (50 without, at most 100, 10 for 0 and less) and one `sort`: without it by name, the last first. "Please verify the parameters" for another type or sort and without `view-c-room`, or for people `view-outside-room` and `view-d-room` |
+//! | `rooms.nameExists` | whether any room has exactly this name |
+//! | `rooms.join` | Maya is in the room: one unread that mentions her, a line `uj` (`ut` in a discussion, `ujt` in a team), one member more. Refused in this order: an unknown room, an archived one, `error-not-allowed` for a direct message, a private room and without `view-c-room`, `error-code-required`, `error-code-invalid`. For a room she is in nothing changes. Told to the sockets as `/__mock/echo` says; every request is listed by `/__mock/joins` |
+//! | `channels.create`, `groups.create` | a room of Maya's with the `members` that exist, `readOnly`, and `topic`, `broadcast` and `encrypted` of `extraData`; the server writes no line into it. Its id is `demo-<name>`. Refused: no permission (outside `find` nobody has it), a name with other characters than letters, digits, `-`, `_` and `.`, or one of the server's own, a name that is taken, also by a room Maya does not see. Where names may have special characters they are left out of the room's `name`, and a taken one gets a number. Told and listed the same, by `/__mock/made`. `rooms.createDiscussion` is not there |
+//! | `commands.list` | not there, a 404: the app has no commands to suggest after a `/` |
 //! | `/file-upload/<id>/<name>` | the file with its type, its length and `attachment` with its name. 404 for an unknown id; then 403 without the user's credentials (`rc_uid` and `rc_token` in the query or as cookies, or the headers) and for a file of a room Maya is not in. A deleted message takes its files along, unless it has replies. The files of the scenes that do not stand on `files` are not there. No ranges |
 //! | `rooms.media/<rid>` | keeps the file in memory, all of them up to 64 MiB, then the oldest go. Refused in this order: 403 for an unknown room and a private one Maya is not in; no file; `error-file-too-large`; `error-file-upload-disabled`; `error-direct-message-file-upload-not-allowed`; `error-invalid-file-type`; an empty one (`file-too-small`); a JPEG, PNG, GIF or WebP by its type whose bytes are none, and any BMP. (The server also takes an SVG that is called one of these, as in `svg`; the mock does not.) Whether Maya may write there is asked by the confirm |
 //! | `rooms.mediaConfirm/<rid>/<file id>` | the file's message, with `msg` as its text and `description` as its caption, in the thread of `tmid`; it does and is told what one of `chat.sendMessage` is, and refused like it. 403 as above, `invalid-file` for an unknown id. A second confirm makes a second message and answers with the first, as the server does. A thumbnail here is the picture itself under an id of its own with the sides of a thumbnail; `image_preview` is left out; the turn in a JPEG's EXIF data is not looked at |
@@ -397,6 +439,7 @@ use crate::avatars::{self, Look};
 use crate::changeable;
 use crate::crew;
 use crate::files;
+use crate::found;
 use crate::keys::{self, Pair, first_pair};
 use crate::login::{self, Factor, Guard, OldMail};
 use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
@@ -409,7 +452,7 @@ use crate::world::{OWN_EMOJI, Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 24] = [
+const SCENES: [(&str, Setup); 25] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -448,7 +491,8 @@ const SCENES: [(&str, Setup); 24] = [
         Some(world)
     }),
     ("threads", |m| Some(threads(m, vec![], vec![]))),
-    ("people", |m| Some(people(m, vec![]))),
+    ("people", |m| Some(people(m, vec![], vec![]))),
+    ("find", |m| Some(find(m))),
     ("files", |m| Some(files(m, vec![]))),
     ("keys", |m| keys(m, Some(first_pair()))),
     ("keys-new", |m| keys(m, None)),
@@ -641,11 +685,13 @@ fn threads(mock: &MockRc, rooms: Vec<Row>, people: Vec<User>) -> World {
 }
 
 /// `threads` with the rooms of `crew.rs` and `rooms` more, the permissions of
-/// the server's roles over people, and Nils.
-fn people(mock: &MockRc, rooms: Vec<Row>) -> World {
+/// the server's roles over people, Nils and `more` people.
+fn people(mock: &MockRc, rooms: Vec<Row>, more: Vec<User>) -> World {
     let mut rows = crew::rooms();
     rows.extend(rooms);
-    let world = threads(mock, rows, vec![NILS]);
+    let mut others = vec![NILS];
+    others.extend(more);
+    let world = threads(mock, rows, others);
     // The defaults of 8.9.1, as in `may_change`.
     let moderators: &[&str] = &["admin", "owner", "moderator"];
     let owners: &[&str] = &["admin", "owner"];
@@ -662,12 +708,36 @@ fn people(mock: &MockRc, rooms: Vec<Row>) -> World {
     world
 }
 
+/// `people` with the rooms and people of `found.rs`, and the permissions of the
+/// server's roles to look for rooms, join and make them and to mention everybody.
+fn find(mock: &MockRc) -> World {
+    let world = people(mock, found::rooms(), found::people());
+    world.deactivate(&[found::EDWIN]);
+    // The defaults of 8.9.1 too: `user` has no `view-joined-room`.
+    let users: &[&str] = &["admin", "user", "bot", "app"];
+    world.allow(&[
+        ("create-c", users),
+        ("create-p", users),
+        ("mention-all", &["admin", "owner", "moderator", "user"]),
+        ("mention-here", &["admin", "owner", "moderator", "user"]),
+        ("view-c-room", &["admin", "user", "bot", "app", "anonymous"]),
+        (
+            "view-outside-room",
+            &["admin", "owner", "moderator", "user"],
+        ),
+        ("preview-c-room", &["admin", "user", "anonymous"]),
+        ("view-joined-room", &["guest", "bot", "app", "anonymous"]),
+        ("join-without-join-code", &["admin", "bot", "app"]),
+    ]);
+    world
+}
+
 /// `people` with the rooms of `files.rs` and `rooms` more, what the server
 /// holds for the former, and its settings for uploads.
 fn files(mock: &MockRc, rooms: Vec<Row>) -> World {
     let (mut rows, held) = files::rooms(&mock.url());
     rows.extend(rooms);
-    let world = people(mock, rows);
+    let world = people(mock, rows, vec![]);
     world.hold(held);
     for (id, value) in [
         ("FileUpload_Enabled", json!(true)),

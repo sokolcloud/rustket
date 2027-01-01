@@ -30,7 +30,7 @@ const ROLES: [(&str, &str); 3] = [
     ("leader", "Leader"),
 ];
 
-const NOT_ALLOWED: (&str, &str) = ("error-not-allowed", "Not allowed");
+pub(super) const NOT_ALLOWED: (&str, &str) = ("error-not-allowed", "Not allowed");
 const NOT_IN_ROOM: (&str, &str) = ("error-user-not-in-room", "User is not in this room");
 const INVALID_ROOM: (&str, &str) = ("error-invalid-room", "Invalid room");
 
@@ -50,12 +50,12 @@ const ACTS: [(&str, Act); 9] = [
 
 type Report = fn(&State, &Value) -> Result<(), Box<Reply>>;
 
-fn done(answer: Value, rid: &str, news: Vec<News>) -> Outcome {
+pub(super) fn done(answer: Value, rid: &str, news: Vec<News>) -> Outcome {
     let rid = rid.to_owned();
     Ok(Taken { answer, rid, news })
 }
 
-fn says((kind, text): (&str, &str), method: &str) -> Box<Reply> {
+pub(super) fn says((kind, text): (&str, &str), method: &str) -> Box<Reply> {
     no(kind, text, method)
 }
 
@@ -287,7 +287,7 @@ impl State {
         self.people.iter().map(|p| p.user.clone()).collect()
     }
 
-    fn user_called(&self, name: &str) -> Option<&User> {
+    pub(super) fn user_called(&self, name: &str) -> Option<&User> {
         let name = name.to_lowercase();
         let mut all = self.people.iter().map(|p| &p.user);
         all.find(|user| user.username.to_lowercase() == name)
@@ -368,8 +368,17 @@ impl State {
         all.find(|id| **id != **me).cloned().unwrap_or_default()
     }
 
+    /// `rid`, or one made of it where a room has that.
+    pub(super) fn free_rid(&mut self, rid: &str) -> String {
+        let mut free = rid.to_owned();
+        while self.room(&free).is_some() {
+            free = format!("{rid}-{}", self.next());
+        }
+        free
+    }
+
     /// Changes fields of the room.
-    fn touch_room(&mut self, row: usize, change: &Value) {
+    pub(super) fn touch_room(&mut self, row: usize, change: &Value) {
         let now = iso(self.now());
         let room = &mut self.rows[row].room;
         merge(room, change);
@@ -378,7 +387,7 @@ impl State {
 
     /// A line of the user's about `who` in the room: counted, but no last
     /// message (`saveSystemMessage`).
-    fn line(&mut self, row: usize, t: &str, who: &User, more: &Value) -> News {
+    pub(super) fn line(&mut self, row: usize, t: &str, who: &User, more: &Value) -> News {
         let now = iso(self.now());
         let me = self.people[0].user.clone();
         let (n, rid) = (self.next(), self.rows[row].rid().to_owned());
@@ -392,7 +401,7 @@ impl State {
     }
 }
 
-fn no_room(group: bool) -> Box<Reply> {
+pub(super) fn no_room(group: bool) -> Box<Reply> {
     let what = if group { "group" } else { "channel" };
     let text =
         format!("The required \"roomId\" or \"roomName\" param provided does not match any {what}");
@@ -420,7 +429,7 @@ impl State {
         let about = p.user.about();
         merge(
             &mut user,
-            &json!({"type": "user", "active": true, "status": p.status.name(),
+            &json!({"type": "user", "active": p.active, "status": p.status.name(),
                     "statusText": about.status, "canViewAllInfo": i == 0}),
         );
         if !about.bio.is_empty() {
@@ -553,7 +562,8 @@ impl State {
         members_page(r, all.into_iter().map(of).collect())
     }
 
-    /// Those in the room that the `filter` and the `status[]` of `r` leave.
+    /// Those in the room that the `filter` and the `status[]` of `r` leave,
+    /// without whose account is off; the room counts them all the same.
     fn members_of(&self, row: usize, r: &Request) -> Vec<(&Person, Value)> {
         let text = param(r, "filter").unwrap_or_default().to_lowercase();
         let query = form_urlencoded::parse(r.query.as_bytes());
@@ -563,7 +573,8 @@ impl State {
             // `Accounts_SearchFields`, without the nickname nobody has.
             let fields = [&*p.user.username, &*p.user.name, p.user.about().bio];
             let mut fields = fields.into_iter();
-            fields.any(|field| field.to_lowercase().contains(&text))
+            p.active
+                && fields.any(|field| field.to_lowercase().contains(&text))
                 && (status.is_empty() || status.iter().any(|s| s == p.status.name()))
         };
         let all = self.people.iter().filter(|p| found(p));
@@ -865,6 +876,14 @@ impl State {
                 .room(&of_room)
                 .sub(&made)
                 .sub(&json!({"u": u}));
+            let off = |p: &Person| !p.active && uids.contains(&json!(p.user.id));
+            if uids.len() == 2 && self.people.iter().any(off) {
+                row = row.room(&json!({"ro": true, "reactWhenReadOnly": false}));
+            }
+            let rid = self.free_rid(row.rid());
+            row = row
+                .room(&json!({"_id": rid}))
+                .sub(&json!({"_id": format!("{rid}-sub"), "rid": rid}));
             row.fill(&self.users());
             self.rows.push(row);
             (self.rows.len() - 1, vec![News::Made])

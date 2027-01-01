@@ -25,7 +25,7 @@ impl Program {
         (id, Raw::new(&url))
     }
 
-    fn listed(&self, id: u64, name: &str) -> Vec<Value> {
+    pub fn listed(&self, id: u64, name: &str) -> Vec<Value> {
         list(&self.ok("GET", &format!("/__mock/{name}?id={id}"))[name])
     }
 
@@ -42,7 +42,7 @@ impl Program {
 
 impl Raw {
     /// Who has a role in the room.
-    fn roles(&self, rid: &str) -> Value {
+    pub fn roles(&self, rid: &str) -> Value {
         let kind = match self.info(rid)["t"].as_str() {
             Some("p") => "groups",
             _ => "channels",
@@ -59,7 +59,7 @@ impl Raw {
     }
 
     /// The members of a room, by their user names.
-    fn members(&self, query: &str) -> Vec<String> {
+    pub fn members(&self, query: &str) -> Vec<String> {
         let page = self.ok(&format!("rooms.membersOrderedByRole?roomId={query}"));
         usernames(&page)
     }
@@ -75,7 +75,7 @@ impl Raw {
     }
 
     /// The last line of the room: type, text, role, author.
-    fn last_line(&self, rid: &str) -> [Value; 4] {
+    pub fn last_line(&self, rid: &str) -> [Value; 4] {
         let m = self.messages(rid).pop().unwrap();
         assert_eq!(m["groupable"], false);
         [&m["t"], &m["msg"], &m["role"], &m["u"]["username"]].map(Clone::clone)
@@ -92,7 +92,7 @@ fn of(rid: &str, who: &str) -> Value {
     json!({"roomId": rid, "userId": format!("demo-{who}")})
 }
 
-fn thrown(text: &str, kind: &str, method: &str) -> [Value; 3] {
+pub fn thrown(text: &str, kind: &str, method: &str) -> [Value; 3] {
     [
         json!(format!("{text} [{kind}]")),
         json!(kind),
@@ -100,11 +100,11 @@ fn thrown(text: &str, kind: &str, method: &str) -> [Value; 3] {
     ]
 }
 
-fn plain(text: &str, kind: &str) -> [Value; 3] {
+pub fn plain(text: &str, kind: &str) -> [Value; 3] {
     [json!(format!("{text} [{kind}]")), json!(kind), Value::Null]
 }
 
-fn bare(error: &str) -> [Value; 3] {
+pub fn bare(error: &str) -> [Value; 3] {
     [json!(error), Value::Null, Value::Null]
 }
 
@@ -814,8 +814,8 @@ fn a_direct_message_is_made_once() {
     );
     assert!(ms(sub["ts"].as_str().unwrap()) >= ms("2026-12-21T12:00:00Z"));
     let inserted = [
-        format!("notify-user rooms-changed inserted {rid}"),
         format!("notify-user subscriptions-changed inserted {rid}-sub"),
+        format!("notify-user rooms-changed inserted {rid}"),
     ];
     assert_eq!(names(&socket.heard()), inserted);
     // It can be written in, and once more it is the same.

@@ -58,8 +58,11 @@ pub(super) enum News {
     Deleted(Value),
     Subscription,
     Room,
-    /// A room that was made, and the user's subscription to it.
+    /// The user's subscription to a room that is new, or new to them, then
+    /// the room: a socket listens to a room from its subscription on.
     Made,
+    /// The same of a room that was there.
+    Joined,
     /// The arguments of a `roles-change`.
     Role(Value),
 }
@@ -107,8 +110,17 @@ fn not_authorized(method: &str) -> Box<Reply> {
     no("not-authorized", "Not Authorized", method)
 }
 
+/// What a schema says of a request. The server's text does not end with the
+/// kind, which for a query is another: [`unfit`] has it right.
 pub(super) fn invalid(what: &str) -> Box<Reply> {
     refused("invalid-params", what).into()
+}
+
+/// What a schema says, in the server's words. `kind`: `invalid-params` of a
+/// body, `error-invalid-params` of a query.
+pub(super) fn unfit(kind: &str, what: &str) -> Box<Reply> {
+    let refusal = json!({"success": false, "errorType": kind, "error": what});
+    Reply::json(400, refusal).into()
 }
 
 /// The string `name` of a body that the server's schema asks for.
@@ -873,10 +885,10 @@ impl State {
                 }
                 News::Room if sub.is_some() => self.tell_room("updated", room),
                 News::Room => {}
-                News::Made => {
-                    self.tell_room("inserted", room);
+                News::Made | News::Joined => {
                     if let Some(sub) = sub {
                         self.tell_sub("inserted", sub);
+                        self.tell_room("inserted", room);
                     }
                 }
                 News::Role(change) => {

@@ -268,6 +268,8 @@ pub struct Row {
     /// Everybody but the user. Empty until [`Row::fill`] for a room that does
     /// not say who they are.
     pub others: Vec<Member>,
+    /// What joining it asks for; no answer has it.
+    pub code: Option<&'static str>,
 }
 
 impl Row {
@@ -321,6 +323,7 @@ impl Row {
             sub: Some(sub),
             messages: vec![],
             others: vec![],
+            code: None,
         }
     }
 
@@ -413,6 +416,27 @@ impl Row {
     pub fn named(self, name: &str) -> Self {
         let names = json!({"name": name, "fname": name});
         self.room(&names).sub(&names)
+    }
+
+    /// Who joins has to say `code`.
+    pub fn asks(self, code: &'static str) -> Self {
+        let row = self.room(&json!({"joinCodeRequired": true}));
+        Self {
+            code: Some(code),
+            ..row
+        }
+    }
+
+    /// `user` has a new subscription to the room; `more` goes over it.
+    pub fn subscribe(&mut self, user: &User, more: &Value) {
+        let mut of_room = json!({"u": user.json()});
+        for key in ["name", "fname", "prid", "customFields"] {
+            if let Some(v) = self.room.get(key) {
+                of_room[key] = v.clone();
+            }
+        }
+        merge(&mut of_room, more);
+        self.sub = Self::of(self.room.clone(), &of_room).sub;
     }
 
     /// The user is not in the room.

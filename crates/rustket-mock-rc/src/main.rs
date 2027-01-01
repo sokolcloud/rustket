@@ -12,6 +12,7 @@ mod changeable;
 mod control;
 mod crew;
 mod files;
+mod found;
 mod keys;
 mod login;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
@@ -104,10 +105,17 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              save-keys  e2e.setUserPublicAndPrivateKeys: new keys, or another password
              reset-keys users.resetE2EKey
              room-keys  every other request of e2e.*, about the keys of rooms
+             suggest    users.autocomplete and rooms.autocomplete.channelAndPrivate
+             find       spotlight, people and rooms by a text
+             directory  directory
+             name       rooms.nameExists
+             join       rooms.join
+             new-room   channels.create and groups.create
         how  ok         as the scene does; also lets go what is held. For the writes (send,
                         the changes, member and its five, create, hide, report, media,
-                        confirm, save-keys, reset-keys and room-keys), cut and lost end what is held under the same name
-                        too: its connection breaks off, and what it did stays
+                        confirm, save-keys, reset-keys, room-keys, join and new-room),
+                        cut and lost end what is held under the same name too: its
+                        connection breaks off, and what it did stays
              hold       the answer waits for ok (the request is listed at once, and has
                         its effect at once: a held read marks the room and tells the
                         sockets, a held send is in the room, a held change is done, and
@@ -188,6 +196,18 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        characters of its words, which are not kept (Unicode
                                        code points, as the app counts them). done: the server
                                        took it
+    GET  /__mock/joins?id=1            every rooms.join that came in whole, in order:
+                                       {\"joins\":[{\"rid\",\"code\",\"done\",\"atMs\"}]}. code: none,
+                                       right or wrong, null for one where the room asks for
+                                       none; never the code itself. done: false for one cut,
+                                       failed, limited or refused, and for a room that the
+                                       user is in already
+    GET  /__mock/made?id=1             every channels.create and groups.create that came in
+                                       whole, in order: {\"made\":[{\"what\",\"rid\",\"name\",
+                                       \"members\",\"readOnly\",\"encrypted\",\"topicLength\",
+                                       \"done\",\"atMs\"}]}. what: channel or group; rid: null
+                                       unless it was made; name and members (user names) as
+                                       they were sent; topicLength: in Unicode code points
     GET  /__mock/uploads?id=1          every rooms.media that came in whole with a file, in
                                        order, and what its confirm said: {\"uploads\":[{
                                        \"rid\",\"file\",\"size\",\"sha256\",
@@ -277,9 +297,9 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                    Registered or OfficialGateway stays so in a new session.
 
 The next controls, rooms to factor, change what the server holds and tell the live
-sockets. They, reads, sent, changes, members, reports, uploads, downloads, plain and echo work
-in the scenes with rows of their own: all but \"fixtures\" and \"wrong-password\"; keys,
-roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
+sockets. They, reads, sent, changes, members, reports, uploads, downloads, plain, joins, made
+and echo work in the scenes with rows of their own: all but \"fixtures\" and
+\"wrong-password\"; keys, roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
                                        a message, the room's last one from now on:
@@ -292,8 +312,8 @@ roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
                                        (refused in \"reading\", \"changes\", \"threads\",
-                                       \"people\", \"files\", \"keys\", \"keys-new\" and
-                                       \"many-messages\", which have a clock of their own)
+                                       \"people\", \"find\", \"files\", \"keys\",
+                                       \"keys-new\" and \"many-messages\", which have a clock of their own)
                                        In a room whose key the mock has, message, reply and
                                        edit seal the text; &plain=1 sends it readable
     POST /__mock/rooms?id=1&do=reply&rid=<rid>&tmid=<message id>&from=<username>&text=<text>
@@ -395,6 +415,7 @@ roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
                                        app and mail a login asks for the code too
 
 The password of the encryption keys in \"keys\" is: interop pass phrase words here
+The join code of the channel \"greenhouse\" in \"find\" is: tulip-42
 
 Scenes: src/scenes.rs says what each one holds; a start with an unknown name lists them.
 Those whose name starts with \"services\" have login services, and the server has web pages
@@ -402,8 +423,8 @@ to sign in on: the web app at /home?loginClient=desktop and a page for each serv
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
-messages of \"reading\", \"changes\", \"threads\", \"people\", \"files\", \"keys\" and \"keys-new\"
-(example.com and example.org).
+messages of \"reading\", \"changes\", \"threads\", \"people\", \"find\", \"files\", \"keys\" and
+\"keys-new\" (example.com and example.org).
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

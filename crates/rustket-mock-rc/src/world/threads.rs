@@ -21,7 +21,7 @@ use super::*;
 use crate::answers::failure;
 
 /// `API_Default_Count`.
-const PAGE: usize = 50;
+pub(super) const PAGE: usize = 50;
 
 /// The lists of unread threads in a subscription.
 const UNREAD: [&str; 3] = ["tunread", "tunreadUser", "tunreadGroup"];

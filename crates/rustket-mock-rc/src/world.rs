@@ -6,10 +6,13 @@
 //! `messaging/unread/unreadMessages.ts`, `lib/rooms`). The requests and controls of single messages: `messages`;
 //! what the user sends: `sending`; what the user changes: `changes`; people,
 //! what is done to them and reports: `people`; threads:
-//! `threads`; files: `files`; encryption: `keys`; what a phone is told of: `pushing`.
+//! `threads`; files: `files`; encryption: `keys`; what a phone is told of: `pushing`;
+//! people and rooms found: `finding`; rooms joined and made: `joining`.
 
 mod changes;
 mod files;
+mod finding;
+mod joining;
 mod keys;
 mod messages;
 mod people;
@@ -68,6 +71,8 @@ struct Person {
     status: Status,
     look: Look,
     etag: Option<String>,
+    /// False: an administrator switched the account off.
+    active: bool,
     /// The record's `_updatedAt`; `None`: long ago.
     changed: Option<DateTime<Utc>>,
 }
@@ -108,6 +113,10 @@ struct State {
     members: Vec<(Instant, Value)>,
     /// The answer of [`World::reports`], the same.
     reports: Vec<(Instant, Value)>,
+    /// The answer of [`World::joins`], the same.
+    joins: Vec<(Instant, Value)>,
+    /// The answer of [`World::made_rooms`], the same.
+    made_rooms: Vec<(Instant, Value)>,
     /// The files that have an address.
     files: Vec<File>,
     /// The answer of [`World::uploads`], each with its `rooms.media`'s arrival.
@@ -138,6 +147,24 @@ pub struct World(Arc<Mutex<State>>);
 
 type Refused = &'static str;
 
+#[cfg(test)]
+impl World {
+    /// Maya, a plain user, alone with these rows.
+    fn with(rows: Vec<Row>, special_names: bool) -> Self {
+        let start = Start {
+            me: crate::rows::MAYA,
+            record: json!({"roles": ["user"]}),
+            others: vec![],
+            rows,
+            statuses: vec![],
+            looks: vec![],
+            special_names,
+            clock: None,
+        };
+        Self::install(&MockRc::start(), start)
+    }
+}
+
 impl World {
     /// Routes the requests of the rows, the people and the pictures.
     pub fn install(mock: &MockRc, start: Start) -> Self {
@@ -156,6 +183,7 @@ impl World {
                 status: statuses.get(&user.id).copied().unwrap_or(default),
                 look,
                 etag: (look == Look::Png).then(|| format!("{}-0", user.id)),
+                active: true,
                 changed: None,
                 user,
             }
@@ -180,6 +208,8 @@ impl World {
             changes: vec![],
             members: vec![],
             reports: vec![],
+            joins: vec![],
+            made_rooms: vec![],
             files: vec![],
             uploads: vec![],
             most_sent: files::KEPT,
@@ -226,6 +256,8 @@ impl World {
         world.route_changes(mock);
         world.route_people(mock);
         world.route_files(mock);
+        world.route_finding(mock);
+        world.route_joining(mock);
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world
@@ -791,15 +823,7 @@ impl State {
     /// special characters are allowed the server spells them out in Latin
     /// letters; here they are left out.
     fn slug(&mut self, name: &str, of: Option<usize>) -> Result<String, Refused> {
-        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-        let mut slug = name.to_owned();
-        if self.special_names {
-            let words = name.split(|c| !plain(c)).filter(|w| !w.is_empty());
-            slug = words.collect::<Vec<_>>().join("-");
-            if slug.is_empty() {
-                slug = format!("named-{}", self.next());
-            }
-        }
+        let slug = self.spelled(name);
         if !slug.chars().all(plain) {
             return Err("name must be of the letters a to z, digits, -, _ and .");
         }
@@ -812,6 +836,25 @@ impl State {
         }
         Ok(slug)
     }
+
+    /// `name` in the letters that a room's `name` may have, where the server
+    /// makes them of any.
+    fn spelled(&mut self, name: &str) -> String {
+        if !self.special_names {
+            return name.to_owned();
+        }
+        let words = name.split(|c| !plain(c)).filter(|w| !w.is_empty());
+        let slug = words.collect::<Vec<_>>().join("-");
+        if slug.is_empty() {
+            return format!("named-{}", self.next());
+        }
+        slug
+    }
+}
+
+/// What `UTF8_Channel_Names_Validation` lets through by default.
+fn plain(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')
 }
 
 fn as_read(now: DateTime<Utc>) -> Value {

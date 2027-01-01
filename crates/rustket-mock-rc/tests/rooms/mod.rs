@@ -13,6 +13,8 @@ use super::*;
 
 mod changes;
 mod files;
+mod finding;
+mod joining;
 mod people;
 mod reading;
 mod sending;

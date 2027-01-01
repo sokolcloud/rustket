@@ -1,7 +1,7 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
 //! of the room list, of an open room, of threads, of a send, of the changes of
-//! a message, of people, of reports, of the pictures, of files and of keys from
-//! now on.
+//! a message, of people, of reports, of the pictures, of files, of keys, of a
+//! search and of new rooms from now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -80,6 +80,17 @@ pub enum On {
     ResetKeys,
     /// Every other request of `e2e.*`.
     RoomKeys,
+    /// `users.autocomplete` and `rooms.autocomplete.channelAndPrivate`.
+    Suggest,
+    /// `spotlight`.
+    Find,
+    Directory,
+    /// `rooms.nameExists`.
+    Name,
+    /// `rooms.join`.
+    Join,
+    /// `channels.create` and `groups.create`.
+    NewRoom,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -113,8 +124,8 @@ struct Kind {
 pub struct Answers(Arc<Mutex<HashMap<On, Kind>>>);
 
 impl Answers {
-    /// `world` lists every send, change, act on a person, report and request for
-    /// or of a file, also one that its route never sees.
+    /// `world` lists every send, change, act on a person, report, request for
+    /// or of a file, join and new room, also one that its route never sees.
     pub fn install(mock: &MockRc, world: Option<World>) -> Self {
         let answers = Self::default();
         let all = answers.clone();
@@ -130,6 +141,8 @@ impl Answers {
                 Some(world) if on == On::File => world.file_came(r),
                 Some(world) if on == On::Media => world.media_came(r),
                 Some(world) if on == On::Confirm => world.confirm_came(r),
+                Some(world) if on == On::Join => world.join_came(r),
+                Some(world) if on == On::NewRoom => world.new_room_came(r),
                 _ => {}
             }
             all.take(on)
@@ -145,8 +158,8 @@ impl Answers {
     pub fn set(&self, on: On, how: How) -> Result<(), &'static str> {
         let step = matches!(on, On::Media | On::Confirm);
         let keys = matches!(on, On::SaveKeys | On::ResetKeys | On::RoomKeys);
-        let writes =
-            step || keys || matches!(on, On::Send | On::Report) || on.is_change() || on.is_act();
+        let single = matches!(on, On::Send | On::Report | On::Join | On::NewRoom);
+        let writes = step || keys || single || on.is_change() || on.is_act();
         let of_people = matches!(on, On::People | On::Roles);
         if ((writes && !step) || on == On::History) && how == How::NotFound {
             return Err("how must not be not-found for history or a write");
@@ -273,6 +286,12 @@ impl On {
             "save-keys" => Self::SaveKeys,
             "reset-keys" => Self::ResetKeys,
             "room-keys" => Self::RoomKeys,
+            "suggest" => Self::Suggest,
+            "find" => Self::Find,
+            "directory" => Self::Directory,
+            "name" => Self::Name,
+            "join" => Self::Join,
+            "new-room" => Self::NewRoom,
             _ => return None,
         })
     }
@@ -332,6 +351,12 @@ impl On {
             ("POST", "im.create") => Self::Create,
             ("POST", "rooms.hide") => Self::Hide,
             ("POST", "chat.reportMessage" | "moderation.reportUser") => Self::Report,
+            ("GET", "users.autocomplete" | "rooms.autocomplete.channelAndPrivate") => Self::Suggest,
+            ("GET", "spotlight") => Self::Find,
+            ("GET", "directory") => Self::Directory,
+            ("GET", "rooms.nameExists") => Self::Name,
+            ("POST", "rooms.join") => Self::Join,
+            ("POST", "channels.create" | "groups.create") => Self::NewRoom,
             ("POST", name) => {
                 let name = name
                     .strip_prefix("channels.")
