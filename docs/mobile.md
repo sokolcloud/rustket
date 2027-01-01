@@ -4893,7 +4893,9 @@ What a host reads:
   key of this device opens it), `KeyError` (the key does not open it),
   `Unsupported` (a format this version cannot read, or nothing to decrypt),
   `TooLarge` (its encrypted part was larger than the app keeps). Show a
-  placeholder; `Waiting` and `Locked` change by themselves. Name the
+  placeholder; `Waiting` and `Locked` change by themselves, and so may `NoKey`
+  and `KeyError` while the keys are still to come: they are then the answer
+  from before a return to the app (below). Name the
   passphrase only while the account's state is `PassphraseNeeded`, and the
   missing key only while the room's `key` is not `Establishing`; else the
   short `e2e.encrypted_message` (`placeholder` in Rule tables).
@@ -4955,7 +4957,16 @@ by its SHA-256), so an edit is closed until the keys are there. Files deleted
 since and the note of an unencrypted part are those of the new copy. Once the
 keys are loaded the manager opens the row itself, and what it says it cannot
 open is closed and forgotten: also a row that an earlier manager opened
-itself, once a copy of it was opened with a kept text. The texts are in
+itself, once a copy of it was opened with a kept text. What a manager could
+not open (`NoKey`, `KeyError`) is remembered the same way (at most 2,000) and
+keeps its reason, in place of `Locked` and `Waiting`, as long as the keys are
+still to come: while there is no manager, the account's keys load or failed
+to, or the room's handshake runs. A message that waits for a member to share
+the key says `Waiting`, and its refusal is forgotten, so that later returns do
+not show it again; an account that waits for its passphrase, or that has
+encryption off and no key on the device, says `Locked` and forgets all
+refusals, as the next keys may be others. A format that no key opens is
+`Unsupported` also without a manager. Texts and refusals are in
 memory only; they go with the workspace (a sign-in, a sign-out, the removal)
 and with the process. The desktop keeps none: its one `Shown` serves all its
 accounts.
@@ -4964,7 +4975,9 @@ A message is shown decrypted only when this account's `Shown` decrypted
 that version of it: marker fields a server message carries (any member can
 send them) and the marks of another account of the same process never
 count. The offline cache saves the envelope, never the plaintext: a saved
-room shows its rows `Locked` until the keys load.
+room shows its rows `Locked` until the keys load, except what was refused
+before in the same process (above) and a format that no key opens
+(`Unsupported` at once).
 
 ##### Writing into encrypted rooms
 

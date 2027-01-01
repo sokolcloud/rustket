@@ -3608,6 +3608,228 @@ fn open_messages_stay_open_over_a_return() {
     w.room.detach();
 }
 
+/// [`writer`] with bob's `e-key` beside `o-bad`: under the room key's id, but
+/// not under its key.
+fn refusing(name: &str) -> Writer {
+    use support::rooms::T0;
+
+    let w = writer(name, |_| {});
+    let mut wrong = rocketchat::e2e::RoomKey::generate();
+    wrong.kid = field("room_kid");
+    let message = encrypted_with(&wrong, "e-key", T0 + 6_000, "wrong secret");
+    support::rooms::push_message(&w.mock, message);
+    w.obs.wait_timeline("both refusals", |t| {
+        encrypted_reason(t, "o-bad") == Some(EncryptedReason::NoKey)
+            && encrypted_reason(t, "e-key") == Some(EncryptedReason::KeyError)
+    });
+    w
+}
+
+/// Goes away and comes back; the account's keys wait behind the gate.
+fn back_without_keys(w: &Writer) -> Gate {
+    let gate = Gate::new();
+    w.mock
+        .route("GET", "/api/v1/e2e.fetchMyKeys", my_keys(true).held(&gate));
+    away(w);
+    w.s.rk.resume();
+    gate
+}
+
+fn away(w: &Writer) {
+    let rk = w.s.rk.clone();
+    block_on_foreign(async move { rk.suspend().await }).unwrap();
+}
+
+/// The next catch-up brings message `id` again, with a reaction.
+fn caught_up_with(w: &Writer, id: &str, at: i64) {
+    let again = {
+        let all = w.rooms.history.lock().unwrap();
+        let found = all[ENC].iter().find(|(_, m)| m["_id"] == id);
+        reacted(found.unwrap().1.clone(), at)
+    };
+    w.mock.route(
+        "GET",
+        "/api/v1/chat.syncMessages",
+        Reply::json(
+            200,
+            json!({"result": {"updated": [again], "deleted": []}, "success": true}),
+        ),
+    );
+}
+
+/// What no key opened says so over a return, also in a copy that the catch-up
+/// brings before the keys are there, and the row is the same after them. Seen
+/// red with what a manager refused not remembered.
+#[test]
+fn refused_messages_keep_their_reason_over_a_return() {
+    use support::rooms::T0;
+
+    let w = refusing("e2e-stay-refused");
+    caught_up_with(&w, "o-bad", T0 + 20_000);
+    let from = w.obs.seen.lock().unwrap().timelines.len();
+    let gate = back_without_keys(&w);
+    let before = w.obs.wait_timeline("caught up while the keys load", |t| {
+        enc_row(t, "o-bad").is_some_and(|r| !r.reactions.is_empty())
+            && blocked(t) == Some(rustket_ffi::EncryptionBlock::KeysLoading)
+    });
+    assert_eq!(w.s.account.state().encryption, Encryption::Loading);
+
+    gate.open();
+    let after = w.obs.wait_timeline("writable again", |t| {
+        t.header.send == rustket_ffi::SendAvailability::Allowed
+    });
+    for id in ["o-bad", "e-key"] {
+        assert_eq!(enc_row(&after, id), enc_row(&before, id));
+    }
+    for t in &w.obs.seen.lock().unwrap().timelines[from..] {
+        assert!(shows_decrypted(t, "e-1", "their secret"));
+        for (id, reason) in [
+            ("o-bad", EncryptedReason::NoKey),
+            ("e-key", EncryptedReason::KeyError),
+        ] {
+            assert_eq!(encrypted_reason(t, id), Some(reason), "{id}");
+        }
+    }
+    w.room.detach();
+}
+
+/// The room's key was replaced meanwhile and nobody shared the new one: the
+/// row waits with its room in the end, and the next returns say nothing else.
+/// Seen red with the refusal shown in every state of the room, and with it
+/// remembered beyond the first wait.
+#[test]
+fn a_refused_message_waits_with_its_room() {
+    use rustket_ffi::RoomKeyState;
+    use support::rooms::T0;
+
+    let w = refusing("e2e-refused-waits");
+    keyed(
+        &w.mock,
+        true,
+        json!({"e2eKeyId": "another-kid", "_updatedAt": support::rooms::iso(T0 + 30_000)}),
+    );
+    let gate = back_without_keys(&w);
+    w.obs.wait_timeline("the keys load", |t| {
+        blocked(t) == Some(rustket_ffi::EncryptionBlock::KeysLoading)
+            && encrypted_reason(t, "o-bad") == Some(EncryptedReason::NoKey)
+    });
+    gate.open();
+    let waits = |t: &TimelineSnapshot| {
+        t.header.encryption.key == RoomKeyState::WaitingKeys
+            && encrypted_reason(t, "o-bad") == Some(EncryptedReason::Waiting)
+    };
+    w.obs.wait_timeline("the row waits", waits);
+
+    for _ in 0..2 {
+        let from = w.obs.seen.lock().unwrap().timelines.len();
+        let gate = back_without_keys(&w);
+        w.obs.wait_timeline("the keys load again", |t| {
+            blocked(t) == Some(rustket_ffi::EncryptionBlock::KeysLoading)
+                && encrypted_reason(t, "o-bad") == Some(EncryptedReason::Locked)
+        });
+        gate.open();
+        w.obs.wait_timeline("the row waits again", waits);
+        for t in &w.obs.seen.lock().unwrap().timelines[from..] {
+            assert_ne!(encrypted_reason(t, "o-bad"), Some(EncryptedReason::NoKey));
+            assert_eq!(
+                encrypted_reason(t, "e-key"),
+                Some(EncryptedReason::KeyError)
+            );
+        }
+    }
+    w.room.detach();
+}
+
+/// A return that finds encryption switched off and no key on the device: no
+/// key is to come, so the row is locked as the account is. Seen red without
+/// `forget_refusals` in `started`.
+#[test]
+fn a_refused_message_is_locked_where_encryption_is_off() {
+    let w = refusing("e2e-refused-off");
+    away(&w);
+    w.mock.set_setting("E2E_Enable", json!(false));
+    w.s.rk.resume();
+    // The setting is known before the key goes: the next start asks for no
+    // passphrase.
+    wait_encryption(&w.s.rec, "read-only", Encryption::ReadOnly);
+    away(&w);
+    w.store.map.lock().unwrap().remove(&private_entry(&w.s.sid));
+    w.s.rk.resume();
+    wait_encryption(&w.s.rec, "off", Encryption::Off);
+    w.obs.wait_timeline("locked", |t| {
+        ["o-bad", "e-key"]
+            .iter()
+            .all(|id| encrypted_reason(t, id) == Some(EncryptedReason::Locked))
+    });
+    w.room.detach();
+}
+
+/// A return that ends with the passphrase asked for: the rows are locked, and
+/// what was refused is forgotten. Seen red with the refusal shown, or kept,
+/// over that state.
+#[test]
+fn a_refused_message_is_locked_while_the_passphrase_is_asked_for() {
+    use support::rooms::T0;
+
+    let w = refusing("e2e-refused-locked");
+    w.store.map.lock().unwrap().remove(&private_entry(&w.s.sid));
+    back_without_keys(&w).open();
+    let locked = |t: &TimelineSnapshot| {
+        ["o-bad", "e-key"]
+            .iter()
+            .all(|id| encrypted_reason(t, id) == Some(EncryptedReason::Locked))
+    };
+    w.obs.wait_timeline("locked", |t| {
+        blocked(t) == Some(rustket_ffi::EncryptionBlock::Locked) && locked(t)
+    });
+
+    let from = w.obs.seen.lock().unwrap().timelines.len();
+    cache_key(&w.store, &w.s.sid);
+    caught_up_with(&w, "o-bad", T0 + 20_000);
+    let gate = back_without_keys(&w);
+    w.obs.wait_timeline("caught up while the keys load", |t| {
+        enc_row(t, "o-bad").is_some_and(|r| !r.reactions.is_empty())
+            && blocked(t) == Some(rustket_ffi::EncryptionBlock::KeysLoading)
+    });
+    for t in &w.obs.seen.lock().unwrap().timelines[from..] {
+        assert!(locked(t));
+    }
+    gate.open();
+    w.obs.wait_timeline("refused anew", |t| {
+        encrypted_reason(t, "o-bad") == Some(EncryptedReason::NoKey)
+            && encrypted_reason(t, "e-key") == Some(EncryptedReason::KeyError)
+    });
+    w.room.detach();
+}
+
+/// The same with no room open while the passphrase is asked for, so that no
+/// row is looked at, and a suspension right then. Seen red without both
+/// `forget_refusals`, at the state's event and at the manager's stop: which of
+/// them is first is a matter of time (the unit tests of `account/e2e.rs` hold
+/// each).
+#[test]
+fn the_passphrase_forgets_refusals_of_closed_rooms() {
+    use support::rooms::{RoomRec, open};
+
+    let w = refusing("e2e-refused-closed");
+    w.room.detach();
+    w.store.map.lock().unwrap().remove(&private_entry(&w.s.sid));
+    back_without_keys(&w).open();
+    w.s.rec.wait_state("the passphrase asked for", |s| {
+        matches!(s.encryption, Encryption::PassphraseNeeded { .. })
+    });
+    away(&w);
+    cache_key(&w.store, &w.s.sid);
+    let gate = back_without_keys(&w);
+    wait_encryption(&w.s.rec, "the keys load", Encryption::Loading);
+    let obs = RoomRec::new();
+    let room = open(&w.s.account, ENC, &obs).unwrap();
+    let t = obs.wait_timeline("the rows", |t| enc_row(t, "o-bad").is_some());
+    assert_eq!(encrypted_reason(&t, "o-bad"), Some(EncryptedReason::Locked));
+    gate.open();
+    room.detach();
+}
+
 /// Nothing that was open is open for the next sign-in, also not for the same
 /// user: the same messages wait for the passphrase. Seen red without
 /// `forget_texts` in `reset_workspace`.

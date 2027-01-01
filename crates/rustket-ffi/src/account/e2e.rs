@@ -28,13 +28,14 @@
 //! place through the account's one [`Shown`], kept for the actor's life (a
 //! resume does not make the rows of before unverified). It keeps the texts it
 //! opened, in memory only: a copy of an open message that arrives while the
-//! keys are away (a resume's catch-up) opens again. So the cache stores
-//! ciphertext only, rows are built from decrypted messages and a held
-//! caller is answered after the state that shows them. A message is
-//! decrypted once per version (the record of `Shown`); a pass visits only
-//! the rooms it is given. Quotes found nowhere are fetched as the desktop
-//! fetches them (at most 6 at once, a failed one again after a minute, 1024
-//! kept), only while a manager runs (the session's client).
+//! keys are away (a resume's catch-up) opens again; a message it could not
+//! open says so meanwhile. So the cache stores ciphertext only, rows are
+//! built from decrypted messages and a held caller is answered after the
+//! state that shows them. A message is decrypted once per version (the record
+//! of `Shown`); a pass visits only the rooms it is given. Quotes found
+//! nowhere are fetched as the desktop fetches them (at most 6 at once, a
+//! failed one again after a minute, 1024 kept), only while a manager runs
+//! (the session's client).
 //!
 //! Secrets: the manager writes the private key and a generated passphrase
 //! through [`GuardedStore`], which holds `AppShared::secret_writes` around
@@ -856,6 +857,10 @@ fn stop_running(st: &mut E2eState) -> bool {
     let Some(r) = st.running.take() else {
         return false;
     };
+    // The event that says so may still be on its way, and is dropped then.
+    if matches!(r.mgr.account_state(), AccountE2eState::EnterPassword { .. }) {
+        st.shown.forget_refusals();
+    }
     r.mgr.stop();
     for t in r.tasks {
         t.abort();
@@ -1095,7 +1100,14 @@ pub(super) fn done(actor: &mut Actor, done: E2eDone) {
             st.rev += 1;
             st.shown.keys_changed();
             match event {
-                Some(E2eEvent::AccountState(_)) | None => st.all = true,
+                Some(E2eEvent::AccountState(state)) => {
+                    // Also when no row waits for a pass.
+                    if matches!(state, AccountE2eState::EnterPassword { .. }) {
+                        st.shown.forget_refusals();
+                    }
+                    st.all = true;
+                }
+                None => st.all = true,
                 Some(E2eEvent::RoomState { rid, .. } | E2eEvent::KeysChanged { rid, .. }) => {
                     st.waiting.insert(rid);
                 }
@@ -1192,7 +1204,8 @@ pub(super) fn done(actor: &mut Actor, done: E2eDone) {
 }
 
 /// A start ended: a failure is retried with backoff unless the secret store
-/// failed; the `encryption_retry` callers of the starts done are answered.
+/// failed; one that found encryption off and no key forgets the refusals; the
+/// `encryption_retry` callers of the starts done are answered.
 fn started(actor: &mut Actor, failure: Option<StartFailure>) {
     actor.e2e.starts_done += 1;
     actor.e2e.rev += 1;
@@ -1213,6 +1226,15 @@ fn started(actor: &mut Actor, failure: Option<StartFailure>) {
         None => {
             actor.e2e.start_failures = 0;
             actor.e2e.manual_retry_only = false;
+            let st = &mut actor.e2e;
+            // Encryption is off and no key is here: none is to come.
+            if (st.running.as_ref())
+                .is_some_and(|r| r.mgr.account_state() == AccountE2eState::Disabled)
+            {
+                st.shown.forget_refusals();
+                st.shown.keys_changed();
+                st.all = true;
+            }
         }
     }
     let done = actor.e2e.starts_done;
@@ -1526,6 +1548,7 @@ impl Account {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use rustket_core::e2e::shown::State;
     use rustket_core::secrets::{MemoryStore, SecretBackend};
 
     fn guarded() -> (GuardedStore, Arc<AtomicU64>, Arc<tokio::sync::Mutex<()>>) {
@@ -1760,6 +1783,167 @@ mod tests {
             },
         );
         assert!(actor.e2e.unlocks.is_empty());
+    }
+
+    /// The interop key pair, its backup and a room key wrapped for it.
+    fn interop() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../rocketchat/tests/fixtures/e2e/webcrypto_interop.json"
+        ))
+        .unwrap()
+    }
+
+    /// A manager of `u1` that talks to `url`, not started.
+    fn manager_at(
+        actor: &Actor,
+        url: &str,
+        store: Arc<MemoryStore>,
+        settings: E2eSettings,
+    ) -> E2eManager {
+        let tls = rustket_core::session::tls_for(&[]).unwrap();
+        let url = rocketchat::ServerUrl::parse(url).unwrap();
+        let rest = rocketchat::RestClient::new(url, &tls).unwrap();
+        E2eManager::new(
+            rest,
+            store,
+            &actor.sid,
+            "u1",
+            settings,
+            E2eConfig::default(),
+        )
+    }
+
+    /// An actor without a manager that remembers a refusal of the message
+    /// [`lost_state`] looks at.
+    fn with_refusal() -> (Actor, Arc<crate::Rustket>, Message) {
+        use rocketchat::e2e::RoomKey;
+        use serde_json::json;
+
+        let keys = interop();
+        let (mut actor, rk) = actor_at("http://127.0.0.1:1");
+        // Read-only with the cached key: the server is not reached.
+        let store = Arc::new(MemoryStore::new());
+        let private = rustket_core::e2e::private_key_secret(&actor.sid, "u1");
+        store
+            .set(&private, keys["private_key"].as_str().unwrap())
+            .unwrap();
+        let rt = crate::runtime::runtime().unwrap();
+        let _rt = rt.enter();
+        let mgr = manager_at(&actor, "http://127.0.0.1:1", store, E2eSettings::default());
+        rt.block_on(async {
+            mgr.start().await.unwrap();
+            let room = json!({"_id": "r1", "t": "p", "encrypted": true,
+                "e2eKeyId": keys["room_kid"]});
+            mgr.update_room(&serde_json::from_value(room).unwrap())
+                .await;
+            let sub = json!({"_id": "s1", "rid": "r1", "t": "p", "E2EKey": keys["node_wrapped"]});
+            mgr.update_subscription(&serde_json::from_value(sub).unwrap())
+                .await;
+        });
+        let sealed = RoomKey::generate()
+            .encrypt_json(&json!({"msg": "lost"}))
+            .unwrap();
+        let raw: Message = serde_json::from_value(json!({"_id": "m1", "rid": "r1", "t": "e2e",
+            "msg": "", "u": {"_id": "u2"}, "content": sealed.to_json()}))
+        .unwrap();
+        actor.ws.set_e2e(Some(mgr));
+        assert_eq!(lost_state(&actor, &raw), Some(State::NoKey));
+        actor.ws.set_e2e(None);
+        assert_eq!(lost_state(&actor, &raw), Some(State::NoKey), "remembered");
+        (actor, rk, raw)
+    }
+
+    /// How a fresh copy of `raw` is shown now.
+    fn lost_state(actor: &Actor, raw: &Message) -> Option<State> {
+        let mut list = [raw.clone()];
+        let hooks = rustket_core::e2e::shown::Hooks::default();
+        let shown = &actor.e2e.shown;
+        shown.process_list(&actor.ws, &actor.url, &mut list, hooks);
+        shown.state(&list[0])
+    }
+
+    /// The account's wait for its passphrase forgets what was refused, also
+    /// when no row is looked at meanwhile.
+    #[test]
+    fn a_wait_for_the_passphrase_forgets_the_refusals() {
+        let (mut actor, _rk, raw) = with_refusal();
+        let generation = actor.e2e.generation;
+        let waits = E2eEvent::AccountState(AccountE2eState::EnterPassword { failed: false });
+        let event = Some(waits);
+        done(&mut actor, E2eDone::Event { generation, event });
+        assert_eq!(lost_state(&actor, &raw), Some(State::Locked));
+    }
+
+    /// The same when the manager is stopped before its event is handled.
+    #[test]
+    fn a_stop_while_the_passphrase_is_asked_for_forgets_the_refusals() {
+        use std::io::{Read, Write};
+
+        let (mut actor, _rk, raw) = with_refusal();
+        // The server has keys, the device has none.
+        let keys = interop();
+        let body = serde_json::json!({"public_key": keys["public_key"],
+            "private_key": keys["node_backup"], "success": true})
+        .to_string();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let (mut head, mut buf) = (Vec::new(), [0; 1024]);
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let _rx = with_manager(&mut actor, true);
+        let settings = E2eSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let rt = crate::runtime::runtime().unwrap();
+        let _rt = rt.enter();
+        let mgr = manager_at(&actor, &url, Arc::new(MemoryStore::new()), settings);
+        rt.block_on(mgr.start()).unwrap();
+        assert!(matches!(
+            mgr.account_state(),
+            AccountE2eState::EnterPassword { .. }
+        ));
+        actor.e2e.running.as_mut().unwrap().mgr = mgr;
+        stop(&mut actor);
+        assert_eq!(lost_state(&actor, &raw), Some(State::Locked));
+    }
+
+    /// A start that ends without keys (encryption off, none cached) is the
+    /// last word: the row is locked, and looked at again.
+    #[test]
+    fn a_start_without_keys_forgets_the_refusals() {
+        let (mut actor, _rk, raw) = with_refusal();
+        let _rx = with_manager(&mut actor, true);
+        let mgr = actor.e2e.running.as_ref().unwrap().mgr.clone();
+        assert_eq!(mgr.account_state(), AccountE2eState::Disabled);
+        actor.ws.set_e2e(Some(mgr));
+        assert_eq!(lost_state(&actor, &raw), Some(State::NoKey), "not started");
+        let (generation, epoch) = (actor.e2e.generation, actor.e2e.shown.epoch());
+        actor.e2e.all = false;
+        let failure = None;
+        done(
+            &mut actor,
+            E2eDone::Started {
+                generation,
+                failure,
+            },
+        );
+        assert!(actor.e2e.all && actor.e2e.shown.epoch() > epoch);
+        assert_eq!(lost_state(&actor, &raw), Some(State::Locked));
     }
 
     /// A retry whose manager's worker has ended fails at once, and the

@@ -42,13 +42,16 @@ pub enum EncryptedMark {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum EncryptedReason {
     /// The account's keys are not loaded (the passphrase is not entered,
-    /// encryption is off, or the keys are still loading).
+    /// encryption is off, or the keys are still loading and nothing is known
+    /// of the message).
     Locked,
     /// The account is ready; the room's key has not arrived yet.
     Waiting,
-    /// No key of this device opens the message.
+    /// No key of this device opens the message. Also an earlier answer, shown
+    /// while the keys are still to come: it may change by itself.
     NoKey,
-    /// The key was found but the message did not decrypt.
+    /// The key was found but the message did not decrypt. Also an earlier
+    /// answer, as with `NoKey`.
     KeyError,
     /// A format this app does not read, or a malformed message.
     Unsupported,

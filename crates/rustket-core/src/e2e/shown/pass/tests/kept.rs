@@ -1,7 +1,7 @@
 //! What an instance that keeps texts shows while the keys are away.
 
 use super::*;
-use crate::e2e::shown::kept::{Kept, MAX_BYTES, MAX_TEXTS};
+use crate::e2e::shown::kept::{Kept, MAX_BYTES, MAX_REFUSALS, MAX_TEXTS};
 
 const RID: &str = "r-kept";
 
@@ -339,7 +339,7 @@ async fn what_a_manager_cannot_open_is_closed() {
     );
     let mut arrives = again(&o.raw);
     process(&o.shown, &mut arrives, None, &o.server);
-    assert_eq!(o.shown.state(&arrives), Some(State::Locked));
+    assert_eq!(o.shown.state(&arrives), Some(State::NoKey));
 }
 
 /// A row opened with a kept text stays open when that text had to go for
@@ -519,4 +519,325 @@ fn kept_texts_are_bounded() {
         assert!(kept.find(&m).is_none());
     }
     assert_eq!(kept.size().0, 2);
+}
+
+/// A manager with a room key for [`RID`] that does not open what `key` sealed:
+/// under the same id, or under its own.
+async fn refusing(key: &rocketchat::e2e::RoomKey, same_id: bool) -> E2eManager {
+    let mut other = rocketchat::e2e::RoomKey::generate();
+    if same_id {
+        other.kid.clone_from(&key.kid);
+    }
+    manager_holding(&other).await
+}
+
+/// A message of [`RID`] that a manager, gone since, refused.
+struct RefusedRow {
+    shown: Shown,
+    key: rocketchat::e2e::RoomKey,
+    server: ServerUrl,
+    /// The message as the server sent it.
+    raw: Message,
+    row: Message,
+}
+
+async fn refused_by(shown: Shown, same_id: bool) -> RefusedRow {
+    let key = rocketchat::e2e::RoomKey::generate();
+    let server = ServerUrl::parse("http://127.0.0.1:9").unwrap();
+    let raw = sealed("m1", RID, &key, serde_json::json!({"msg": "secret text"}));
+    let mut row = raw.clone();
+    let mgr = refusing(&key, same_id).await;
+    assert!(process(&shown, &mut row, Some(mgr), &server));
+    shown.keys_changed();
+    RefusedRow {
+        shown,
+        key,
+        server,
+        raw,
+        row,
+    }
+}
+
+/// A read-only manager whose keys are loaded and whose room [`RID`] is in
+/// `state`, without a key.
+async fn with_room(state: crate::e2e::RoomE2eState) -> E2eManager {
+    let mgr = manager_with_key("r-elsewhere").await.0;
+    room_in(&mgr, state);
+    mgr
+}
+
+fn room_in(mgr: &E2eManager, state: crate::e2e::RoomE2eState) {
+    let summary = crate::e2e::RoomSummary {
+        state,
+        ..Default::default()
+    };
+    crate::e2e::write(&mgr.inner.summaries).insert(RID.into(), summary);
+}
+
+fn account_in(state: crate::e2e::AccountE2eState) -> E2eManager {
+    let mgr = new_manager().0;
+    mgr.set_account_state(state);
+    mgr
+}
+
+/// Both refusals, over every state in which the keys are still to come: the
+/// row does not change, a copy from the server says the same, and so does the
+/// manager that refuses it again.
+#[tokio::test]
+async fn a_refusal_stays_until_the_keys_are_there() {
+    use crate::e2e::{AccountE2eState as A, RoomE2eState as R};
+    for (same_id, state) in [(false, State::NoKey), (true, State::KeyError)] {
+        let RefusedRow {
+            shown,
+            key,
+            server,
+            raw,
+            mut row,
+        } = refused_by(Shown::keeping_texts(), same_id).await;
+        assert_eq!(shown.state(&row), Some(state));
+        let mut waits = vec![None];
+        for account in [A::Disabled, A::LoadingKeys, A::Error("offline".into())] {
+            waits.push(Some(account_in(account)));
+        }
+        for room in [
+            R::NotStarted,
+            R::Establishing,
+            R::CreatingKeys,
+            R::KeysReceived,
+        ] {
+            waits.push(Some(with_room(room).await));
+        }
+        let before = row.clone();
+        for mgr in waits {
+            let what = format!(
+                "{state:?}, {:?}",
+                mgr.as_ref().map(|g| (g.account_state(), g.room_state(RID)))
+            );
+            shown.keys_changed();
+            assert!(!process(&shown, &mut row, mgr.clone(), &server), "{what}");
+            assert_eq!(row, before, "{what}");
+            let mut fresh = again(&raw);
+            assert!(process(&shown, &mut fresh, mgr, &server));
+            assert_eq!(shown.state(&fresh), Some(state), "{what}");
+            assert!(fresh.msg.is_empty() && !shown.is_decrypted(&fresh));
+            assert!(shown.undecrypted(&fresh));
+        }
+        shown.keys_changed();
+        let mgr = refusing(&key, same_id).await;
+        assert!(!process(&shown, &mut row, Some(mgr), &server));
+        assert_eq!(row, before, "refused again");
+    }
+}
+
+/// Where the state of the keys is known it is what the row says, also when it
+/// showed the refusal until then, and the refusal is forgotten: no later
+/// return shows it.
+#[tokio::test]
+async fn a_known_state_of_the_keys_takes_the_place_of_a_refusal() {
+    use crate::e2e::RoomE2eState as R;
+    for state in [
+        R::WaitingKeys,
+        R::Error("failed".into()),
+        R::Ready,
+        R::Disabled,
+    ] {
+        let r = refused_by(Shown::keeping_texts(), false).await;
+        let mgr = with_room(R::Establishing).await;
+        let mut row = again(&r.raw);
+        process(&r.shown, &mut row, Some(mgr.clone()), &r.server);
+        assert_eq!(r.shown.state(&row), Some(State::NoKey));
+        room_in(&mgr, state.clone());
+        r.shown.keys_changed();
+        assert!(process(&r.shown, &mut row, Some(mgr.clone()), &r.server));
+        assert_eq!(r.shown.state(&row), Some(State::Waiting), "{state:?}");
+        room_in(&mgr, R::Establishing);
+        for (mgr, then) in [(None, State::Locked), (Some(mgr), State::Waiting)] {
+            r.shown.keys_changed();
+            process(&r.shown, &mut row, mgr, &r.server);
+            assert_eq!(r.shown.state(&row), Some(then), "after {state:?}");
+        }
+    }
+}
+
+/// A wait for the passphrase closes the row as locked and forgets every
+/// refusal: none comes back before the next manager's answer.
+#[tokio::test]
+async fn a_wait_for_the_passphrase_forgets_the_refusals() {
+    use crate::e2e::AccountE2eState as A;
+    for failed in [false, true] {
+        let mut r = refused_by(Shown::keeping_texts(), false).await;
+        let mut second = r.raw.clone();
+        second.id = "m2".into();
+        let mgr = refusing(&r.key, false).await;
+        process(&r.shown, &mut second.clone(), Some(mgr), &r.server);
+        r.shown.keys_changed();
+        let mgr = account_in(A::EnterPassword { failed });
+        assert!(process(&r.shown, &mut r.row, Some(mgr.clone()), &r.server));
+        assert_eq!(r.shown.state(&r.row), Some(State::Locked));
+        mgr.set_account_state(A::LoadingKeys);
+        r.shown.keys_changed();
+        for m in [&mut r.row, &mut second] {
+            process(&r.shown, m, Some(mgr.clone()), &r.server);
+            assert_eq!(r.shown.state(m), Some(State::Locked), "{}", m.id);
+        }
+    }
+    // Without a message to look at.
+    let r = refused_by(Shown::keeping_texts(), false).await;
+    r.shown.forget_refusals();
+    let mut fresh = r.raw.clone();
+    process(&r.shown, &mut fresh, None, &r.server);
+    assert_eq!(r.shown.state(&fresh), Some(State::Locked));
+}
+
+/// Only the same envelope of the same message in the same room, until the
+/// texts are forgotten, and never in an instance that keeps none.
+#[tokio::test]
+async fn nothing_else_is_refused_without_the_keys() {
+    let r = refused_by(Shown::keeping_texts(), false).await;
+    let state = |shown: &Shown, m: &Message| {
+        let mut m = m.clone();
+        process(shown, &mut m, None, &r.server);
+        shown.state(&m)
+    };
+    let edited = sealed("m1", RID, &r.key, serde_json::json!({"msg": "edited"}));
+    assert_eq!(state(&r.shown, &again(&edited)), Some(State::Locked));
+    let mut id = r.raw.clone();
+    id.id = "m2".into();
+    let mut room = r.raw.clone();
+    room.rid = "r-other".into();
+    for m in [&id, &room] {
+        assert_eq!(state(&r.shown, m), Some(State::Locked));
+    }
+    assert_eq!(state(&r.shown, &again(&r.raw)), Some(State::NoKey));
+    r.shown.forget_texts();
+    assert_eq!(state(&r.shown, &again(&r.raw)), Some(State::Locked));
+
+    let mut plain = refused_by(Shown::new(), false).await;
+    assert_eq!(state(&plain.shown, &again(&plain.raw)), Some(State::Locked));
+    let mgr = refusing(&plain.key, false).await;
+    assert!(process(
+        &plain.shown,
+        &mut plain.row,
+        Some(mgr),
+        &plain.server
+    ));
+    plain.shown.keys_changed();
+    assert!(process(&plain.shown, &mut plain.row, None, &plain.server));
+    assert_eq!(plain.shown.state(&plain.row), Some(State::Locked));
+}
+
+/// Opened after refused and refused after opened: the last answer alone is
+/// remembered.
+#[tokio::test]
+async fn the_last_answer_is_remembered() {
+    let mut r = refused_by(Shown::keeping_texts(), false).await;
+    let holding = manager_holding(&r.key).await;
+    assert!(process(
+        &r.shown,
+        &mut r.row,
+        Some(holding.clone()),
+        &r.server
+    ));
+    assert_eq!(r.row.msg, "secret text");
+    let kept = |shown: &Shown| {
+        let kept = shown.kept_lock().unwrap();
+        (kept.find(&r.raw).is_some(), kept.refusal(&r.raw))
+    };
+    assert_eq!(kept(&r.shown), (true, None));
+    let mut fresh = again(&r.raw);
+    process(&r.shown, &mut fresh, None, &r.server);
+    assert_eq!(fresh.msg, "secret text");
+
+    let mgr = refusing(&r.key, false).await;
+    process(&r.shown, &mut r.raw.clone(), Some(mgr), &r.server);
+    assert_eq!(kept(&r.shown), (false, Some(NO_KEY)));
+    // The row that is shown decrypted stays so over the refusal.
+    r.shown.keys_changed();
+    assert!(!process(&r.shown, &mut fresh, None, &r.server));
+    assert!(r.shown.is_decrypted(&fresh));
+    let mut closed = r.raw.clone();
+    process(&r.shown, &mut closed, None, &r.server);
+    assert_eq!(r.shown.state(&closed), Some(State::NoKey));
+    assert!(r.shown.is_decrypted(&fresh), "the record is the open one's");
+}
+
+/// A pin message shows its one closed state, and a remembered refusal is no
+/// answer: a copy opened with a kept text keeps its record.
+#[tokio::test]
+async fn a_pin_shows_no_refusal_and_records_none() {
+    let o = opened(serde_json::json!({"msg": "quoted words"})).await;
+    let pin = pin_of(&o);
+    let mgr = manager_holding(&o.key).await;
+    process(&o.shown, &mut pin.clone(), Some(mgr), &o.server);
+    let mut row = pin.clone();
+    row.updated_at = rocketchat::RcDate::from_millis(9_000);
+    process(&o.shown, &mut row, None, &o.server);
+    assert!(!o.shown.pinned_undecrypted(&row));
+    let refuser = refusing(&o.key, false).await;
+    process(&o.shown, &mut pin.clone(), Some(refuser), &o.server);
+    assert_eq!(
+        o.shown.kept_lock().unwrap().refusal(&pin),
+        Some(NO_KEY),
+        "remembered"
+    );
+    // A closed copy of the open row's version, by the remembered refusal.
+    let mut closed = pin.clone();
+    closed.updated_at = row.updated_at;
+    o.shown.keys_changed();
+    process(&o.shown, &mut closed, None, &o.server);
+    assert_eq!(mark::marker(&closed), Some(LOCKED));
+    assert!(!o.shown.pinned_undecrypted(&row));
+    assert!(!process(&o.shown, &mut row, None, &o.server));
+    let recorded = o.shown.prior_record(&row, updated_ms(&row)).unwrap();
+    assert_eq!((recorded.marker, recorded.kept), (DECRYPTED, true));
+}
+
+/// What no key opens says so without a manager too, as with one that has no
+/// keys; an instance that keeps nothing is as it was.
+#[tokio::test]
+async fn an_unreadable_format_needs_no_manager() {
+    let server = ServerUrl::parse("http://127.0.0.1:9").unwrap();
+    for content in [
+        serde_json::json!({"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AAAA"}),
+        serde_json::json!({"algorithm": "rc.v2.aes-sha2", "kid": "k"}),
+    ] {
+        let raw = msg("m1", serde_json::json!({"t": "e2e", "content": content}));
+        let shown = Shown::keeping_texts();
+        let mut row = raw.clone();
+        process(&shown, &mut row, Some(new_manager().0), &server);
+        assert_eq!(shown.state(&row), Some(State::Unsupported));
+        shown.keys_changed();
+        assert!(!process(&shown, &mut row, None, &server));
+        let mut fresh = again(&raw);
+        process(&shown, &mut fresh, None, &server);
+        assert_eq!(shown.state(&fresh), Some(State::Unsupported));
+        let (shown, mut plain) = (Shown::new(), raw);
+        process(&shown, &mut plain, None, &server);
+        assert_eq!(shown.state(&plain), Some(State::Locked));
+    }
+}
+
+/// At most so many refusals, the oldest first, and no text goes for them.
+#[test]
+fn refusals_are_bounded() {
+    let mut kept = Kept::default();
+    let text = enveloped(MAX_REFUSALS + 10);
+    kept.keep(&text, &content("x", 1));
+    for i in 0..MAX_REFUSALS + 3 {
+        kept.refuse(&enveloped(i), NO_KEY);
+    }
+    assert_eq!(kept.refused(), MAX_REFUSALS);
+    assert!(kept.refusal(&enveloped(2)).is_none());
+    assert_eq!(kept.refusal(&enveloped(3)), Some(NO_KEY));
+    kept.refuse(&enveloped(3), KEY_ERROR);
+    kept.refuse(&enveloped(0), NO_KEY);
+    assert_eq!(kept.refused(), MAX_REFUSALS);
+    assert!(kept.refusal(&enveloped(4)).is_none());
+    assert_eq!(kept.refusal(&enveloped(3)), Some(KEY_ERROR));
+    assert!(kept.find(&text).is_some());
+    // A text too large to keep is an answer all the same.
+    kept.keep(&enveloped(3), &content("x", 8 * 1024 * 1024));
+    assert!(kept.refusal(&enveloped(3)).is_none());
+    kept.clear();
+    assert_eq!((kept.refused(), kept.size()), (0, (0, 0, 0)));
 }

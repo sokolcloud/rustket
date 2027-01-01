@@ -22,7 +22,8 @@
 //! [`Shown`] performs the in-place decryption (`process*`) and holds the
 //! record of what it processed; one instance per account. One made by
 //! [`Shown::keeping_texts`] also keeps the texts a manager opened (`kept`),
-//! so that a copy of an open message opens while the keys are away.
+//! so that a copy of an open message opens while the keys are away, and what
+//! none could open, so that its row says so meanwhile.
 
 use std::sync::OnceLock;
 

@@ -1164,7 +1164,9 @@ Rustket deviations (hardening):
 - The mobile apps make a new key manager with every return to the app. Their account keeps the texts it
   opened (`Shown::keeping_texts`, in memory, bounded) by room, id and a digest of the envelope, and opens
   a copy with the same envelope from them while the keys are away; the manager opens it again itself once
-  it can. The desktop keeps none.
+  it can. What a manager could not open is remembered the same way and shown as such until the keys
+  are there; a wait for the passphrase or for the room's key forgets it, and so does a start that finds
+  encryption off and no key. The desktop keeps none.
 - A v1 message whose ciphertext stands only in `msg` carries no unencrypted text: no note (§11.14).
 - Ignore the server's `e2e` field; decide by `t == 'e2e'` and content presence.
 - Parse markdown from the decrypted `msg` client-side; ignore any server `md` on e2e messages (§4).

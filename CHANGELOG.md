@@ -116,6 +116,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: when the encryption keys could not be loaded, "Retry" tries again at
   once. The button took no tap in the pause before the app's own next attempt, up to
   five minutes.
+- Android app: when you come back to the app, an encrypted message that this device
+  cannot open keeps its sentence while the keys load. It changed for a moment at every
+  return, and what stood below it moved.
 
 ## [0.7.0] - 2026-12-30
 

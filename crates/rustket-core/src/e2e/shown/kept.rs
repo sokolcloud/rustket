@@ -3,8 +3,10 @@
 //! return to the app, and until its keys are there a copy of a message that
 //! was open would close. The same envelope of the same message always gives
 //! the same text, so a copy is opened from here only when room, id and
-//! envelope are the ones the manager opened. In memory only, bounded, and
-//! never in a `Debug` output.
+//! envelope are the ones the manager opened. What a manager could not open is
+//! remembered by the same three ([`Refusals`]), so that its row says so until
+//! the next one answers or is known to wait for the key. In memory only,
+//! bounded, and the texts never in a `Debug` output.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -20,6 +22,8 @@ use crate::e2e::cache::{digest, entry_bytes};
 pub(super) const MAX_TEXTS: usize = 2_000;
 /// What they may hold ([`entry_bytes`]); one that is larger alone is not kept.
 pub(super) const MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// Most refusals remembered, beside the texts.
+pub(super) const MAX_REFUSALS: usize = 2_000;
 
 /// The envelope of `m`: an `e2e` message's own, a pin message's in its first
 /// attachment.
@@ -41,7 +45,62 @@ struct Entry {
     at: u64,
 }
 
-/// One text per message `(rid, _id)`, the newest.
+struct Refusal {
+    envelope: String,
+    marker: &'static str,
+    /// Its place in `order`.
+    at: u64,
+}
+
+/// What managers could not open: the marker of each, one per message
+/// `(rid, _id)`, the newest.
+#[derive(Default)]
+struct Refusals {
+    entries: HashMap<(String, String), Refusal>,
+    /// The entries' keys, the oldest first.
+    order: BTreeMap<u64, (String, String)>,
+    next: u64,
+}
+
+impl Refusals {
+    fn get(&self, m: &Message) -> Option<&Refusal> {
+        self.entries.get(&(m.rid.clone(), m.id.clone()))
+    }
+
+    fn find(&self, m: &Message, envelope: &str) -> Option<&'static str> {
+        let r = self.get(m)?;
+        (r.envelope == envelope).then_some(r.marker)
+    }
+
+    fn forget(&mut self, m: &Message) {
+        if let Some(r) = self.entries.remove(&(m.rid.clone(), m.id.clone())) {
+            self.order.remove(&r.at);
+        }
+    }
+
+    fn insert(&mut self, m: &Message, envelope: String, marker: &'static str) {
+        self.forget(m);
+        while self.entries.len() >= MAX_REFUSALS {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        let at = self.next;
+        self.next += 1;
+        let key = (m.rid.clone(), m.id.clone());
+        self.order.insert(at, key.clone());
+        let refusal = Refusal {
+            envelope,
+            marker,
+            at,
+        };
+        self.entries.insert(key, refusal);
+    }
+}
+
+/// One text per message `(rid, _id)`, the newest. An envelope has a text or a
+/// refusal, never both.
 #[derive(Default)]
 pub(super) struct Kept {
     entries: HashMap<(String, String), Entry>,
@@ -50,6 +109,7 @@ pub(super) struct Kept {
     next: u64,
     /// Running total of the entries' bytes.
     bytes: u64,
+    refusals: Refusals,
 }
 
 /// Numbers only: the entries are texts.
@@ -58,6 +118,7 @@ impl fmt::Debug for Kept {
         f.debug_struct("Kept")
             .field("entries", &self.entries.len())
             .field("bytes", &self.bytes)
+            .field("refusals", &self.refusals.entries.len())
             .finish()
     }
 }
@@ -76,13 +137,16 @@ impl Kept {
             return;
         }
         self.forget(m);
+        let Some(envelope) = envelope(m) else {
+            return;
+        };
+        if self.refusals.find(m, &envelope).is_some() {
+            self.refusals.forget(m);
+        }
         let bytes = entry_bytes(content);
         if bytes > MAX_BYTES {
             return;
         }
-        let Some(envelope) = envelope(m) else {
-            return;
-        };
         while self.entries.len() >= MAX_TEXTS || self.bytes + bytes > MAX_BYTES {
             let Some((_, oldest)) = self.order.pop_first() else {
                 break;
@@ -119,8 +183,44 @@ impl Kept {
         }
     }
 
+    /// Remembers that a manager could not open the envelope of `m`, and drops
+    /// its text. What is kept of another version still opens that one.
+    pub fn refuse(&mut self, m: &Message, marker: &'static str) {
+        let Some(envelope) = envelope(m) else {
+            return;
+        };
+        let key = (m.rid.clone(), m.id.clone());
+        if (self.entries.get(&key)).is_some_and(|e| e.envelope == envelope) {
+            self.forget(m);
+        }
+        if self.refusals.find(m, &envelope) != Some(marker) {
+            self.refusals.insert(m, envelope, marker);
+        }
+    }
+
+    /// The marker of a manager's refusal of the envelope of `m`.
+    pub fn refusal(&self, m: &Message) -> Option<&'static str> {
+        let r = self.refusals.get(m)?;
+        (envelope(m)? == r.envelope).then_some(r.marker)
+    }
+
+    /// Drops the refusal of message `m`, whatever its envelope.
+    pub fn forget_refusal(&mut self, m: &Message) {
+        self.refusals.forget(m);
+    }
+
+    pub fn forget_refusals(&mut self) {
+        self.refusals = Refusals::default();
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    #[cfg(test)]
+    pub fn refused(&self) -> usize {
+        assert_eq!(self.refusals.entries.len(), self.refusals.order.len());
+        self.refusals.entries.len()
     }
 
     #[cfg(test)]

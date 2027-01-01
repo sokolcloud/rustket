@@ -21,7 +21,8 @@
 //! ([`Shown::keys_changed`]). An instance that keeps texts
 //! ([`Shown::keeping_texts`]) opens a copy of a message that a manager
 //! opened before while there is no manager, or none with the key yet; that
-//! row is tried again as well, so the manager still opens it itself.
+//! row is tried again as well, so the manager still opens it itself. What a
+//! manager could not open says so meanwhile, in place of waiting.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +30,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rocketchat::ServerUrl;
 use rocketchat::bound::text::{cut_copy, text_cut};
-use rocketchat::e2e::DecryptedMessage;
+use rocketchat::e2e::{DecryptedMessage, EncryptedContent};
 use rocketchat::models::{Message, MessageAttachment};
 
 use super::kept::Kept;
@@ -40,7 +41,7 @@ use super::{
 use crate::Workspace;
 use crate::deeplink::Addresses;
 use crate::e2e::crypt::{plaintext_beside, without_removed_files};
-use crate::e2e::{DecryptFailure, DecryptResult, E2eManager};
+use crate::e2e::{AccountE2eState, DecryptFailure, DecryptResult, E2eManager, RoomE2eState};
 
 mod names;
 
@@ -115,7 +116,8 @@ static NEXT_TAG: AtomicU64 = AtomicU64::new(1);
 /// [`Self::is_decrypted`], and a message carrying another instance's marker
 /// is processed from its envelope as if it came from the server.
 ///
-/// One made by [`Self::keeping_texts`] also keeps the texts managers opened.
+/// One made by [`Self::keeping_texts`] also keeps the texts managers opened
+/// and what they could not open.
 #[derive(Debug)]
 pub struct Shown {
     seen: Mutex<HashMap<(String, String), Versions>>,
@@ -126,8 +128,8 @@ pub struct Shown {
     /// Lookup counter for [`Seen::used`].
     uses: AtomicU64,
     tag: u64,
-    /// The texts opened before ([`Shown::keeping_texts`]); `None`: none is
-    /// ever kept.
+    /// The texts opened before and the refusals ([`Shown::keeping_texts`]);
+    /// `None`: none is ever kept.
     kept: Option<Mutex<Kept>>,
 }
 
@@ -349,6 +351,49 @@ fn is_decrypted_marker(marker: &str) -> bool {
     matches!(marker, DECRYPTED | DECRYPTED_PLAINTEXT)
 }
 
+/// The marker of what a manager cannot open.
+fn refusal_marker(f: &DecryptFailure) -> &'static str {
+    match f {
+        DecryptFailure::NoKey => NO_KEY,
+        DecryptFailure::KeyError => KEY_ERROR,
+        DecryptFailure::Unsupported(_) | DecryptFailure::Malformed => UNSUPPORTED,
+    }
+}
+
+/// Whether no key opens `m`: a manager says so without any.
+fn is_unreadable(m: &Message) -> bool {
+    matches!(
+        m.encrypted_content(),
+        Some(Err(_) | Ok(EncryptedContent::Unsupported { .. }))
+    )
+}
+
+/// Whether the keys for a message of room `rid` are still to come: a missing
+/// answer of `mgr` says nothing yet.
+fn keys_to_come(mgr: Option<&E2eManager>, rid: &str) -> bool {
+    let Some(mgr) = mgr else {
+        return true;
+    };
+    match mgr.account_state() {
+        AccountE2eState::Disabled | AccountE2eState::LoadingKeys | AccountE2eState::Error(_) => {
+            true
+        }
+        AccountE2eState::EnterPassword { .. } => false,
+        AccountE2eState::DisabledReadOnly
+        | AccountE2eState::SavePassword
+        | AccountE2eState::Ready => match mgr.room_state(rid) {
+            RoomE2eState::NotStarted
+            | RoomE2eState::Establishing
+            | RoomE2eState::CreatingKeys
+            | RoomE2eState::KeysReceived => true,
+            RoomE2eState::WaitingKeys
+            | RoomE2eState::Ready
+            | RoomE2eState::Disabled
+            | RoomE2eState::Error(_) => false,
+        },
+    }
+}
+
 fn is_removed_file(a: &MessageAttachment) -> bool {
     a.kind.as_deref() == Some("removed-file")
 }
@@ -531,6 +576,9 @@ pub enum State {
 struct Opened {
     result: DecryptResult,
     kept: bool,
+    /// With `Pending`: the marker of an earlier manager's refusal, shown until
+    /// this one answers.
+    refused: Option<&'static str>,
 }
 
 impl Shown {
@@ -550,8 +598,11 @@ impl Shown {
     /// Keeps the texts that managers open (at most 2,000 and 8 MiB, the
     /// oldest go first), so that a copy of an open message with the same
     /// room, id and envelope opens while there is no manager, or none with
-    /// the key yet. For an instance of one account only, which calls
-    /// [`Self::forget_texts`] when the account becomes somebody else's.
+    /// the key yet; and what managers could not open (at most 2,000), so that
+    /// such a copy shows that refusal while the keys are still to come; one
+    /// that is found waiting for its room's key loses it. For an instance of
+    /// one account only, which calls [`Self::forget_texts`] when the account
+    /// becomes somebody else's.
     pub fn keeping_texts() -> Self {
         Self {
             kept: Some(Mutex::default()),
@@ -559,10 +610,19 @@ impl Shown {
         }
     }
 
-    /// Drops every kept text ([`Self::keeping_texts`]).
+    /// Drops every kept text and every refusal ([`Self::keeping_texts`]).
     pub fn forget_texts(&self) {
         if let Some(mut kept) = self.kept_lock() {
             kept.clear();
+        }
+    }
+
+    /// Drops every refusal: the account waits for its passphrase (a pass that
+    /// finds it so does this too) or has no keys, and its next keys may be
+    /// others.
+    pub fn forget_refusals(&self) {
+        if let Some(mut kept) = self.kept_lock() {
+            kept.forget_refusals();
         }
     }
 
@@ -572,28 +632,44 @@ impl Shown {
     }
 
     /// What the envelope of `raw` (a copy as the server sends it) gives now,
-    /// `answer` being the manager's (`None`: there is no manager). What a
-    /// manager opened is kept, what it says it cannot open is dropped.
-    fn open(&self, raw: &Message, answer: Option<DecryptResult>) -> Opened {
+    /// `ask` putting it to the manager `mgr`. What a manager opened is kept,
+    /// what it says it cannot open is dropped and remembered as refused, until
+    /// a manager whose keys are there has no answer.
+    fn open(
+        &self,
+        raw: &Message,
+        mgr: Option<&E2eManager>,
+        ask: fn(&E2eManager, &Message) -> DecryptResult,
+    ) -> Opened {
+        // Read before the manager is asked: its keys may come in between.
+        let to_come = self.kept.is_some() && keys_to_come(mgr, &raw.rid);
         let mut opened = Opened {
-            result: answer.unwrap_or(DecryptResult::Pending),
+            result: mgr.map_or(DecryptResult::Pending, |g| ask(g, raw)),
             kept: false,
+            refused: None,
         };
         let Some(mut kept) = self.kept_lock() else {
             return opened;
         };
+        if mgr.is_some_and(|g| matches!(g.account_state(), AccountE2eState::EnterPassword { .. })) {
+            kept.forget_refusals();
+        }
         match &opened.result {
             DecryptResult::Decrypted(d) => kept.keep(raw, d),
-            // What is kept of another version still opens that one.
-            DecryptResult::Failed(_) => {
-                if kept.find(raw).is_some() {
-                    kept.forget(raw);
-                }
-            }
+            DecryptResult::Failed(f) => kept.refuse(raw, refusal_marker(f)),
             DecryptResult::Pending => {
                 if let Some(d) = kept.find(raw) {
                     opened.result = DecryptResult::Decrypted(d);
                     opened.kept = true;
+                } else if !to_come {
+                    // The row waits by now: the next return must not show an
+                    // older answer again.
+                    kept.forget_refusal(raw);
+                } else if raw.t.as_deref() == Some("e2e") {
+                    // A manager without keys says itself what is unreadable.
+                    opened.refused = kept
+                        .refusal(raw)
+                        .or_else(|| (mgr.is_none() && is_unreadable(raw)).then_some(UNSUPPORTED));
                 }
             }
             DecryptResult::NotEncrypted => {}
@@ -923,18 +999,21 @@ impl Shown {
         // The attachments are still the server's (not yet replaced by a
         // decrypted payload and local quotes in an earlier pass).
         let server_attachments = prior.is_none_or(|s| !is_decrypted_marker(s.marker));
-        let decrypt = |raw: &Message| env.mgr.as_ref().map(|g| g.decrypt_message(raw));
+        let open = |raw: &Message| self.open(raw, env.mgr.as_ref(), E2eManager::decrypt_message);
         let mut before = None;
-        let (Opened { result, kept }, mut plain) = match prior {
+        let (opened, mut plain) = match prior {
             Some(s) if s.done || s.epoch == epoch => return false,
             Some(s) => {
                 let raw = raw_view(m);
-                let opened = self.open(&raw, decrypt(&raw));
+                let opened = open(&raw);
                 if self.stays_open(m, recorded, &opened.result, epoch) {
                     return false;
                 }
-                // The manager mostly gives the text the row shows already.
-                before = s.kept.then(|| m.clone());
+                // The manager mostly gives the text the row shows already, or
+                // refuses it again.
+                let refused =
+                    self.kept.is_some() && matches!(s.marker, NO_KEY | KEY_ERROR | UNSUPPORTED);
+                before = (s.kept || refused).then(|| m.clone());
                 (opened, s.plain)
             }
             None => {
@@ -943,7 +1022,7 @@ impl Shown {
                 let extras = drop_server_extras(m);
                 m.e2e = None;
                 m.md = None;
-                let opened = self.open(m, decrypt(m));
+                let opened = open(m);
                 // Keep a legacy v1 ciphertext with the envelope.
                 if m.content.is_none() && !m.msg.is_empty() {
                     m.content = Some(serde_json::json!({
@@ -954,6 +1033,11 @@ impl Shown {
                 (opened, plain || extras)
             }
         };
+        let Opened {
+            result,
+            kept,
+            refused,
+        } = opened;
         let mut done = false;
         let failed = matches!(result, DecryptResult::Failed(_));
         let marker = match result {
@@ -1028,16 +1112,12 @@ impl Shown {
                     .mgr
                     .as_ref()
                     .is_some_and(|g| g.account_state().has_keys());
-                if has_keys { WAITING } else { LOCKED }
+                refused.unwrap_or(if has_keys { WAITING } else { LOCKED })
             }
             DecryptResult::Failed(f) => {
                 m.msg.clear();
                 m.md = None;
-                match f {
-                    DecryptFailure::NoKey => NO_KEY,
-                    DecryptFailure::KeyError => KEY_ERROR,
-                    DecryptFailure::Unsupported(_) | DecryptFailure::Malformed => UNSUPPORTED,
-                }
+                refusal_marker(&f)
             }
         };
         self.set_marker(m, marker);
@@ -1070,8 +1150,8 @@ impl Shown {
             return false;
         }
         let raw = raw_view(m);
-        let answer = env.mgr.as_ref().map(|g| g.decrypt_pinned(&raw));
-        let Opened { result, kept } = self.open(&raw, answer);
+        let Opened { result, kept, .. } =
+            self.open(&raw, env.mgr.as_ref(), E2eManager::decrypt_pinned);
         if self.stays_open(m, prior, &result, epoch) {
             return false;
         }
