@@ -12,9 +12,10 @@ final class LeaveDialogsTests: XCTestCase {
     private struct Page: View {
         let app: AppModel
         let texts: Texts
+        let early: Duration
 
         var body: some View {
-            Color.clear.modifier(LeaveDialogs(app: app)).environment(\.texts, texts)
+            Color.clear.modifier(LeaveDialogs(app: app, early: early)).environment(\.texts, texts)
         }
     }
 
@@ -70,7 +71,8 @@ final class LeaveDialogsTests: XCTestCase {
 
     override func tearDown() async throws { try await end() }
 
-    private func start(_ lost: Set<LeaveLoss>, waits: Bool) async throws {
+    /// `early`: these tests answer as soon as a question is there.
+    private func start(_ lost: Set<LeaveLoss>, waits: Bool, early: Duration = .zero) async throws {
         dirs = try TempDirs()
         let kept = KeptTexts(
             user: "maya",
@@ -87,7 +89,7 @@ final class LeaveDialogsTests: XCTestCase {
         app.scene(.active)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
-        window.rootViewController = UIHostingController(rootView: Page(app: app, texts: texts))
+        window.rootViewController = UIHostingController(rootView: Page(app: app, texts: texts, early: early))
         window.makeKeyAndVisible()
         watch = Watch(window)
         try await waitUntil("the file") {
@@ -193,6 +195,29 @@ final class LeaveDialogsTests: XCTestCase {
                 self.app.leave.ask == nil && self.watch.shown == nil
                     && (kind == .remove ? self.app.accounts.isEmpty : self.account.calls.contains("logout"))
             }
+            try await end()
+        }
+    }
+
+    /// The yes can lie where the button was that has asked. A tap on it that comes at once closes the question, and
+    /// nobody leaves; asked anew it is the same question.
+    func testAQuickSecondTapLeavesNobody() async throws {
+        for (kind, waits, yes) in [
+            (Leave.signOut, true, L10n.e2e_sign_out_anyway), (.remove, true, L10n.e2e_remove_anyway),
+            (.remove, false, L10n.app_remove_confirm),
+        ] {
+            let what = "\(kind), a password \(waits)"
+            try await start([], waits: waits, early: .seconds(3600))
+            for number in 1...2 {
+                app.leave.ask(kind, serverId: "a")
+                try await waitUntil("\(what): alert \(number)") {
+                    self.watch.alerts.count == number && self.watch.shown?.isBeingPresented == false
+                }
+                try tap(yes)
+                try await waitUntil("\(what): it goes") { self.app.leave.ask == nil && self.watch.shown == nil }
+            }
+            XCTAssertFalse(account.calls.contains("logout"), what)
+            XCTAssertEqual(app.accounts.count, 1, what)
             try await end()
         }
     }

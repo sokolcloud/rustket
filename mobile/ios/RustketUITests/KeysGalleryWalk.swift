@@ -194,6 +194,34 @@ final class KeysGalleryWalk: WalkCase {
         try await walk.needWords()
     }
 
+    /// "Sign out", and once more at the same place a moment later: at this size "Sign out anyway" lies there. Nobody is
+    /// signed out by a question that nobody can have read, and the password stays.
+    @MainActor
+    func testTwoTapsSignNobodyOut() async throws {
+        let (walk, server) = try await Walk.withNewPassword(self)
+        try await walk.openAccount()
+        try await walk.tap("home.signOut")
+        try await walk.needAlert("e2e.sign_out_warning_title")
+        let yes = walk.app.alerts.buttons[try walk.words("e2e.sign_out_anyway")].firstMatch
+        try await walk.need(yes, "the yes")
+        let over = yes.frame
+        try await walk.answer("app.cancel")
+        try await walk.needNoAlert()
+        let both = walk.button("home.signOut").frame.intersection(over)
+        XCTAssertFalse(both.isEmpty, "the yes is not where the button is")
+        let place = walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: both.midX, dy: both.midY))
+        place.tap()
+        place.tap()
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertFalse(walk.app.alerts.firstMatch.exists, "the second tap came too late to answer")
+        XCTAssertTrue(walk.button("home.signOut").exists, "signed out by the second tap")
+        try await walk.shoot("save-10-not-signed-out")
+        try await walk.goBack()
+        try await walk.need(walk.button("rooms.keys.act"), "the password is gone")
+        try await walk.expectNothingPlain(server)
+    }
+
     /// Thai has the tallest lines.
     @MainActor
     func testTheNewPasswordInThai() async throws {

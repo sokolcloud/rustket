@@ -5,6 +5,8 @@ import SwiftUI
 /// The questions of `LeaveGuard` over every screen, before a sign-out or a removal.
 struct LeaveDialogs: ViewModifier {
     let app: AppModel
+    /// So long after a question has come its yes is a tap that was meant for what has asked it.
+    var early = QuestionGate.delay
 
     @Environment(\.texts) private var texts
 
@@ -19,7 +21,7 @@ struct LeaveDialogs: ViewModifier {
                 }
             }
             .modifier(
-                LeaveAlert(question: question(.warning), cancel: L10n.e2e_cancel) {
+                LeaveAlert(question: question(.warning), cancel: L10n.e2e_cancel, early: early) {
                     app.leave.goOn()
                 } stay: {
                     app.leave.cancel()
@@ -28,7 +30,7 @@ struct LeaveDialogs: ViewModifier {
                 }
             )
             .modifier(
-                LeaveAlert(question: question(.confirm), cancel: L10n.app_cancel) {
+                LeaveAlert(question: question(.confirm), cancel: L10n.app_cancel, early: early) {
                     app.leave.confirmed()
                 } stay: {
                     app.leave.cancel()
@@ -76,12 +78,20 @@ private struct LeaveAlert: ViewModifier {
     /// Nil: it is not asked now.
     let question: LeaveQuestion?
     let cancel: LocalizedText
+    let early: Duration
     let go: @MainActor () -> Void
     let stay: @MainActor () -> Void
     var show: @MainActor () -> Void = {}
 
     @Environment(\.texts) private var texts
     @State private var last: LeaveQuestion?
+    @State private var cameAt: ContinuousClock.Instant?
+
+    /// The yes deletes what nobody can bring back, and it can lie where the button is that has asked: nobody leaves by
+    /// the second of two quick taps. The alert goes with it, as with every tap on one of its buttons.
+    private func agreed() {
+        if let cameAt, cameAt.duration(to: .now) < early { stay() } else { go() }
+    }
 
     func body(content: Content) -> some View {
         let shown = question ?? last
@@ -95,7 +105,7 @@ private struct LeaveAlert: ViewModifier {
                     Button(action: show) { Text(verbatim: words) }
                         .accessibilityIdentifier("leave.show")
                 }
-                Button(role: .destructive, action: go) { Text(verbatim: shown.go) }
+                Button(role: .destructive, action: agreed) { Text(verbatim: shown.go) }
                     .accessibilityIdentifier(shown.id)
                 Button(role: .cancel, action: stay) { Text(verbatim: texts.resolve(cancel)) }
                     .accessibilityIdentifier("leave.cancel")
@@ -103,7 +113,7 @@ private struct LeaveAlert: ViewModifier {
                 Text(verbatim: $0.message)
             }
             .onChange(of: question, initial: true) { _, new in
-                if let new { last = new }
+                if let new { (last, cameAt) = (new, .now) }
             }
     }
 }

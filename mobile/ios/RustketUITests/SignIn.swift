@@ -226,6 +226,10 @@ extension Walk {
         try await need(button, "button \(key)")
         // The yes of some questions works only after a moment.
         try await need("button \(key) is off") { button.isEnabled }
+        // These look as if they did, and a tap that comes too early leaves everything as it was.
+        if ["e2e.sign_out_anyway", "e2e.remove_anyway", "app.remove_confirm"].contains(key) {
+            try await Task.sleep(for: .seconds(1))
+        }
         button.tap()
     }
 

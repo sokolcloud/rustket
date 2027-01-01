@@ -144,7 +144,9 @@ Rules:
 - `LeaveGuard` stands before every sign-out and removal. Both delete an encryption password that was
   not saved yet, so the core is asked first (5 s at most); a yes, an error and no answer give the
   warning. A question about a workspace that is no longer on screen goes away. Files that were not sent are named beside
-  messages and drafts, also those that only stand in a sheet.
+  messages and drafts, also those that only stand in a sheet. A yes within the first 0.8 s closes the question and nobody
+  leaves (`LeaveDialogs`): at the largest text it can lie where the button is that has asked, and the second of two quick
+  taps would delete all this unread.
 - A link to a room of a workspace whose sign-out is under way waits: what is typed there would go with it. It is dropped
   when the workspace is signed out, and opens its room when it is not. A tap on a row opens the room all the same.
 - A removal runs to its end whatever the screen does and has a screen of its own meanwhile; then the
@@ -1889,7 +1891,7 @@ last is `stuck-<test>`.
 | `41-files-largest-ru` | dark, Russian, the largest text: files in their rows, failed and on their way, a sound that waits, the page of one that cannot be shown, the sheet with one that cannot go, the strip with one on its way and one that has failed; all also on a turned phone |
 | `42-keys-light-en` | light, English: the keys of encrypted messages (below): the page for the password from the banner over the rooms, "My account", a locked message in the middle of a room and the button over the messages; "Later"; a wrong password, the right one, shown, pasted with line breaks around it; the home screen, after which the field is empty; the room stays where it was read; a room whose key comes later; keys that the server does not give, and a return during which it does not answer. Each test ends with a look that nothing went readable into an encrypted room |
 | `43-password-light-en` | light, English: the password that this phone made: the banner, its page, the pictures that iOS keeps of the app for the switcher (`kept-<n>`: the box, and no letter in it), the same words after the home screen, a copy, "I saved my password" and its question; signed out and in again, what was copied opens the keys; both ways out with "Show password"; a screen that is recorded (`RUSTKET_UI_CAPTURED`), and a phone that cannot keep the keys |
-| `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; the page with the password that this phone made, to its last button, its question and the warning before signing out; that page in Thai too, and in English, where two taps on "I saved my password" are no yes; most also on a turned phone |
+| `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; the page with the password that this phone made, to its last button, its question and the warning before signing out; that page in Thai too, and in English, where two taps on "I saved my password" are no yes; two taps on "Sign out", which sign nobody out; most also on a turned phone |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
