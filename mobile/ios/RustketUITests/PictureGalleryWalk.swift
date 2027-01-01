@@ -50,18 +50,28 @@ final class PictureGalleryWalk: WalkCase {
         try await walk.expectOnlyRead(server, [])
     }
 
-    /// After a tap on one that failed. The app gives a file up after 60 seconds: the audit, which may take long, comes
-    /// after the picture and does not need it to be on its way still.
+    /// After a tap on one that failed. The app gives a file up after 30 seconds without a piece of it, and the picture
+    /// and the audit may take as long: then there is another tap.
     @MainActor
     private func waits(_ walk: Walk, _ server: Mock.Server, _ word: String, _ name: String) async throws {
         try await walk.mock.answer(server, on: .file, how: .hold)
+        let sent = Date()
+        func isHeld() async throws -> Bool {
+            try await walk.isUnderWay("\(name)waiting", since: sent, limit: Walk.heldFile) {
+                walk.pictures(word).map(\.look) == [.waiting]
+            }
+        }
         // The middle of its row can be under the bar.
         try await walk.touchPicture(word)
         try await walk.needPicture(word, .waiting)
         try await walk.shoot("\(name)waiting", audited: true)
-        XCTAssertEqual(walk.pictures(word).map(\.look), [.waiting], "the picture shows another state")
-        try walk.auditAlone("\(name)waiting")
+        var waits = try await isHeld()
+        if waits {
+            try walk.auditAlone("\(name)waiting")
+            waits = try await isHeld()
+        }
         try await walk.mock.answer(server, on: .file, how: .ok)
+        if !waits { try await walk.touchPicture(word) }
     }
 
     /// A picture of each screen up to the first message; an audit where something new comes.

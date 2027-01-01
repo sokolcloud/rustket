@@ -25,10 +25,11 @@ final class ReactionTests: RoomReadingTestCase {
     }
 
     private func openRoom(
-        _ last: [MessageRow], canReact: Bool = true, _ size: UIContentSizeCategory = .large
+        _ last: [MessageRow], canReact: Bool = true, _ size: UIContentSizeCategory = .large,
+        clock: ModelClock = .system
     ) async throws {
         try await open(
-            Records.timeline(rows(0..<20) + last).with(header: Records.header(canReact: canReact)), size)
+            Records.timeline(rows(0..<20) + last).with(header: Records.header(canReact: canReact)), size, clock: clock)
     }
 
     private var acts: TimelineActs { controller.drawing.acts }
@@ -131,13 +132,14 @@ final class ReactionTests: RoomReadingTestCase {
     // What a tap does
 
     func testADoubleTapIsOneChange() async throws {
-        try await openRoom([reacted("20")])
+        let clock = ManualClock()
+        try await openRoom([reacted("20")], clock: clock.model)
         let place = CGPoint(x: 80, y: try frame("20").maxY - 24)
         // The server is quick: the row may have the change before the second tap.
         for _ in 0..<2 { try await TestFinger.tap(place, in: stage.window) }
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(room.calls.filter { $0.contains("react ") }, ["react :e0: 20"])
-        try await Task.sleep(for: .milliseconds(400))
+        clock.advance(by: RoomModel.doubleTap)
         try await TestFinger.tap(place, in: stage.window)
         try await waitUntil("once more") { self.room.calls.count { $0.contains("react ") } == 2 }
     }
@@ -233,7 +235,9 @@ final class ReactionTests: RoomReadingTestCase {
         let above = row("19", [R.reaction("👏", key: ":clap:")])
         let all = rows(0..<19)
         for up in [CGFloat(14), 22, 30] {
-            try await open(Records.timeline(all + [above, row("20", [R.reaction("👍", mine: true, key: ":+1:")])]))
+            try await open(
+                Records.timeline(all + [above, row("20", [R.reaction("👍", mine: true, key: ":+1:")])]),
+                clock: ManualClock().model)
             let room = room!
             let bare = row("20", [], 8)
             room.onChange { _ in try room.publish(Records.timeline(all + [above, bare], version: 9)) }

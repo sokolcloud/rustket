@@ -96,8 +96,9 @@ final class SignInWalk: WalkCase {
         XCTAssertFalse(walk.element("code.expiry").exists, "the dead code is still valid")
         try await walk.shoot("mail-03-too-many")
 
+        let asked = Date()
         try await walk.tap("code.resend")
-        try await walk.expectMessage("login.tfa_resent")
+        try await walk.expectMessage("login.tfa_resent", since: asked)
         // First of all: on a slow Mac a question takes seconds, and the message goes by itself.
         try await walk.closeMessage()
         XCTAssertFalse(walk.element("code.error").exists, "the last error still shows")

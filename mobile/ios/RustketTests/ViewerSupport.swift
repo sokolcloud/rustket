@@ -103,11 +103,11 @@ class ViewerTestCase: XCTestCase {
 
     func open(
         _ rows: [MessageRow], _ language: TextLanguage = .en, size: UIContentSizeCategory = .large,
-        more: Bool = false, small: UIImage = red
+        more: Bool = false, small: UIImage = red, clock: ModelClock = .system
     ) async throws {
         let asset = PictureStage.png(small)
         stage = try await RoomStage(
-            language, size: size, pictures: loaders,
+            language, size: size, clock: clock, pictures: loaders,
             disk: SharedFolder(files.folder.appendingPathComponent("shared")), sound: sound)
         stage.account.onAsset { _ in asset }
         stage.account.onDownload { [files] in try await files!.load($0) }

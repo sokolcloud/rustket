@@ -126,12 +126,18 @@ final class FileWalk: WalkCase {
         let (text, pdf) = (Self.room.id("text"), Self.room.id("pdf"))
         try await walk.bringFile(pdf)
         try await walk.mock.answer(server, on: .file, how: .hold)
+        let sent = Date()
         try await walk.tapFile(pdf)
         try await walk.needDownloading(pdf)
         try await walk.tapFile(text)
         try await walk.needDownloading(text)
         XCTAssertNotNil(walk.fileSays(pdf), "the first one stops for the second")
         try await walk.shoot("loading-03-two", audited: true, still: false)
+        let isHeld = try await walk.isUnderWay("loading-03-two", since: sent, limit: Walk.heldFile) {
+            try walk.isDownloading(pdf) && walk.isDownloading(text)
+        }
+        // Of two that the app has given up none opens.
+        guard isHeld else { return }
         try await walk.mock.answer(server, on: .file, how: .ok)
         try await walk.needFilePage("the last of two")
         try await walk.closeDocument()

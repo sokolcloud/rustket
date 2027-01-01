@@ -538,9 +538,9 @@ final class ReadingWalk: WalkCase {
         try await walk.needBar(nil)
         try await walk.mock.answer(server, on: .read, how: .error)
         walk.button("bar.read").tap()
-        try await walk.need(walk.element("message.text"), "message.text")
+        let said = try await walk.needMessage("no message.text")
         let beginning = try walk.beginning("mobile.room.mark_read_failed")
-        XCTAssertTrue(walk.element("message.text").label.hasPrefix(beginning), "another message")
+        XCTAssertTrue(said.hasPrefix(beginning), "another message")
         try await walk.shoot("refused-01-message", audited: true)
         try await walk.needMessageToGo()
         // The person has done with it: the bar does not come back, and the list still has the mark.

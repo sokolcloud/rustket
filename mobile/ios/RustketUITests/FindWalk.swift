@@ -332,10 +332,14 @@ final class FindWalk: WalkCase {
         try await walk.openSearch()
         try await walk.search("le")
         try await walk.needLines(Self.found)
+        let asked = Date()
         try walk.openLink(to: "rid=nobody", of: server)
-        try await walk.expectMessage("mobile.link.room_not_found")
-        XCTAssertLessThanOrEqual(
-            walk.element("message.text").frame.maxY, walk.searchField.frame.minY - 10, "the message over the field")
+        try await walk.expectMessage("mobile.link.room_not_found", since: asked)
+        if let message = Walk.place(walk.element("message.text")) {
+            XCTAssertLessThanOrEqual(message.maxY, walk.searchField.frame.minY - 10, "the message over the field")
+        } else {
+            try walk.noteGone("message.text")
+        }
         try await walk.shoot("unknown-01-message", audited: true)
         try await walk.needNoSearch()
         try walk.expectTop("section.favorites")

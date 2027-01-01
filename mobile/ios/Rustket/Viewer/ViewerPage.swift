@@ -48,7 +48,7 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     private enum Load { case picture, older }
 
     private struct Wait {
-        let since = ContinuousClock.now
+        let since = RestClock.now()
         let place: FilePlace
         /// Draws once it has lasted.
         let draws: Task<Void, Never>
@@ -238,8 +238,8 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
                 })
         }
         if looks.said != said {
-            if (looks.said?.picture?.retry == nil) != (said.picture?.retry == nil) { retryCame = .now }
-            if (looks.said?.older?.retry == nil) != (said.older?.retry == nil) { olderCame = .now }
+            if (looks.said?.picture?.retry == nil) != (said.picture?.retry == nil) { retryCame = RestClock.now() }
+            if (looks.said?.older?.retry == nil) != (said.older?.retry == nil) { olderCame = RestClock.now() }
             looks.said = said
             showSaid()
         }
@@ -366,25 +366,25 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     /// It has loaded for so long that this is said.
     private func isSlow(_ load: Load, _ place: ViewerPlace) -> Bool {
         if let wait = waits[load], wait.place == place.picture.place {
-            return ContinuousClock.now - wait.since >= Self.quiet
+            return RestClock.now() - wait.since >= Self.quiet
         }
         waits[load]?.draws.cancel()
         waits[load] = Wait(
             place: place.picture.place,
             draws: Task { [weak self] in
-                do { try await Task.sleep(for: Self.quiet) } catch { return }
+                do { try await RestClock.wait(RestClock.now() + Self.quiet) } catch { return }
                 self?.draw()
             })
         return false
     }
 
     private func retry() {
-        guard let retryCame, ContinuousClock.now - retryCame >= QuestionGate.delay else { return }
+        guard let retryCame, RestClock.now() - retryCame >= QuestionGate.delay else { return }
         viewer.retry()
     }
 
     private func retryOlder() {
-        guard let olderCame, ContinuousClock.now - olderCame >= QuestionGate.delay else { return }
+        guard let olderCame, RestClock.now() - olderCame >= QuestionGate.delay else { return }
         turn(.older)
     }
 

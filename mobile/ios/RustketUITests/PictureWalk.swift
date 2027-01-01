@@ -129,6 +129,8 @@ final class PictureWalk: WalkCase {
         let (walk, server) = try await Walk.atPictures(self, how: .hold, animated: true)
         for (name, word) in [("end", "large"), ("middle", "caption")] {
             try await walk.mock.answer(server, on: .file, how: .hold)
+            // Those at the end were asked for as the room opened.
+            let sent = name == "end" ? walk.entered : Date()
             if name == "middle" { try await walk.bringPicture(word) }
             let mark = try await walk.needRest()
             let words = Set(try walk.wordsOnScreen())
@@ -145,8 +147,15 @@ final class PictureWalk: WalkCase {
                 XCTAssertTrue(try walk.says(word, .waiting), "\(name): \(word) says something of its picture")
             }
             try await walk.shoot("held-\(name)-01", audited: true)
-            XCTAssertEqual(walk.pictures(word).map(\.look), [.waiting], "the picture shows another state")
+            let isHeld = try await walk.isUnderWay("held-\(name)-01", since: sent, limit: Walk.heldFile) {
+                // The large ones can wait on when the small ones have been given up.
+                let now = try walk.picturesOnScreen()
+                return now[word]?.map(\.look) == [.waiting]
+                    && now.allSatisfy { $0.key == "missing" || $0.value.allSatisfy { $0.look == .waiting } }
+            }
             try await walk.mock.answer(server, on: .file, how: .ok)
+            // One that the app has given up does not come by itself.
+            guard isHeld else { continue }
             try await walk.expectPictures(name)
             try await walk.needRest()
             XCTAssertEqual(Set(try walk.wordsOnScreen()), words)

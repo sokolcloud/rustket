@@ -187,10 +187,14 @@ final class SendWalk: WalkCase {
         try await walk.enter(.files)
         // What is held stays so with another answer: the second step fails.
         try await walk.mock.answer(server, on: .confirm, how: .error)
+        let asked = Date()
         try await walk.mock.answer(server, on: .media, how: .ok)
-        try await walk.needMessage("no message about the file that failed")
+        try await walk.needMessage("no message about the file that failed", since: asked)
         try await walk.shoot("elsewhere-01-message", audited: true)
-        try await walk.touch(walk.button("message.show"), "message.show")
+        if try await !walk.tapMessage("message.show") {
+            try await walk.goBack()
+            try await walk.enter(Self.inbox)
+        }
         try await walk.needPlace(Self.inbox.name)
         try await walk.needFailedUpload(1)
         try await walk.needPageRest()

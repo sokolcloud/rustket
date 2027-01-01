@@ -144,6 +144,7 @@ final class SendSheetTests: SendFilesStageCase {
     // The sheet
 
     func testTheSheetHasWhatWasChosen() async throws {
+        let clock = stopRests()
         try await open()
         try await choose("a.jpg", "b.jpg")
         try await sheetIsThere()
@@ -155,7 +156,7 @@ final class SendSheetTests: SendFilesStageCase {
         // A file has just come: the cross may be another one's.
         part("send.file.2.remove")?.activate()
         XCTAssertEqual(sheet.files.count, 2)
-        try await settle(.milliseconds(900))
+        clock.advance(by: QuestionGate.delay)
         part("send.file.2.remove")?.activate()
         try await waitUntil("one is left") { self.part("send.file.2") == nil }
         part("send.file.1.remove")?.activate()
@@ -217,7 +218,8 @@ final class SendSheetTests: SendFilesStageCase {
 
     /// The room has become an encrypted one that still takes files as they are, between the look and the tap.
     func testATapCountsForWhatWasDrawn() async throws {
-        try await open()
+        let clock = ManualClock()
+        try await open(clock: clock.model)
         try await choose("a.jpg")
         try await sheetIsThere()
         try await sendIsOn()
@@ -225,10 +227,12 @@ final class SendSheetTests: SendFilesStageCase {
         try room.publish(
             Records.timeline([]).with(rows: stageRows, header: Records.header(encrypted: true, sending: .agreed)))
         try await waitUntil("the other meaning") { self.sheet.warning != nil }
+        // By the sheet's clock no time has gone, however slow the machine.
         old.activate()
         try await settle()
         XCTAssertEqual(room.files.count, 0, "it went unencrypted")
         try await waitUntil("the warning") { self.part("send.warning") != nil }
+        clock.advance(by: FieldTap.rest)
         try await sendIsOn()
         XCTAssertEqual(part("send.go")?.label, texts.resolve(L10n.room_composer_upload_send_readable))
         try tapSend()

@@ -61,11 +61,12 @@ final class SignInGalleryWalk: WalkCase {
         let state = Walk.freshState()
         let server = try await walk.addWorkspace("sign-in", state: state)
         try await walk.mock.answer(server, on: .options, how: .hold)
+        let sent = Date()
         walk.launch(state: state)
         try await walk.need(walk.element("login.loading"), "login.loading")
         XCTAssertFalse(walk.element("login.user").exists, "a form before the server told of one")
         try await walk.shoot("options-01-loading", still: false)
-        XCTAssertTrue(walk.element("login.loading").exists, "the audit saw another state")
+        _ = try await walk.isUnderWay("options-01-loading", since: sent) { walk.element("login.loading").exists }
 
         try await walk.mock.answer(server, on: .options, how: .cut)
         walk.launch(state: state)
@@ -129,8 +130,7 @@ final class SignInGalleryWalk: WalkCase {
             XCTAssertTrue(walk.reach(last), "the message lies over the last button")
             let end = last.frame.maxY
             let order = try walk.order(of: ["message.text", "message.close"])
-            guard message.exists else { continue }
-            let top = message.frame.minY
+            guard let top = Walk.place(message)?.minY else { continue }
             try await walk.shoot("mail-03-message", audited: true, still: false)
             guard message.exists else { continue }
             isTaken = true

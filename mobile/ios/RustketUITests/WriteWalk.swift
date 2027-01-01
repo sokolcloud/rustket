@@ -293,10 +293,8 @@ final class WriteWalk: WalkCase {
         try await walk.goBack()
         try await walk.mock.answer(server, on: .send, how: .refused)
         try await walk.mock.answer(server, on: .message, how: .ok)
-        try await walk.need(walk.element("message.text"), "message.text")
-        XCTAssertEqual(
-            walk.element("message.text").label,
-            try walk.words("mobile.room.left_not_sent", ["room": "quiet-corner"]))
+        let said = try await walk.needMessage("no message.text")
+        XCTAssertEqual(said, try walk.words("mobile.room.left_not_sent", ["room": "quiet-corner"]))
         try await walk.needMark("mobile.room_mark.not_sent", in: Self.quiet, true)
         try await walk.shoot("leaving-01-rooms", audited: true)
         try await walk.needMessageToGo()

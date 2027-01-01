@@ -50,25 +50,30 @@ final class UploadStripTests: SendFilesStageCase {
 
     func testTheButtonsRestAndThenAct() async throws {
         try await open()
+        // It stands still, however slow the machine.
+        var now = ContinuousClock.now
+        composer.now = { now }
         try await show(row(1), row(2, Self.failure))
         try XCTUnwrap(part("upload.1.cancel")).activate()
         try await settle(.milliseconds(100))
         XCTAssertEqual(calls("cancelUpload u1"), 0, "a tap that was meant for a message")
-        try await rested()
+        now += QuestionGate.delay
         try XCTUnwrap(part("upload.1.cancel")).activate()
         try await waitUntil("it is cancelled") { self.calls("cancelUpload u1") == 1 && self.part("upload.2") == nil }
         // The line that failed stands in its place.
         try XCTUnwrap(part("upload.1.discard")).activate()
         try await settle(.milliseconds(100))
         XCTAssertEqual(calls("discardUpload u2"), 0)
-        try await rested()
+        now += QuestionGate.delay
         XCTAssertEqual(
             part("upload.1.retry")?.label, texts.resolve(L10n.mobile_uploads_retry(name: "file 2.jpg")))
         try XCTUnwrap(part("upload.1.retry")).activate()
         try await waitUntil("once more") { self.calls("retryUpload u2") == 1 }
+        try room.upload("u2", .uploading)
+        try await waitUntil("it goes out again") { self.part("upload.1.discard") == nil }
         try room.upload("u2", Self.failure)
         try await waitUntil("it failed again") { self.part("upload.1.discard") != nil }
-        try await rested()
+        now += QuestionGate.delay
         try XCTUnwrap(part("upload.1.discard")).activate()
         try await waitUntil("nothing is left") { self.composer.uploads.isHidden }
         XCTAssertEqual(calls("discardUpload u2"), 1)

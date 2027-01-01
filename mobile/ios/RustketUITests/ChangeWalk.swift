@@ -164,8 +164,9 @@ final class ChangeWalk: WalkCase {
         try await walk.expectChanges(server, all)
         try await walk.expectNoSentence("a pin and a star that worked")
 
+        let asked = Date()
         try await now(.pin, .star, then: .link)
-        try await walk.needSentence(try walk.words("room_timeline.link_copied"), "the link")
+        try await walk.needSentence(try walk.words("room_timeline.link_copied"), "the link", since: asked)
         try await walk.shoot("link-01-copied", audited: true)
         try await walk.closeMessage()
         try await walk.openField()
@@ -239,6 +240,11 @@ final class ChangeWalk: WalkCase {
         walk.expectStill(try walk.seen(since: mark), after: "three rings came")
         try await walk.shoot("ring-01-three", audited: true, still: false)
         try walk.auditAlone("ring-01-three")
+        let isHeld = try await walk.isUnderWay("ring-01-three", since: began) {
+            [leo, quote, sam].allSatisfy { walk.hasRing(at: $0) }
+        }
+        let asked = [Asked(.react, leo, on: false), Asked(.starMessage, quote), Asked(.starMessage, sam)]
+        guard isHeld else { return try await walk.expectChanges(server, asked) }
         try await walk.needReaction(leo, "👍", 2, mine: true)
 
         let end = try await walk.needPageRest()
@@ -247,8 +253,7 @@ final class ChangeWalk: WalkCase {
         try await walk.needReaction(leo, "👍", 1)
         try await walk.needPageRest()
         walk.expectStill(try walk.seen(since: end), after: "the rings went")
-        try await walk.expectChanges(
-            server, [Asked(.react, leo, on: false), Asked(.starMessage, quote), Asked(.starMessage, sam)])
+        try await walk.expectChanges(server, asked)
         try await walk.expectNoSentence("changes that took long")
     }
 
@@ -262,54 +267,61 @@ final class ChangeWalk: WalkCase {
         let (walk, server) = try await Walk.inTalk(self, room)
         let (leo, own, sam) = (room.id("leo"), room.id("own"), room.id("sam"))
         let maybe = "mobile.action.maybe_done"
+        // Before the deed that brings the next sentence.
+        var asked = Date()
         func says(_ choice: Walk.Choice, _ why: String, _ what: String) async throws {
-            try await walk.needSentence(try walk.failure(choice, why), what)
+            try await walk.needSentence(try walk.failure(choice, why), what, since: asked)
             try await walk.shoot("failed-\(what)", audited: true)
             try await walk.closeMessage()
             try await walk.needPageRest()
         }
         try await walk.mock.answer(server, on: .change, how: .lost)
+        asked = Date()
         try await walk.change(room.line("sam"), .star)
         try await says(.star, maybe, "lost")
         try await walk.mock.answer(server, on: .change, how: .refused)
+        asked = Date()
         try await walk.change(room.line("sam"), .pin)
         try await says(.pin, "admin.not_allowed", "refused")
         try await walk.mock.answer(server, on: .change, how: .error)
+        asked = Date()
         try await walk.touch(walk.chip(leo, "👍"), "a reaction")
         let taken = try walk.words(
             "mobile.report.failed_why",
             ["failed": walk.words("mobile.room.remove_reaction"), "why": walk.words(maybe)])
-        try await walk.needSentence(taken, "error")
+        try await walk.needSentence(taken, "error", since: asked)
         try await walk.closeMessage()
         try await walk.needReaction(leo, "👍", 2, mine: true)
         try await walk.mock.answer(server, on: .change, how: .cut)
         try await walk.askToDelete(room.line("own"))
+        asked = Date()
         try await walk.confirmDelete()
         try await says(.delete, maybe, "cut")
         XCTAssertTrue(walk.element("row.\(own)").exists, "a message goes that was not deleted")
         // One request, and then as usual.
         try await walk.mock.answer(server, on: .change, how: .limit)
+        asked = Date()
         try await walk.change(room.line("own"), .star)
-        let message = walk.element("message.text")
-        try await walk.need("limit: no message") { message.exists }
+        let said = try await walk.needMessage("limit: no message", since: asked)
         let why = try walk.beginning("mobile.error.rate_limited_seconds")
         let limited = try walk.words(
             "mobile.report.failed_why", ["failed": walk.words("room_timeline.act_star"), "why": why])
-        XCTAssertTrue(message.label.hasPrefix(limited), "limit: \(message.label)")
+        XCTAssertTrue(said.hasPrefix(limited), "limit: \(said)")
         try await walk.closeMessage()
 
-        let asked = [
+        let all = [
             Asked(.starMessage, sam), Asked(.pinMessage, sam, done: false), Asked(.react, leo, on: false, done: false),
             Asked(.delete, own, done: false), Asked(.starMessage, own, done: false),
         ]
-        try await walk.expectChanges(server, asked)
+        try await walk.expectChanges(server, all)
         try await walk.mock.port(server, open: false)
         try await walk.needCountdown(atLeast: 1)
+        asked = Date()
         try await walk.change(room.line("own"), .star)
         try await says(.star, "mobile.invite.not_connected", "no-connection")
         try await walk.mock.port(server, open: true)
         try await walk.needLiveRoom()
-        try await walk.expectChanges(server, asked)
+        try await walk.expectChanges(server, all)
     }
 
     // What may be done where

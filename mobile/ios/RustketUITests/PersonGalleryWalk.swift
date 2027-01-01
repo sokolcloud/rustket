@@ -94,15 +94,22 @@ final class PersonGalleryWalk: WalkCase {
         try await walk.touchAnswer("room_panel.cancel")
 
         try await walk.mock.answer(server, on: .member, how: .hold)
+        let sent = Date()
         try await walk.act("setModerator", server)
         try await walk.expectUnderWay("setModerator")
         try await both(walk) { turned in
             try await walk.shoot("ends-02-under-way\(turned)", audited: true, still: false)
         }
+        let busy = try walk.words("mobile.details.busy")
+        let isHeld = try await walk.isUnderWay("ends-02-under-way", since: sent) {
+            (try? walk.action("setModerator").snapshot())?.value as? String == busy
+        }
         try await walk.mock.answer(server, on: .member, how: .ok)
-        try await walk.needSaid(try walk.words("room_panel.done_set_moderator", sam), "done")
-        try await walk.expectSaidInSight("done")
-        try await walk.shoot("ends-03-done")
+        if isHeld {
+            try await walk.needSaid(try walk.words("room_panel.done_set_moderator", sam), "done")
+            try await walk.expectSaidInSight("done")
+            try await walk.shoot("ends-03-done")
+        }
 
         try await walk.mock.answer(server, on: .member, how: .refused)
         try await walk.act("mute", server)

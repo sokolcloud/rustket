@@ -57,8 +57,9 @@ final class ThreadGalleryWalk: WalkCase {
         try await walk.touch(walk.bell, "thread.bell")
         try await walk.need("the bell does not wait") { !walk.bell.isEnabled }
         try await walk.shoot("bell-01-waits", audited: true, still: false)
+        let asked = Date()
         try await walk.mock.answer(server, on: .follow, how: .lost)
-        try await walk.need("nobody is told that the answer was lost") { walk.element("message.text").exists }
+        try await walk.needMessage("nobody is told that the answer was lost", since: asked)
         try await walk.shoot("bell-02-lost", audited: true)
         try await walk.closeMessage()
         // It was done, and the server tells so.

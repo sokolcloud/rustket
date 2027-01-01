@@ -344,12 +344,14 @@ final class RoomEditTests: RoomReadingTestCase {
     // "Save"
 
     func testSaveWaitsOnceAndEndsTheEdit() async throws {
-        try await begin()
+        let clock = ManualClock()
+        try await begin(clock: clock.model)
         field.insertText("a draft")
         try await choose()
         let gate = hold()
         field.insertText("er")
         XCTAssertFalse(page.sendButton.isEnabled, "it rests under the finger that has chosen")
+        clock.advance(by: QuestionGate.delay)
         try await tapSaveOnceItIsOn()
         XCTAssertTrue(field.text == "older", "nothing flashes")
         try await waitUntil("it waits") { self.value.send == .waits }
@@ -503,10 +505,14 @@ final class RoomEditTests: RoomReadingTestCase {
         field.insertText("a draft")
         try await choose()
         while !field.text.isEmpty { field.deleteBackward() }
-        try await tapSaveOnceItIsOn()
+        try await waitUntil("the button is on") { self.page.sendButton.isEnabled }
+        _ = stopRests()
+        tapSave()
         let first = try await question()
         XCTAssertEqual(first.title, label(try XCTUnwrap(edit.question).title))
+        try await Task.sleep(for: .milliseconds(300))
         XCTAssertFalse(first.actions.last?.isEnabled ?? true, "at once it is off")
+        RestClock.goOn()
         try await waitUntil("the list is covered") { self.asked.last == "hidden" }
         heard = []
         try await answer(false)
@@ -707,7 +713,8 @@ final class RoomEditTests: RoomReadingTestCase {
     // The line over the field
 
     func testAFailureStandsOverTheFieldAndIsSaidOnce() async throws {
-        try await begin()
+        let clock = ManualClock()
+        try await begin(clock: clock.model)
         try await choose()
         let errors: [(FfiError, LocalizedText?)] = [
             (.NotConnected, nil), (.Timeout, L10n.mobile_composer_edit_maybe_saved),
@@ -718,6 +725,7 @@ final class RoomEditTests: RoomReadingTestCase {
             field.insertText("e")
             said = []
             let count = edit.failures
+            clock.advance(by: QuestionGate.delay)
             try await tapSaveOnceItIsOn()
             try await waitUntil("the line") { self.edit.failures > count && self.value.line?.kind == .error }
             let shown = try XCTUnwrap(value.line?.text)
@@ -728,6 +736,7 @@ final class RoomEditTests: RoomReadingTestCase {
             try await settle(500)
             XCTAssertEqual(said.count { $0 == shown }, 1)
         }
+        clock.advance(by: QuestionGate.delay)
         try await tapSaveOnceItIsOn()
         try await waitUntil("asked") { self.room.edits.saves.count == 4 }
         XCTAssertNil(room.edits.saves[3].base, "it takes the place of whatever is there")

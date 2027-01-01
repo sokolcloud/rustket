@@ -42,12 +42,14 @@ class PersonPageTestCase: RoomReadingTestCase {
     }
 
     /// A room whose rows 20 to 29 are of authors with cards.
-    func openRoom(_ size: UIContentSizeCategory = .large, last: MessageRow? = nil) async throws {
+    func openRoom(
+        _ size: UIContentSizeCategory = .large, last: MessageRow? = nil, clock: ModelClock = .system
+    ) async throws {
         let mine = (20..<30).map { number in
             R.row(R.plain("\(number) words")).named(
                 "\(number)", atMs: Int64(number) * 1000, followsPrevious: number % 3 != 0)
         }
-        try await open(Records.timeline(rows(0..<20) + mine.dropLast() + [last ?? mine[9]]), size)
+        try await open(Records.timeline(rows(0..<20) + mine.dropLast() + [last ?? mine[9]]), size, clock: clock)
         room.onActions { _ in [.react, .quote, .reactions, .report, .reportUser, .delete] }
     }
 
@@ -112,12 +114,19 @@ class PersonPageTestCase: RoomReadingTestCase {
         unsafeBitCast(handler, to: Handler.self)(action)
     }
 
-    /// It takes no tap now, and does after a while: it has come to the place of another button.
-    func expectRest(_ id: String, line: UInt = #line) async throws {
+    /// It takes no tap now, and does after a while: it has come to the place of another button. `clock` stood still
+    /// before it came.
+    func expectRest(_ id: String, _ clock: ManualClock, line: UInt = #line) async throws {
         XCTAssertFalse(isOn(id), "\(id) takes the second tap", line: line)
-        let start = ContinuousClock.now
-        try await waitUntil("\(id) is on", line: line) { self.isOn(id) }
-        XCTAssertGreaterThan(start.duration(to: .now), .milliseconds(200), line: line)
+        clock.advance(by: QuestionGate.delay - .milliseconds(1))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(isOn(id), "\(id) is on too early", line: line)
+        // Once more, where something else has changed meanwhile.
+        try await waitUntil("\(id) is on", line: line) {
+            clock.advance(by: QuestionGate.delay)
+            return self.isOn(id)
+        }
+        RestClock.goOn()
     }
 
     /// The place of an element on the window that nothing of the sheet covers.

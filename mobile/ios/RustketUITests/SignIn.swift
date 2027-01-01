@@ -244,43 +244,87 @@ extension Walk {
 
     // Messages
 
-    func expectMessage(_ key: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        try await needMessage("no message.text")
-        XCTAssertEqual(element("message.text").label, try words(key), file: file, line: line)
+    func expectMessage(
+        _ key: String, since asked: Date? = nil, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let said = try await needMessage("no message.text", since: asked)
+        XCTAssertEqual(said, try words(key), file: file, line: line)
     }
 
-    /// One is on screen.
-    func needMessage(_ what: String) async throws {
-        var before = Date()
+    /// The words of the one on screen, by the look that has found it: a later one may find nothing. `asked`: before the
+    /// deed that brings it.
+    @discardableResult
+    func needMessage(_ what: String, since asked: Date? = nil) async throws -> String {
+        let message = element("message.text")
+        var (before, said): (Date?, String?) = (nil, nil)
         try await need(what) {
             let now = Date()
-            if element("message.text").exists { return true }
-            before = now
-            return false
+            said = message.exists ? (try? message.snapshot())?.label : nil
+            if said == nil { before = now }
+            return said != nil
         }
-        sawMessage = before
+        (sawMessage, messageAsked) = (before, asked)
+        return said ?? ""
     }
+
+    /// The message on screen is no older than this. Nil: nobody knows.
+    private var mostAge: TimeInterval? { (sawMessage ?? messageAsked).map { Date().timeIntervalSince($0) } }
 
     /// Nobody touches it: it goes after 10 seconds, without VoiceOver.
     func needMessageToGo() async throws {
         try await need("the message does not go by itself") { !element("message.text").exists }
     }
 
-    /// It goes by itself after 10 seconds, and on a slow machine a picture of it can take as long: one that may go under
-    /// the finger is left to go.
     func closeMessage(file: StaticString = #filePath, line: UInt = #line) async throws {
-        if let sawMessage, Date().timeIntervalSince(sawMessage) > 7,
-            try await wait(5, { !element("message.text").exists })
-        {
-            return try note("message.close", "too slow", "the message had gone by itself")
-        }
-        // Nobody knows how long the first look has found it there.
-        guard element("message.text").exists else {
-            return try note("message.close", "too slow", "the message had gone by itself early")
-        }
-        button("message.close").tap()
+        guard try await tapMessage("message.close", file: file, line: line) else { return }
         let closed = try await wait(3) { !element("message.text").exists }
+        let age = mostAge
         XCTAssertTrue(closed, "Close does not close the message", file: file, line: line)
+        if closed, age.map({ $0 > 9 }) ?? true {
+            try note("message.close", "too slow", "the message has gone, by the tap or by itself")
+        }
+    }
+
+    /// A finger on a button of the message. False: it had gone by itself, as it does after 10 seconds, and a picture of
+    /// it can take as long on a slow machine. One that may go under the finger is left to go. By the button's place:
+    /// where XCTest's own `tap()` finds no button the test is over, also where that failure is expected.
+    func tapMessage(_ id: String, file: StaticString = #filePath, line: UInt = #line) async throws -> Bool {
+        let message = element("message.text")
+        let before = fingers.count
+        for _ in 1...3 {
+            drawMessage(to: id)
+            if let sawMessage, Date().timeIntervalSince(sawMessage) > 7 { _ = try await wait(5) { !message.exists } }
+            let looked = Date()
+            guard let place = Self.place(button(id)) else {
+                XCTAssertFalse(message.exists, "the message has no \(id)", file: file, line: line)
+                try noteGone(id, file: file, line: line)
+                return false
+            }
+            tapWindow(at: place.center)
+            // The finger may have come to what lies under the message: what fails next has its reason here.
+            let took = Date().timeIntervalSince(looked)
+            if took > 1 { try note(id, "slow tap", "\(Int(took)) s after the look for its place") }
+            if try await wait(10, { fingers.count > before }) { return true }
+            try note(id, "lost tap", "no finger came down in the app")
+        }
+        throw stuck("no tap on \(id) comes to the app")
+    }
+
+    /// At the largest text a long message scrolls, and its buttons lie below.
+    private func drawMessage(to id: String) {
+        let card = app.scrollViews.containing(.any, identifier: "message.text").firstMatch
+        for _ in 1...5 {
+            guard let seen = Self.place(card), let place = Self.place(button(id)), !seen.contains(place.center) else {
+                return
+            }
+            drag(by: max(seen.midY - place.midY, -seen.height * 0.8), in: seen)
+        }
+    }
+
+    /// The message that was there is not there any more, which is right only after its 10 seconds.
+    func noteGone(_ what: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        if let mostAge, mostAge < 9 { XCTFail("the message goes too early", file: file, line: line) }
+        try note(what, "too slow", "the message had gone" + (mostAge == nil ? ", nobody knows after how long" : ""))
     }
 
     // Workspaces

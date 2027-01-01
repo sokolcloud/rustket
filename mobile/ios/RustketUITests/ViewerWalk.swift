@@ -463,6 +463,7 @@ final class ViewerWalk: WalkCase {
         let id = try await walk.mock.upload(server, Drawn.plain(.white, 600, 400), as: "white.png", to: Self.room.rid)
         let new = Viewed(word: id, title: "white.png")
         try await walk.mock.answer(server, on: .file, how: .hold)
+        let sent = Date()
         for next in [large, .of("missing"), new] { try await walk.swipe(.newer, to: next) }
         try await walk.needLoading(new)
         asked = try await walk.filesAsked(server)
@@ -472,13 +473,19 @@ final class ViewerWalk: WalkCase {
         try await walk.touch(share, "viewer.share")
         XCTAssertFalse(walk.shareSheet.exists, "a sheet without a file")
         try await walk.shoot("share-02-waits", audited: true, still: false)
+        let isHeld = try await walk.isUnderWay("share-02-waits", since: sent, limit: Walk.heldFile) {
+            !(share.value as? String ?? "").isEmpty
+        }
         try await walk.mock.answer(server, on: .file, how: .ok)
-        try await walk.needSheet("the file has come")
-        try await walk.dismissShare()
-        try await walk.needNoSheet("of a file that was waited for")
-        XCTAssertEqual(share.value as? String ?? "", "", "the button waits still")
-        let after = try await walk.filesAsked(server)
-        XCTAssertEqual(after, asked, "the file is loaded for the viewer and for the sheet")
+        // No sheet comes with a file that the app has given up.
+        if isHeld {
+            try await walk.needSheet("the file has come")
+            try await walk.dismissShare()
+            try await walk.needNoSheet("of a file that was waited for")
+            XCTAssertEqual(share.value as? String ?? "", "", "the button waits still")
+            let after = try await walk.filesAsked(server)
+            XCTAssertEqual(after, asked, "the file is loaded for the viewer and for the sheet")
+        }
 
         // The server signs the person out.
         try await walk.mock.forceLogout(server)

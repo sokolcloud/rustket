@@ -275,7 +275,7 @@ private struct RestAfterChange<Key: Equatable>: ViewModifier {
             }
             .task(id: turn) {
                 guard turn > 0 else { return }
-                do { try await Task.sleep(for: QuestionGate.delay) } catch { return }
+                do { try await RestClock.wait(RestClock.now() + QuestionGate.delay) } catch { return }
                 isResting = false
             }
     }

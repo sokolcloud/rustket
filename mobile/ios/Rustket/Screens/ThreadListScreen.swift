@@ -100,7 +100,8 @@ private struct ThreadListPage: View, Unprinted {
         .onChange(of: Failures(count: model.failures, isSeen: isSeen), initial: true) { _, now in tell(now) }
         // Of a short one nothing is said, nor of the next page of a list that is there.
         .task(id: Awaited(list: model.listNumber, isSeen: isSeen)) {
-            guard isSeen, toldLoading != model.listNumber, (try? await Task.sleep(for: .seconds(1))) != nil,
+            guard isSeen, toldLoading != model.listNumber,
+                (try? await RestClock.wait(RestClock.now() + .seconds(1))) != nil,
                 model.footer == .loading, model.outcome?.id != model.listNumber
             else { return }
             toldLoading = model.listNumber

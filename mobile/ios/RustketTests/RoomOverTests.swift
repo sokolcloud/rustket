@@ -245,15 +245,18 @@ final class RoomOverTests: RoomReadingTestCase {
     /// Its yes comes under the finger that has just chosen "Delete".
     func testTheYesToDeleteWaitsAndIsTakenOnce() async throws {
         try await openRoom()
+        let clock = stopRests()
         acts.choose(.delete, "29", atMs: 29_000)
-        try await waitUntil("the question") { self.alert?.view.window != nil }
-        let start = ContinuousClock.now
+        try await waitUntil("the question") { self.alert.map { !$0.isBeingPresented } ?? false }
         let yes = try XCTUnwrap(alert?.actions.last)
         XCTAssertEqual(alert?.actions.map(\.title), ["Cancel", "Delete"])
         XCTAssertEqual(yes.style, .destructive)
         XCTAssertFalse(yes.isEnabled)
+        clock.advance(by: QuestionGate.delay - .milliseconds(1))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(yes.isEnabled, "it works too early")
+        RestClock.goOn()
         try await waitUntil("it works") { yes.isEnabled }
-        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(750))
         let number = try XCTUnwrap(stage.model?.over?.number)
         stage.model?.confirmDelete(number)
         stage.model?.confirmDelete(number)
@@ -277,9 +280,11 @@ final class RoomOverTests: RoomReadingTestCase {
         try await waitUntil("it rests") { !yes.isEnabled }
         try await Task.sleep(for: QuestionGate.delay + .milliseconds(400))
         XCTAssertFalse(yes.isEnabled, "nobody has seen it")
+        _ = stopRests()
         other.dismiss(animated: false)
         try await waitUntil("in sight again") { question.presentedViewController == nil }
         XCTAssertFalse(yes.isEnabled)
+        RestClock.goOn()
         try await waitUntil("it works again") { yes.isEnabled }
     }
 
@@ -309,13 +314,22 @@ final class RoomOverTests: RoomReadingTestCase {
             heard.append((0..<30).first { view === self.controller.cell("m:\($0)") }.map(String.init) ?? "nothing")
         }
         Say.standing = { [unowned self] in line.flatMap { Ear.element("row.\($0)", in: self.stage.window)?.object } }
+        if !waits {
+            let now = ContinuousClock.now
+            acts.now = { now }
+        }
         acts.choose(.delete, "29", atMs: 29_000)
         try await waitUntil("the question") { self.alert.map { !$0.isBeingPresented } ?? false }
-        if isQuick { gate.open() }
+        if isQuick {
+            gate.open()
+            // The question takes ten times as long to go: a slow machine looks in time.
+            stage.window.layer.speed = 0.1
+        }
         try sayYes()
         if isQuick {
             try await waitUntil("it has gone") { self.controller.cell("m:29") == nil }
             XCTAssertFalse(over.isEmpty, "not under the question")
+            stage.window.layer.speed = 1
         }
         try await nothing("the question")
         if !isQuick {

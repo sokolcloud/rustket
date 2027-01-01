@@ -74,10 +74,11 @@ class SendFilesStageCase: XCTestCase {
     @discardableResult
     func open(
         _ language: TextLanguage = .en, header: RoomHeader? = nil, rows: Int = 30,
-        size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light, cleaner: FileCleaner? = nil
+        size: UIContentSizeCategory = .large, style: UIUserInterfaceStyle = .light, cleaner: FileCleaner? = nil,
+        clock: ModelClock = .system
     ) async throws -> FakeRoom {
         stage = try await RoomStage(
-            language, size: size, style: style,
+            language, size: size, style: style, clock: clock,
             outgoing: OutgoingFolder(files.appendingPathComponent("outgoing", isDirectory: true)),
             cleaner: cleaner ?? Self.cleaner)
         let timeline = Records.timeline(

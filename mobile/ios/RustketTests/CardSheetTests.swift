@@ -38,18 +38,22 @@ final class CardSheetTests: PersonPageTestCase {
             await again.pass()
             return Self.everything()
         }
+        try await waitUntil("it can be tried again") { self.isOn("card.retry") }
+        // The rest begins with the ring.
+        let clock = stopRests()
         try await press("card.retry")
         try await waitUntil("the ring again") { self.element("card.ring") != nil }
         again.open()
         try await waitUntil("read") { self.element("card.message") != nil }
-        try await expectRest("card.message")
+        try await expectRest("card.message", clock)
         XCTAssertNil(element("card.ring"))
         XCTAssertNil(element("card.failure"))
         XCTAssertTrue(told.count == 2 && told[1] == "Bob", "\(told.count) told")
     }
 
     func testRetryIsOnlyWhereItHelpsAndOffWhileItWaits() async throws {
-        try await openRoom()
+        let clock = ManualClock()
+        try await openRoom(clock: clock.model)
         server.onCard { _ in throw FfiError.Refused(refusal: .unknownUser) }
         acts.person(.author("u-bob"), "29")
         try await waitUntil("the failure") { self.element("card.failure") != nil }
@@ -59,7 +63,8 @@ final class CardSheetTests: PersonPageTestCase {
         server.onCard { _ in throw FfiError.RateLimited(retryAfterMs: 1500) }
         acts.person(.author("u-bob"), "29")
         try await waitUntil("Retry") { self.element("card.retry") != nil }
-        XCTAssertFalse(isOn("card.retry"))
+        XCTAssertFalse(isOn("card.retry"), "it is on too early")
+        clock.advance(by: .milliseconds(1500))
         try await waitUntil("it works") { self.isOn("card.retry") }
     }
 
@@ -68,10 +73,12 @@ final class CardSheetTests: PersonPageTestCase {
         try await openRoom()
         server.onCard { _ in throw FfiError.Timeout }
         acts.person(.author("u-bob"), "29")
+        try await waitUntil("the first one") { self.isOn("card.retry") }
+        let clock = stopRests()
         try await press("card.retry")
         try await waitUntil("asked again") { self.server.cards == 2 && self.people.card?.failure != nil }
         try await waitUntil("Retry") { self.element("card.retry") != nil }
-        try await expectRest("card.retry")
+        try await expectRest("card.retry", clock)
     }
 
     func testEverythingStandsThereInItsOrder() async throws {
@@ -216,12 +223,11 @@ final class CardSheetTests: PersonPageTestCase {
         try await openRoom()
         let model = try await card()
         server.shows(Self.everything(member: PeopleRecords.member(ignore: .unignore)))
+        try await waitUntil("it is on") { self.isOn("card.action.ignore") }
+        let clock = stopRests()
         try await press("card.action.ignore")
         try await waitUntil("the other one") { self.element("card.action.unignore") != nil && model.takesTap }
-        let start = ContinuousClock.now
-        XCTAssertFalse(isOn("card.action.unignore"), "it takes the second tap")
-        try await waitUntil("it works") { self.isOn("card.action.unignore") }
-        XCTAssertGreaterThan(start.duration(to: .now), .milliseconds(400))
+        try await expectRest("card.action.unignore", clock)
     }
 
     /// The line of how it ended moves all that stands below it.
@@ -230,10 +236,11 @@ final class CardSheetTests: PersonPageTestCase {
         let model = try await card()
         ofRoom.onMember { _ in throw FfiError.NotConnected }
         try await waitUntil("it is on") { self.isOn("card.report") }
+        let clock = stopRests()
         try await press("card.action.ignore")
         try await waitUntil("its end") { self.element("card.said") != nil }
         XCTAssertTrue(model.takesTap, "it is off for another reason")
-        try await expectRest("card.report")
+        try await expectRest("card.report", clock)
     }
 
     /// Higher than the screen: what is read first is its beginning, also on a turned phone.
@@ -358,6 +365,8 @@ final class CardSheetTests: PersonPageTestCase {
         try await openRoom()
         let model = try await card()
         for (action, style) in [(MemberAction.remove, UIAlertAction.Style.destructive), (.mute, .default)] {
+            try await waitUntil("it is on") { self.isOn("card.action.\(action)") }
+            _ = stopRests()
             try await press("card.action.\(action)")
             try await waitUntil("asked") { self.alert != nil }
             let question = try XCTUnwrap(model.question)
@@ -367,7 +376,11 @@ final class CardSheetTests: PersonPageTestCase {
             XCTAssertTrue(yes.title == Texts.english.resolve(question.offer.label))
             XCTAssertEqual(alert.actions.first?.title, Texts.english.resolve(L10n.room_panel_cancel))
             XCTAssertEqual(yes.style, style)
+            // On its way to the screen it is off for that alone.
+            try await waitUntil("it stands") { !alert.isBeingPresented }
+            try await Task.sleep(for: .milliseconds(300))
             XCTAssertFalse(yes.isEnabled, "a second tap would be the yes")
+            RestClock.goOn()
             try await say(yes: false)
             try await waitUntil("it has gone") { self.alert == nil }
             XCTAssertNil(model.question)

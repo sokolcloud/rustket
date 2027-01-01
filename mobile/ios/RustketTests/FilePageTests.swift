@@ -148,11 +148,16 @@ final class FilePageTests: FileTestCase {
         ]
         for (what, way) in ways {
             try await openPlan()
-            let late = LatePages(QLPreviewController.self, by: .milliseconds(900))
-            defer { late.end() }
+            let gate = Gate()
+            let late = LatePages(QLPreviewController.self) { _ in await gate.pass() }
+            defer {
+                gate.open()
+                late.end()
+            }
             acts.tapFile(at("f"))
             try await waitUntil("\(what): asked for") { late.count == 1 }
             try way(self)
+            gate.open()
             try await waitUntil("\(what): it comes") { !self.presented.isEmpty }
             XCTAssertEqual(copies, 0)
             try await gone(what, for: 1)

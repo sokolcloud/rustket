@@ -1476,7 +1476,9 @@ In `RustketKit/People/`, opened through `AppModel+People.swift`. What the rules 
   made here, opens nothing outside the row and is no address that a message can hold. "Who reacted" knows no ids, so its
   people are asked for by their user names, and one without a name has no button.
 - A button on a card rests for `QuestionGate.delay` once anything has come, gone or changed there, and "Report" after a
-  report that failed: a second tap would do something else, or the same again.
+  report that failed: a second tap would do something else, or the same again. This rest and those of the viewer, the sheet
+  with the files and an alert go by `RestClock`, and so does the second after which a wait is told by ear. A hosted test
+  stops it (`stopRests`) while it looks "at once": on a slow machine that look comes after any rest.
 - `ReportField` hands its text to `ReportModel.edit` only while no word is being composed; "Report" ends the word first,
   and sends nothing if its end had no room. That there is such a word the model knows (`isComposing`): "Report" is on with
   it alone. Like every field it does not open the keyboard by itself, and it changes nothing by itself: no smart quotes or
@@ -2217,12 +2219,22 @@ the finger on Notification Center was lifted before the last look at the server:
 that stays longer, three times at most, and numbers that were other than they should be stand in the line. After the
 last try all say "this machine is too slow": pass 17 fails, passes 18 and 29 skip the test, with the times of all
 fingers in the reason, for `EditButtonTests`, `RoomEditTests` and `RoomComposerTests` hold the rest by a clock of their
-own. A line `message.close | too slow` says that a message had gone by itself, after its 10 seconds, before the walk
-came to close it: "Close" was not tried there. `Control Center | lost drag` and `Notification Center | lost drag` say
-that it still lay over the app after the push that closes it, as one does that is still loading, and was pushed once
-more: three times at most, and only while the app says that it is covered. The app forgets who types after 15 seconds:
-while a picture or an audit of that line is made, the mock goes on saying it (`whileTyping`), and where the line only
-says that everything told before has come, it goes before the picture (`needToldBefore`).
+own. A line `message.close | too slow`, or with `message.show` or `message.text`, says that a message had gone, after
+its 10 seconds, before the walk came to it: that button or its place was not tried there. After "Close" the same line
+says that the message went when it may have been old enough to go by itself: that the button works is not shown there. A
+walk tells `needMessage` when it did what brings the message (`since`), so that one which goes sooner is a failure. The
+walk reads the words of a message in the look that finds it (`needMessage`) and taps its buttons by their place
+(`tapMessage`), since a `tap()` that finds no button ends the test, and with `XCTExpectFailure` it ends it as passed. A
+line `message.close | slow tap` says that the finger came more than a second after that look: it may have met what lies
+under the message, a room in the list or the last message of a room. The app gives a request up after 60 seconds, and a
+file after 30 without a piece of it: the mock sends half of a held file, and goes on with a large one alone, for about
+100 seconds. Where audits or turns lie between the tap and the last look that needs the request or the file under way,
+that look is `isUnderWay`: from five sixths of that time on it writes a line such as `saving-02-ring | too slow` where
+it has ended, and before that it fails. `Control Center | lost drag` and `Notification Center | lost drag` say that it
+still lay over the app after the push that closes it, as one does that is still loading, and was pushed once more: three
+times at most, and only while the app says that it is covered. The app forgets who types after 15 seconds: while a
+picture or an audit of that line is made, the mock goes on saying it (`whileTyping`), and where the line only says that
+everything told before has come, it goes before the picture (`needToldBefore`).
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 
