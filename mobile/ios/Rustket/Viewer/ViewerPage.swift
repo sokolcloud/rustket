@@ -47,6 +47,7 @@ final class ViewerPage: SheetPage, UIGestureRecognizerDelegate {
     /// The picture and the page before it can both be on their way.
     private enum Load { case picture, older }
 
+    @MainActor
     private struct Wait {
         let since = RestClock.now()
         let place: FilePlace
