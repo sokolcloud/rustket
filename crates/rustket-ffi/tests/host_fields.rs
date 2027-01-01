@@ -409,6 +409,7 @@ fn the_account_knows_its_servers_version() {
     );
     gate.open();
     rec.wait_state("online", online);
+    wait_up_to_date(&account);
     assert_eq!(account.info().server_version.as_deref(), Some("8.9.1"));
     let a = account.clone();
     call("logout", async move { a.logout(false).await }).unwrap();

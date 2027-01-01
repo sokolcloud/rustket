@@ -299,6 +299,12 @@ pub fn wait_until(what: &str, cond: impl Fn() -> bool) {
     }
 }
 
+/// Waits until the server's rooms are in. [`online`] alone holds already for a
+/// moment between the connection and the start of its load.
+pub fn wait_up_to_date(account: &Arc<Account>) {
+    wait_until("the rooms up to date", || account.room_list().caught_up);
+}
+
 /// Log lines of server `sid` that contain `needle`, among those logged
 /// before this call (the sink is flushed first).
 pub fn log_count(logs: &Logs, sid: &str, needle: &str) -> usize {

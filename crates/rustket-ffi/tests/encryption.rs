@@ -3321,6 +3321,7 @@ fn the_memory_outlives_the_process() {
             sign_in(&account, &rec);
         }
         rec.wait_state("online", online);
+        wait_up_to_date(&account);
         let obs = RoomRec::new();
         let room = open(&account, ENC, &obs).unwrap();
         (rk, room, obs)
@@ -3394,6 +3395,7 @@ fn a_lost_or_damaged_memory_asks() {
         let rec = Recorder::new();
         account.set_observer(Some(rec.clone()));
         rec.wait_state("online", online);
+        wait_up_to_date(&account);
         let obs = RoomRec::new();
         let room = open(&account, ENC, &obs).unwrap();
         obs.wait_timeline("asked", |t| asked(t) == Some(UnencryptedReason::RoomOff));

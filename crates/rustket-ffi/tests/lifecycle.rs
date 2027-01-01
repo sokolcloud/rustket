@@ -161,6 +161,7 @@ fn resume_runs_delta_not_initial_load() {
     });
     assert_eq!(delta.header("x-auth-token"), Some(TOKEN));
     wait_after(&rec, from, "online again", online);
+    wait_up_to_date(&account);
     assert_eq!(loads(&mock).0, 1, "a full load after the resume");
     assert_eq!(mock.ddp_connections(), connections + 1);
     assert!(online(&account.state()));

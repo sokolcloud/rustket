@@ -278,6 +278,7 @@ fn a_rate_limited_user_holds_nothing_back() {
         rec.wait_state("the saved user", |s| s.me.is_some());
         gate.open();
 
+        wait_up_to_date(&account);
         let state = rec.wait_state("online", |s| online(s) && s.me.is_some());
         assert_eq!(state.me.unwrap().status, PresenceStatus::Busy, "{known:?}");
         let list = rec.wait_list("the loaded rooms", |l| l.loaded);

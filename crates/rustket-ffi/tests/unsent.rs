@@ -53,6 +53,15 @@ struct Run {
     rec: Arc<Recorder>,
 }
 
+impl Run {
+    fn wait_online(&self) {
+        self.rec.wait("online", |s| {
+            s.states.last().filter(|s| online(s)).map(|_| ())
+        });
+        wait_up_to_date(&self.account);
+    }
+}
+
 fn run_with(dirs: &HostDirs, store: &Arc<HostStore>, keep: KeepUnsent) -> Run {
     let rk = Rustket::with_host_secrets(dirs.clone(), store.clone()).unwrap();
     rk.set_keep_unsent(keep);
@@ -136,9 +145,7 @@ impl Drop for World {
 impl World {
     fn run(&self) -> Run {
         let r = run_with(&self.dirs, &self.store, KeepUnsent::ALL);
-        r.rec.wait("online", |s| {
-            s.states.last().filter(|s| online(s)).map(|_| ())
-        });
+        r.wait_online();
         r
     }
 
@@ -921,9 +928,7 @@ fn a_host_that_does_not_ask_gets_no_command_back() {
     let w = world("unsent-command-off");
     let run = commands(&w);
     let r = run_with(&w.dirs, &w.store, KeepUnsent::default());
-    r.rec.wait("online", |s| {
-        s.states.last().filter(|s| online(s)).map(|_| ())
-    });
+    r.wait_online();
     let (room, _o) = look_at(&r, QUIET);
     run.push(command_refused());
     assert!(command(&room, "/shrug refused").is_err());
@@ -971,9 +976,7 @@ fn a_host_that_does_not_ask_keeps_nothing() {
     drop((room, r));
 
     let r = run_with(&w.dirs, &w.store, KeepUnsent::default());
-    r.rec.wait("online", |s| {
-        s.states.last().filter(|s| online(s)).map(|_| ())
-    });
+    r.wait_online();
     let (room, obs) = look_at(&r, QUIET);
     assert!(row(&room.snapshot(), &id).is_none());
     wait_until("deleted", || !w.on_disk("kept-marker"));
@@ -2078,9 +2081,7 @@ fn a_host_without_drafts_gets_the_text_of_a_gone_thread() {
         ..KeepUnsent::ALL
     };
     let r = run_with(&w.dirs, &w.store, keep);
-    r.rec.wait("online", |s| {
-        s.states.last().filter(|s| online(s)).map(|_| ())
-    });
+    r.wait_online();
     let (room, _obs) = look_at(&r, QUIET);
     let thread = open_thread(&r.account, QUIET, &tmid, &RoomRec::new()).unwrap();
     failed_reply(&w, &thread, "failed", &[]);

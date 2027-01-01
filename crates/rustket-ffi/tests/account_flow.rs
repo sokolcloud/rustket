@@ -257,6 +257,7 @@ fn password_login_starts_session_and_publishes_room_list() {
         "the password goes as a digest"
     );
 
+    wait_up_to_date(&account);
     let state = rec.wait_state("online", online);
     let me = state.me.expect("me");
     assert_eq!(me.user_id, UID);
