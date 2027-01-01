@@ -414,7 +414,7 @@ final class SaveSheetTests: KeysPageTestCase {
         let memory = try XCTUnwrap(element("save.memory")).object.accessibilityFrame
         let words = try XCTUnwrap(element("save.words")).object.accessibilityFrame
         XCTAssertLessThan(memory.maxY, words.minY)
-        XCTAssertEqual(element("save.memory.goes")?.label, text(L10n.mobile_composer_kept_until_closed))
+        XCTAssertEqual(element("save.memory.goes")?.label, text(L10n.mobile_e2e_until_closed))
         XCTAssertNil(element("save.here"))
         try await press("save.later")
         try await nothing("later")

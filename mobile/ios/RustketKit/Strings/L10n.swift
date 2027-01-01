@@ -1602,7 +1602,7 @@ public enum L10n {
     /// Until you save it, it is only on this device: a backup does not bring it to another one, and it is gone if you delete the app.
     public static let mobile_e2e_only_here = LocalizedText(key: "mobile.e2e.only_here", args: [])
 
-    /// An encryption password that was never saved is still stored on this device and will be deleted. To see and save it, cancel and sign in again.
+    /// An encryption password that was never saved may still be stored on this device and will be deleted. To see and save it, cancel and sign in again.
     public static let mobile_e2e_remove_signed_out_body = LocalizedText(key: "mobile.e2e.remove_signed_out_body", args: [])
 
     /// An end-to-end encryption password of this workspace may not be saved yet, and it cannot be shown now. It is deleted from this device when you remove this workspace, and without it encrypted messages cannot be read after you add the workspace and sign in again.
@@ -1644,6 +1644,9 @@ public enum L10n {
 
     /// Password not saved yet
     public static let mobile_e2e_state_to_save = LocalizedText(key: "mobile.e2e.state_to_save", args: [])
+
+    /// This password is kept only until the app is closed. Save it now.
+    public static let mobile_e2e_until_closed = LocalizedText(key: "mobile.e2e.until_closed", args: [])
 
     /// This workspace has stopped. Try again.
     public static let mobile_error_account_stopped = LocalizedText(key: "mobile.error.account_stopped", args: [])

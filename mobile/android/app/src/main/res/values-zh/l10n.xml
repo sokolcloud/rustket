@@ -497,7 +497,7 @@
     <string name="mobile_e2e_lost_password_reset_hint">丢失了此密码？唯一的办法是重置你的加密密钥。之后将无法读取以前的加密消息。</string>
     <string name="mobile_e2e_only_encrypted">此消息是为加密发送而写的，不会以未加密方式发送</string>
     <string name="mobile_e2e_only_here">在你保存之前，它只存在于此设备上：备份不会把它带到其他设备，删除应用后它也会丢失。</string>
-    <string name="mobile_e2e_remove_signed_out_body">此设备上仍存有一个从未保存过的加密密码，它将被删除。要查看并保存它，请取消并重新登录。</string>
+    <string name="mobile_e2e_remove_signed_out_body">此设备上可能仍存有一个从未保存过的加密密码，它将被删除。要查看并保存它，请取消并重新登录。</string>
     <string name="mobile_e2e_remove_unsure">此工作区的端到端加密密码可能尚未保存，且现在无法显示。移除此工作区时它将从此设备上删除，没有它，重新添加工作区并登录后将无法读取加密消息。</string>
     <string name="mobile_e2e_reset_done">%1$s。%2$s</string>
     <string name="mobile_e2e_reset_failed_why">加密密钥未重置：%1$s</string>
@@ -510,6 +510,7 @@
     <string name="mobile_e2e_slash_unavailable">斜杠命令在加密聊天室中不可用。</string>
     <string name="mobile_e2e_state_read_only">只读</string>
     <string name="mobile_e2e_state_to_save">密码尚未保存</string>
+    <string name="mobile_e2e_until_closed">此密码仅保留到应用关闭为止。请立即保存。</string>
     <string name="mobile_error_account_stopped">此工作区已停止，请重试。</string>
     <string name="mobile_error_cancelled">已取消。</string>
     <string name="mobile_error_certificate">服务器的证书不受信任。</string>

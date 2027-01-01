@@ -86,7 +86,7 @@ struct SaveSheet: View, Unprinted {
     private var memory: some View {
         VStack(alignment: .leading, spacing: 8) {
             SecretsInMemoryLine(identifier: "save.memory")
-            Text(verbatim: texts.resolve(L10n.mobile_composer_kept_until_closed))
+            Text(verbatim: texts.resolve(L10n.mobile_e2e_until_closed))
                 .fontWeight(.semibold)
                 .whole()
                 .accessibilityIdentifier("save.memory.goes")

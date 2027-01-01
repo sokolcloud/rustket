@@ -125,6 +125,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: the second of two quick taps no longer answers a question that has just
   come up, such as the one before signing out, removing a server or deleting a message.
   Its button takes a tap only after the question has been there for a moment.
+- Android app: when the phone's secure storage cannot be used, the page with your new
+  encryption password says that the password is kept only until the app is closed.
 
 ## [0.7.0] - 2026-12-30
 

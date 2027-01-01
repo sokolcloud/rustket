@@ -1844,7 +1844,9 @@ would go out unencrypted too.
   ("the app will not show it again"), "Later" and Back leave it (not for the first 10 s of the
   "saved" call). The passphrase is asked when the screen opens and again once the app is in front
   and the state is `PassphraseToSave` (a progress meanwhile), and a failed read or save says so
-  with Retry; the state settling elsewhere closes it.
+  with Retry; the state settling elsewhere closes it. While the secrets are in memory only
+  (`AppCore.secrets`: read at the start, on every return to the front and when this screen opens) a line
+  over the passphrase says that it is kept until the app is closed.
 - A typed or generated passphrase lives only in `EncryptionModel` (wrapped in `Secret`, whose
   `toString` says nothing), in memory: never in a saved state, a navigation argument or a log
   line; dropped when its screen closes, when the state leaves and when the app goes to the

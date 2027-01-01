@@ -16,6 +16,7 @@ import io.github.sokolcloud.rustket.ffi.PushStatus
 import io.github.sokolcloud.rustket.ffi.RoomListSnapshot
 import io.github.sokolcloud.rustket.ffi.RoomObserver
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.waitUntil
 import java.io.File
@@ -127,9 +128,9 @@ class PushCoreTest {
                 real.resume()
             }
 
-            override suspend fun secretsStatus() {
+            override suspend fun secretsStatus(): SecretsBackend {
                 life += "secrets"
-                real.secretsStatus()
+                return real.secretsStatus()
             }
         }
         return AppCore(

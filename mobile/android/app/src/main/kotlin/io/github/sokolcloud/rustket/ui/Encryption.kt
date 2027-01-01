@@ -101,6 +101,7 @@ import io.github.sokolcloud.rustket.app.SubmitRules
 import io.github.sokolcloud.rustket.app.TimedSnapshot
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.Encryption
+import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.UnencryptedReason
 import kotlinx.coroutines.launch
 
@@ -249,7 +250,8 @@ fun EncryptionHost(core: AppCore, entry: AccountEntry, timed: TimedSnapshot?) {
     // "Forgot your E2E password?" where the reset is offered.
     val forgot = timed?.snapshot?.let { s -> KeyRules.section(s.encryption, KeyRules.signedIn(s.phase)).reset } == true
     if (unlock.open) UnlockSheet(entry.encryption, insecure, onForgot = if (forgot) ({ core.askKeyReset(entry.serverId) }) else null)
-    if (save.open) SaveScreen(core, entry.encryption, insecure)
+    val secrets by core.secrets.collectAsStateWithLifecycle()
+    if (save.open) SaveScreen(core, entry.encryption, insecure, EncryptionRules.untilClosed(secrets))
     if (change.open) ChangeSheet(entry.keys)
 }
 
@@ -506,11 +508,15 @@ private fun PassphraseField(
 
 /** The desktop's insecure-server line: a warning, nothing is refused. */
 @Composable
-private fun InsecureNote() {
+private fun InsecureNote() = WarningNote(str(R.string.e2e_insecure_server))
+
+/** A line in the error colour behind its mark. */
+@Composable
+private fun WarningNote(text: String) {
     Row(verticalAlignment = Alignment.Top) {
         Icon(AppIcons.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text(str(R.string.e2e_insecure_server), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -525,7 +531,7 @@ private fun InsecureNote() {
  * progress stands in place of the block.
  */
 @Composable
-private fun SaveScreen(core: AppCore, model: EncryptionModel, insecure: Boolean) {
+private fun SaveScreen(core: AppCore, model: EncryptionModel, insecure: Boolean, untilClosed: LocalizedText?) {
     val s by model.save.collectAsStateWithLifecycle()
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -555,6 +561,7 @@ private fun SaveScreen(core: AppCore, model: EncryptionModel, insecure: Boolean)
                     val passphrase = s.passphrase
                     when {
                         passphrase != null -> {
+                            if (untilClosed != null) WarningNote(tr(untilClosed))
                             Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
                                 Text(
                                     passphrase.value,

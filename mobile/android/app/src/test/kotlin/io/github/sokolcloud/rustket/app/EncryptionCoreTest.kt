@@ -7,6 +7,7 @@ import io.github.sokolcloud.rustket.ffi.Account
 import io.github.sokolcloud.rustket.ffi.Encryption
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -67,7 +68,7 @@ class EncryptionCoreTest {
         }
     }
 
-    private suspend fun started(): AppCore {
+    private suspend fun started(life: (LifeCalls) -> LifeCalls = { it }): AppCore {
         val r = Rustket.withMemorySecrets(HostLibrary.tempDirs()).also { rustkets += it }
         val core = AppCore(
             r,
@@ -75,6 +76,7 @@ class EncryptionCoreTest {
             clock = { System.nanoTime() / 1_000_000 },
             log = { logs += it },
             encryptionCalls = { _: Account -> calls },
+            lifeCalls = life(LifeCalls.of(r)),
         )
         core.launch()
         // As an activity's start: the core starts suspended (a process may be started for a push).
@@ -148,6 +150,56 @@ class EncryptionCoreTest {
         assertNull(entry.encryption.save.value.passphrase)
         for (l in logs) assertFalse("a passphrase in a log line", l.contains(MARK))
         assertTrue(core.accounts.value.size == 2)
+    }
+
+    /** The line over the generated password ([EncryptionRules.untilClosed]) goes by this. */
+    @Test
+    fun theSaveScreenKnowsWhereThePasswordIsKept() = runBlocking<Unit> {
+        val asked = AtomicInteger()
+        var usable = false
+        val core = started { real ->
+            object : LifeCalls by real {
+                override suspend fun secretsStatus(): SecretsBackend {
+                    asked.incrementAndGet()
+                    return if (usable) SecretsBackend.PLATFORM else real.secretsStatus()
+                }
+            }
+        }
+        core.secrets.await("in memory") { it == SecretsBackend.MEMORY }
+        val entry = add(core)
+        entry.encryption.stateChanged(Encryption.PassphraseToSave)
+        // The storage works by now: asked again when the screen opens, without a trip to the background.
+        usable = true
+        core.openEncryption(entry.serverId, EncryptionOpen.SAVE)
+        core.secrets.await("in the secure storage") { it == SecretsBackend.PLATFORM }
+        // Nothing more to ask once it is there.
+        entry.encryption.closeSave()
+        val before = asked.get()
+        core.openEncryption(entry.serverId, EncryptionOpen.SAVE)
+        entry.encryption.save.await("shown") { it.passphrase != null }
+        assertEquals(before, asked.get())
+    }
+
+    /** "Show password" of the question before leaving opens the same screen. */
+    @Test
+    fun theSaveScreenOpenedBeforeLeavingAsksWhereThePasswordIsKeptToo() = runBlocking<Unit> {
+        var usable = false
+        val core = started { real ->
+            object : LifeCalls by real {
+                override suspend fun secretsStatus(): SecretsBackend =
+                    if (usable) SecretsBackend.PLATFORM else real.secretsStatus()
+            }
+        }
+        core.secrets.await("in memory") { it == SecretsBackend.MEMORY }
+        val entry = add(core)
+        entry.encryption.stateChanged(Encryption.PassphraseToSave)
+        pending = { true }
+        core.askLogout(entry.serverId)
+        core.leave.await("warning") { it?.step == LeaveStep.WARNING }
+        usable = true
+        core.leaveToSave()
+        entry.encryption.save.await("shown") { it.passphrase != null }
+        core.secrets.await("in the secure storage") { it == SecretsBackend.PLATFORM }
     }
 
     @Test

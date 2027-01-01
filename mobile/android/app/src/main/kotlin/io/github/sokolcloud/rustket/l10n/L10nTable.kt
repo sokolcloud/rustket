@@ -511,6 +511,7 @@ object L10nTable {
         "mobile.e2e.slash_unavailable" to L10nEntry(R.string.mobile_e2e_slash_unavailable, false, listOf()),
         "mobile.e2e.state_read_only" to L10nEntry(R.string.mobile_e2e_state_read_only, false, listOf()),
         "mobile.e2e.state_to_save" to L10nEntry(R.string.mobile_e2e_state_to_save, false, listOf()),
+        "mobile.e2e.until_closed" to L10nEntry(R.string.mobile_e2e_until_closed, false, listOf()),
         "mobile.error.account_stopped" to L10nEntry(R.string.mobile_error_account_stopped, false, listOf()),
         "mobile.error.cancelled" to L10nEntry(R.string.mobile_error_cancelled, false, listOf()),
         "mobile.error.certificate" to L10nEntry(R.string.mobile_error_certificate, false, listOf()),

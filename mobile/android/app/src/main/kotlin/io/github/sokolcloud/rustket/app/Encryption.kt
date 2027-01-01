@@ -16,6 +16,7 @@ import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
 import io.github.sokolcloud.rustket.ffi.RoomHeader
 import io.github.sokolcloud.rustket.ffi.RoomKeyState
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendEncryption
 import io.github.sokolcloud.rustket.ffi.UnencryptedReason
@@ -432,6 +433,10 @@ object EncryptionRules {
         resetOffered -> text("mobile.e2e.lost_password_reset_hint")
         else -> text("mobile.e2e.lost_password_hint")
     }
+
+    /** Over the generated password while the phone's secure storage cannot be used: it goes with the app. */
+    fun untilClosed(secrets: SecretsBackend?): LocalizedText? =
+        if (secrets == SecretsBackend.MEMORY) text("mobile.e2e.until_closed") else null
 
     /** The confirmation of "I saved my password": a question (the app shows the password again until then). */
     fun savedConfirmBody(): LocalizedText = text("mobile.e2e.saved_confirm_body")

@@ -7,6 +7,7 @@ import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.FfiException
 import io.github.sokolcloud.rustket.ffi.HostDirs
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import io.github.sokolcloud.rustket.ffi.StorageFailure
 import io.github.sokolcloud.rustket.waitUntil
 import java.io.File
@@ -55,9 +56,9 @@ class TermsCoreTest {
             real.resume()
         }
 
-        override suspend fun secretsStatus() {
+        override suspend fun secretsStatus(): SecretsBackend {
             calls += "secrets"
-            real.secretsStatus()
+            return real.secretsStatus()
         }
 
         fun count(call: String) = calls.count { it == call }

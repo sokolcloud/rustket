@@ -503,7 +503,7 @@
     <string name="mobile_e2e_lost_password_reset_hint">¿Has perdido esta contraseña? La única salida es restablecer tus claves de cifrado. Después, los mensajes cifrados anteriores no se podrán leer.</string>
     <string name="mobile_e2e_only_encrypted">Se escribió para enviarse cifrado y nunca se envía sin cifrar</string>
     <string name="mobile_e2e_only_here">Mientras no la guardes, solo está en este dispositivo: una copia de seguridad no la lleva a otro y se pierde si eliminas la aplicación.</string>
-    <string name="mobile_e2e_remove_signed_out_body">En este dispositivo sigue guardada una contraseña de cifrado que nunca se guardó en otro lugar, y se borrará. Para verla y guardarla, cancela e inicia sesión de nuevo.</string>
+    <string name="mobile_e2e_remove_signed_out_body">Es posible que en este dispositivo siga guardada una contraseña de cifrado que nunca se guardó en otro lugar, y se borrará. Para verla y guardarla, cancela e inicia sesión de nuevo.</string>
     <string name="mobile_e2e_remove_unsure">Puede que una contraseña de cifrado de extremo a extremo de este espacio de trabajo aún no esté guardada, y ahora no se puede mostrar. Se borra de este dispositivo al quitar este espacio de trabajo y, sin ella, los mensajes cifrados no se podrán leer cuando vuelvas a añadirlo e iniciar sesión.</string>
     <string name="mobile_e2e_reset_done">%1$s. %2$s</string>
     <string name="mobile_e2e_reset_failed_why">No se restablecieron las claves de cifrado: %1$s</string>
@@ -516,6 +516,7 @@
     <string name="mobile_e2e_slash_unavailable">Los comandos de barra no están disponibles en salas cifradas.</string>
     <string name="mobile_e2e_state_read_only">Solo lectura</string>
     <string name="mobile_e2e_state_to_save">Contraseña aún no guardada</string>
+    <string name="mobile_e2e_until_closed">Esta contraseña se conserva solo hasta que se cierre la aplicación. Guárdala ahora.</string>
     <string name="mobile_error_account_stopped">Este espacio de trabajo se ha detenido. Inténtalo de nuevo.</string>
     <string name="mobile_error_cancelled">Cancelado.</string>
     <string name="mobile_error_certificate">El certificado del servidor no es de confianza.</string>

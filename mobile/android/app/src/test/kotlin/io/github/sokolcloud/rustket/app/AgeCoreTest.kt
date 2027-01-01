@@ -7,6 +7,7 @@ import io.github.sokolcloud.rustket.ffi.Account
 import io.github.sokolcloud.rustket.ffi.AccountPhase
 import io.github.sokolcloud.rustket.ffi.CutUpload
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import io.github.sokolcloud.rustket.ffi.UploadsSummary
 import io.github.sokolcloud.rustket.waitUntil
 import java.util.concurrent.CopyOnWriteArrayList
@@ -66,8 +67,8 @@ class AgeCoreTest {
             real.resume()
         }
 
-        override suspend fun secretsStatus() {
-            real.secretsStatus()
+        override suspend fun secretsStatus(): SecretsBackend {
+            return real.secretsStatus()
         }
     }
 

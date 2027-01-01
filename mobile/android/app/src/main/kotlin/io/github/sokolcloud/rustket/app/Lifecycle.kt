@@ -2,6 +2,7 @@ package io.github.sokolcloud.rustket.app
 
 import io.github.sokolcloud.rustket.ffi.LocalizedText
 import io.github.sokolcloud.rustket.ffi.Rustket
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -53,7 +54,8 @@ interface LifeCalls {
 
     fun resume()
 
-    suspend fun secretsStatus()
+    /** Asks the secret store again while it cannot be used; where the secrets are kept now. */
+    suspend fun secretsStatus(): SecretsBackend
 
     companion object {
         fun of(rustket: Rustket): LifeCalls = object : LifeCalls {
@@ -67,9 +69,7 @@ interface LifeCalls {
 
             override fun resume() = rustket.resume()
 
-            override suspend fun secretsStatus() {
-                rustket.secretsStatus()
-            }
+            override suspend fun secretsStatus(): SecretsBackend = rustket.secretsStatus().backend
         }
     }
 }

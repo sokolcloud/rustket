@@ -878,6 +878,12 @@ mobile.e2e.only_encrypted:
   es: "Se escribió para enviarse cifrado y nunca se envía sin cifrar"
   th: "ข้อความนี้เขียนเพื่อส่งแบบเข้ารหัส และจะไม่ถูกส่งแบบไม่เข้ารหัส"
   zh: "此消息是为加密发送而写的，不会以未加密方式发送"
+mobile.e2e.until_closed:
+  en: "This password is kept only until the app is closed. Save it now."
+  ru: "Этот пароль хранится только до закрытия приложения. Сохраните его сейчас."
+  es: "Esta contraseña se conserva solo hasta que se cierre la aplicación. Guárdala ahora."
+  th: "รหัสผ่านนี้จะอยู่จนกว่าจะปิดแอปเท่านั้น โปรดบันทึกตอนนี้"
+  zh: "此密码仅保留到应用关闭为止。请立即保存。"
 # The iPhone shows these five first; Android's words when it does the same.
 mobile.e2e.copy_stays:
   en: "The copy stays on this device and leaves the clipboard after 10 minutes."
@@ -940,11 +946,11 @@ mobile.e2e.saved_confirm_body:
   th: "หลังจากนี้แอปจะไม่แสดงรหัสผ่านนี้อีก คุณบันทึกรหัสผ่านแล้วหรือยัง"
   zh: "此后应用将不再显示此密码。你已经保存了吗？"
 mobile.e2e.remove_signed_out_body:
-  en: "An encryption password that was never saved is still stored on this device and will be deleted. To see and save it, cancel and sign in again."
-  ru: "На этом устройстве хранится пароль шифрования, который так и не был сохранён, и он будет удалён. Чтобы увидеть и сохранить его, отмените удаление и войдите снова."
-  es: "En este dispositivo sigue guardada una contraseña de cifrado que nunca se guardó en otro lugar, y se borrará. Para verla y guardarla, cancela e inicia sesión de nuevo."
-  th: "อุปกรณ์นี้ยังเก็บรหัสผ่านการเข้ารหัสที่ไม่เคยบันทึกไว้ และรหัสผ่านนั้นจะถูกลบ หากต้องการดูและบันทึก ให้ยกเลิกแล้วลงชื่อเข้าใช้อีกครั้ง"
-  zh: "此设备上仍存有一个从未保存过的加密密码，它将被删除。要查看并保存它，请取消并重新登录。"
+  en: "An encryption password that was never saved may still be stored on this device and will be deleted. To see and save it, cancel and sign in again."
+  ru: "На этом устройстве может храниться пароль шифрования, который так и не был сохранён, и он будет удалён. Чтобы увидеть и сохранить его, отмените удаление и войдите снова."
+  es: "Es posible que en este dispositivo siga guardada una contraseña de cifrado que nunca se guardó en otro lugar, y se borrará. Para verla y guardarla, cancela e inicia sesión de nuevo."
+  th: "อุปกรณ์นี้อาจยังเก็บรหัสผ่านการเข้ารหัสที่ไม่เคยบันทึกไว้ และรหัสผ่านนั้นจะถูกลบ หากต้องการดูและบันทึก ให้ยกเลิกแล้วลงชื่อเข้าใช้อีกครั้ง"
+  zh: "此设备上可能仍存有一个从未保存过的加密密码，它将被删除。要查看并保存它，请取消并重新登录。"
 mobile.e2e.lost_password_hint:
   en: "Lost this password? Reset your encryption keys in the web or desktop app. Older encrypted messages will then be unreadable."
   ru: "Потеряли пароль? Сбросьте ключи шифрования в веб- или настольном приложении. После этого старые зашифрованные сообщения прочитать не получится."

@@ -28,6 +28,7 @@ import io.github.sokolcloud.rustket.ffi.RoomRow
 import io.github.sokolcloud.rustket.ffi.Rustket
 import io.github.sokolcloud.rustket.ffi.SearchBlock
 import io.github.sokolcloud.rustket.ffi.SearchHit
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import io.github.sokolcloud.rustket.ffi.ServerCandidate
 import io.github.sokolcloud.rustket.ffi.SyncStatus
 import io.github.sokolcloud.rustket.ffi.ThemeMode
@@ -603,6 +604,15 @@ class AppCore(
     /** What [fromOutside] dropped (for the tests). */
     internal val outsideDropped = AtomicInteger()
 
+    private val secretsFlow = MutableStateFlow<SecretsBackend?>(null)
+
+    /** Where the secrets are kept, as last read; null before. */
+    val secrets: StateFlow<SecretsBackend?> = secretsFlow.asStateFlow()
+
+    private suspend fun readSecrets() {
+        secretsFlow.value = lifeCalls.secretsStatus()
+    }
+
     val lifecycle: LifecycleDriver = LifecycleDriver(
         core = object : CoreLifecycle {
             override suspend fun start() {
@@ -625,9 +635,7 @@ class AppCore(
                 lifeCalls.resume()
             }
 
-            override suspend fun secretsStatus() {
-                lifeCalls.secretsStatus()
-            }
+            override suspend fun secretsStatus() = readSecrets()
         },
         scope = scope,
         describe = { e ->
@@ -1044,7 +1052,7 @@ class AppCore(
         if (lifecycle.state.first { it != StartState.Starting } != StartState.Started) return null
         val entry = entry(serverId) ?: return null
         // Before the phone's first unlock its secrets could not be read: asked again now.
-        if (entry.flows.state.value.phase == AccountPhase.WaitingForSecrets) lifeCalls.secretsStatus()
+        if (entry.flows.state.value.phase == AccountPhase.WaitingForSecrets) readSecrets()
         return entry.account
     }
 
@@ -3598,7 +3606,7 @@ class AppCore(
     fun leaveToSave() {
         val ask = leaveGuard.state.value ?: return
         leaveGuard.cancel()
-        entry(ask.serverId)?.encryption?.openSave()
+        openEncryption(ask.serverId, EncryptionOpen.SAVE)
     }
 
     /** The removal's confirmation answered yes. */
@@ -3609,6 +3617,18 @@ class AppCore(
     /** Opens the passphrase sheet or the save screen of [serverId], when its state has it. */
     fun openEncryption(serverId: String, open: EncryptionOpen) {
         entry(serverId)?.encryption?.open(open)
+        // A sign-in since may have found the secure storage usable: the password is in it then.
+        if (open == EncryptionOpen.SAVE && secrets.value != SecretsBackend.PLATFORM) {
+            scope.launch {
+                try {
+                    readSecrets()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("secretsStatus failed: ${e.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     /** "Change passphrase" on the account screen of [serverId]. */

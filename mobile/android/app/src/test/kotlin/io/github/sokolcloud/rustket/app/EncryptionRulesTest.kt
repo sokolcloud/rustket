@@ -12,6 +12,7 @@ import io.github.sokolcloud.rustket.ffi.MessageBody
 import io.github.sokolcloud.rustket.ffi.Refusal
 import io.github.sokolcloud.rustket.ffi.RoomEncryption
 import io.github.sokolcloud.rustket.ffi.RoomKeyState
+import io.github.sokolcloud.rustket.ffi.SecretsBackend
 import io.github.sokolcloud.rustket.ffi.SendAvailability
 import io.github.sokolcloud.rustket.ffi.SendEncryption
 import org.junit.Assert.assertEquals
@@ -273,6 +274,10 @@ class EncryptionRulesTest {
             }
         }
         assertEquals(text("mobile.e2e.saved_confirm_body"), EncryptionRules.savedConfirmBody())
+        // Only what is known to be in memory alone is said to go with the app.
+        assertEquals(text("mobile.e2e.until_closed"), EncryptionRules.untilClosed(SecretsBackend.MEMORY))
+        assertNull(EncryptionRules.untilClosed(SecretsBackend.PLATFORM))
+        assertNull(EncryptionRules.untilClosed(null))
         assertEquals(text("mobile.profile.show_password"), EncryptionRules.toggleLabel(false))
         assertEquals(text("mobile.profile.hide_password"), EncryptionRules.toggleLabel(true))
         // Not one of Android's autofill hints for credentials.
