@@ -20,3 +20,12 @@ object ButtonRules {
     fun counts(now: ButtonDrawn, drawn: ButtonDrawn, sinceMs: Long?): Boolean =
         now == drawn && (sinceMs == null || sinceMs >= REST_MS)
 }
+
+/**
+ * Which tap on the yes of a question counts ([io.github.sokolcloud.rustket.ui.QuestionYes]): none before
+ * the question could be read. Two quick taps on a button would otherwise answer what came up under them.
+ */
+object QuestionRules {
+    /** [shownMs]: how long the question's button has been there. */
+    fun counts(shownMs: Long): Boolean = shownMs >= ButtonRules.REST_MS
+}

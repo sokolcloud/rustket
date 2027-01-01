@@ -140,7 +140,7 @@ private fun Question(core: AppCore, screen: Screen.Panel, form: RoomSettingsForm
                     DialogText { Text(str(if (private) R.string.mobile_settings_make_private_body else R.string.mobile_settings_make_public_body)) }
                 },
                 confirmButton = {
-                    TextButton(onClick = { form.confirm(true) }) {
+                    QuestionYes(asking, onClick = { form.confirm(true) }) {
                         Text(
                             str(if (private) R.string.mobile_settings_make_private_button else R.string.mobile_settings_make_public_button),
                             color = MaterialTheme.colorScheme.error,
@@ -162,7 +162,7 @@ internal fun DiscardQuestion(words: String, answer: (Boolean) -> Unit) = AlertDi
     title = { Text(str(R.string.admin_unsaved_title)) },
     text = { DialogText { Text(words) } },
     confirmButton = {
-        TextButton(onClick = { answer(true) }) { Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error) }
+        QuestionYes(words, onClick = { answer(true) }) { Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error) }
     },
     dismissButton = {
         TextButton(onClick = { answer(false) }) { Text(str(R.string.mobile_composer_keep_editing)) }

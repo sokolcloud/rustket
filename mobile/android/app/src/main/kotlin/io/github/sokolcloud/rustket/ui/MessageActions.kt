@@ -152,7 +152,7 @@ fun MessageActionsLayer(
                 }
             },
             confirmButton = {
-                TextButton(onClick = actions::confirmDelete, enabled = !d.busy) {
+                QuestionYes(d.id, onClick = actions::confirmDelete, enabled = !d.busy) {
                     if (d.busy) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
@@ -174,7 +174,7 @@ fun MessageActionsLayer(
             title = { Text(str(R.string.admin_unsaved_title)) },
             text = { DialogText { Text(str(R.string.mobile_composer_unsaved_edit)) } },
             confirmButton = {
-                TextButton(onClick = {
+                QuestionYes(screen, onClick = {
                     actions.answerLeave(true)
                     core.back(screen)
                 }) { Text(str(R.string.account_revert), color = MaterialTheme.colorScheme.error) }

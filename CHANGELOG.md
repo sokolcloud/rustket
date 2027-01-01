@@ -122,6 +122,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: a room that asks before a readable text goes out, because Rustket could
   not read yet which rooms were encrypted, stops asking as soon as it has read that. The
   question could stay until something else changed in the room.
+- Android app: the second of two quick taps no longer answers a question that has just
+  come up, such as the one before signing out, removing a server or deleting a message.
+  Its button takes a tap only after the question has been there for a moment.
 
 ## [0.7.0] - 2026-12-30
 

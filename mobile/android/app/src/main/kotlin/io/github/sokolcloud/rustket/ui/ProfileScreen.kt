@@ -115,7 +115,7 @@ fun ProfileScreen(core: AppCore, entry: AccountEntry, me: Me?, padding: PaddingV
                 }
             },
             confirmButton = {
-                TextButton(onClick = { core.answerProfileDiscard(entry.serverId, true) }) {
+                QuestionYes(entry.serverId, onClick = { core.answerProfileDiscard(entry.serverId, true) }) {
                     Text(str(R.string.admin_discard), color = MaterialTheme.colorScheme.error)
                 }
             },
@@ -151,7 +151,7 @@ private fun KeyResetWarning(core: AppCore, entry: AccountEntry) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { core.confirmKeyReset(entry.serverId) }, enabled = offered) {
+            QuestionYes(entry.serverId, onClick = { core.confirmKeyReset(entry.serverId) }, enabled = offered) {
                 Text(str(R.string.e2e_account_reset), color = if (offered) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },

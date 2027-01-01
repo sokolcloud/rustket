@@ -479,7 +479,7 @@ private fun ConfirmAction(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            QuestionYes(action, onClick = onConfirm) {
                 Text(
                     tr(DetailsRules.button(action)),
                     color = if (DetailsRules.destructive(action)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,

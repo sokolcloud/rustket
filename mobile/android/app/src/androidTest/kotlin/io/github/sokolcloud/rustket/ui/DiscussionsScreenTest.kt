@@ -34,6 +34,7 @@ import io.github.sokolcloud.rustket.MainActivity
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.RustketApp
 import io.github.sokolcloud.rustket.acceptTermsForTest
+import io.github.sokolcloud.rustket.app.ButtonRules
 import io.github.sokolcloud.rustket.app.DiscussionForm
 import io.github.sokolcloud.rustket.app.Discussions
 import io.github.sokolcloud.rustket.app.OpenRoom
@@ -52,6 +53,7 @@ import io.github.sokolcloud.rustket.ffi.TeamChannelsPage
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -170,13 +172,20 @@ class DiscussionsScreenTest {
             log = {}, actionScope = scope, post = {}, started = { _, _ -> }, changed = {},
         )
         val answers = CopyOnWriteArrayList<Boolean>()
-        val t = show(scenario, case) { StartDiscussionForm(f, PaddingValues(), answer = { answers += it; f.answerDiscard(it) }) { } }
+        // The question's yes rests first (`QuestionYes`): by this clock, which the test alone moves.
+        val now = AtomicLong(1_000)
+        val t = show(scenario, case) {
+            CompositionLocalProvider(LocalQuestionClock provides now::get) {
+                StartDiscussionForm(f, PaddingValues(), answer = { answers += it; f.answerDiscard(it) }) { }
+            }
+        }
         f.first("the words")
         for ((label, answer) in listOf(R.string.mobile_composer_keep_editing to false, R.string.admin_discard to true)) {
             answers.clear()
             assertTrue(case.name, f.holdLeave())
             find(case, t.getString(R.string.mobile_discussion_unsaved))
             if (!answer) picture("question")
+            now.addAndGet(ButtonRules.REST_MS)
             tapEach(case, listOf(t.getString(label)))
             assertTrue("${case.name}: $answers", waitFor { answers.toList() == listOf(answer) })
         }

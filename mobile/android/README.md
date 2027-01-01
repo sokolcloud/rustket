@@ -440,7 +440,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   warning and the send sheet's refusal line), `EncryptedFilesTest` (a received encrypted file's
   mark from `Attachment.encrypted` only, the file list's encrypted rows), `EncryptionQuestionTest`
   (the question per reason, its button's first 800 ms, the text kept, the yes with the reason shown,
-  what waiting rows say, the empty field's words, the open lock, the order read out).
+  what waiting rows say, the empty field's words, the open lock, the order read out), `QuestionYesTest`
+  (when the yes of a question counts, and that every dialog that asks has that button).
 - `LiveFlowTest` walks the app's path through `AccountFlows` and `RoomFlows` against the dev
   server: alice signs in, a private room made over REST appears, a message is sent and one from
   bob arrives, older pages, read, `use {}`/`detach()`, `onClosed`, suspend and resume, sign-out,
@@ -464,8 +465,8 @@ its own room, a `rocketchat://room` link's message shown once its room is open),
   after "Show more" (`TallRowsTest`), the page of a message's text (`SelectTextScreenTest`: the longest text
   a row can carry, the selection's bar and copy, its keys and its saved state), the bar over unread messages
   in one line, with pictures (`UnreadBarScreenTest`), the encryption banner of each kind in one row, with
-  pictures (`EncryptionBannerScreenTest`), the questions before a sign-out and a removal, with pictures
-  (`LeaveDialogTest`), a room's notification settings 320 dp wide in five languages, with pictures
+  pictures (`EncryptionBannerScreenTest`), the questions before a sign-out and a removal, with pictures,
+  and no yes of theirs that counts at once (`LeaveDialogTest`), a room's notification settings 320 dp wide in five languages, with pictures
   (`RoomNotifyScreenTest`), the lists of discussions and of a team's rooms and the form of a new
   discussion the same way (`DiscussionsScreenTest`), the real picture process (`PictureServiceTest`: its pixels
   against a decode in the app, the viewer's and the send sheet's too, what it cannot reach, and that
@@ -1930,6 +1931,10 @@ would go out unencrypted too.
   A failed encrypted row is gone after a restart (the core writes nothing of an encrypted room's
   texts). The draft of an encrypted room is in memory and, for the room on screen, in the
   activity's saved state, never written to disk by the app.
+- The yes of every question that deletes, leaves, resets, sends or discards something is a
+  `QuestionYes` (`ui/Dialogs.kt`): a tap in its first 800 ms does nothing and the question stays, so the
+  second of two quick taps answers none that came up under it. It is not drawn otherwise. A dialog
+  that does not need it is listed with its reason in `QuestionYesTest`.
 - Signing out and removing a server ask `encryption_pending_passphrase` and `unsent` first, both at
   once (`LeaveGuard`, at most five seconds, a progress naming the account meanwhile; a failed or slow
   ask counts as true; an answer for an account no longer on screen is dropped): when true, a warning naming the

@@ -618,7 +618,7 @@ private fun SaveScreen(core: AppCore, model: EncryptionModel, insecure: Boolean)
             AlertDialog(
                 onDismissRequest = model::dismissSaved,
                 text = { DialogText { Text(tr(EncryptionRules.savedConfirmBody()), style = MaterialTheme.typography.bodyLarge) } },
-                confirmButton = { TextButton(onClick = model::confirmSaved) { Text(str(R.string.e2e_i_saved)) } },
+                confirmButton = { QuestionYes(s.visit, onClick = model::confirmSaved) { Text(str(R.string.e2e_i_saved)) } },
                 dismissButton = { TextButton(onClick = model::dismissSaved) { Text(str(R.string.e2e_cancel)) } },
             )
         }
@@ -703,7 +703,7 @@ internal fun LeaveDialog(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = onAnyway) {
+                    QuestionYes(a.id to a.step, onClick = onAnyway) {
                         Text(tr(EncryptionRules.leaveConfirm(a.leave)), color = MaterialTheme.colorScheme.error)
                     }
                 },
@@ -720,7 +720,7 @@ internal fun LeaveDialog(
                 }
             },
             confirmButton = {
-                TextButton(onClick = onAnyway) {
+                QuestionYes(a.id to a.step, onClick = onAnyway) {
                     Text(tr(EncryptionRules.leaveConfirm(a.leave)), color = MaterialTheme.colorScheme.error)
                 }
             },

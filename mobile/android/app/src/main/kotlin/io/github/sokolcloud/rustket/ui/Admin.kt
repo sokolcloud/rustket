@@ -168,7 +168,7 @@ internal fun MemberActionRows(core: AppCore, model: UserCardModel, card: UserCar
             onDismissRequest = { asking = null },
             text = { DialogText { Text(tr(question)) } },
             confirmButton = {
-                TextButton(onClick = {
+                QuestionYes(a, onClick = {
                     asking = null
                     model.run(a)
                 }) {

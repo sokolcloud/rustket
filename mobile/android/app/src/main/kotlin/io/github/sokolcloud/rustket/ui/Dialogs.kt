@@ -1,10 +1,12 @@
 package io.github.sokolcloud.rustket.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -19,6 +21,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -32,9 +35,11 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.github.sokolcloud.rustket.R
 import io.github.sokolcloud.rustket.app.AccountEntry
 import io.github.sokolcloud.rustket.app.AppCore
+import io.github.sokolcloud.rustket.app.ButtonRules
 import io.github.sokolcloud.rustket.app.ConfirmGate
 import io.github.sokolcloud.rustket.app.LargeFont
 import io.github.sokolcloud.rustket.app.LinkRoute
+import io.github.sokolcloud.rustket.app.QuestionRules
 import io.github.sokolcloud.rustket.app.UnsentKinds
 import io.github.sokolcloud.rustket.ffi.AccountConfirmation
 import kotlinx.coroutines.awaitCancellation
@@ -68,6 +73,22 @@ internal fun WholeWords(text: String) {
             if (by > 0.5f && LargeFont.breaksWord(text, ends)) by *= 0.9f
         },
     )
+}
+
+/** Monotonic milliseconds for [QuestionYes] (a test gives its own). */
+internal val LocalQuestionClock = staticCompositionLocalOf<() -> Long> { SystemClock::elapsedRealtime }
+
+/**
+ * The yes of a question that deletes, ends, leaves, resets, sends or discards something. It may come up
+ * under a finger that is still tapping: until it has been there for [ButtonRules.REST_MS] a tap does
+ * nothing, the question stays ([QuestionRules]). It looks as it does afterwards. [question]: what is
+ * asked; another one in the same place rests anew.
+ */
+@Composable
+internal fun QuestionYes(question: Any, onClick: () -> Unit, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) {
+    val clock = LocalQuestionClock.current
+    val since = remember(question) { clock() }
+    TextButton(onClick = { if (QuestionRules.counts(clock() - since)) onClick() }, enabled = enabled, content = content)
 }
 
 /**
@@ -162,7 +183,7 @@ fun RemoveServerDialog(label: String, unsent: UnsentKinds?, onConfirm: () -> Uni
                 if (unsent != null) Text(tr(unsent.sentence()))
             }
         },
-        confirmButton = { TextButton(onClick = onConfirm) { Text(str(R.string.app_remove_confirm)) } },
+        confirmButton = { QuestionYes(label, onClick = onConfirm) { Text(str(R.string.app_remove_confirm)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(str(R.string.app_cancel)) } },
     )
 }
