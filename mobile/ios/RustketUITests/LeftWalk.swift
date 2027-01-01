@@ -49,9 +49,10 @@ final class LeftWalk: WalkCase {
         let (walk, server) = try await Walk.inTalk(self, room)
         let leo = room.id("leo")
         try await walk.mock.answer(server, on: .unread, how: .refused)
+        let asked = Date()
         try await walk.change(room.line("leo"), .unread)
         try await walk.needRoomsTitle()
-        try await walk.needSentence(try walk.words("app.mark_unread_failed"), room: room.name, "refused")
+        try await walk.needSentence(try walk.words("app.mark_unread_failed"), room: room.name, "refused", since: asked)
         try await walk.shoot("unread-02-refused", audited: true)
         try await walk.closeMessage()
         try await walk.needMark(room.rid, false)
@@ -99,8 +100,10 @@ final class LeftWalk: WalkCase {
         try await walk.enter(.kitchen)
         try await walk.expectChanges(server, [Asked(.starMessage, sam)])
         try await walk.expectNoSentence("a change that is on its way")
+        let asked = Date()
         try await walk.mock.answer(server, on: .change, how: .lost)
-        try await walk.needSentence(try walk.failure(.star, Self.maybe), room: room.name, "in another room")
+        try await walk.needSentence(
+            try walk.failure(.star, Self.maybe), room: room.name, "in another room", since: asked)
         try await walk.shoot("elsewhere-01-room", audited: true)
         try await walk.closeMessage()
         try await walk.goBack()
@@ -108,6 +111,7 @@ final class LeftWalk: WalkCase {
         // The same with one that is told over the list.
         try await walk.mock.answer(server, on: .change, how: .hold)
         try await walk.enter(room)
+        let sent = Date()
         try await walk.touch(walk.chip(leo, "👍"), "a reaction")
         try await walk.needRing(at: leo)
         try await walk.goBack()
@@ -115,6 +119,11 @@ final class LeftWalk: WalkCase {
         try await walk.enter(room)
         try await walk.needRing(at: leo)
         try await walk.shoot("elsewhere-02-ring", audited: true, still: false)
+        let changes = [Asked(.starMessage, sam), Asked(.react, leo, on: false)]
+        guard try await walk.isUnderWay("elsewhere-02-ring", since: sent, { walk.hasRing(at: leo) }) else {
+            // It has been told in its room.
+            return try await walk.expectChanges(server, changes)
+        }
         try await walk.goBack()
         try await walk.mock.answer(server, on: .change, how: .lost)
         let taken = try walk.words(
@@ -122,7 +131,7 @@ final class LeftWalk: WalkCase {
             ["failed": walk.words("mobile.room.remove_reaction"), "why": walk.words(Self.maybe)])
         try await walk.needSentence(taken, room: room.name, "in the list")
         try await walk.shoot("elsewhere-03-list", audited: true)
-        try await walk.expectChanges(server, [Asked(.starMessage, sam), Asked(.react, leo, on: false)])
+        try await walk.expectChanges(server, changes)
     }
 
     /// The answer is lost while the app is in the background: it is said once it is back, in its room without a name.
@@ -204,12 +213,13 @@ final class LeftWalk: WalkCase {
         walk.isAnimated = true
         let server = try await walk.enterReading("changes")
         func isRemoved(from room: Walk.Place, _ what: String) async throws {
+            let asked = Date()
             try await walk.mock.remove(server, room.rid)
             try await walk.need("\(what) or its page stays") {
                 walk.element("rooms.title").exists && !walk.element("room.title").exists
                     && !walk.button("sheet.close").exists && !walk.app.alerts.firstMatch.exists
             }
-            try await walk.needSentence(try walk.words("mobile.room.closed_gone"), what)
+            try await walk.needSentence(try walk.words("mobile.room.closed_gone"), what, since: asked)
             try await walk.shoot("goes-\(what)", audited: true)
             try await walk.closeMessage()
         }

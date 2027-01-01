@@ -20,8 +20,11 @@ class FileTestCase: ViewerTestCase {
         XCTAssertFalse(PhoneAudio.isTaken, "the phone's sound is given back")
     }
 
-    func open(_ rows: [MessageRow], _ language: TextLanguage = .en, size: UIContentSizeCategory = .large) async throws {
-        try await open(rows, language, size: size, more: false)
+    func open(
+        _ rows: [MessageRow], _ language: TextLanguage = .en, size: UIContentSizeCategory = .large,
+        clock: ModelClock = .system
+    ) async throws {
+        try await open(rows, language, size: size, more: false, clock: clock)
         acts = try XCTUnwrap(stage.controller).drawing.acts
     }
 
@@ -148,7 +151,12 @@ final class LatePages {
     private let method: Method
     private let old: IMP
 
-    init(_ kind: UIViewController.Type, by time: Duration) {
+    convenience init(_ kind: UIViewController.Type, by time: Duration) {
+        self.init(kind) { _ in try? await Task.sleep(for: time) }
+    }
+
+    /// `wait`: for the page of this number, from 1 on.
+    init(_ kind: UIViewController.Type, until wait: @escaping @MainActor (Int) async -> Void) {
         let selector = #selector(UIViewController.present(_:animated:completion:))
         method = class_getInstanceMethod(UIViewController.self, selector)!
         old = method_getImplementation(method)
@@ -164,8 +172,9 @@ final class LatePages {
                 guard !held.contains(next) else { return }
                 held.append(next)
                 self?.count += 1
+                let number = held.count
                 Task {
-                    try? await Task.sleep(for: time)
+                    await wait(number)
                     present(page, selector, next, animated, done)
                 }
             }

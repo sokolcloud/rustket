@@ -172,9 +172,11 @@ final class ViewerPageTests: ViewerTestCase {
     func testAPictureThatLoadsSaysSoOnlyAfterAWhile() async throws {
         files.set("/large/p0", .held(done: 1_200_000, total: 3_000_000))
         try await open(rows(1))
+        let clock = stopRests()
         try await TestFinger.tap(try place("p0"), in: stage.window)
         try await waitUntil("the page") { self.page != nil }
         XCTAssertNil(element("viewer.said"), "at once")
+        clock.advance(by: ViewerPage.quiet)
         let said = try await waitElement("viewer.said")
         XCTAssertTrue(said.label.contains("MB"), "no size")
         XCTAssertNil(element("viewer.retry"))
@@ -185,6 +187,7 @@ final class ViewerPageTests: ViewerTestCase {
     func testAFailureHasARetryThatRests() async throws {
         files.set("/large/p0", .fails(FfiError.Timeout))
         try await open(rows(1))
+        let clock = stopRests()
         let page = try await show("p0", isThere: false)
         let texts = stage.shown.texts
         let retry = try await waitElement("viewer.retry")
@@ -196,10 +199,9 @@ final class ViewerPageTests: ViewerTestCase {
         retry.activate()
         guard case .failed? = viewer?.state else { return XCTFail("it takes the tap at once") }
         XCTAssertEqual(stage.account.downloads.count, count)
-        try await waitUntil("asked again") {
-            self.element("viewer.retry")?.activate()
-            return self.isThere
-        }
+        clock.advance(by: QuestionGate.delay)
+        retry.activate()
+        try await waitUntil("asked again") { self.isThere }
         XCTAssertNil(element("viewer.retry"))
     }
 

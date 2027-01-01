@@ -118,9 +118,10 @@ final class FileLineTests: FileTestCase {
         give("a.pdf", Self.pdf(), "application/pdf")
         try await tap("f")
         try await waitUntil("opened") { self.presented.count == 1 }
-        try await waitUntil("its word is gone") { (try? self.value("f")) == "" }
         model.closeOver()
         try await waitNothing()
+        // Under its page the row cannot be read.
+        try await waitUntil("its word is gone") { (try? self.value("f")) == "" }
     }
 
     func testInAQuoteAndUnderASpoilerTheTapBelongsToThose() async throws {
@@ -154,7 +155,8 @@ final class FileLineTests: FileTestCase {
 
     func testByEarEachStateHasItsWordsAndItsName() async throws {
         files.set("/a.pdf", .held(done: 1 << 20, total: 3 << 20))
-        try await open([file("f", "a.pdf")])
+        let clock = ManualClock()
+        try await open([file("f", "a.pdf")], clock: clock.model)
         XCTAssertEqual(try row("f").actions.map(\.name).filter { $0.contains("file") }, ["Open file", "Share file"])
         var said: [LocalizedText] = []
         Say.said = { said.append($0) }
@@ -162,6 +164,7 @@ final class FileLineTests: FileTestCase {
         try await waitUntil("under way") { (try? self.value("f")) == "Downloading 1.0 MB of 3.0 MB" }
         XCTAssertEqual(said, [], "not at once")
         XCTAssertEqual(try row("f").actions.first?.name, "Cancel download")
+        clock.advance(by: RoomFiles.quiet)
         try await waitUntil("told after a moment") { said.count == 1 }
         XCTAssertEqual(stage.shown.texts.resolve(try XCTUnwrap(said.first)), "Downloading 1.0 MB of 3.0 MB")
         try XCTUnwrap(try row("f").actions.first).act()
@@ -173,8 +176,13 @@ final class FileLineTests: FileTestCase {
     func testWhatIsPreparedIsUnderWayUntilItsPageIsThere() async throws {
         give("a.pdf", Self.pdf(), "application/pdf")
         try await open(words(0..<3) + [file("f", "a.pdf")])
-        let late = LatePages(QLPreviewController.self, by: .milliseconds(1500))
-        defer { late.end() }
+        let (first, second) = (Gate(), Gate())
+        let late = LatePages(QLPreviewController.self) { await ($0 == 1 ? first : second).pass() }
+        defer {
+            first.open()
+            second.open()
+            late.end()
+        }
         var said: [LocalizedText] = []
         Say.said = { said.append($0) }
         try await tap("f")
@@ -184,11 +192,13 @@ final class FileLineTests: FileTestCase {
         try await waitUntil("ended") { (try? self.value("f")) == "" }
         XCTAssertNil(handed)
         XCTAssertEqual(said, [L10n.mobile_error_cancelled])
+        first.open()
         try await waitUntil("it came") { !self.presented.isEmpty }
         try await waitNothing()
         try await tap("f")
         try await waitUntil("it is prepared") { (try? self.value("f")) == "Preparing…" }
         let list = try XCTUnwrap(stage.controller?.view)
+        second.open()
         try await waitUntil("its page") { self.presented.count == 1 }
         try await waitUntil("under it the row stands still") {
             Ear.elements(list).first { $0.id == "row.f" }?.object.accessibilityValue ?? "" == ""

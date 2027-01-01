@@ -422,9 +422,10 @@ final class PersonWalk: WalkCase {
         XCTAssertTrue(walk.element("report.sheet").exists, "a drag closes a report that is on its way")
         try await walk.shoot("report-03-sending", audited: true, still: false)
         XCTAssertTrue(walk.reported == text, "the text is not as it was while it is sent")
+        let asked = Date()
         try await walk.mock.answer(server, on: .report, how: .ok)
         try await walk.needNoReport()
-        try await walk.needSentence(try walk.words("room_timeline.reported"), "sent")
+        try await walk.needSentence(try walk.words("room_timeline.reported"), "sent", since: asked)
         try await walk.closeMessage()
         let reports: [Walk.Reported] = [.message(sam, text.count, done: false), .message(sam, text.count)]
         try await walk.expectReports(server, reports)
@@ -439,9 +440,10 @@ final class PersonWalk: WalkCase {
         try await walk.change(desk.line("tomas"), .reportUser)
         try await walk.needReport(try title("tomas"))
         try await walk.writeReport(Self.words)
+        let asked = Date()
         try await walk.sendReport(server)
         try await walk.needNoReport()
-        try await walk.needSentence(try walk.words("moderation.user_reported"), "sent")
+        try await walk.needSentence(try walk.words("moderation.user_reported"), "sent", since: asked)
         try await walk.closeMessage()
 
         // 1,950 characters come to the pasteboard by the app itself.

@@ -170,7 +170,8 @@ final class RoomComposerTests: XCTestCase {
     }
 
     func testARefusalBringsTheTextBackWithWhy() async throws {
-        stage = try await RoomStage()
+        let clock = ManualClock()
+        stage = try await RoomStage(clock: clock.model)
         let told = listen()
         let room = try await stage.open(Records.timeline(rows(0..<30)))
         room.onSend { _ in throw FfiError.MessageTooLong(max: 5000) }
@@ -185,6 +186,7 @@ final class RoomComposerTests: XCTestCase {
             try await waitUntil("it rests") { !self.page.sendButton.isEnabled && !self.field.maySend }
             tapSend()
             XCTAssertEqual(room.texts.count, number)
+            clock.advance(by: QuestionGate.delay)
             try await waitUntil("it is on by itself") { self.page.sendButton.isEnabled }
             try await waitUntil("why") { self.part("composer.line") != nil }
             let sentence = L10n.room_composer_too_long(count: 5000)

@@ -89,12 +89,13 @@ final class EditGalleryWalk: WalkCase {
         // The app does not hear of the first save, so the second one is asked for as well.
         try await walk.mock.echo(server, .never)
         try await both(walk) { turned in
-            // The app gives a request up after 60 seconds.
             try await walk.mock.answer(server, on: .edit, how: .hold)
+            let sent = Date()
             try await walk.tapSave()
             try await walk.needSaving()
             try await walk.shootWriting("saving-02-ring\(turned)", holds: text, audited: true, still: false)
-            try await walk.needSaving()
+            // Given up by the app it ends like one whose answer is lost.
+            _ = try await walk.isUnderWay("saving-02-ring\(turned)", since: sent) { try walk.isSaving }
             try await walk.mock.answer(server, on: .edit, how: .lost)
             try await walk.needFailedSave(
                 try walk.words("mobile.composer.edit_maybe_saved"), keeps: text, "lost\(turned)")

@@ -529,6 +529,8 @@ final class ThreadListPageTests: RoomReadingTestCase {
         try await waitUntil("said") { self.words == [sentence] }
         try await tapRetry()
         try await waitUntil("the same twice is two") { self.words == [sentence, sentence] }
+        // The next wait is a short one.
+        _ = stopRests()
         room.onThreadList(nil)
         said = []
         try await tapRetry()
@@ -545,6 +547,7 @@ final class ThreadListPageTests: RoomReadingTestCase {
     func testOnlyAListWithoutAnAnswerIsSaidToLoad() async throws {
         try await openRoom()
         let gate = hold()
+        let clock = stopRests()
         try await enter()
         try await waitUntil("the list") { self.lists.count == 1 }
         lists[0].onMore {
@@ -555,6 +558,8 @@ final class ThreadListPageTests: RoomReadingTestCase {
         try await waitUntil("the next page") { self.lists[0].count("more") == 1 && self.model?.footer == .loading }
         let found = L10n.mobile_find_found(count: 3)
         try await waitUntil("the result") { self.said == [found] }
+        clock.advance(by: .seconds(1))
+        RestClock.goOn()
         try await quiet(1500)
         XCTAssertEqual(said, [found], "the page is said")
         try await tapRow("t1")
@@ -567,9 +572,14 @@ final class ThreadListPageTests: RoomReadingTestCase {
 
     func testNothingIsSaidOfAListInTheBackground() async throws {
         try await openRoom()
+        let clock = stopRests()
         try await enter()
         stage.shown.phase = .background
         try await waitUntil("the list") { self.lists.count == 1 }
+        // The page knows of it.
+        try await stage.frames(10)
+        clock.advance(by: .seconds(1))
+        RestClock.goOn()
         try await quiet(1500)
         XCTAssertEqual(model?.footer, .loading)
         XCTAssertEqual(said, [])

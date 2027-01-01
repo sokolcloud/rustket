@@ -238,10 +238,12 @@ extension Walk {
 
     /// The ring at the row, and the word for it.
     func needRing(at id: String) async throws {
-        let busy = try words("mobile.details.busy")
-        try await need("no ring at \(id)") {
-            element("row.\(id).busy").exists && element("row.\(id)").value as? String == busy
-        }
+        try await need("no ring at \(id)") { hasRing(at: id) }
+    }
+
+    func hasRing(at id: String) -> Bool {
+        guard let busy = try? words("mobile.details.busy") else { return false }
+        return element("row.\(id).busy").exists && element("row.\(id)").value as? String == busy
     }
 
     func needNoRing(at id: String) async throws {
@@ -257,11 +259,12 @@ extension Walk {
         try words("mobile.report.failed_why", ["failed": words(choice.rawValue), "why": words(why)])
     }
 
-    /// `room`: it is not on screen, and stands before the sentence.
-    func needSentence(_ sentence: String, room: String? = nil, _ what: String) async throws {
+    /// `room`: it is not on screen, and stands before the sentence. `asked`: before the deed that brings it.
+    func needSentence(
+        _ sentence: String, room: String? = nil, _ what: String, since asked: Date? = nil
+    ) async throws {
         let whole = try room.map { try words("mobile.notice.in_room", ["room": $0, "text": sentence]) } ?? sentence
-        try await needMessage("\(what): no message")
-        if element("message.text").label == whole { return }
+        if try await needMessage("\(what): no message", since: asked) == whole { return }
         try await need("\(what): another sentence than \"\(whole)\"", timeout: 0) { false }
     }
 

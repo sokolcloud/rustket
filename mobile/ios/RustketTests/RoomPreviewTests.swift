@@ -132,6 +132,7 @@ final class RoomPreviewTests: RoomReadingTestCase {
         var said: [LocalizedText] = []
         Say.said = { said.append($0) }
         let gate = Gate()
+        let clock = stopRests()
         try await follow(outside(rows(0..<20), loaded: true), at: gate)
         let before = try stage.now()
         try await waitUntil("the line") { !self.lines().isEmpty }
@@ -143,6 +144,7 @@ final class RoomPreviewTests: RoomReadingTestCase {
         XCTAssertEqual(try stage.now().lines, before.lines, "a line has moved")
         XCTAssertEqual(try stage.now().free, before.free)
         XCTAssertEqual(said.count, 0, "said at once")
+        clock.advance(by: .seconds(1))
         try await waitUntil("the word") { said.count == 1 }
         XCTAssertEqual(said, [L10n.room_timeline_loading])
         try await Task.sleep(for: .milliseconds(1200))
@@ -161,6 +163,8 @@ final class RoomPreviewTests: RoomReadingTestCase {
     func testTheThinLineStandsOverTheRooms() async throws {
         var said: [LocalizedText] = []
         Say.said = { said.append($0) }
+        // However long the way takes here, the app's clock has it as a short one.
+        _ = stopRests()
         stage = try await RoomStage()
         let gate = Gate()
         let timeline = outside(rows(0..<20), loaded: true)

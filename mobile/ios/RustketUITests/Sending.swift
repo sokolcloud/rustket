@@ -88,8 +88,22 @@ extension Walk {
         try await tapSystem(add, "\"Add\"") { !isThere(.photos) }
     }
 
-    /// Of "On My iPhone", by names with an extension.
+    /// Of "On My iPhone", by names with an extension. Once more when the page went with the first of several.
     func chooseFiles(_ names: [String]) async throws {
+        for round in 1...3 {
+            if try await chooseOnce(names) { return }
+            try note("the page files", "took one", "a tap on one of \(names.count) files was the whole choice")
+            guard round < 3 else { break }
+            try await need("no sheet with the file that was taken") { chosen(1).exists }
+            try await touch(button("send.cancel"), "send.cancel")
+            try await needNoSendSheet("after \"Cancel\"")
+            try await openChooser(.files)
+        }
+        throw stuck("\"Files\" never takes more than one file")
+    }
+
+    /// False: the page has gone before all of them were chosen.
+    private func chooseOnce(_ names: [String]) async throws -> Bool {
         let cells = try names.map { name in
             let parts = name.split(separator: ".")
             guard parts.count == 2 else { throw stuck("a name without an extension") }
@@ -99,12 +113,14 @@ extension Walk {
         }
         if try await !wait(3, { cells[0].exists }) { try await goToPhone(cells[0]) }
         for (name, cell) in zip(names, cells) {
+            guard isThere(.files) else { return false }
             try await reachFile(cell, name)
-            // One system takes the first tap for the whole choice.
+            // A tap can be the whole choice: the page goes with it.
             try await tapSystem(cell, name, at: Self.signOfFile) { !isThere(.files) || cell.isSelected }
         }
-        guard isThere(.files) else { return }
+        guard isThere(.files) else { return names.count == 1 }
         try await tapSystem(lastOfFiles, "\"Open\"") { !isThere(.files) }
+        return true
     }
 
     /// Where the sign of a file is in its cell. At a large text a tap on the words under it does nothing.
@@ -113,9 +129,10 @@ extension Walk {
     /// At a large text they do not all have room between the bars.
     private func reachFile(_ cell: XCUIElement, _ name: String) async throws {
         for _ in 1...8 {
-            let (top, bottom) = (filesBar.frame.maxY, window.maxY - 130)
-            guard cell.exists, isThere(.files) else { return }
-            let middle = cell.frame.minY + cell.frame.height * Self.signOfFile
+            // By snapshots: the page may go meanwhile, and a look at the frame of nothing ends the test.
+            guard let bar = Self.place(filesBar), let file = Self.place(cell) else { return }
+            let (top, bottom) = (bar.maxY, window.maxY - 130)
+            let middle = file.minY + file.height * Self.signOfFile
             if (top...bottom).contains(middle) { return }
             let way = (bottom - top) * (middle > bottom ? -0.4 : 0.4)
             let origin = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)

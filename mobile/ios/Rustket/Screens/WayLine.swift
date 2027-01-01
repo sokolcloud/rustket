@@ -53,7 +53,7 @@ struct WayVoice: View {
             .accessibilityHidden(true)
             .task(id: way) {
                 guard let way, way != said else { return }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do { try await RestClock.wait(RestClock.now() + .seconds(1)) } catch { return }
                 guard phase == .active else { return }
                 said = way
                 Say.sentence(L10n.room_timeline_loading, in: texts)

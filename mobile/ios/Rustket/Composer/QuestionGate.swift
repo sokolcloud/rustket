@@ -1,6 +1,16 @@
 import RustketKit
 import UIKit
 
+/// The clock of the rests that a view makes for itself, and of a wait that it tells of only when it is long. A test has
+/// one of its own.
+@MainActor
+enum RestClock {
+    static var now: @MainActor () -> ContinuousClock.Instant = { .now }
+    static var wait: @MainActor (ContinuousClock.Instant) async throws -> Void = {
+        try await Task.sleep(until: $0, clock: .continuous)
+    }
+}
+
 /// When the button under a question works: once the person has had the question before their eyes for a while without a
 /// break. A tap that was meant for "Send", or for what stood over the page, is not the yes. Nor does a second tap on the
 /// yes send: "Send" stands in its place once the question has gone, and rests for as long.
@@ -30,7 +40,8 @@ final class QuestionGate {
     private var watch: Task<Void, Never>?
 
     init(
-        now: @escaping @MainActor () -> ContinuousClock.Instant = { .now }, isInSight: @escaping @MainActor () -> Bool
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { RestClock.now() },
+        isInSight: @escaping @MainActor () -> Bool
     ) {
         self.now = now
         self.isInSight = isInSight

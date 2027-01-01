@@ -98,6 +98,8 @@ extension Walk {
     private func reach(
         _ line: String, aim: () throws -> CGFloat?, until isThere: () throws -> Bool
     ) async throws {
+        // A page that has just come tells of its list a moment later.
+        try await need("no list with \(line)") { (try? frame) != nil }
         let first = try frame.lines?.lazy.compactMap { Self.order.firstIndex(of: $0.id) }.first
         let isOlder = Self.order.firstIndex(of: line).map { $0 < first ?? .max } ?? false
         for older in [isOlder, !isOlder] {

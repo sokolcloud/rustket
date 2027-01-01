@@ -63,6 +63,10 @@ extension Walk {
         XCTAssertFalse(save.isEnabled, "\"Save\" works while it is under way")
     }
 
+    var isSaving: Bool {
+        get throws { save.value as? String == (try words("mobile.settings.saving")) && !save.isEnabled }
+    }
+
     /// The row has the text, and says that it was edited.
     func needEdited(_ id: String, _ text: String) async throws {
         let mark = try words("room_render.edited")

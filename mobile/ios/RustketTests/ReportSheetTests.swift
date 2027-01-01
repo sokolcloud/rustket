@@ -372,11 +372,14 @@ final class ReportSheetTests: PersonPageTestCase {
         Say.said = { said.append($0) }
         ofRoom.onReport { throw FfiError.Timeout }
         field.insertText("words")
+        try await waitUntil("it is on") { self.isOn("report.send") }
+        let clock = stopRests()
         try await press("report.send")
         try await waitUntil("the failure") { self.element("report.said") != nil }
         XCTAssertTrue(element("report.said")?.label == model.said.map { Texts.english.resolve($0.text) })
         XCTAssertTrue(said == [try XCTUnwrap(model.said).text])
-        XCTAssertFalse(isOn("report.send"), "a second tap sends it once more")
+        // A second tap would send it once more.
+        try await expectRest("report.send", clock)
         XCTAssertTrue(field.text == "words")
         try await waitUntil("one can write again") { field.isEditable }
         ofRoom.onReport {}

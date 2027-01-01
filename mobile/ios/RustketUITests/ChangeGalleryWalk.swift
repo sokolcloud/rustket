@@ -86,20 +86,28 @@ final class ChangeGalleryWalk: WalkCase {
         let sam = room.id("sam")
         try await see("sam", walk)
         try await walk.mock.answer(server, on: .change, how: .hold)
+        let sent = Date()
         try await walk.change(room.line("sam"), .star)
         try await walk.needRing(at: sam)
         try await walk.shoot("ring", audited: true, still: false)
         try walk.auditAlone("ring")
+        let isHeld = try await walk.isUnderWay("ring", since: sent) { walk.hasRing(at: sam) }
+        var asked = Date()
         try await walk.mock.answer(server, on: .change, how: .lost)
-        // A message goes by itself after 10 seconds.
-        try await walk.needSentence(try walk.failure(.star, "mobile.action.maybe_done"), "lost")
-        try await walk.shoot("failed", audited: true)
-        try await walk.closeMessage()
+        if isHeld {
+            // A message goes by itself after 10 seconds.
+            try await walk.needSentence(try walk.failure(.star, "mobile.action.maybe_done"), "lost", since: asked)
+            try await walk.shoot("failed", audited: true)
+            try await walk.closeMessage()
+        } else {
+            try await walk.needMessageToGo()
+        }
         try await walk.turn()
         try await walk.needPageRest()
         try await see("sam", walk)
+        asked = Date()
         try await walk.change(room.line("sam"), .unstar)
-        try await walk.needSentence(try walk.failure(.unstar, "mobile.action.maybe_done"), "lost")
+        try await walk.needSentence(try walk.failure(.unstar, "mobile.action.maybe_done"), "lost", since: asked)
         try await walk.shoot("failed-turned", audited: true)
         try await walk.closeMessage()
         try await walk.turn(to: .portrait)

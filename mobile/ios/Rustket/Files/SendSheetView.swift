@@ -91,7 +91,7 @@ struct SendSheetView: View, Unprinted {
                 }
             }
         }
-        .onAppear { (words, changedAt) = (sheet.words, .now) }
+        .onAppear { (words, changedAt) = (sheet.words, RestClock.now()) }
         .onChange(of: words) { _, new in
             if look.isLocked(sheet) {
                 if new != look.words { words = look.words }
@@ -103,7 +103,7 @@ struct SendSheetView: View, Unprinted {
         }
         .onChange(of: look.words) { _, new in if new != words { words = new } }
         .onChange(of: isHeld, initial: true) { _, new in holds(new) }
-        .onChange(of: look.files.map(\.id)) { changedAt = .now }
+        .onChange(of: look.files.map(\.id)) { changedAt = RestClock.now() }
         // Also of one that has failed before the sheet was there.
         .onChange(of: problem, initial: true) { _, new in if let new { Say.sentence(new, in: texts) } }
         .onChange(of: sheet.note, initial: true) { _, new in if let new { Say.sentence(new, in: texts) } }
@@ -115,7 +115,7 @@ struct SendSheetView: View, Unprinted {
     }
 
     private func remove(_ id: Int) {
-        if let changedAt, .now - changedAt < QuestionGate.delay { return }
+        if let changedAt, RestClock.now() - changedAt < QuestionGate.delay { return }
         look.remove(id, from: sheet)
     }
 

@@ -303,6 +303,7 @@ final class ThreadWalk: WalkCase {
         try await walk.expectNoSentence("a bell that worked")
 
         try await walk.mock.answer(server, on: .follow, how: .refused)
+        let asked = Date()
         try await walk.touch(walk.bell, "thread.bell")
         let failure = try walk.words(
             "mobile.report.failed_why",
@@ -310,7 +311,7 @@ final class ThreadWalk: WalkCase {
                 "failed": walk.words("room_panel.thread_follow_failed"),
                 "why": walk.words("admin.not_allowed"),
             ])
-        try await walk.needSentence(failure, "a bell that was refused")
+        try await walk.needSentence(failure, "a bell that was refused", since: asked)
         try await walk.shoot("bell-03-refused", audited: true)
         try await walk.closeMessage()
         try await walk.needBell(following: true)
@@ -350,13 +351,14 @@ final class ThreadWalk: WalkCase {
         let state = Walk.freshState()
         let (walk, server) = try await Walk.inThreads(self, state: state)
         try await leaveTexts(walk, server)
+        let asked = Date()
         try await walk.mock.delete(server, Thread.alone.id, in: Self.room.rid)
         try await walk.need("the page of the thread stays") {
             walk.element("room.title").exists && !walk.element("thread.bar").exists
         }
         // Something of it was not sent: the sentence says that, with the room's name.
         let sentence = try walk.words("mobile.room.left_not_sent", ["room": Self.room.name])
-        try await expectTextsInRoom(walk, sentence, "deleted-open")
+        try await expectTextsInRoom(walk, sentence, "deleted-open", since: asked)
         // Over a new start as well.
         try await walk.goBack()
         try await walk.needDraft(in: Self.room.rid, true)
@@ -378,8 +380,9 @@ final class ThreadWalk: WalkCase {
         try await leaveTexts(walk, server)
         try await walk.leaveThread()
         XCTAssertTrue(walk.typed.isEmpty, "the room has the texts before the thread is gone")
+        let asked = Date()
         try await walk.mock.delete(server, Thread.alone.id, in: Self.room.rid)
-        try await expectTextsInRoom(walk, try walk.words("mobile.thread.closed_gone"), "deleted-left")
+        try await expectTextsInRoom(walk, try walk.words("mobile.thread.closed_gone"), "deleted-left", since: asked)
     }
 
     private static let refused = "The third step is loose."
@@ -403,9 +406,11 @@ final class ThreadWalk: WalkCase {
     }
 
     @MainActor
-    private func expectTextsInRoom(_ walk: Walk, _ sentence: String, _ name: String) async throws {
-        try await walk.need("no word of the thread's end") { walk.element("message.text").exists }
-        XCTAssertTrue(walk.element("message.text").label == sentence, "\(name): another sentence")
+    private func expectTextsInRoom(
+        _ walk: Walk, _ sentence: String, _ name: String, since asked: Date
+    ) async throws {
+        let said = try await walk.needMessage("no word of the thread's end", since: asked)
+        XCTAssertTrue(said == sentence, "\(name): another sentence")
         try await walk.need("the room's field does not have both texts, once") { walk.typed == Self.both }
         try await walk.shoot(name, audited: true)
         try await walk.closeMessage()

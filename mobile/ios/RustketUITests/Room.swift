@@ -25,6 +25,7 @@ extension Walk {
 
     /// From the rooms; its messages or what stands in their place are there.
     func openRoom(_ rid: String, _ name: String) async throws {
+        entered = Date()
         try await tapRow("room.\(rid)")
         try await needPlace(name)
         try await need("neither messages nor a sentence in the room") {

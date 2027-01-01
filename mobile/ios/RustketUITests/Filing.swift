@@ -87,10 +87,12 @@ extension Walk {
 
     /// It is on its way, and the line says how much of it is there.
     func needDownloading(_ id: String, _ number: Int = 0) async throws {
+        try await need("the file in \(id) does not say that it loads") { (try? isDownloading(id, number)) == true }
+    }
+
+    func isDownloading(_ id: String, _ number: Int = 0) throws -> Bool {
         let starts = [try beginning("mobile.files.downloading"), try beginning("room_render.downloading")]
-        try await need("the file in \(id) does not say that it loads") {
-            fileSays(id, number).map { said in starts.contains { said.hasPrefix($0) } } == true
-        }
+        return fileSays(id, number).map { said in starts.contains { said.hasPrefix($0) } } == true
     }
 
     func needFailedFile(_ id: String, _ number: Int = 0) async throws {

@@ -142,8 +142,7 @@ final class WriteClosedWalk: WalkCase {
     func testArchived() async throws {
         let (walk, server) = try await enterWithText()
         try await walk.mock.set(server, Self.quiet, .archived, true)
-        try await walk.need(walk.element("message.text"), "message.text")
-        XCTAssertEqual(walk.element("message.text").label, try walk.words("mobile.room.closed_gone"))
+        try await walk.expectMessage("mobile.room.closed_gone")
         try await walk.need("the page of an archived room stays") { !walk.element("timeline").exists }
         try await walk.expectNoKeyboard(after: "the page of the room has gone")
         XCTAssertFalse(walk.element("room.\(Self.quiet)").exists, "an archived room in the list")

@@ -43,9 +43,13 @@ final class Walk {
     var site = Mock.demoName
     /// The field whose text was typed last: the keyboard's while that is open.
     var typedInto: String?
-    /// The last moment before the message on screen was found: it goes 10 seconds after it came, and on a slow machine a
-    /// look takes seconds.
+    /// The last look before the message on screen was found: it goes 10 seconds after it came, and on a slow machine a
+    /// look takes seconds. Nil: the first look has found it, and nobody knows how long it had been there.
     var sawMessage: Date?
+    /// Before the deed that has brought it, where the walk has told: it is no older.
+    var messageAsked: Date?
+    /// Before the tap that opened the last room.
+    var entered = Date()
     /// "Room list display" lies over the rooms.
     var hasSheet = false
     /// The screen with the keyboard that the open sheet has put away.
@@ -218,6 +222,23 @@ final class Walk {
         return Stuck(what: what)
     }
 
+    /// The seconds after which the app gives up a file of which nothing more comes. The mock sends half of a held one,
+    /// and only of a large one (from 128 KiB on) a little more now and then.
+    static let heldFile: TimeInterval = 30
+
+    /// What the walk has seen of a request that the server holds, once more: the app gives it up after `limit` seconds,
+    /// which a picture or an audit takes on a slow machine. False: it may have done so, which is noted. `sent`: before
+    /// the tap that has asked for it.
+    func isUnderWay(
+        _ what: String, since sent: Date, limit: TimeInterval = 60, _ holds: () throws -> Bool
+    ) async throws -> Bool {
+        if try holds() { return true }
+        // Of a look that took long nobody knows when it was answered.
+        guard Date().timeIntervalSince(sent) > limit * 5 / 6 else { throw stuck("\(what): not under way any more") }
+        try note(what, "too slow", "the app gives this up after \(Int(limit)) seconds")
+        return false
+    }
+
     func need(_ element: XCUIElement, _ id: String) async throws {
         try await need("no \(id)") { element.exists }
     }
@@ -344,7 +365,7 @@ final class Walk {
         Self.place(app.otherElements["inputView"].firstMatch).flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    private static func place(_ element: XCUIElement) -> CGRect? {
+    static func place(_ element: XCUIElement) -> CGRect? {
         element.exists ? (try? element.snapshot())?.frame : nil
     }
 
@@ -359,8 +380,7 @@ final class Walk {
         // Nor is that of the search field, which ends 10 points above it.
         let search = app.searchFields.firstMatch
         if !hasSheet, let search = Self.place(search) { bottom = min(bottom, search.minY - 10) }
-        let message = element("message.text")
-        if message.exists { bottom = min(bottom, message.frame.minY) }
+        if let message = Self.place(element("message.text")) { bottom = min(bottom, message.minY) }
         // In a room, less the bar: what lies over its list at both ends.
         if let room = frames?.last?.free { (top, bottom) = (max(top, room.lowerBound), min(bottom, room.upperBound)) }
         return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
