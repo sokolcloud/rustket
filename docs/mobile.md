@@ -9311,6 +9311,7 @@ rule changes, change the table and both rules.
 | `encryption.json` | End-to-end encryption's words, locks and actions, in Kotlin (`EncryptionRules`, `SendText`) and in Swift (`RowContext`; only `placeholder` so far, without `opensUnlock`) | `EncryptionTableTest`, `RowValueTests` |
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 | `files.json` | Pictures and files, looked at and sent, in Kotlin (`ImageBox`, `TapRules`, `Staging`, `AttachRules`, `FileRoute`, `SendSheet`, `UploadStrip`, `UploadTexts`) and in Swift (`PicturePlace`, `PictureLook`, `PictureTap`; only `place` and `picture` so far) | `FilesTableTest`, `FilesTableTests` |
+| `find.json` | The room list's search and the bar of a room not joined, in Kotlin (`FindRules`, `SearchLines`, `JoinRules`) | `FindTableTest`; written for the iPhone's Kit tests as well |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member
@@ -9847,6 +9848,81 @@ here is null.
   gone) and its own (null: not told); `key` with its arguments `count`, `file`
   and `rooms` (`room` in the sentence of one file), each null when the sentence
   has none.
+
+`find.json`, the people and rooms that the room list's search adds, and a room
+the user has not joined. A `key` and an `error` are keys of texts. Ids and user
+names are compared exactly, their letter case included. White space is Unicode's
+`White_Space`; no case has U+0085 or U+001C to U+001F, which Kotlin sees
+otherwise. U+200B is none.
+
+- `sections`, what the search adds to the list (`FindRules.sections`): `answer`,
+  the last answer of `Account.find`, null before one: `people`, each with its
+  `username` and the `directRid` of `FoundPerson` (null: none), and `rooms`, each
+  with `rid`, `joined`, `hidden` and `archived` of `FoundRoom`. `rows`: the ids
+  of the rooms the list shows, those of folded sections included; `partners`: the
+  user names of its direct rooms (`room_name` of the rows of the kind
+  `"direct"`).
+  `shows`, each in the order of the answer: `people`, by user name: those whose
+  `directRid` is not in `rows` and whose name is not in `partners`; `mine`, by
+  id: the rooms not in `rows` that are joined, not hidden and not archived (the
+  core's search is looser than the list's filter); `rooms`: every other room not
+  in `rows`. The server may send a row twice: a person, by user name, and a room,
+  by id, stand once, where they came first and as they came first.
+- `mark`, what a row says of a room (`FindRules.mark`): `joined`, `hidden`,
+  `archived`; `key`, or null for none. All eight rooms there can be stand in it.
+- `askable`, whether a text goes to the server (`FindRules.askable`): the field
+  holds `around`, `text` repeated `times` times and `around` again. It is trimmed
+  at both ends first; `asks`: 1 to 256 characters are left. A character is a
+  Unicode scalar value, not what is drawn as one: a letter and its accent, a flag
+  and a CR with its LF are two each.
+- `lines`, what the page of the search lists (`SearchLines.of`): `filter`, the
+  field's text as typed; `list`, what the list's area shows for it: `shows` of
+  `content` in `room-list.json`; `rows` and `partners` as in `sections`, of the
+  list on screen: for `"rooms"` the rows drawn (never empty then), for
+  `"searching"` those of the list before.
+  `find`, the state of the search: `text`, the trimmed text it belongs to (`""`
+  when none was asked); `answer` as in `sections`; `asking`: a request is under
+  way or waits for the typing to pause; `partial`: the server's part is missing,
+  after a partial answer or a failure (then `answer` may be null); `canRetry`:
+  the wait the facade gave is over, or it gave none.
+  `shows`, the lines in their order, each a word or an object with one member:
+  - `"own"`: all the lines of the list itself, its titles included, as one word;
+    only with the `list` `"rooms"`. `"waiting"`: the progress line in their place
+    for `"searching"` and `"loading"`. The other two states have no line.
+  - `"messages"`: "Search messages" with the trimmed text, where that is
+    `askable` and there is no `"waiting"`. **Android alone has this line so far:
+    the iPhone's reader takes the word out of `shows` before it compares.** It
+    does not count as something found: `"nothing"` may follow it.
+  - `{"mine": rid}`: the rooms of `mine`, without a title. `"people"`, the title
+    `room_composer.ac.people`, and a `{"person": username}` for each;
+    `"rooms"`, the title `mobile.find.other_rooms`, and a `{"room": rid}` for
+    each. A title stands only over rows. All of them only while `text` of `find`
+    is the trimmed `filter`: nothing of a state for another text is shown.
+  - `"asking"`: the server is being asked: `asking` of a state for this text;
+    where the state is for another text, this one is `askable` (it will be asked
+    once the typing pauses). Else `{"partial": canRetry}`, for a `partial` state
+    of this text: the line with "Retry", which takes a tap when the value is
+    true.
+  - `"nothing"`: no other line but `"messages"` is there.
+- `join`, the bar in the composer's place (`JoinRules.bar`, `canJoin`): `send` of
+  the room's header as in `failure` of `composer.json`, null without a header;
+  `offer`, its `join`: null or `{"codeRequired"}`; `busy`: a join is under way;
+  `error`: the sentence of the last one's failure, or null; `code`: the text in
+  the code's field as typed, `""` also where there is no field. `shows`: null
+  without a bar (only `"notJoined"` has one: a join that was answered leaves it
+  until the header says so), else `offer`, whether "Join" is there,
+  `codeRequired`, whether the field is, `busy` and `error`; without an offer the
+  last three are false, false and null. `takesTap`: "Join" takes a tap: it is
+  there, not busy, and where a code is asked the field holds more than white
+  space. False without a bar. The code goes out as typed, not trimmed; where
+  none is asked none is sent.
+- `unreadable`, what stands in place of the messages (`JoinRules.unreadable`):
+  `send` and `offer` as in `join`, `send` null without a snapshot;
+  `firstPageLoaded`, `loadingBefore`; `failed`: there is a `history_error`.
+  `key`: only for `"notJoined"` with none of the three (the facade asked for no
+  page, since the server lets no one read who is not a member):
+  `mobile.join.to_read` with an offer, `mobile.join.cannot_read` without; else
+  null.
 
 `encryption.json` has eight lists, each with every case there is
 (`EncryptionTableTest` demands them). A member of words is a text's key,
