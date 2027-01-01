@@ -367,8 +367,8 @@ writing="ComposedWord ComposerFit FailedRow KeptText LeaveDialogs QuestionGate R
     WritingWay"
 # About a room, its messages and its threads: with the ones above about half of all the time. A new class that takes
 # minutes goes where the sum is smaller.
-room="Reaction RoomCovered RoomEdit RoomEnd RoomJump RoomPlace RoomQuoteBars RoomReading RoomReadingRandom RoomStack
-    RoomThread RoomWay RowChange RowMenu TextPage ThreadListPage Timeline"
+room="KeysRoom Reaction RoomCovered RoomEdit RoomEnd RoomJump RoomPlace RoomQuoteBars RoomReading RoomReadingRandom
+    RoomSlide RoomStack RoomThread RoomWay RowChange RowMenu TextPage ThreadListPage Timeline"
 
 # $1: the part, empty for all of them.
 unit_tests() {
