@@ -465,7 +465,7 @@ extension Walk {
     func goToPageBelow(_ name: String) async throws {
         let back = app.navigationBars.buttons.firstMatch
         try await need(back, "way back")
-        back.tap()
+        try await touch(back, "way back")
         try await needPlace(name)
     }
 

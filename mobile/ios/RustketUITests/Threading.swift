@@ -147,7 +147,7 @@ extension Walk {
     private func tapBack() async throws {
         let back = app.navigationBars.buttons.firstMatch
         try await need(back, "way back")
-        back.tap()
+        try await touch(back, "way back")
     }
 
     /// The lines of the list stand where they stood, by 1 point; not `except` these.

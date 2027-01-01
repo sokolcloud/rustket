@@ -51,7 +51,7 @@ extension Walk {
     func goBack() async throws {
         let back = app.navigationBars.buttons.firstMatch
         try await need(back, "way back")
-        back.tap()
+        try await touch(back, "way back")
         try await need("no way back to the rooms") {
             element("rooms.title").exists && !element("home.user").exists && !element("room.title").exists
         }
