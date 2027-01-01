@@ -127,6 +127,15 @@ class WritingFlowTestCase: TimelineFlowTestCase {
         }
     }
 
+    /// The server has the request, answered or not: what is discarded before is never sent.
+    func asked(_ text: String, line: UInt = #line) async throws {
+        let end = Date().addingTimeInterval(30)
+        while try await !mock.sent().contains(where: { $0.text == text }) {
+            guard Date() < end else { throw TimedOut(what: "a request at the server, line \(line)") }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
     func ready() async throws {
         try await waitUntil("the button", timeout: 30) { composer.state == .ready }
         field.update()

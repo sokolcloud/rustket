@@ -434,6 +434,7 @@ final class WritingFlowTests: WritingFlowTestCase {
         try await mock.answer(.send, .hold)
         write("Too late now")
         let late = try await row("Too late now", .sending)
+        try await asked("Too late now")
         room.writing.discard(late)
         try await waitUntil("gone") { rows("Too late now").isEmpty }
         try await ready()
