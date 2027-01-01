@@ -66,6 +66,7 @@ extension Walk {
     /// Into the empty field.
     func typeSecret(_ words: String) async throws {
         try await openSecretField()
+        try await needKeys(of: words)
         secretField.typeText(words)
         try await need("the field has not taken the password", timeout: 10) { secretLength == words.count }
     }

@@ -58,9 +58,9 @@ extension Walk {
         try await need("\(id) does not hold what was typed", timeout: 0) { false }
     }
 
-    /// A `SecureField` opens the keyboard of the app's language, and what that one lacks is dropped: on to
-    /// the next keyboard, as a person does.
-    private func needKeys(of typed: String) async throws {
+    /// A field for a password opens the keyboard of the app's language or the one used last, and what that one
+    /// lacks is dropped: on to the next keyboard, as a person does.
+    func needKeys(of typed: String) async throws {
         guard let letter = typed.first(where: \.isLetter) else { return }
         let keys = app.keys.matching(NSPredicate(format: "label ==[c] %@", String(letter)))
         // It opens with its letters a moment after its frame is there.

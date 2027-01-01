@@ -79,13 +79,12 @@ struct AccountScreen: View {
     }
 }
 
-/// Which build of the app this is, for a report. A long press copies it.
+/// Which build of the app this is, for a report. Words to read only: one line is too low for a long press.
 private struct AppVersionLine: View {
     var body: some View {
         Text(verbatim: AppVersion.line(Bundle.main.infoDictionary ?? [:]))
             .font(.footnote)
             .foregroundStyle(Color(.secondaryText))
-            .textSelection(.enabled)
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("home.build")
     }

@@ -947,7 +947,7 @@ What the walks find on the pages by its identifier:
 | `thread.parent.loading`, `thread.parent.retry` | in place of a thread's first message |
 | `thread.replies` | the line with the number of the replies, under the first message; `timeline.retry` and `timeline.older` stand in it as in a room |
 | `row.<message id>.thread`, `row.<message id>.inThread` | the ways to the thread, within a row of the room: "3 replies" under a message, and "Replied in a thread" over a reply |
-| `home.version`, `home.build` | in "My account": the server's version, and at the end of the page the app's own with its build ("Rustket 0.7.0 (7)", `AppVersion`); a long press copies it |
+| `home.version`, `home.build` | in "My account": the server's version, and at the end of the page the app's own with its build ("Rustket 0.7.0 (7)", `AppVersion`) |
 | `home.missing` | in "My account": what this version cannot do |
 | `home.keys`, `home.keys.act` | in "My account": the state of the encryption, and its button |
 | `home.notices`, `notices.<n>`, `notices.loading` | the way to the third-party notices in "My account"; their blocks, from 0, and the ring of a file that takes long |
