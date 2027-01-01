@@ -8,6 +8,19 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     /// Who moves the list.
     enum Movement { case none, finger, fling, app }
 
+    private struct Kept: Unprinted {
+        /// The list and the text that a place belongs to.
+        struct Look: Equatable {
+            let size: CGSize
+            let text: UIContentSizeCategory
+        }
+
+        let id: String
+        var top: CGFloat
+        /// As it stood when the person went away: they come back to that, whatever sizes there were meanwhile.
+        let first: (look: Look, top: CGFloat, height: CGFloat, free: ClosedRange<CGFloat>)
+    }
+
     /// Told after each layout in which the top line is on screen, with the number of the lines that are laid out.
     var topShown: ((Int) -> Void)?
     /// Told how the lines of an epoch stand when the list goes off the screen.
@@ -61,11 +74,18 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     }
     /// Where the list goes once the finger that rests on it is lifted.
     private var held: RustketKit.ScrollTarget?
+    /// While a locked room opens, the line that stays where it is, by its upper edge.
+    private var kept: Kept?
     /// The line it went to last, and its offset then, until something else moves it.
     private var went: (line: String, offset: CGFloat)?
     /// How often a line was drawn into a cell: what the list costs, on any phone.
     var cellsDrawn = 0
-    private(set) var movement = Movement.none { didSet { watch() } }
+    private(set) var movement = Movement.none {
+        didSet {
+            if movement != .none { kept = nil }
+            watch()
+        }
+    }
     /// What covers the list's lower end is still on its way on screen, and the list with it.
     var isUnderWay: () -> Bool = { false }
     /// The list has gone where its reading wanted it, at once or when the finger was lifted.
@@ -155,6 +175,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         if isPlaced, let shown {
             leaves?(old.follows ? .bottom : TimelineAnchor.hold(old.standing, new: shown.lines), shown.epoch)
         }
+        kept = nil
         // Ends of a movement can stay away for good.
         movement = .none
         stopWatching()
@@ -206,9 +227,11 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         let next = self.drawing.acts.stop(from: old?.lines, to: lines, isOver: isPresentedOver) { [unowned self] in
             cell($0).map(Say.stands) ?? false
         }
+        if isNew || tapped != nil { kept = nil }
         UIView.performWithoutAnimation {
             let old = self.old
-            var hold = isNew ? .bottom : TimelineAnchor.hold(old.standing, new: lines, tapped: tapped) ?? .bottom
+            let stays = keptHold(in: lines) ?? TimelineAnchor.hold(old.standing, new: lines, tapped: tapped)
+            var hold = isNew ? .bottom : stays ?? .bottom
             let follows = tapped == nil && old.follows
             // Whoever reads why nobody can write goes on with it.
             if isNewNote, !isNew, !follows, old.standing.isAtBottom, layout.table.index(of: Self.endId) != nil {
@@ -278,7 +301,10 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
             isPlaced
             ? TimelineAnchor.hold(old.standing, new: layout.table.lines, resized: resized != nil) : nil
         var mark = newestMessage
-        if !old.follows, case .line(let id, let edge, let at) = hold {
+        if let kept, let own = keptHold(in: layout.table.lines) {
+            hold = own
+            mark = layout.table.index(of: kept.id)
+        } else if !old.follows, case .line(let id, let edge, let at) = hold {
             hold = .line(id: id, edge: edge, at: at - lift)
             mark = layout.table.index(of: id)
         }
@@ -316,7 +342,9 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         let wasAtBottom = movement == .none && TimelineAnchor.isAtBottom(list.contentOffset.y, in: room(old))
         let wasAtNewest = isAtNewest(old)
         layout.invalidateLayout()
-        if resized == nil, wasAtBottom || wasAtNewest {
+        if resized == nil, let own = keptHold(in: layout.table.lines) {
+            UIView.performWithoutAnimation { put(own) }
+        } else if resized == nil, wasAtBottom || wasAtNewest {
             UIView.performWithoutAnimation { put { wasAtNewest ? newest() : .bottom } }
         }
     }
@@ -346,7 +374,51 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     }
 
     /// How the lines stood before a change that begins now, or before the one that still goes on.
-    private var old: (standing: TimelineStanding, follows: Bool) { resized ?? (standing, isAtNewest()) }
+    private var old: (standing: TimelineStanding, follows: Bool) {
+        resized ?? (standing, kept == nil && isAtNewest())
+    }
+
+    // A locked room that opens
+
+    /// The person goes to unlock the room: all its rows grow, in several steps, and this line stays where it is until
+    /// they have. `line`: the one that was tapped; nil: the first that is seen whole. The end of the list stays instead
+    /// where that is what they saw, but for a line above the newest message.
+    func keeps(_ line: String?) {
+        kept = nil
+        guard isPlaced, !isCovered, resized == nil, movement == .none else { return }
+        let standing = standing
+        if followsNewest, line == nil || line == newestMessage.map({ layout.table.lines[$0].id }) { return }
+        let own = line.map { id in standing.lines.first { $0.line.id == id } } ?? standing.anchor
+        kept = own.map {
+            Kept(id: $0.line.id, top: $0.top, first: (look, $0.top, $0.bottom - $0.top, standing.free))
+        }
+        went = nil
+    }
+
+    /// `opens`: the room may still open; `waits`: some of its rows never will.
+    func keepsOn(opens: Bool, waits: Bool) {
+        guard kept != nil, resized == nil, !opens || waits || !hasLockedLine else { return }
+        kept = nil
+    }
+
+    private var look: Kept.Look {
+        Kept.Look(size: list.bounds.size, text: traitCollection.preferredContentSizeCategory)
+    }
+
+    /// With another size of the list or the text.
+    private func resizedHold() -> TimelineHold? {
+        guard let kept, let line = layout.table.index(of: kept.id) else { return nil }
+        let (old, hold) = (kept.first, TimelineHold.line(id: kept.id, edge: .top, at: kept.first.top))
+        return old.look == look
+            ? hold : TimelineAnchor.hold(hold, from: (old.height, old.free), to: (layout.table.height(line), free))
+    }
+
+    private var hasLockedLine: Bool { standing.lines.contains { message($0.line.id)?.face.isLocked == true } }
+
+    private func keptHold(in lines: [TimelineLine]) -> TimelineHold? {
+        guard let kept, lines.contains(where: { $0.id == kept.id }) else { return nil }
+        return .line(id: kept.id, edge: .top, at: kept.top)
+    }
 
     private func offset(_ hold: TimelineHold, pull: CGFloat) -> CGFloat {
         var line: CGRect?
@@ -419,6 +491,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         var line = newestMessage.map { layout.table.lines[$0].id }
         if case .line(let id) = place { line = layout.table.index(of: id).map { _ in id } }
         guard let line else { return }
+        kept = nil
         UIView.performWithoutAnimation {
             // A fling would go on from there.
             list.setContentOffset(list.contentOffset, animated: false)
@@ -548,6 +621,7 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
     private func putResized() {
         guard let resized else { return }
         put {
+            if let own = resizedHold() { return own }
             if resized.follows { return newest() }
             guard let hold = TimelineAnchor.hold(resized.standing, new: layout.table.lines, resized: true),
                 case .line(let id, _, _) = hold, let old = resized.standing.lines.first(where: { $0.line.id == id }),
@@ -594,7 +668,10 @@ final class TimelineController: UIViewController, UICollectionViewDelegate {
         let now = CACurrentMediaTime()
         let isSame = offset == last.offset && content == last.content
         last = isSame ? (offset, content, last.since, last.still + 1) : (offset, content, now, 0)
-        if list.isTracking || movement == .finger || last.still >= 3 || now > resizeEnds { resized = nil }
+        if list.isTracking || movement == .finger || last.still >= 3 || now > resizeEnds {
+            if resized != nil, case .line(_, _, let top)? = resizedHold() { kept?.top = top }
+            resized = nil
+        }
         // Not every end is told: a scroll to the top that a finger stops has none.
         if movement != .none, !list.isTracking, !list.isDragging, !list.isDecelerating, now - last.since > 1 {
             movement = .none

@@ -34,6 +34,7 @@ struct AccountScreen: View {
             person
             ConnectionCard(account: account)
             if app.showsSecretsInMemory { SecretsInMemoryLine() }
+            EncryptionSection(app: app, account: account)
             ReadRuleChoice(rule: app.readRule)
             PushSection(app: app)
             Text(verbatim: texts.resolve(L10n.mobile_room_only_reading))

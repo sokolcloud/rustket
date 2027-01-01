@@ -455,21 +455,6 @@ final class RoomModelTests: XCTestCase {
         }
     }
 
-    func testWhetherAMessageWaitsForAKey() async throws {
-        let (model, room) = try await opened()
-        func shows(_ reason: EncryptedReason, _ body: EncryptedBody? = nil) async throws -> Bool {
-            let row = Records.message("a", revision: UInt64(model.view.number + 2), body: .encrypted(reason: reason))
-            let number = model.view.number
-            try room.publish(Records.timeline([Records.message("b"), row], body: body))
-            try await waitUntil("drawn") { model.view.number > number }
-            return model.hasLocked
-        }
-        var shown: [Bool] = []
-        for reason in [EncryptedReason.locked, .waiting, .noKey] { shown.append(try await shows(reason)) }
-        shown.append(try await shows(.locked, .enterPassphrase))
-        XCTAssertEqual(shown, [true, true, false, false])
-    }
-
     // What is kept
 
     func testATapOpensALineUntilAnotherTimeline() async throws {

@@ -30,6 +30,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let over: [Int?]
     /// How the size of a file is written.
     let sizes: RowContext?
+    /// Of the account's encryption: its rooms may be opening.
+    let opensKeys: Bool
     /// What lies over the page's upper end and over the composer.
     let top: CGFloat
     let bottom: CGFloat
@@ -46,6 +48,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
     let person: @MainActor (_ ask: PersonAsk, _ message: String?, _ back: @escaping @MainActor () -> Void) -> Void
     /// To the app's page in the system's settings.
     let openSettings: @MainActor () -> Void
+    /// Opens the page for the encryption password; `back` as above. False: it does not come.
+    let unlock: @MainActor (_ back: @escaping @MainActor () -> Void) -> Bool
 
     /// For what is said of files.
     fileprivate var context: RowContext? {
@@ -78,6 +82,8 @@ struct RoomTimeline: UIViewControllerRepresentable, Unprinted {
         acts.chip = { [weak over] in over?.tap($0, $1) }
         acts.showWho = { [weak over] in over?.who($0) }
         acts.person = { [weak over] in over?.person($0, $1) }
+        acts.unlock = { [weak keeper = context.coordinator] in keeper?.unlock(nil) }
+        acts.unlockRow = { [weak keeper = context.coordinator] in keeper?.unlock($0) }
         acts.partner = { [weak over] in over?.showPerson(.partner, nil, back: $0) }
         acts.offers = { [weak model] in model?.openMenu($0) }
         acts.state = { [weak model] in model?.state(of: $0) }
@@ -126,6 +132,7 @@ final class RoomKeeper {
     private var left: String?
     private var openThread: @MainActor (String, Int64, Bool) -> Void = { _, _, _ in }
     private var isBack: @MainActor () -> Void = {}
+    private var opensKeys: @MainActor (@escaping @MainActor () -> Void) -> Bool = { _ in false }
     /// The line of the message whose thread lies over the page.
     private var opened: String?
 
@@ -220,6 +227,7 @@ final class RoomKeeper {
             self?.linesMove()
             model?.writing.composer.stopLoading()
         }
+        page.composer.unlocks = { [weak self] in self?.unlock(nil) }
         chosen = model.writing.composer.chosen
         page.agreed = { [weak model] in model?.writing.agree($0) }
         page.gate.seen = { [weak self] in
@@ -243,10 +251,12 @@ final class RoomKeeper {
         over.drawing = new.drawing
         context = new.context
         new.drawing.acts.context = context
-        (openThread, isBack) = (new.openThread, new.comesBack)
+        (openThread, isBack, opensKeys) = (new.openThread, new.comesBack, new.unlock)
         over.replyInThread = { [weak self] in self?.opensThread($0, $1, toWrite: true) }
         page.cover(top: new.top, bottom: new.bottom)
         show(new.list, new.drawing)
+        let key = model?.header?.encryption.key
+        page.timeline?.keepsOn(opens: new.opensKeys, waits: key == .waitingKeys || key == .failed)
         show()
         (files.drawing, files.sizes, files.openSettings) = (new.drawing, new.sizes, new.openSettings)
         over.follow()
@@ -281,6 +291,16 @@ final class RoomKeeper {
         controller.topShown = { [weak model] in model?.topReached($0) }
         controller.leaves = { [weak model] in model?.keep($0, epoch: $1) }
         return controller
+    }
+
+    // The encryption password
+
+    /// `row`: the id of the message that was tapped.
+    func unlock(_ row: String?) {
+        page.keepCovered()
+        let line = row.map(RoomModel.line(ofMessage:))
+        let isOpen = opensKeys { [weak self] in if let line { self?.over.brings(to: line) } }
+        if isOpen { page.timeline?.keeps(line) }
     }
 
     // The thread of a message

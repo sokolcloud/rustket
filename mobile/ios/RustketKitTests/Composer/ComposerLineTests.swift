@@ -44,7 +44,12 @@ final class ComposerLineTests: XCTestCase {
     func testAnEncryptedRoomHasNoFieldWhateverTheFacadeSays() async {
         let rest = Self.sends.filter { send in !Self.rights.contains { $0.0 == send } }
         XCTAssertTrue(rest.contains(.allowed))
-        for send in rest { XCTAssertEqual(line(send, encrypted: true), Self.encrypted, "\(send)") }
+        for send in rest {
+            // What the person can do about it comes before that this app cannot write there.
+            let isLocked = send == .encryptionRequired(block: .locked)
+            XCTAssertEqual(
+                line(send, encrypted: true), isLocked ? .closed(L10n.e2e_composer_locked) : Self.encrypted, "\(send)")
+        }
     }
 
     func testWhatTheEncryptionWaitsFor() async {

@@ -16,6 +16,7 @@ extension AppModel {
         guard !closed, !terms.state.pending, accounts.contains(where: { $0.id == id }) else { return false }
         if navigator.addServer { addServer.leaves() }
         waiting = nil
+        closeKeys()
         dropRequest { $0 != id }
         for account in accounts where account.id != id { account.rooms.closeSearch() }
         navigator = Navigator(selected: id)
@@ -27,6 +28,7 @@ extension AppModel {
         guard !closed, !terms.state.pending, !navigator.addServer else { return }
         addServer.opens()
         waiting = nil
+        closeKeys()
         dropRequest()
         navigator = Navigator(selected: navigator.selected, addServer: true)
         leave.screenChanged()
@@ -74,11 +76,14 @@ extension AppModel {
     var chatInFront: Chat? {
         guard !closed, case .home = screen else { return nil }
         return FrontRules.chat(
-            places, isActive: openRooms.isActive, isCovered: browser.isUp || leave.ask != nil || warning != nil)
+            places, isActive: openRooms.isActive,
+            isCovered: browser.isUp || leave.ask != nil || warning != nil || keysPage != nil)
     }
 
-    /// A page, a sheet or a question of the room on top lies over the app, also one of the system's for choosing files.
+    /// A page, a sheet or a question of the room on top lies over the app, also one of the system's for choosing files,
+    /// or the page for the encryption password, wherever it was opened.
     public var isRoomCovered: Bool {
+        if keysPage != nil { return true }
         guard case .chat(let chat)? = places.last else { return false }
         return openRooms.model(chat).map { $0.isCovered || $0.isUnderSystem } == true || people?.over != nil
     }
@@ -86,6 +91,7 @@ extension AppModel {
     /// Whether the workspace's rooms are on top with nothing over them: a tap that comes late does nothing.
     public func showsRooms(of id: String) -> Bool {
         !closed && screen == .home(id: id) && places.isEmpty && !browser.isUp && leave.ask == nil && warning == nil
+            && keysPage == nil
     }
 
     /// From the rooms of the shown workspace, while they are in front; a room only when it is in the list.
@@ -108,7 +114,7 @@ extension AppModel {
     /// From "My account", while it is in front.
     public func openNotices() {
         guard !closed, case .home(let id) = screen, !browser.isUp, leave.ask == nil, warning == nil,
-            let next = PathRules.noticing(from: places)
+            keysPage == nil, let next = PathRules.noticing(from: places)
         else { return }
         dropRequest()
         navigator.path = HomePath(server: id, places: next)
@@ -125,6 +131,7 @@ extension AppModel {
 
     /// Whoever was signed in no longer is, or the workspace is gone.
     func left(_ id: String) {
+        if keysPage?.server == id { closeKeys() }
         if navigator.path?.server == id { navigator.path = nil }
         dropRequest { $0 == id }
         for pictures in pictures { pictures.drop(id) }

@@ -20,6 +20,8 @@ public final class AppModel {
     public private(set) var warning: LinkWarning?
     /// In the core's order; empty before the start.
     public private(set) var accounts: [AccountModel] = []
+    /// The page for the encryption password; it lies over the whole app.
+    public internal(set) var keysPage: KeysPage? { didSet { keysPageChanged(from: oldValue) } }
     public internal(set) var navigator = Navigator() {
         didSet {
             defer { openRooms.refresh() }
@@ -30,6 +32,7 @@ public final class AppModel {
                 // A link from outside does not hang on the page: only the person ends its way (`dropRequest`).
                 if way.request == nil { way.end() }
                 closePeople()
+                closeKeys()
             }
             if let old = oldValue.path { account(old.server)?.rooms.open(nil) }
             openRooms.follow(navigator.path, make: opened, makeThreads: openedThreads, leave: letGo)
@@ -364,6 +367,7 @@ public final class AppModel {
         push.close()
         for pictures in pictures { pictures.close() }
         roomRequest = nil
+        closeKeys()
         way.end()
         openRooms.close()
         for account in accounts {
@@ -442,7 +446,9 @@ public final class AppModel {
     private func questionChanged(_ change: LeaveGuard.Change) {
         switch change {
         // Whoever is asked now has gone on from the link to something else.
-        case .asked: dropRequest()
+        case .asked:
+            dropRequest()
+            closeKeys()
         case .stayed: followRequest()
         }
     }
@@ -516,6 +522,7 @@ public final class AppModel {
             named: { [weak self] in self?.named($0, of: id) ?? $0 },
             onShow: { [weak self] in
                 self?.leave.screenChanged()
+                self?.keysScreenChanged()
                 self?.settle()
                 self?.followRequest()
                 self?.push.accountsChanged()
@@ -543,6 +550,7 @@ public final class AppModel {
                 push.sees(roomSeen)
             },
             notifies: { [weak self] in self?.push.isShowing ?? false },
+            onKeys: { [weak self] in self?.keysChanged(of: id) },
             log: log)
         account.scene(inFront: scenes.inFront)
         return account
@@ -590,7 +598,7 @@ public final class AppModel {
     private func show(_ id: String) {
         let isShown = id == selectedAccount?.id && !navigator.addServer
         let isLed = [roomRequest?.server, way.server].contains { $0 != nil && $0 != id }
-        if !isShown, !places.isEmpty || isLed { tellReady(id) } else { turn(to: id) }
+        if !isShown, !places.isEmpty || isLed || keysPage != nil { tellReady(id) } else { turn(to: id) }
     }
 
     private func tellReady(_ id: String) {
@@ -737,6 +745,7 @@ public final class AppModel {
         warnings += 1
         openRooms.closeOvers()
         closePeople()
+        closeKeys()
         warning = LinkWarning(id: warnings, title: next.title, body: next.body)
     }
 
@@ -745,6 +754,7 @@ public final class AppModel {
         guard !terms.state.pending, addServer.prefill(address) else { return }
         waiting = nil
         dropRequest()
+        closeKeys()
         navigator = Navigator(selected: navigator.selected, addServer: true)
         leave.screenChanged()
     }

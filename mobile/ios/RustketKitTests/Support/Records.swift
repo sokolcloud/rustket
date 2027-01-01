@@ -89,6 +89,15 @@ enum Records {
             encryption: now.encryption, push: now.push, uploadsActive: now.uploadsActive, keptRevision: kept)
     }
 
+    /// The next one, with the encryption keys so.
+    static func state(_ now: AccountSnapshot, _ encryption: Encryption, insecure: Bool = false) -> AccountSnapshot {
+        AccountSnapshot(
+            revision: now.revision + 1, serverId: now.serverId, phase: now.phase, connection: now.connection,
+            sync: now.sync, me: now.me, login: now.login, abilities: now.abilities, savedData: now.savedData,
+            encryption: encryption, insecure: insecure, push: now.push, uploadsActive: now.uploadsActive,
+            keptRevision: now.keptRevision)
+    }
+
     static func me(_ id: String, status: PresenceStatus = .online) -> Me {
         Me(userId: id, username: id, name: nil, status: status, avatarUrl: nil)
     }

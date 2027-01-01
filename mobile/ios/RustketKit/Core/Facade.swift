@@ -130,6 +130,12 @@ final class FacadeAccount: AccountCalls {
 
     func encryptionPendingPassphrase() async throws -> Bool { try await account.encryptionPendingPassphrase() }
 
+    func encryptionUnlock(_ password: Secret) async throws {
+        try await account.encryptionUnlock(passphrase: password.reveal())
+    }
+
+    func encryptionRetry() async throws { try await account.encryptionRetry() }
+
     func logout(everywhere: Bool) async throws { try await account.logout(everywhere: everywhere) }
 
     func reconnect() { account.reconnect() }

@@ -6,7 +6,7 @@ extension ComposerValue {
     /// `isLarge`: why nothing can be written stands at the list's end then, and the note below it (`RoomEnd`).
     /// `hasList`: messages are shown. `sizes`: how a size is written.
     @MainActor
-    init(_ model: RoomModel, isLarge: Bool, hasList: Bool, in texts: Texts, sizes: RowContext?) {
+    init(_ model: RoomModel, isLarge: Bool, hasList: Bool, keys: EncryptionModel, in texts: Texts, sizes: RowContext?) {
         let composer = model.writing.composer
         self.init()
         typing = model.phase == .open ? model.typing.map(texts.resolve) : nil
@@ -51,17 +51,18 @@ extension ComposerValue {
             hasField = false
             question = Question(
                 why: why, yes: texts.resolve(L10n.e2e_ask_agree), waits: model.writing.isAgreeing)
-            // At the largest text the question needs the room more than a sentence that only informs.
-            let more = isLarge && note?.kind == .locked ? nil : note
             line = Line(
-                kind: .instead, text: texts.resolve(ComposerLine.text(of: why)), more: (more?.text).map(texts.resolve),
+                kind: .instead, text: texts.resolve(ComposerLine.text(of: why)), more: (note?.text).map(texts.resolve),
                 id: "composer.question")
         case .closed(let reason)?:
             hasField = false
             if !isLarge {
                 line = Line(
                     kind: .instead, text: texts.resolve(reason),
-                    more: model.note(behind: reason).map(texts.resolve), id: "room.bottom")
+                    more: model.note(behind: reason).map(texts.resolve), id: "room.bottom",
+                    button: KeysButton(model.header, keys).map {
+                        Line.Button(text: texts.resolve($0.words), takesTap: $0.takesTap)
+                    })
             }
         }
     }
@@ -131,7 +132,6 @@ extension ComposerValue.Line {
             self.init(kind: .waiting, text: text, cancel: texts.resolve(L10n.room_composer_cancel))
         case .kept: self.init(kind: .note, text: text)
         case .waiting: self.init(kind: .waiting, text: text)
-        case .locked: self.init(kind: .note, text: text, givesWay: true)
         }
     }
 }

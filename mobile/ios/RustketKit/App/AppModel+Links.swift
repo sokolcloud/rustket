@@ -230,7 +230,7 @@ extension AppModel {
         guard case .home(request.server) = screen, case .chat(let chat)? = places.last,
             let model = openRooms.model(chat),
             let account = account(request.server), !model.reading.isUnderSomething,
-            model.viewer == nil, model.files.handed == nil, leave.ask == nil, warning == nil
+            model.viewer == nil, model.files.handed == nil, leave.ask == nil, warning == nil, keysPage == nil
         else { return false }
         // One that did not open is opened anew.
         guard model.phase == .open || model.phase == .opening else { return false }
@@ -256,7 +256,7 @@ extension AppModel {
     func keepsPage(for request: RoomRequest?) -> Bool {
         guard let request, case .home(request.server) = screen, let top = places.last,
             let account = account(request.server), !account.signingOut, account.rooms.searchText == nil,
-            leave.ask == nil, warning == nil
+            leave.ask == nil, warning == nil, keysPage == nil
         else { return false }
         if case .chat(let chat) = top, let reading = openRooms.model(chat)?.reading {
             guard !reading.isUnderSomething, !isRoomCovered else { return false }

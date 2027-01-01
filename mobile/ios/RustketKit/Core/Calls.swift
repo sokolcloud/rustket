@@ -46,6 +46,10 @@ protocol AccountCalls: AnyObject, Sendable {
     func reloadLoginOptions() async throws -> LoginOptions
     /// Whether an encryption password that a sign-out or a removal deletes was not saved yet.
     func encryptionPendingPassphrase() async throws -> Bool
+    /// Returns once the state shows how it went. The password goes to the core and nowhere else.
+    func encryptionUnlock(_ password: Secret) async throws
+    /// Loads the keys once more after they failed; returns once that has ended.
+    func encryptionRetry() async throws
     func logout(everywhere: Bool) async throws
     func reconnect()
     /// No answer: a later list carries the filter.

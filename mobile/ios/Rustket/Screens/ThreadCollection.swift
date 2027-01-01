@@ -169,7 +169,7 @@ final class ThreadCollectionController: PlacedListController<ThreadCollectionLin
             Group {
                 switch line {
                 case .strip(let lines):
-                    HeadLineView(line: .strip(lines)) { [weak self] in self?.shown.reconnect() }
+                    HeadLineView(line: .strip(lines), retry: { [weak self] in self?.shown.reconnect() })
                 case .head(let filter, let block):
                     ThreadListHead(filter: filter, block: block, model: model)
                 case .row(let row):

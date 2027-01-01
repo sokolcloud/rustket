@@ -121,8 +121,6 @@ struct TimelineLines: Sendable, Unprinted {
 
     let lines: [TimelineLine]
     let items: [String: TimelineItem]
-    /// A message waits for the person's password or for the room's key.
-    var hasLocked = false
     /// The messages alone, for the reading.
     var loaded = LoadedRows.none
 
@@ -138,10 +136,8 @@ struct TimelineLines: Sendable, Unprinted {
         lines.reserveCapacity(rows.count + 8)
         var items: [String: TimelineItem] = [:]
         items.reserveCapacity(rows.count + 8)
-        var hasLocked = false
         if let parent, let value = values[parent.id] {
             let message = id(ofMessage: parent.id)
-            hasLocked = value.isLocked
             lines.append(
                 TimelineLine(id: message, revision: parent.revision, look: look, atMs: parent.tsMs, startsGroup: true))
             items[message] = .message(value)
@@ -155,7 +151,6 @@ struct TimelineLines: Sendable, Unprinted {
         for row in rows {
             let message = id(ofMessage: row.id)
             guard let value = values[row.id], items[message] == nil else { continue }
-            if value.isLocked { hasLocked = true }
             var startsGroup = !row.followsPrevious
             let at = DayRules.date(row.tsMs)
             let day = days.key(at)
@@ -180,7 +175,7 @@ struct TimelineLines: Sendable, Unprinted {
                 TimelineLine(id: message, revision: row.revision, look: look, atMs: row.tsMs, startsGroup: startsGroup))
             items[message] = .message(value)
         }
-        return TimelineLines(lines: lines, items: items, hasLocked: hasLocked)
+        return TimelineLines(lines: lines, items: items)
     }
 }
 

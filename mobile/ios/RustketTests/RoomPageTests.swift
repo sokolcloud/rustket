@@ -376,20 +376,6 @@ final class RoomPageTests: XCTestCase {
         XCTAssertNotNil(element("strip.0"))
     }
 
-    func testTheLineBelowSaysThatEncryptedMessagesCannotBeUnlocked() async throws {
-        for size in [UIContentSizeCategory.large, .accessibilityLarge] {
-            stage = try await RoomStage(size: size)
-            let sentence = stage.shown.texts.resolve(L10n.mobile_room_encryption_later)
-            let room = try await stage.open(Records.timeline(rows(0..<3)))
-            XCTAssertNil(element("composer.line"))
-            let locked = R.row(.encrypted(reason: .locked)).named("3", atMs: 3000)
-            try await stage.publish(Records.timeline(rows(0..<3) + [locked]), in: room)
-            try await waitUntil("the sentence") { self.element("composer.line")?.label == sentence }
-            try await stage.close()
-            stage = nil
-        }
-    }
-
     /// With less room than for one row there is no list, and it asks for nothing.
     func testAListWithoutRoomIsCovered() async throws {
         stage = try await RoomStage()

@@ -490,8 +490,7 @@ final class RoomComposerTests: XCTestCase {
     /// Reason and note are the list's last lines then, once each, and go with the session.
     func testAClosedRoomAtTheLargestText() async throws {
         stage = try await RoomStage(size: .accessibilityExtraExtraExtraLarge)
-        let locked = Records.message("30", at: 30_000, body: .encrypted(reason: .locked))
-        let closed = Records.timeline(rows(0..<30) + [locked]).with(header: Records.header(send: .readOnly))
+        let closed = Records.timeline(rows(0..<30)).with(header: Records.header(send: .readOnly))
         let room = try await stage.open(closed)
         func expectEnd(_ note: LocalizedText, line: UInt = #line) async throws {
             let wanted = [label(reasonNotToWrite), label(note)]
@@ -507,8 +506,6 @@ final class RoomComposerTests: XCTestCase {
             XCTAssertNil(page.composer.value.line, line: line)
             XCTAssertNil(part("composer.field"), line: line)
         }
-        try await expectEnd(L10n.mobile_room_encryption_later)
-        // An error is there too, in the note's place.
         try await stage.publish(closed.with(header: Records.header()), in: room)
         try await waitUntil("the field") { self.field.isEditable }
         room.onSend { _ in throw FfiError.MessageTooLong(max: 5) }
@@ -547,42 +544,6 @@ final class RoomComposerTests: XCTestCase {
         try room.end(.signedOut)
         try await waitUntil("no field") { self.part("composer.field") == nil }
         XCTAssertNil(part("room.bottom"))
-    }
-
-    func testLockedMessagesAreToldOfLast() async throws {
-        stage = try await RoomStage()
-        let locked = Records.message("30", at: 30_000, body: .encrypted(reason: .locked))
-        let room = try await stage.open(Records.timeline(rows(0..<30) + [locked]))
-        try await waitUntil("the line") { self.part("composer.line") != nil }
-        XCTAssertEqual(part("composer.line")?.label, label(L10n.mobile_room_encryption_later))
-        room.onSend { _ in throw FfiError.MessageTooLong(max: 5000) }
-        write("hello")
-        tapSend()
-        try await waitUntil("an error comes first") {
-            self.part("composer.line")?.label == self.label(L10n.room_composer_too_long(count: 5000))
-        }
-        XCTAssertEqual(page.composer.value.line?.kind, .error)
-        write("!")
-        try await waitUntil("the line again") {
-            self.part("composer.line")?.label == self.label(L10n.mobile_room_encryption_later)
-        }
-        // It gives way before the list does.
-        let frame = stage.window.frame
-        let row = LayoutRules.row
-        let edges = page.view.safeAreaInsets
-        stage.window.frame.size.height = edges.top + row + page.place.least + 10 + edges.bottom
-        try await waitUntil("no line") { self.part("composer.line") == nil }
-        XCTAssertEqual(stage.controller?.isCovered, false)
-        XCTAssertNotNil(part("composer.field"))
-        stage.window.frame = frame
-        try await waitUntil("the line") { self.part("composer.line") != nil }
-        try await stage.publish(
-            Records.timeline(rows(0..<30) + [locked]).with(header: Records.header(send: .readOnly)), in: room)
-        try await waitUntil("under why nothing can be written") {
-            guard let label = self.part("room.bottom")?.label else { return false }
-            return label.contains(self.label(self.reasonNotToWrite))
-                && label.contains(self.label(L10n.mobile_room_encryption_later))
-        }
     }
 
     // The question

@@ -23,6 +23,13 @@ struct ComposerValue: Equatable, Unprinted {
         var givesWay = false
         /// The words of a button that ends what the line tells of.
         var cancel: String?
+        /// One that does something about why nothing can be written.
+        var button: Button?
+
+        struct Button: Equatable, Unprinted {
+            let text: String
+            let takesTap: Bool
+        }
     }
 
     /// A message that the next one quotes, or the one that is edited.
@@ -162,29 +169,39 @@ struct ComposerPlace: Equatable {
 struct ComposerLineView: View, Unprinted {
     let line: ComposerValue.Line?
     var cancel: @MainActor () -> Void = {}
+    var act: @MainActor () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        if let button = line?.cancel {
-            let layout =
-                textSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-            layout {
-                words
-                Button(action: cancel) {
-                    Text(verbatim: button).whole().font(.footnote.weight(.semibold))
-                        .padding(.horizontal, 16)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("composer.cancel")
-            }
-            .comesAtOnce()
+        if let cancel = line?.cancel {
+            with(cancel, "composer.cancel", action: self.cancel)
+        } else if let button = line?.button {
+            with(button.text, "room.unlock", takesTap: button.takesTap, action: act)
         } else {
             words
         }
+    }
+
+    private func with(
+        _ button: String, _ id: String, takesTap: Bool = true, action: @escaping @MainActor () -> Void
+    ) -> some View {
+        let layout =
+            textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        return layout {
+            words
+            Button(action: action) {
+                Text(verbatim: button).whole().font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!takesTap)
+            .accessibilityIdentifier(id)
+        }
+        .comesAtOnce()
     }
 
     @ViewBuilder

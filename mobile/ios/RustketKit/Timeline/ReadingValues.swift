@@ -77,8 +77,10 @@ struct RoomSurroundings {
     var threadIsGone: @MainActor () -> Void = {}
     /// A message that was looked for on this page stands on another one of the same room.
     var elsewhere: @MainActor (FoundElsewhere) -> Void = { _ in }
-    /// A person's card or a report lies over the page.
+    /// A person's card, a report or the page for the encryption password lies over the page.
     var isUnderPerson: @MainActor () -> Bool = { false }
+    /// How the encryption keys of the account stand.
+    var keys: @MainActor () -> KeysNow = { KeysNow(settled: .off) }
 
     /// For the parts of a room: they are not in front under what lies over it, and what the person does ends what was to
     /// be opened.

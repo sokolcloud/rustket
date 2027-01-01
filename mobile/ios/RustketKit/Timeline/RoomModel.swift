@@ -66,10 +66,6 @@ public final class RoomModel {
     /// The messages were saved on this device: the server has not answered yet.
     public private(set) var savedRows = false
 
-    /// A message is encrypted and could be read with the person's password or the room's key, and nothing above
-    /// the messages says so.
-    public private(set) var hasLocked = false
-
     /// In place of the messages: why someone who is no member cannot read the room. Nil: it can be read.
     public private(set) var unreadable: LocalizedText?
 
@@ -153,6 +149,8 @@ public final class RoomModel {
 
     @ObservationIgnored private(set) var setting: TimelineSetting?
     @ObservationIgnored private let builder = RowBuilder()
+    /// What the header said of the keys before they were loaded anew.
+    @ObservationIgnored private var heldRoom: HeldRoom?
     /// The newest one that is drawn or to be drawn.
     @ObservationIgnored private(set) var newest: TimelineSnapshot?
     /// Another timeline has begun after `newest`: nothing is asked for until it has something to show.
@@ -311,7 +309,7 @@ public final class RoomModel {
     public var isUnderPage: Bool { !around.isOnTop() }
 
     /// The page has an older header than the composer, which knows each timeline before its lines are made.
-    public var isHeaderBehind: Bool { newest.map { $0.header != header } ?? false }
+    public var isHeaderBehind: Bool { newest.map { drawnHeader($0) != header } ?? false }
 
     /// Nothing is drawn before the first one. To be given again whenever the language, the zone, the form of
     /// times or the day changes.
@@ -530,6 +528,7 @@ public final class RoomModel {
         divider = DividerRules.drawn(
             snapshot.unreadDividerId, before: divider, sameEpoch: snapshot.epoch == newest?.epoch)
         newest = snapshot
+        heldRoom = HeldRoom(snapshot.header, around.keys()) ?? heldRoom
         threadList?.headerChanged(snapshot.header)
         dropOver()
         files.rowsChanged()
@@ -553,13 +552,29 @@ public final class RoomModel {
         guard isWaiting, !isBuilding, let newest, let setting else { return }
         isWaiting = false
         isBuilding = true
+        let (header, keys) = (drawnHeader(newest), around.keys().settled)
         Task { [weak self, builder, divider, number] in
-            let lines = await builder.build(newest, divider: divider, in: setting)
-            self?.finished(lines, of: newest, number)
+            let lines = await builder.build(newest, header: header, keys: keys, divider: divider, in: setting)
+            self?.finished(lines, of: newest, header, number)
         }
     }
 
-    private func finished(_ lines: TimelineLines, of snapshot: TimelineSnapshot, _ number: Int) {
+    /// While the account's keys load, what they had decided before stands.
+    private func drawnHeader(_ snapshot: TimelineSnapshot) -> RoomHeader {
+        heldRoom?.header(snapshot.header, around.keys()) ?? snapshot.header
+    }
+
+    /// The account's keys stand otherwise than before.
+    func keysChanged() {
+        guard let newest else { return }
+        heldRoom = HeldRoom(newest.header, around.keys()) ?? heldRoom
+        isWaiting = true
+        build()
+    }
+
+    private func finished(
+        _ lines: TimelineLines, of snapshot: TimelineSnapshot, _ header: RoomHeader, _ number: Int
+    ) {
         isBuilding = false
         guard number == self.number else { return }
         if snapshot.epoch != view.epoch {
@@ -574,12 +589,10 @@ public final class RoomModel {
         drawnHasPage = snapshot.firstPageLoaded && !snapshot.savedRows
         drawnViewing = snapshot.viewing
         drawnFromMs = snapshot.loadedFromMs ?? (snapshot.hasMoreBefore ? .max : nil)
-        if header != snapshot.header { header = snapshot.header }
+        if self.header != header { self.header = header }
         let typing = isHeld ? nil : snapshot.typing
         if self.typing != typing { self.typing = typing }
         if savedRows != snapshot.savedRows { savedRows = snapshot.savedRows }
-        let hasLocked = lines.hasLocked && snapshot.header.encryption.body == nil
-        if self.hasLocked != hasLocked { self.hasLocked = hasLocked }
         let unreadable = Self.unreadable(snapshot)
         if self.unreadable != unreadable { self.unreadable = unreadable }
         let thread = snapshot.thread.map(ThreadFace.init)

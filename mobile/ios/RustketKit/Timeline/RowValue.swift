@@ -44,22 +44,16 @@ public struct RowFormats: Equatable, Sendable, Unprinted {
     }
 }
 
-extension Encryption {
-    /// The account waits for its password: any other state opens the rows by itself, or not at all.
-    public var asksPassword: Bool {
-        if case .passphraseNeeded = self { true } else { false }
-    }
-}
-
 /// What the rows of one room depend on beside themselves. Another one builds all rows anew.
 public struct RowContext: Equatable, Sendable, Unprinted {
     let texts: Texts
     let formats: RowFormats
     /// The reader's user name: a mention of it stands out.
     let me: String?
-    /// Whether the password would open what is locked, and whether what waits does so for the room's key.
-    /// Neither is said when the body above the rows says already why nothing can be read.
-    let saysPassword, saysWaiting: Bool
+    /// The body above the rows says already why nothing can be read.
+    private let isExplained: Bool
+    /// What waits does so for the room's key.
+    private let waitsForKey: Bool
     /// Whether the reader can write here now: it says why a message was not sent.
     let send: SendAvailability
     /// Only then a message can be tried again.
@@ -68,19 +62,18 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     let canReact: Bool
     /// The page is a thread's: that its messages are of one is not said there.
     var isInThread = false
+    /// How the account's keys stand: whether a tap on a locked message leads to the password.
+    var keys = Encryption.off
     /// The start of the day it is.
     private let today: Date
 
-    /// `now` counts by its day alone. `asksPassword`: `Encryption.asksPassword` of the account.
-    public init(
-        _ header: RoomHeader, formats: RowFormats, texts: Texts, me: String?, now: Date, asksPassword: Bool = false
-    ) {
+    /// `now` counts by its day alone.
+    public init(_ header: RoomHeader, formats: RowFormats, texts: Texts, me: String?, now: Date) {
         self.texts = texts
         self.formats = formats
         self.me = me
-        let isExplained = header.encryption.body != nil
-        saysPassword = !isExplained && asksPassword
-        saysWaiting = !isExplained && header.encryption.key != .establishing
+        isExplained = header.encryption.body != nil
+        waitsForKey = header.encryption.key != .establishing
         send = header.send
         line = ComposerLine.of(header)
         canReact = header.canReact
@@ -94,8 +87,12 @@ public struct RowContext: Equatable, Sendable, Unprinted {
             && one.saysPassword == other.saysPassword && one.saysWaiting == other.saysWaiting
             && one.send == other.send
             && one.line == other.line && one.canReact == other.canReact && one.isInThread == other.isInThread
-            && one.today == other.today
+            && EncryptionRules.opens(one.keys) == EncryptionRules.opens(other.keys) && one.today == other.today
     }
+
+    /// Whether a locked message says that the password opens it, and one that waits what for.
+    var saysPassword: Bool { !isExplained && EncryptionRules.opens(keys) == .unlock }
+    var saysWaiting: Bool { !isExplained && waitsForKey }
 
     /// The time of day today, else with the date.
     func recent(_ ms: Int64) -> String? {
@@ -170,6 +167,8 @@ public struct RowPlaceholder: Equatable, Sendable, Unprinted {
     public let text: String
     /// Nil for a removed message.
     public let symbol: Symbol?
+    /// The name of what a tap anywhere on the message does: it opens the page for the password. Nil: nothing.
+    public var unlock: String?
 }
 
 public struct ReactionChip: Equatable, Identifiable, Sendable, Unprinted {
@@ -323,6 +322,11 @@ public struct RowFace: Equatable, Sendable, Unprinted {
         }.joined(separator: "\n")
     }
 
+    /// Its text is not there yet.
+    public var isLocked: Bool {
+        parts.contains { if case .placeholder(let shown) = $0 { shown.symbol == .lock } else { false } }
+    }
+
     /// Nil: no name stands there, as in a system line.
     var author: String? {
         parts.lazy.compactMap { part -> String? in
@@ -376,8 +380,6 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
     public let isMine: Bool
     /// It is on its way: the avatar is dimmed, not the text.
     public let isPending: Bool
-    /// Encrypted, and readable once the reader's password or the room's key is there.
-    public let isLocked: Bool
     /// It came encrypted and is shown decrypted.
     let isDecrypted: Bool
     /// The end of its text is not shown.
@@ -397,7 +399,6 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
         isMine = row.author.isMe
         isPending = row.delivery == .sending
         isDecrypted = row.encrypted != nil
-        if case .encrypted(let reason) = row.body { isLocked = Self.isLocked(reason) } else { isLocked = false }
 
         let builder = RowBuilding(row, context)
         collapsed = CollapseRules.collapsed(row).map { builder.collapsed($0) }
@@ -496,13 +497,13 @@ private struct RowBuilding {
     }
 
     private static func marks(_ row: MessageRow, _ texts: Texts) -> [MessageMark] {
-        let marks: [(MessageMark.Kind, Bool, LocalizedText)] = [
-            (.encrypted, row.encrypted != nil, L10n.e2e_encrypted_message),
-            (.readable, row.openLock, L10n.e2e_msg_not_encrypted),
-            (.edited, row.edited, L10n.room_render_edited),
-            (.sending, row.delivery == .sending, L10n.mobile_room_sending),
+        let lock = EncryptionRules.lock(row.encrypted, openLock: row.openLock)
+        let marks: [(MessageMark.Kind, LocalizedText?)] = [
+            (lock?.isClosed == false ? .readable : .encrypted, lock?.words),
+            (.edited, row.edited ? L10n.room_render_edited : nil),
+            (.sending, row.delivery == .sending ? L10n.mobile_room_sending : nil),
         ]
-        return marks.filter(\.1).map { MessageMark(kind: $0.0, words: texts.resolve($0.2)) }
+        return marks.compactMap { kind, words in words.map { MessageMark(kind: kind, words: texts.resolve($0)) } }
     }
 
     func collapsed(_ why: Collapsed) -> RowValue.Look {
@@ -579,8 +580,12 @@ private struct RowBuilding {
             content.instead = [
                 .placeholder(
                     RowPlaceholder(
-                        text: texts.resolve(Self.text(reason, in: context)),
-                        symbol: RowValue.isLocked(reason) ? .lock : .warning))
+                        text: texts.resolve(
+                            EncryptionRules.placeholder(
+                                reason, saysPassword: context.saysPassword, saysWaiting: context.saysWaiting)),
+                        symbol: RowValue.isLocked(reason) ? .lock : .warning,
+                        unlock: EncryptionRules.opens(reason, in: context.keys)
+                            .map { texts.resolve(EncryptionRules.action($0)) }))
             ]
         case .removed:
             content.instead = [
@@ -595,8 +600,8 @@ private struct RowBuilding {
         let cutNote = RowPart.note(texts.resolve(L10n.room_render_text_cut))
         content.isTextCut = isCut
         if isCut { content.notes.append(cutNote) }
-        if row.encrypted == .decryptedPlaintextEdited {
-            content.notes.append(.warning(texts.resolve(L10n.e2e_msg_plaintext_edit)))
+        if let note = EncryptionRules.lock(row.encrypted, openLock: row.openLock)?.note {
+            content.notes.append(.warning(texts.resolve(note)))
         }
         var budget = TextBudget.attachments
         content.attachments = AttachmentRules.tree(row.attachments, in: context, budget: &budget)
@@ -678,17 +683,5 @@ private struct RowBuilding {
         return FailedLine(
             mark: mark, text: texts.resolve(text), reason: why.map(texts.resolve),
             actions: [retry, discard], waits: texts.resolve(L10n.mobile_room_sending))
-    }
-
-    private static func text(_ reason: EncryptedReason, in context: RowContext) -> LocalizedText {
-        switch reason {
-        case .locked: return context.saysPassword ? L10n.e2e_msg_locked : L10n.e2e_encrypted_message
-        case .waiting: return context.saysWaiting ? L10n.e2e_msg_waiting : L10n.e2e_encrypted_message
-        case .noKey: return L10n.e2e_msg_no_key
-        case .keyError: return L10n.e2e_msg_key_error
-        case .unsupported: return L10n.e2e_msg_unsupported
-        // No sentence says "too large".
-        case .tooLarge: return L10n.e2e_encrypted_message
-        }
     }
 }

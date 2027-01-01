@@ -25,6 +25,8 @@ final class HostedLine: UIScrollView {
     var removes: (_ id: String) -> Void = { _ in }
     /// The button in the line was tapped.
     var cancels: () -> Void = {}
+    /// The other one.
+    var unlocks: () -> Void = {}
     /// The parts have their places, or were scrolled.
     var placed: () -> Void = {}
 
@@ -66,6 +68,8 @@ final class HostedLine: UIScrollView {
                 guard let self else { return }
                 movedAt = now()
                 cancels()
+            } act: { [weak self] in
+                self?.unlocks()
             })
         // Another line has to be aimed at anew.
         if aim == .line { aim = nil }

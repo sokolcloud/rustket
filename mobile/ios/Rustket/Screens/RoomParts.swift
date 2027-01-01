@@ -14,9 +14,9 @@ enum RoomArea: Equatable, Unprinted {
     case unreadable(LocalizedText)
 
     @MainActor
-    init(_ model: RoomModel) {
+    init(_ model: RoomModel, _ keys: EncryptionModel) {
         self.init(
-            model.phase, model.content, EncryptionNote(model.header),
+            model.phase, model.content, EncryptionNote(model.header, keys),
             hasMessages: model.view.lines.contains(where: \.isMessage), unreadable: model.unreadable)
     }
 
@@ -51,21 +51,26 @@ struct EncryptionNote: Equatable, Unprinted {
     let reason: LocalizedText
     /// Somebody else has to do something.
     let waits: Bool
+    /// The app cannot do it yet.
+    let isLater: Bool
+    var button: KeysButton?
 
     init?(_ header: RoomHeader?) {
         guard let header, let body = header.encryption.body else { return nil }
-        switch body {
-        case .enterPassphrase:
-            title = L10n.e2e_body_encrypted_title(room: header.name)
-            reason = L10n.e2e_body_enter_password
-        case .savePassphrase:
-            title = L10n.e2e_body_encrypted_title(room: header.name)
-            reason = L10n.e2e_body_save_password
-        case .waitingKeys:
-            title = L10n.e2e_body_waiting_title
-            reason = L10n.e2e_body_waiting(room: header.name)
+        let shown = EncryptionRules.body(body, room: header.name)
+        (title, reason) = (shown.title, shown.words)
+        (waits, isLater) = (body == .waitingKeys, body == .savePassphrase)
+    }
+
+    /// With its button while there is something to open.
+    @MainActor
+    init?(_ header: RoomHeader?, _ keys: EncryptionModel) {
+        self.init(header)
+        guard let header, let body = header.encryption.body else { return }
+        let shown = EncryptionRules.body(body, room: header.name)
+        if let words = shown.action, let opens = shown.opens, opens == keys.opens {
+            button = KeysButton(words: words, takesTap: keys.takesTap)
         }
-        waits = body == .waitingKeys
     }
 
     fileprivate var symbol: String { waits ? "clock" : "key" }
@@ -76,19 +81,22 @@ struct RoomEnd: Equatable, Unprinted {
     var note: EncryptionNote?
     /// Why nothing can be written here.
     var reason: LocalizedText?
+    /// Of the reason; only where the note has none.
+    var button: KeysButton?
     /// The note beside what was typed: a line of its own below the rest, which stands where it does without it.
     var more: LocalizedText?
 
     /// Without the note.
-    var first: RoomEnd? { note == nil && reason == nil ? nil : RoomEnd(note: note, reason: reason) }
+    var first: RoomEnd? { note == nil && reason == nil ? nil : RoomEnd(note: note, reason: reason, button: button) }
 
     /// Nil: there is nothing to say.
     @MainActor
-    static func of(_ model: RoomModel, note: EncryptionNote?) -> RoomEnd? {
+    static func of(_ model: RoomModel, note: EncryptionNote?, _ keys: EncryptionModel) -> RoomEnd? {
         var end = RoomEnd(note: note)
         // The field and its line go with the session, too.
         if !model.isEnded, case .closed(let reason) = ComposerLine.of(model.header) {
             (end.reason, end.more) = (reason, model.note(behind: reason))
+            if note?.button == nil { end.button = KeysButton(model.header, keys) }
         }
         return end == RoomEnd() ? nil : end
     }
@@ -97,18 +105,22 @@ struct RoomEnd: Equatable, Unprinted {
 /// The line at the lower end of a room, but for the note.
 struct RoomEndLine: View, Unprinted {
     let end: RoomEnd
+    var unlock: @MainActor () -> Void = {}
 
     @Environment(\.texts) private var texts
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let note = end.note { EncryptionStrip(note: note) }
+            if let note = end.note { EncryptionStrip(note: note, unlock: unlock) }
             if let reason = end.reason {
                 Text(verbatim: texts.resolve(reason))
                     .comesAtOnce()
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .accessibilityIdentifier("room.bottom")
+                if let button = end.button {
+                    KeysButtonView(button: button, id: "room.unlock", act: unlock).padding(.horizontal, 16)
+                }
             }
         }
         .font(.footnote)
@@ -168,10 +180,27 @@ struct TypingWords: View, Unprinted {
 /// Above messages that the server sends all the same.
 struct EncryptionStrip: View, Unprinted {
     let note: EncryptionNote
+    var unlock: @MainActor () -> Void = {}
 
     @Environment(\.texts) private var texts
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        let layout =
+            textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            words
+            if let button = note.button { KeysButtonView(button: button, id: "timeline.unlock", act: unlock) }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), ignoresSafeAreaEdges: .horizontal)
+    }
+
+    private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: note.symbol)
@@ -181,15 +210,12 @@ struct EncryptionStrip: View, Unprinted {
             .fontWeight(.semibold)
             Group {
                 Text(verbatim: texts.resolve(note.reason))
-                Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later))
+                if note.isLater { Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later)) }
             }
+            .whole()
             .foregroundStyle(Color(.secondaryText))
         }
-        .font(.subheadline)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), ignoresSafeAreaEdges: .horizontal)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("timeline.state")
     }
@@ -198,10 +224,23 @@ struct EncryptionStrip: View, Unprinted {
 /// In place of the messages.
 struct EncryptionPanel: View, Unprinted {
     let note: EncryptionNote
+    var unlock: @MainActor () -> Void = {}
 
     @Environment(\.texts) private var texts
 
     var body: some View {
+        VStack(spacing: 8) {
+            words
+            if let button = note.button {
+                SubmitButton(label: button.words, enabled: button.takesTap, action: unlock)
+                    .accessibilityIdentifier("timeline.unlock")
+                    .frame(maxWidth: 400)
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    private var words: some View {
         VStack(spacing: 8) {
             Image(systemName: note.symbol)
                 .font(.largeTitle)
@@ -210,8 +249,10 @@ struct EncryptionPanel: View, Unprinted {
             Text(verbatim: texts.resolve(note.title))
                 .font(.headline)
             Text(verbatim: texts.resolve(note.reason))
-            Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later))
-                .foregroundStyle(Color(.secondaryText))
+            if note.isLater {
+                Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later))
+                    .foregroundStyle(Color(.secondaryText))
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("timeline.state")

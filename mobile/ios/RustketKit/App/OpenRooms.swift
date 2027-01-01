@@ -101,6 +101,8 @@ final class OpenRooms {
     /// The app goes to the background: nor may the end of a touch come then.
     func letGoOfLists() { for list in lists.values { list.letGo() } }
 
+    func keysChanged() { for model in models.values { model.keysChanged() } }
+
     /// A question of the app comes.
     func closeOvers() { for model in models.values { model.closeOver() } }
 

@@ -64,6 +64,8 @@ final class ComposerView: UIView {
     /// The button of a quote's bar was tapped, and the one in the line.
     var removes: (_ id: String) -> Void = { _ in }
     var cancels: () -> Void = {}
+    /// The one beside why nothing can be written.
+    var unlocks: () -> Void = {}
     /// The one in the bar of an edit.
     var endsEdit: () -> Void = {}
     /// That button goes, and VoiceOver, which may stand on it, has to go somewhere.
@@ -166,6 +168,7 @@ final class ComposerView: UIView {
             self?.leaving = .cancel
             self?.cancels()
         }
+        line.unlocks = { [weak self] in self?.unlocks() }
         line.placed = { [weak self] in self?.look(for: self?.line.inSight ?? []) }
         look()
         showRow()

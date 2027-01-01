@@ -74,10 +74,11 @@ struct RowView: View, Unprinted {
         // One letter can carry hundreds of marks and would be drawn over the rows around it: they get what is empty
         // in those.
         .clipShape(Rectangle().inset(by: -air))
-        .frame(minHeight: isCovered ? 44 : nil, alignment: .top)
+        // In the middle: with or without a name the locked messages stand as far from each other.
+        .frame(minHeight: whole != nil ? 44 : nil, alignment: whole == .unlock ? .center : .top)
         .contentShape(.rect)
         // A link in the row comes first.
-        .gesture(TapGesture().onEnded { acts.uncover(row.id) }, including: isCovered ? .all : .subviews)
+        .gesture(TapGesture().onEnded { if let whole { act(whole) } }, including: whole != nil ? .all : .subviews)
         .environment(\.messagePictures, pictures)
         // A tap on a covered row shows what is covered.
         .environment(\.triesPictures, !isCovered)
@@ -107,8 +108,8 @@ struct RowView: View, Unprinted {
     private func tapped(_ place: CGPoint) {
         if card != nil, author.has(place, withPicture: textSize.isAccessibilitySize) {
             asksForAuthor()
-        } else if isCovered {
-            acts.uncover(row.id)
+        } else if let whole {
+            act(whole)
         }
     }
 
@@ -116,6 +117,11 @@ struct RowView: View, Unprinted {
 
     /// It has a spoiler that nobody has opened.
     private var isCovered: Bool { face.spoken.actions.contains { $0.kind == .uncover } }
+
+    /// What a tap anywhere on the row does; nil: nothing.
+    private var whole: RowAction.Kind? {
+        isCovered ? .uncover : face.spoken.actions.contains { $0.kind == .unlock } ? .unlock : nil
+    }
 
     /// Only a message that did not go out asks: the others are not drawn anew with the answer.
     private var isRetrying: Bool { face.failed != nil && acts.isRetrying(row.id) }
@@ -127,6 +133,7 @@ struct RowView: View, Unprinted {
         case .openThread: acts.openThread(row.id, row.atMs)
         case .show: acts.show(row.id)
         case .uncover: acts.uncover(row.id)
+        case .unlock: acts.unlockRow(row.id)
         case .failed(let kind): acts.act(kind, on: row)
         case .openPicture(let number): acts.openPicture(FilePlace(message: row.id, number: number))
         case .openFile(let file): acts.tapFile(FilePlace(message: row.id, number: file.number))

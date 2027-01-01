@@ -16,6 +16,7 @@ struct RoomCollection: UIViewControllerRepresentable, Unprinted {
     var avatars: AvatarSource?
     let rooms: RoomListModel
     let retry: @MainActor () -> Void
+    var keys = KeysActs()
     /// A tap on a line. It decides itself whether the list is in front.
     let act: @MainActor (RoomItem) -> Void
 
@@ -38,6 +39,7 @@ enum RoomCollectionLine: PlacedLine {
     var id: String {
         switch self {
         case .head(.strip): "h:strip"
+        case .head(.encryption): "h:encryption"
         case .head(.secrets): "h:secrets"
         case .item(let item): item.id
         }
@@ -92,7 +94,12 @@ final class RoomCollectionController: PlacedListController<RoomCollectionLine> {
             Group {
                 switch line {
                 case .head(let head):
-                    HeadLineView(line: head) { [weak self] in self?.shown.retry() }
+                    HeadLineView(
+                        line: head, retry: { [weak self] in self?.shown.retry() },
+                        keys: KeysActs(
+                            open: { [weak self] in self?.shown.keys.open() },
+                            retry: { [weak self] in self?.shown.keys.retry() },
+                            later: { [weak self] in self?.shown.keys.later() }))
                 case .item(let item):
                     RoomLine(item: item, drawing: shown.drawing) { [weak self] in self?.act(line.id) }
                 }

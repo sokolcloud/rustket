@@ -11,6 +11,8 @@ public struct RowAction: Equatable, Sendable, Unprinted {
         case show
         /// Shows the row's spoilers.
         case uncover
+        /// Opens the page for the encryption password.
+        case unlock
         /// Opens its thread, at this message when it is a reply: `AppModel.openThread(of:in:)`.
         case openThread
         /// Of a message that did not go out.
@@ -65,8 +67,8 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
 
     public var label: String { lines.joined(separator: "\n") }
 
-    /// What a double tap on the row does: it shows what is collapsed or covered. Nil: nothing.
-    public var shows: RowAction.Kind? { actions.last { $0.kind == .show || $0.kind == .uncover }?.kind }
+    /// What a double tap on the row does: it shows what is collapsed or covered, or leads to the password. Nil: nothing.
+    public var shows: RowAction.Kind? { actions.last { [.show, .uncover, .unlock].contains($0.kind) }?.kind }
 
     /// The most links, quotes and mentions that become actions.
     static let maxLinks = 50
@@ -166,6 +168,7 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
         private var pictures: [(number: Int, name: String)] = []
         private var isInQuote = false
         private var shows: String?
+        private var unlock: String?
         private var isCovered = false
         private var failed: [FailedAction] = []
         private var thread: String?
@@ -178,7 +181,8 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
             // While something is covered a tap anywhere shows it, on a quote too.
             let ways = Way.named(links.filter { !isCovered || !$0.isQuote })
             // First what the person has to decide.
-            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) } + opened + files + chosen + ways
+            return failed.map { RowAction(name: $0.name, kind: .failed($0.kind)) }
+                + (unlock.map { [RowAction(name: $0, kind: .unlock)] } ?? []) + opened + files + chosen + ways
                 + (thread.map { [RowAction(name: $0, kind: .openThread)] } ?? [])
                 + (shows.map { [RowAction(name: $0, kind: .show)] } ?? [])
                 + (isCovered ? [RowAction(name: spoiler, kind: .uncover)] : []) + card
@@ -237,7 +241,9 @@ public struct RowSpoken: Equatable, Sendable, Unprinted {
                 add(line.text)
                 shows = line.show
             case .text(let text): add(text.blocks)
-            case .placeholder(let placeholder): add(placeholder.text)
+            case .placeholder(let placeholder):
+                add(placeholder.text)
+                unlock = placeholder.unlock
             case .attachments(let nodes): for node in nodes { add(node) }
             case .reactions(let reactions): add(reactions.chips.map(reaction) + [reactions.more])
             case .thread(let line):

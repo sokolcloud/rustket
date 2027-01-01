@@ -101,6 +101,11 @@ final class MockServer: Sendable {
     /// New connections are dropped, or accepted again; live sockets stay.
     func refuse(_ on: Bool) async throws { let _: Nothing = try await ask("POST", "refuse", "&on=\(on)") }
 
+    /// A setting of the server, which its clients hear of.
+    func set(_ key: String, _ value: String) async throws {
+        let _: Nothing = try await ask("POST", "setting", "&key=\(key)&value=\(value)")
+    }
+
     /// The token is no longer valid; a live session notices only after `kill()`.
     func revoke() async throws { let _: Nothing = try await ask("POST", "revoke") }
 
@@ -117,6 +122,9 @@ final class MockServer: Sendable {
         case people, roles, member, ignore, block, create, hide, report
         /// The two steps of an upload: the bytes, and the message.
         case media, confirm
+        /// Of the encryption keys: the pair is read, the rooms' keys are asked for or handed on.
+        case fetchKeys = "fetch-keys"
+        case roomKeys = "room-keys"
     }
     enum Answer: String {
         case ok, hold, cut, error
@@ -227,6 +235,18 @@ final class MockServer: Sendable {
     func uploads() async throws -> [Upload] {
         let all: Uploads = try await ask("GET", "uploads")
         return all.uploads
+    }
+
+    /// What came readable into a room that was encrypted then.
+    struct Plain: Decodable, Equatable, Sendable {
+        var (sends, edits, files) = (0, 0, 0)
+    }
+
+    func plain() async throws -> Plain { try await ask("GET", "plain") }
+
+    /// The key of a room that waits for one.
+    func offerKey(_ rid: String) async throws {
+        let _: Nothing = try await ask("POST", "roomKey", "&how=offer&rid=\(rid)")
     }
 
     enum RoomState: String { case ro, archived, muted, encrypted }

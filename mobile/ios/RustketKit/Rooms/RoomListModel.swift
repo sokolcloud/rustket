@@ -26,6 +26,8 @@ public final class RoomListModel {
     public private(set) var outcome: SearchOutcome?
     /// Whether the line about secrets that are only in memory stands above the rooms.
     public private(set) var showsSecretsInMemory = false
+    /// What stands above the rooms about the encryption keys.
+    public private(set) var banner: EncryptionBanner?
     /// The room whose page is open, as the list had it last.
     private var openRow: RoomRow?
 
@@ -35,6 +37,7 @@ public final class RoomListModel {
     /// The snapshot is held, not what is drawn: a fold shows at once and lets no newer list in.
     @ObservationIgnored private var hold = ListHold(RoomListSnapshot.none)
     @ObservationIgnored private var secrets = ListHold(false)
+    @ObservationIgnored private var banners = ListHold<EncryptionBanner?>(nil)
     @ObservationIgnored private var isTouched = false
     @ObservationIgnored private var isMoving = false
     @ObservationIgnored private var folds = FoldMemory()
@@ -133,6 +136,9 @@ public final class RoomListModel {
         if secrets.offer(secretsInMemory) { drawSecrets() }
     }
 
+    /// The same for what is told of the encryption keys, and whether its button takes a tap.
+    public func offer(banner: EncryptionBanner?) { if banners.offer(banner) { drawBanner() } }
+
     /// They have the mark of a draft, also where the core knows of none. No line moves by it, so it waits for nothing.
     func offer(texts: Set<String>) {
         guard texts != self.texts else { return }
@@ -230,12 +236,15 @@ public final class RoomListModel {
         guard held != hold.isHeld else { return }
         if hold.hold(held) { draw() }
         if secrets.hold(held) { drawSecrets() }
+        if banners.hold(held) { drawBanner() }
         strip.hold(held)
     }
 
     private func drawSecrets() {
         if showsSecretsInMemory != secrets.shown { showsSecretsInMemory = secrets.shown }
     }
+
+    private func drawBanner() { if banner != banners.shown { banner = banners.shown } }
 
     private func draw() {
         shown = RoomListView(hold.shown, folded: isSearched(hold.shown) ? searchFolds : folds.folded, texts: texts)

@@ -67,7 +67,9 @@ extension TimelineController {
         cellsDrawn += 1
         cell.holds = (id, message(id)?.face.pictures.count ?? 0)
         cell.light(id == lit)
-        if id == Self.endId, let first = end?.first { return cell.show(RoomEndLine(end: first), texts: drawing.texts) }
+        if id == Self.endId, let first = end?.first {
+            return cell.show(RoomEndLine(end: first, unlock: drawing.acts.unlock), texts: drawing.texts)
+        }
         if id == Self.noteId, let note = end?.more { return cell.show(RoomNoteLine(note: note), texts: drawing.texts) }
         cell.show(layout.table.index(of: id).map { layout.table.lines[$0] }, shown?.item(id), drawing)
     }

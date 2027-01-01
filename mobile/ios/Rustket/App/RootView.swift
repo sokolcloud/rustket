@@ -36,11 +36,14 @@ struct RootView: View {
 struct ScreenView: View {
     let app: AppModel
     let pictures: PictureLoaders
+
+    @Environment(\.texts) private var texts
     /// How often "Retry" was tapped on a screen that it may lead back to: the start's, or an account's
     /// that failed or waits.
     @State private var retries = 0
     /// A new screen came under the sign-in window: VoiceOver hears of it when the window is gone.
     @State private var unsaid = false
+    @State private var keysStop = KeysStop()
 
     private struct Seen: Equatable {
         let place: SpokenRules.Place
@@ -91,8 +94,14 @@ struct ScreenView: View {
             app.memoryIsShort()
             pictures.empty()
         }
+        .environment(keysStop)
         .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp || app.isRoomCovered))
         .environment(\.showsMessage) { [weak app] in app?.show($0) }
+        .background {
+            KeysOverPage(app: app, texts: texts, stop: keysStop, number: app.unlocking?.number)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
         .modifier(LeaveDialogs(app: app))
         .modifier(LinkWarningDialog(app: app))
     }

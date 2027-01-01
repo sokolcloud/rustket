@@ -180,16 +180,10 @@ extension Walk {
         try await expectWithoutField("the room is closed", keeps: text)
     }
 
-    /// The question's words and the note behind them: that the text stays only until the app is closed, or, of a room
-    /// with `locked` messages, that they come later; at the largest text the question goes before that one.
-    func needQuestion(keeps text: String?, locked: Bool = false) async throws {
+    /// The question's words and the note behind them: that the text stays only until the app is closed.
+    func needQuestion(keeps text: String?) async throws {
         let sentence = try words("e2e.ask_room_off")
-        var note = ""
-        if text != nil {
-            note = try words("mobile.composer.kept_until_closed")
-        } else if locked, !isLargest {
-            note = try words("mobile.room.encryption_later")
-        }
+        let note = text == nil ? "" : try words("mobile.composer.kept_until_closed")
         try await need("no question, or another note behind it") {
             guard element("composer.question").exists else { return false }
             let label = element("composer.question").label

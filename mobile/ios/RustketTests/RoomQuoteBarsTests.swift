@@ -270,9 +270,16 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
 
     /// To the next bar, else the one before, else the line, else "Send". Never to the field.
     func testWhereVoiceOverGoesAfterARemoval() async throws {
-        let locked = Records.message("30", at: 30_000, body: .encrypted(reason: .locked))
         for hasLine in [true, false] {
-            try await begin(Records.timeline(rows(0..<30) + (hasLine ? [locked] : [])))
+            try await begin()
+            if hasLine {
+                // Of an encrypted room, as the list says: what is typed goes with the app.
+                let row = Records.row(RoomStage.rid, marks: [.encrypted])
+                stage.account.set(Records.list(9, loaded: true, Records.section("all", row)))
+                try stage.account.publish()
+                field.insertText("so")
+                try await waitUntil("the line") { self.part("composer.line") != nil }
+            }
             try await quote(29, 28, 27)
             var heard: [UIView] = []
             Say.heard = { heard.append($0) }

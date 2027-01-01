@@ -7,12 +7,17 @@ import XCTest
 /// What the shared table does not hold.
 final class ListRulesTests: XCTestCase {
     func testTheHeadHasTheStripOnlyAtLargeText() {
-        XCTAssertEqual(ListRules.head(memoryOnly: false, strip: false, large: true), [])
-        XCTAssertEqual(ListRules.head(memoryOnly: false, strip: true, large: false), [])
-        XCTAssertEqual(ListRules.head(memoryOnly: false, strip: true, large: true), [.strip])
-        XCTAssertEqual(ListRules.head(memoryOnly: true, strip: true, large: false), [.secrets])
-        XCTAssertEqual(ListRules.head(memoryOnly: true, strip: false, large: true), [.secrets])
-        XCTAssertEqual(ListRules.head(memoryOnly: true, strip: true, large: true), [.strip, .secrets])
+        XCTAssertEqual(ListRules.head(memoryOnly: false, strip: false, encryption: false, large: true), [])
+        XCTAssertEqual(ListRules.head(memoryOnly: false, strip: true, encryption: false, large: false), [])
+        XCTAssertEqual(ListRules.head(memoryOnly: false, strip: true, encryption: false, large: true), [.strip])
+        XCTAssertEqual(ListRules.head(memoryOnly: true, strip: true, encryption: false, large: false), [.secrets])
+        XCTAssertEqual(ListRules.head(memoryOnly: true, strip: false, encryption: false, large: true), [.secrets])
+        XCTAssertEqual(
+            ListRules.head(memoryOnly: true, strip: true, encryption: false, large: true), [.strip, .secrets])
+        XCTAssertEqual(ListRules.head(memoryOnly: false, strip: true, encryption: true, large: false), [.encryption])
+        XCTAssertEqual(
+            ListRules.head(memoryOnly: true, strip: true, encryption: true, large: true),
+            [.strip, .encryption, .secrets])
     }
 
     func testSavedDataShowsItsTimeTodayAndItsDateOnAnotherDay() throws {

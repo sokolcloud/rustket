@@ -48,6 +48,9 @@ final class TimelineActs {
     var showWho: (String) -> Void = { _ in }
     /// The card of somebody whom a message names, from its row.
     var person: (PersonAsk, String) -> Void = { _, _ in }
+    /// Opens the page for the encryption password, and the same from a message, by its id.
+    var unlock: () -> Void = {}
+    var unlockRow: (String) -> Void = { _ in }
     /// The card of the other one of a direct message, and how VoiceOver comes back.
     var partner: (@escaping @MainActor () -> Void) -> Void = { _ in }
     /// The same two of a message whose line has gone: whether it was deleted, or is only not loaded any more.

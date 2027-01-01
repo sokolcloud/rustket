@@ -28,6 +28,7 @@ public final class AccountModel: Identifiable {
 
     /// The card of a person and the report.
     public let people: People
+    public let encryption: EncryptionModel
 
     @ObservationIgnored private let composers: Composers
     @ObservationIgnored private let leftRooms: LeftRooms
@@ -48,6 +49,7 @@ public final class AccountModel: Identifiable {
     @ObservationIgnored private let tell: @MainActor (LocalizedText) -> Void
     @ObservationIgnored private let onUnseen: @MainActor () -> Void
     @ObservationIgnored private let notifies: @MainActor () -> Bool
+    @ObservationIgnored private let onKeys: @MainActor () -> Void
     @ObservationIgnored private let log: @Sendable (String) -> Void
     /// Nil once closed: the core ends only with its last reference.
     @ObservationIgnored private var calls: (any AccountCalls)?
@@ -72,7 +74,7 @@ public final class AccountModel: Identifiable {
     /// `named`: a room's name for a sentence that can stand over another workspace; `onUnseen`: a room that was before
     /// the person's eyes is not any more, and what is taken away for a room that is seen has to know it now;
     /// `onUploadFailed`: files were not sent there;
-    /// `notifies`: the phone shows the notifications that servers send.
+    /// `notifies`: the phone shows the notifications that servers send; `onKeys`: its encryption keys stand otherwise.
     init(
         calls: any AccountCalls, tracker: CallTracker, browser: BrowserDriver, clock: ModelClock = .system,
         sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
@@ -94,6 +96,7 @@ public final class AccountModel: Identifiable {
         onUploadFailed: @escaping @MainActor (Chat) -> Void = { _ in },
         onUnseen: @escaping @MainActor () -> Void = {},
         notifies: @escaping @MainActor () -> Bool = { false },
+        onKeys: @escaping @MainActor () -> Void = {},
         log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
@@ -134,6 +137,7 @@ public final class AccountModel: Identifiable {
             downloads: Downloads(calls: calls, tracker: tracker, clock: clock, disk: disk, log: log),
             copies: SharedCopies(disk), disk: disk, sounds: sounds ?? SoundModel(nil), outgoing: outgoing)
         people = People(calls: PersonCalls(calls, tracker: tracker), clock: clock, log: log)
+        encryption = EncryptionModel(calls: calls, tracker: tracker, clock: clock, tell: tell, log: log)
         self.isOnTop = isOnTop
         self.areThreadsOnTop = areThreadsOnTop
         self.named = named
@@ -143,7 +147,7 @@ public final class AccountModel: Identifiable {
         self.onSignedIn = onSignedIn
         self.tell = tell
         self.onUnseen = onUnseen
-        self.notifies = notifies
+        (self.notifies, self.onKeys) = (notifies, onKeys)
         self.log = log
         id = calls.serverId()
         info = calls.info()
@@ -169,6 +173,8 @@ public final class AccountModel: Identifiable {
             tell: tell, log: log)
         owner.account = self
         changes.told = { [weak self] in self?.changed($0) }
+        encryption.readState = { [weak self] in self?.readState() }
+        encryption.onChange = { [weak self] in self?.onKeys() }
         people.tell = { [weak self] in self?.tells($0, of: $1?.chat, named: $1?.name) }
         let feed = AccountFeed(
             calls: calls,
@@ -363,7 +369,8 @@ public final class AccountModel: Identifiable {
             lostByLeft: { [weak leftRooms] in leftRooms?.end(ofGone: chat) },
             isThreadOnTop: { [isOnTop] in isOnTop(Chat(rid: chat.rid, thread: $0)) },
             threadIsGone: { [weak composers] in composers?.threadIsGone(chat) }, elsewhere: elsewhere,
-            isUnderPerson: { [weak people] in people?.over != nil })
+            isUnderPerson: { [weak people, weak encryption] in people?.over != nil || encryption?.page != nil },
+            keys: { [weak encryption] in encryption?.now ?? KeysNow() })
         let desk = composers.desk(chat)
         let onGone = { [outgoing = files.outgoing] in
             outgoing.roomIsGone(chat.rid)
@@ -465,6 +472,7 @@ public final class AccountModel: Identifiable {
         case .sessionEnded: composers.sessionEnded()
         case .closed: composers.close()
         }
+        if case .closed = end { encryption.close() } else { encryption.drop() }
         leftRooms.drop()
         files.copies.drop()
         files.sounds.stop(account: files.id)
@@ -548,6 +556,7 @@ public final class AccountModel: Identifiable {
         if inFront { askForCut() } else { rooms.letGo() }
         composers.scene(inFront: inFront)
         strip.scene(inFront: inFront)
+        encryption.scene(inFront: inFront)
     }
 
     /// Whether an encryption password that leaving would delete was not saved yet.
@@ -590,6 +599,8 @@ public final class AccountModel: Identifiable {
             end(.sessionEnded)
             onLeft()
         }
+        if session == .entered { encryption.drop() }
+        encryption.take(state)
         if session == .entered || session == .replaced {
             composers.entered()
             underWay = nil

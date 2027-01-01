@@ -17,6 +17,7 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
         switch header.send {
         // The person's rights come first, also in an encrypted room.
         case .notJoined, .archived, .muted, .readOnly, .youBlocked, .blockedByPartner: return closed(by: header.send)
+        case .encryptionRequired(.locked): return closed(by: header.send)
         // Stricter than the facade, which would encrypt or, where the server allows it, send plain text.
         case _ where header.encryption.encrypted: return .closed(L10n.mobile_room_no_encrypted_writing)
         case .encryptionRequired: return closed(by: header.send)
@@ -96,8 +97,6 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
         case kept
         /// A message before it is on its way, or not confirmed.
         case waiting
-        /// Some messages of the room cannot be read here.
-        case locked
     }
 
     public let kind: Kind
@@ -105,7 +104,7 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
 
     /// Nil also while nothing is known of the room: the words go by it.
     @MainActor
-    static func of(_ composer: ComposerModel, header: RoomHeader?, hasLocked: Bool) -> ComposerNote? {
+    static func of(_ composer: ComposerModel, header: RoomHeader?) -> ComposerNote? {
         guard let header, ComposerLine.of(header) != .unknown else { return nil }
         if let error = composer.error { return ComposerNote(kind: .error, text: error) }
         if composer.state == .loading {
@@ -116,28 +115,40 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
             let isEncrypted = header.encryption.encrypted
             return ComposerNote(kind: .kept, text: isEncrypted ? kept : L10n.mobile_composer_kept_until_closed)
         }
-        if let waits = composer.note { return ComposerNote(kind: .waiting, text: waits) }
-        return hasLocked ? ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later) : nil
+        return composer.note.map { ComposerNote(kind: .waiting, text: $0) }
     }
 
     /// The same of an edit that is open.
     @MainActor
-    static func of(_ edit: MessageEdit, header: RoomHeader?, hasLocked: Bool) -> ComposerNote? {
+    static func of(_ edit: MessageEdit, header: RoomHeader?) -> ComposerNote? {
         guard let header, ComposerLine.of(header) != .unknown else { return nil }
         if let error = edit.error { return ComposerNote(kind: .error, text: error) }
         if let kept = edit.keptNote {
             let isEncrypted = header.encryption.encrypted
             return ComposerNote(kind: .kept, text: isEncrypted ? kept : L10n.mobile_composer_kept_until_closed)
         }
-        return hasLocked ? ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later) : nil
+        return nil
+    }
+}
+
+extension ComposerLine {
+    /// What a tap on the line opens, `state` being that of the account's keys. Nil: nothing.
+    public static func opens(_ header: RoomHeader?, _ state: Encryption) -> EncryptionPage? {
+        guard let header, case .encryptionRequired(let block) = header.send else { return nil }
+        return EncryptionRules.opens(block, in: state)
+    }
+
+    @MainActor
+    public static func opens(_ header: RoomHeader?, _ keys: EncryptionModel) -> EncryptionPage? {
+        opens(header, keys.settled)
     }
 }
 
 extension RoomModel {
     public var composerNote: ComposerNote? {
         writing.edit.isOpen
-            ? ComposerNote.of(writing.edit, header: header, hasLocked: hasLocked)
-            : ComposerNote.of(writing.composer, header: header, hasLocked: hasLocked)
+            ? ComposerNote.of(writing.edit, header: header)
+            : ComposerNote.of(writing.composer, header: header)
     }
 
     /// What stands behind why nobody can write. Nil also when it says the same: why a text came back may be that.
@@ -147,7 +158,7 @@ extension RoomModel {
 }
 
 /// When a note is told by ear: once each time it comes, but that the text goes with the app once as long as that is so,
-/// not with each new text. An error is told with its failure, and of locked messages the rows tell.
+/// not with each new text. An error is told with its failure.
 public struct NoteEar: Unprinted {
     private var last: ComposerNote?
     private var isLoading = false

@@ -21,7 +21,9 @@ struct RoomListScreen: View {
     var body: some View {
         let isLarge = textSize.isAccessibilitySize
         let hasStrip = account.strip.isShown
-        let head = ListRules.head(memoryOnly: account.rooms.showsSecretsInMemory, strip: hasStrip, large: isLarge)
+        let head = ListRules.head(
+            memoryOnly: account.rooms.showsSecretsInMemory, strip: hasStrip, encryption: account.rooms.banner != nil,
+            large: isLarge)
         // The strip lies over the area, and what it covers does not count as seen: no row moves when it comes.
         let covered = hasStrip && !isLarge ? stripHeight : 0
         area(head, covered: covered)
@@ -51,6 +53,7 @@ struct RoomListScreen: View {
             .onChange(of: app.showsSecretsInMemory, initial: true) { _, isInMemory in
                 account.rooms.offer(secretsInMemory: isInMemory)
             }
+            .onChange(of: account.encryption.banner, initial: true) { account.rooms.offer(banner: $1) }
             .task(id: phase) {
                 guard phase == .active else { return }
                 while !Task.isCancelled {
@@ -65,16 +68,16 @@ struct RoomListScreen: View {
         switch account.rooms.content {
         case .rooms:
             RoomCollection(
-                head: head.map(line), items: account.rooms.shown.items,
+                head: head.compactMap(line), items: account.rooms.shown.items,
                 drawing: RowDrawing(
                     now: now, formats: RoomFormats(texts.language, zone: RowClock.zone),
                     presence: account.showsPresence),
                 covered: covered, coveredBelow: lowerBars?.message ?? 0, texts: texts, avatars: avatars,
-                rooms: account.rooms, retry: retry, act: act
+                rooms: account.rooms, retry: retry, keys: keys, act: act
             )
             .ignoresSafeArea()
         case .searching:
-            WithoutRooms(head: head.map(line), covered: covered, retry: retry) {
+            WithoutRooms(head: head.compactMap(line), covered: covered, retry: retry, keys: keys) {
                 SearchingBar(waits: account.strip.isShown)
                     .accessibilityLabel(Text(verbatim: texts.resolve(L10n.sidebar_thread_loading)))
                     .accessibilityIdentifier("rooms.searching")
@@ -82,7 +85,7 @@ struct RoomListScreen: View {
             }
             .onHold { account.rooms.touch($0) }
         case .loading:
-            WithoutRooms(head: head.map(line), covered: covered, retry: retry) {
+            WithoutRooms(head: head.compactMap(line), covered: covered, retry: retry, keys: keys) {
                 VStack(spacing: 16) {
                     ProgressView()
                         .controlSize(.large)
@@ -102,7 +105,7 @@ struct RoomListScreen: View {
     }
 
     private func nothing(_ sentence: LocalizedText, _ id: String, _ head: [HeadPart], covered: CGFloat) -> some View {
-        WithoutRooms(head: head.map(line), covered: covered, retry: retry) {
+        WithoutRooms(head: head.compactMap(line), covered: covered, retry: retry, keys: keys) {
             Text(verbatim: texts.resolve(sentence))
                 .foregroundStyle(Color(.secondaryText))
                 .accessibilityIdentifier(id)
@@ -113,11 +116,19 @@ struct RoomListScreen: View {
 
     private var isCovered: Bool { !app.showsRooms(of: account.id) || isDisplayOpen }
 
-    private func line(_ part: HeadPart) -> HeadLine {
+    private func line(_ part: HeadPart) -> HeadLine? {
         switch part {
         case .strip: return .strip(account.stripLines(in: texts.language))
+        case .encryption: return account.rooms.banner.map(HeadLine.encryption)
         case .secrets: return .secrets
         }
+    }
+
+    private var keys: KeysActs {
+        KeysActs(
+            open: { [app, id = account.id] in app.openKeys(of: id) },
+            retry: { [keys = account.encryption] in keys.retry() },
+            later: { [keys = account.encryption] in keys.later() })
     }
 
     private func retry() { account.retryConnection(in: texts) }
@@ -240,13 +251,14 @@ private struct WithoutRooms<Content: View>: View, Unprinted {
     let head: [HeadLine]
     let covered: CGFloat
     let retry: () -> Void
+    let keys: KeysActs
     @ViewBuilder let content: Content
 
     var body: some View {
         GeometryReader { area in
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(head) { HeadLineView(line: $0, retry: retry) }
+                    ForEach(head) { HeadLineView(line: $0, retry: retry, keys: keys) }
                     content
                 }
                 .frame(minHeight: max(0, area.size.height - covered))
@@ -260,11 +272,13 @@ private struct WithoutRooms<Content: View>: View, Unprinted {
 /// What can stand above the rooms, scrolling with them.
 enum HeadLine: Equatable, Identifiable, Unprinted {
     case strip([StatusLine])
+    case encryption(EncryptionBanner)
     case secrets
 
     var id: HeadPart {
         switch self {
         case .strip: return .strip
+        case .encryption: return .encryption
         case .secrets: return .secrets
         }
     }
@@ -273,6 +287,7 @@ enum HeadLine: Equatable, Identifiable, Unprinted {
 struct HeadLineView: View, Unprinted {
     let line: HeadLine
     let retry: () -> Void
+    var keys = KeysActs()
 
     var body: some View {
         switch line {
@@ -287,6 +302,8 @@ struct HeadLineView: View, Unprinted {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
+        case .encryption(let banner):
+            EncryptionBannerView(banner: banner, acts: keys)
         case .secrets:
             SecretsInMemoryLine(identifier: "rooms.secrets")
                 .frame(maxWidth: .infinity, alignment: .leading)

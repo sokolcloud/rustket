@@ -81,6 +81,18 @@ final class RoomSecretsTests: XCTestCase {
         rooms.offer(secretsInMemory: false)
         rooms.touch(false)
         XCTAssertFalse(rooms.showsSecretsInMemory)
+        // What is told of the encryption keys waits as well.
+        let banner = EncryptionBanner(text: L10n.e2e_banner_enter_password)
+        rooms.touch(true)
+        rooms.offer(banner: banner)
+        XCTAssertNil(rooms.banner)
+        rooms.touch(false)
+        XCTAssertEqual(rooms.banner, banner)
+        rooms.scroll(true)
+        rooms.offer(banner: nil)
+        XCTAssertEqual(rooms.banner, banner)
+        rooms.scroll(false)
+        XCTAssertNil(rooms.banner)
         // The end of the touch is never told.
         rooms.touch(true)
         rooms.offer(secretsInMemory: true)

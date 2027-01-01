@@ -32,6 +32,8 @@ private enum ViewSourceRules {
     static let textPage = "Rustket/Timeline/TextPage.swift"
     /// The only other field: that of a report. It never opens the keyboard by itself.
     static let reportField = "Rustket/People/ReportField.swift"
+    /// The only field of UIKit's for one line: that of a password. A tap on its row opens the keyboard.
+    static let secretField = "Rustket/Encryption/SecretField.swift"
     /// The only file with a font that does not grow: an avatar's letter fills a picture of a fixed size.
     static let avatar = "Rustket/Screens/Avatar.swift"
 
@@ -141,9 +143,12 @@ private enum ViewSourceRules {
                 file == reportField
                 || file == textPage && code.contains("isEditable = false") && !code.contains("isEditable = true")
             forbid(
-                hasView ? #/\bUITextField\b/# : #/\bUITextView\b|\bUITextField\b/#,
+                file == secretField
+                    ? #/\bUITextView\b/# : hasView ? #/\bUITextField\b/# : #/\bUITextView\b|\bUITextField\b/#,
                 "a field outside MessageField.swift")
-            forbid(#/\bbecomeFirstResponder\b/#, "the keyboard opened without a tap")
+            if file != secretField {
+                forbid(#/\bbecomeFirstResponder\b/#, "the keyboard opened without a tap")
+            }
         }
         // Asked for once, it gives the field the old text system for good.
         forbid(#/\.\s*layoutManager\b/#, "the old text system")

@@ -39,6 +39,7 @@ struct RoomPage: View, Unprinted {
     @Environment(\.openURL) private var openURL
     @Environment(LowerBars.self) private var lowerBars: LowerBars?
     @Environment(PersonStop.self) private var stop: PersonStop?
+    @Environment(KeysStop.self) private var keysStop: KeysStop?
     @ScaledMetric(relativeTo: .body) private var row = LayoutRules.row
     @State private var acts = TimelineActs()
     @State private var opener = LinkOpener()
@@ -63,9 +64,9 @@ struct RoomPage: View, Unprinted {
         let _ = (changes, phase)
         let isLarge = textSize.isAccessibilitySize
         let formats = RoomFormats(texts.language, zone: RowClock.zone, phone: RowClock.region)
-        let place = RoomArea(model)
-        let note = place == .list ? EncryptionNote(model.header) : nil
-        let end = isLarge ? RoomEnd.of(model, note: note) : nil
+        let place = RoomArea(model, account.encryption)
+        let note = place == .list ? EncryptionNote(model.header, account.encryption) : nil
+        let end = isLarge ? RoomEnd.of(model, note: note, account.encryption) : nil
         let hasStrip = account.strip.isShown
         // Nothing is read, and nothing can be marked, in a room that is only looked at.
         let bar = place == .list && model.header?.send != .notJoined ? model.reading.bar : nil
@@ -114,7 +115,7 @@ struct RoomPage: View, Unprinted {
                         .accessibilitySortPriority(4)
                     }
                     if let note, !isLarge {
-                        EncryptionStrip(note: note)
+                        EncryptionStrip(note: note, unlock: acts.unlock)
                             .optionalLine(isShown: shown[2], height: $noteHeight)
                             .accessibilitySortPriority(3)
                     }
@@ -311,13 +312,14 @@ struct RoomPage: View, Unprinted {
             model: model, list: list,
             drawing: TimelineDrawing(
                 texts: texts, formats: formats, avatars: avatars, pictures: pictures, acts: acts),
-            value: ComposerValue(model, isLarge: isLarge, hasList: list != nil, in: texts, sizes: sizes),
+            value: ComposerValue(
+                model, isLarge: isLarge, hasList: list != nil, keys: account.encryption, in: texts, sizes: sizes),
             tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long),
             over: [
                 model.over?.number, model.viewer?.number, model.files.handed?.number, model.sheet.isOpen ? 1 : nil,
                 model.isUnderPage ? 1 : nil,
             ],
-            sizes: sizes,
+            sizes: sizes, opensKeys: account.encryption.opensRooms,
             top: top, bottom: bottom
         ) { [place = $composer] in
             place.wrappedValue = $0
@@ -357,6 +359,12 @@ struct RoomPage: View, Unprinted {
             if model.isUnderPerson { stop?.back = back }
         } openSettings: { [openURL] in
             if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
+        } unlock: { [app, keysStop, weak model] back in
+            guard let model else { return false }
+            app.openKeys(in: model)
+            guard app.keysPage != nil else { return false }
+            keysStop?.back = back
+            return true
         }
     }
 
@@ -373,7 +381,7 @@ struct RoomPage: View, Unprinted {
         case .closed(let sentence), .unreadable(let sentence):
             grey(sentence)
         case .locked(let note):
-            EncryptionPanel(note: note)
+            EncryptionPanel(note: note, unlock: acts.unlock)
         case .empty:
             grey(L10n.room_timeline_empty_title)
         case .loading, .list:
@@ -400,7 +408,6 @@ struct RowsLook: Equatable {
     private let language: TextLanguage
     private let formats: RoomFormats
     private let me: String?
-    private let asksPassword: Bool
     private let day: Date
 
     @MainActor
@@ -409,17 +416,14 @@ struct RowsLook: Equatable {
         calendar.timeZone = RowClock.zone
         (language, self.formats) = (texts.language, formats)
         me = account.state.me?.username ?? account.info.username
-        asksPassword = account.state.encryption.asksPassword
         day = calendar.startOfDay(for: RowClock.now)
     }
 
     func setting(_ texts: Texts) -> TimelineSetting {
-        let (rows, me, asksPassword) = (formats.rows, me, asksPassword)
+        let (rows, me) = (formats.rows, me)
         return TimelineSetting(
             zone: RowClock.zone, now: { RowClock.now },
-            rows: {
-                RowContext($0, formats: rows, texts: texts, me: me, now: RowClock.now, asksPassword: asksPassword)
-            })
+            rows: { RowContext($0, formats: rows, texts: texts, me: me, now: RowClock.now) })
     }
 }
 

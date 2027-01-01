@@ -32,10 +32,11 @@ enum RowRecords {
         now: Int64 = at, send: SendAvailability = .allowed, encrypted: Bool = false,
         canReact: Bool = true, key: RoomKeyState = .off, account: Encryption = .ready
     ) -> RowContext {
-        RowContext(
+        var context = RowContext(
             header(body: body, send: send, encrypted: encrypted, canReact: canReact, key: key), formats: formats,
-            texts: texts, me: me, now: Date(timeIntervalSince1970: Double(now) / 1000),
-            asksPassword: account.asksPassword)
+            texts: texts, me: me, now: Date(timeIntervalSince1970: Double(now) / 1000))
+        context.keys = account
+        return context
     }
 
     static func author(_ name: String = "Bob", username: String? = "bob", isMe: Bool = false) -> Author {

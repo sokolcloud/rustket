@@ -23,14 +23,13 @@ final class ComposerNoteTests: XCTestCase {
     private let composer = ComposerModel(log: { _ in })
     private let out = Out()
 
-    private func note(_ hasLocked: Bool = true, _ header: RoomHeader? = Records.header()) -> ComposerNote? {
-        ComposerNote.of(composer, header: header, hasLocked: hasLocked)
+    private func note(_ header: RoomHeader? = Records.header()) -> ComposerNote? {
+        ComposerNote.of(composer, header: header)
     }
 
     /// Each one goes in the place of those that come after it.
     func testWhatOneHasToActOnGoesFirst() async {
-        XCTAssertNil(note(false))
-        XCTAssertEqual(note(), ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later))
+        XCTAssertNil(note())
         composer.open(out)
         composer.typed("Walnuts", base: composer.version)
         (out.isBusy, out.isSlow) = (true, true)
@@ -73,13 +72,13 @@ final class ComposerNoteTests: XCTestCase {
             ),
         ]
         for (number, (header, text)) in table.enumerated() {
-            XCTAssertEqual(note(true, header), text.map { ComposerNote(kind: .kept, text: $0) }, "number \(number)")
+            XCTAssertEqual(note(header), text.map { ComposerNote(kind: .kept, text: $0) }, "number \(number)")
         }
         // The sentence of an encrypted room goes before that of a disk that refuses.
         composer.isRefusedByDisk = true
-        XCTAssertEqual(note(true, Records.header(encrypted: true))?.text, L10n.mobile_composer_kept_memory)
+        XCTAssertEqual(note(Records.header(encrypted: true))?.text, L10n.mobile_composer_kept_memory)
         composer.returns("Pecans", isCertain: true)
-        XCTAssertNil(note(true, nil), "an error before anything is known")
+        XCTAssertNil(note(nil), "an error before anything is known")
     }
 
     // By ear
@@ -144,8 +143,7 @@ final class ComposerNoteTests: XCTestCase {
 
     func testWhatIsSaidElsewhereIsNotSaidHere() async {
         let error = ComposerNote(kind: .error, text: L10n.mobile_composer_came_back)
-        let locked = ComposerNote(kind: .locked, text: L10n.mobile_room_encryption_later)
-        XCTAssertEqual(said([error, locked]), [nil, nil])
+        XCTAssertEqual(said([error]), [nil])
     }
 
     /// It waits for the page to be seen, as long as it stands there.

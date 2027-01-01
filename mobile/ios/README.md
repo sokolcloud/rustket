@@ -15,10 +15,11 @@ a card, and notifications come through the push gateway.
 
 What a person of this version meets and cannot bring to an end:
 
-- **Encrypted rooms.** They open, and their messages stay locked: there is no page for the password. Nobody can
-  write or send a file there while the room encrypts. Both are said in the room.
+- **Writing in encrypted rooms.** Their messages can be read once the encryption password was entered. Nobody can write
+  or send a file there while the room encrypts, which is said in the room.
 - **The encryption password that this phone made.** Signed in with an account that has no keys yet, on a server
-  with encryption on, the core makes keys and a password, which is kept in the keychain and shown nowhere. A
+  with encryption on, the core makes keys and a password, which is kept in the keychain and shown nowhere: "My account"
+  only names it as not saved. A
   sign-out and "Remove workspace" warn that it goes; deleting the app loses it without a word.
 - **A room that one is not in**, reached by a link: it can be read where the server allows it. There is no "Join".
 - **Calls.** The message of a call says that there is one; it can be neither joined nor started.
@@ -735,10 +736,9 @@ there are and what stays in place, the views only draw.
 - The typing line has its height also when nobody types, one line, or two at accessibility sizes on an upright
   phone: no row moves for it. It is not announced.
 - `room.bottom` stands in place of the field and says why nothing can be written (`ComposerLine.closed`), and behind
-  it the note beside what was typed (`ComposerNote`), which can be that encrypted messages cannot be unlocked yet. At
+  it the note beside what was typed (`ComposerNote`). At
   accessibility sizes it stands at the list's end, with the note on encryption, which nobody would see above the oldest
-  message, and the note beside what was typed is a line of its own below it, the list's last one (`room.note`). Beside a
-  field the locked messages are the last choice of `composer.line`, and give way before the list does.
+  message, and the note beside what was typed is a line of its own below it, the list's last one (`room.note`).
 - What this version cannot do stands at the start of the conversation and in "My account".
 - VoiceOver reads the strip, the bar, the note, the messages, the button to the newest, the composer from top to bottom and a
   short message, in this order (`accessibilitySortPriority`): on screen the others lie over the list.
@@ -853,6 +853,7 @@ What the walks find on the pages by its identifier:
 | `rooms.title`, `rooms.display`, `rooms.account`, `workspaces.menu` | the bar of the rooms |
 | `room.<rid>`, `section.<id>`, `rooms.secrets` | the lines of the rooms |
 | `rooms.searching`, `rooms.loading`, `rooms.empty`, `rooms.none` | in place of the rooms |
+| `rooms.keys`, `rooms.keys.act`, `rooms.keys.later` | over the rooms: the banner on the encryption keys, its button and "Later" |
 | `strip.<number>`, `strip.retry` | the strip, over the rooms and over a room |
 | `room.title` | a room's name in the bar; its value: the kind, the marks, the presence. In a direct message it is a button to the card |
 | `room.opening` | the ring before the first messages |
@@ -894,6 +895,10 @@ What the walks find on the pages by its identifier:
 | `button.newest` | the way to the newest message; its label: how many are new |
 | `room.typing` | who is typing; not there while nobody is |
 | `room.bottom` | why nothing can be written, in place of the field; at accessibility sizes a line at the list's end |
+| `timeline.unlock`, `room.unlock` | "Enter password": in the panel or strip over the messages, and beside why nothing can be written |
+| `unlock.sheet`, `unlock.later` | the page for the encryption password, and its "Later" |
+| `unlock.field`, `unlock.show`, `unlock.words`, `unlock.words.hidden` | its field, "Show password", the words that are shown, and what stands there in a recording |
+| `unlock.send`, `unlock.said`, `unlock.cleared`, `unlock.waits`, `keys.insecure` | its button; what went wrong, that the field was emptied, why the button is off, that the server has no HTTPS |
 | `room.note` | at accessibility sizes the note beside what was typed, below `room.bottom` |
 | `composer.field`, `composer.send`, `composer.keyboard` | the row; the last one hides the keyboard and is there with it |
 | `room.attach`, `attach.photos`, `attach.camera`, `attach.files` | the button beside the field, and its menu; no camera on a simulator |
@@ -917,6 +922,7 @@ What the walks find on the pages by its identifier:
 | `thread.replies` | the line with the number of the replies, under the first message; `timeline.retry` and `timeline.older` stand in it as in a room |
 | `row.<message id>.thread`, `row.<message id>.inThread` | the ways to the thread, within a row of the room: "3 replies" under a message, and "Replied in a thread" over a reply |
 | `home.missing` | in "My account": what this version cannot do |
+| `home.keys`, `home.keys.act` | in "My account": the state of the encryption, and its button |
 | `home.notices`, `notices.<n>`, `notices.loading` | the way to the third-party notices in "My account"; their blocks, from 0, and the ring of a file that takes long |
 
 `room.title`, `room.opening`, `room.typing`, `room.bottom` and `room.note` begin like the row of a room: a walk that looks for
@@ -1046,6 +1052,50 @@ the room of its notification. In the background the system shows what comes with
   in memory and removes it in the next one, and never writes it down. Known: when the app ends before that, or the
   notifications are forbidden while it does not run, the server keeps it and goes on sending until Rustket's gateway
   hears from Apple that the token is gone. The phone shows nothing: the app has unregistered.
+
+### The keys of encrypted messages
+
+The core has the keys and opens the messages; the app asks for the password (`RustketKit/Encryption`,
+`Rustket/Encryption`).
+
+- **What is said** is decided by `EncryptionRules` alone, by the tables of `mobile/rules/encryption.json`
+  (`EncryptionTableTests`): the banner over the rooms, the row in "My account", the panel or strip of a room, the words of
+  a locked message, and what a tap opens. `PassphraseToSave` has its row's words, but no banner and no action yet: the
+  reader of the table names that difference.
+- **`EncryptionModel`**, one for each account, keeps the last state that was not `Loading`. The keys are loaded anew
+  after each return of the app, which takes from 60 ms to many seconds: until then everything stays as it was, a tap does
+  nothing, and only after half a second do the buttons look so. `HeldRoom` does the same for the header of a room, the
+  key beside its name and the state of the room's own key included. "Later" takes the banner away until the state is another one; the row in "My account"
+  stays.
+- **"Retry"** takes a tap in every failure, and is off only while a retry of ours runs, as the table has it. After a
+  failure of the server or the network the core tries by itself too, after 5 s, doubling to 5 minutes (`retrying`): a tap
+  takes the place of that wait, and never doubles a try that is under way.
+- **The page** (`UnlockSheet`, `UnlockModel`) is one for the whole app (`AppModel.keysPage`), wherever it was opened: from
+  the banner, "My account", the panel or strip of a room, the line in place of its field, or a locked message, all of
+  which is one place for the finger. In a room it covers what a card covers (`KeysOverPage`). A link or a notification
+  that leads elsewhere takes it away; so does a sign-out. When the keys cannot be loaded while it is open it stays, with
+  what was typed, and says why its button is off. Closed while a password is checked, a short message says how that went,
+  but nothing when the encryption was switched off in that moment.
+- **The state decides how an unlock went** (`UnlockEnd`), not the answer: a session that ends in between answers "not
+  connected" though the keys may be open. When neither tells, the page waits up to 10 s for the next state.
+- **The password** stands in the field, in `Secret` (which prints nothing and is no `String`) and in the call. It goes when
+  the page closes, when it was right or wrong, and when the app goes to the background, which the page says afterwards.
+  - `SecretField` is UIKit's, since SwiftUI's makes a space of a line break at the end of a paste, and drops everything at
+    the first letter after another tap. A paste loses the line breaks at its ends and nothing else. More than 1024
+    UTF-16 units are not taken at all: a password that is cut is a wrong one. It has no content type, so that the system
+    asks nobody to save it.
+  - `SecretWords` shows it. It is taken away at `UIScene.willDeactivateNotification`, before the system takes its picture
+    for the switcher, and stands for a sentence while the screen is recorded or mirrored. Known: a screenshot has it.
+- **The room stays where it was read** when its messages open, which it does in several steps: the strip leaves, the
+  messages wait for the room's key, the texts come. `TimelineController.keeps` holds one line by its upper edge through
+  all of them: the message that was tapped, or the first one that was seen whole when the page was opened by a button.
+  It lets go once no locked message is on screen (`keepsOn`), when the person scrolls, or when the page has gone and
+  nothing opens. A list that stood at its end stays there, unless a message above the newest one was tapped. VoiceOver
+  goes back to the message that opened the page. Known: a room whose key comes from another member while it is read,
+  with no page open, still holds a line anew at each step, and a message that the strip had covered can push down what
+  is read. After other text sizes under the page the line is back where it was; after a phone that was turned there and
+  back it is on screen, but not at the same place.
+- Known: for a moment after a return the core may close messages that were open. The app shows what it says.
 
 ### Writing in a room
 
@@ -1572,7 +1622,7 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   `RoomExit` then looks at the room again.
 - **What a person reads.** One sentence stands over the field, and `ComposerNote` says which when several apply: why the
   last message came back; else that the text stays only until the app is closed (`keptNote`: the room is encrypted, or
-  the disk refuses); else what it waits for; else that the locked messages of the room come later. Where nobody can
+  the disk refuses); else what it waits for. Where nobody can
   write, it stands behind the reason, over the text that was typed (`composer.kept`); at accessibility sizes, where the
   reason stands at the list's end, it is the line below it (`RoomEnd.more`), and the list keeps its room. In a room that
   is not encrypted any more it stands behind the question that asks for a yes to that, at every text size: until the
@@ -1693,7 +1743,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..41> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..42, 44> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1777,6 +1827,8 @@ last is `stuck-<test>`.
 | `39-files-light-en` | light, English, each test on a server of its own: the files of messages: a PDF, a text, a table, one with a long name and a film on the system's pages, a sound in its row, others in the sheet for sharing, an empty one, one that is not there; stopped, failed and asked for again, two at once, how often each was asked for; a sound played, paused, moved, ended by another one, a film and the way out; "Share file" of one and of two; in a thread; a turned phone, a link from outside, a deleted message, signed out by the server |
 | `40-send-light-en` | light, English, each test on a server of its own: files chosen on the system's pages and sent: two photos with words, no place in what arrived; "Cancel" and a finger down on both pages; one that is too large, one of a type that is not taken, one that fails, goes again and is thrown away; a failure told in another room, the question before signing out; the sheet under another room and a thread; in a thread, a pasted picture, a room that takes none; the app put away meanwhile |
 | `41-files-largest-ru` | dark, Russian, the largest text: files in their rows, failed and on their way, a sound that waits, the page of one that cannot be shown, the sheet with one that cannot go, the strip with one on its way and one that has failed; all also on a turned phone |
+| `42-keys-light-en` | light, English: the keys of encrypted messages (below): the page for the password from the banner over the rooms, "My account", a locked message in the middle of a room and the button over the messages; "Later"; a wrong password, the right one, shown, pasted with line breaks around it; the home screen, after which the field is empty; the room stays where it was read; a room whose key comes later; keys that the server does not give, and a return during which it does not answer. Each test ends with a look that nothing went readable into an encrypted room |
+| `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; most also on a turned phone. There is no pass 43 yet |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -1999,6 +2051,8 @@ instead. Nine more have a likely cause, not a proven one:
   | 39 | 71 |
   | 40 | 9 |
   | 41 | 9 |
+  | 42 | 36 |
+  | 44 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that

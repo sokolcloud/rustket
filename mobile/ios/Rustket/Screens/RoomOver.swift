@@ -154,7 +154,7 @@ final class RoomOver {
         opensPerson(ask, message, back)
     }
 
-    private func brings(to line: String) {
+    func brings(to line: String) {
         guard let page, page.viewIfLoaded?.window != nil, model?.isCovered == false, !page.isFieldAwaited,
             let list = page.timeline, let cell = list.cell(list.drawing.acts.back(to: line))
         else { return }

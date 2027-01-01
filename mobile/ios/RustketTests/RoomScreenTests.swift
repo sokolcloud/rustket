@@ -123,7 +123,8 @@ final class RoomScreenTests: XCTestCase {
         stage.account.onOpen { _ in throw FfiError.Internal(reason: "none") }
         stage.app.open(.room(rid: RoomStage.rid))
         try await waitUntil("the failure") {
-            guard case .failed? = self.stage.model.map(RoomArea.init) else { return false }
+            let area = self.stage.model.map { RoomArea($0, self.stage.app.accounts[0].encryption) }
+            guard case .failed? = area else { return false }
             return true
         }
         stage.account.onOpen { _ in }
@@ -138,7 +139,9 @@ final class RoomScreenTests: XCTestCase {
         let room = try await stage.open(Records.timeline(rows(0..<30)))
         try room.end(.signedOut)
         try await waitUntil("the messages are gone") { self.stage.controller == nil }
-        XCTAssertEqual(stage.model.map(RoomArea.init), .closed(L10n.mobile_room_closed_signed_out))
+        XCTAssertEqual(
+            stage.model.map { RoomArea($0, stage.app.accounts[0].encryption) },
+            .closed(L10n.mobile_room_closed_signed_out))
     }
 
     func testARoomThatIsGoneTakesItsPageAway() async throws {

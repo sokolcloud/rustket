@@ -185,6 +185,9 @@ extension Walk {
                 try note(name, type, issue.words, "\(place) (the display's sheet, whole in the picture)")
             } else if issue.type == .textClipped, let part = issue.place, Shown.idsOfClose.contains(part.id) {
                 try note(name, type, issue.words, "\(place) (the sheet's bar, whole in the picture)")
+            } else if issue.type == .textClipped, issue.place?.id == "unlock.field" {
+                // One line, which goes on to the side, as the system's own field for a password.
+                try note(name, type, issue.words, "\(place) (the dots of the password)")
             } else if issue.type == .textClipped, shown.hasMessageSheet {
                 // Whole in the pictures, as in the display's sheet: names, an emoji, the titles of the groups.
                 try note(name, type, issue.words, "\(place) (a message's sheet, whole in the picture)")
@@ -305,6 +308,8 @@ extension Walk {
         "39": 71,
         "40": 9,
         "41": 9,
+        "42": 36,
+        "44": 9,
     ]
 
     /// Over all tests of the pass so far: `audit.txt` outlives each of them, and `walks.sh` empties the folder.
@@ -347,6 +352,7 @@ extension Walk {
         [
             "rooms.title", "room.title", "thread.bar", "thread.bell", "room.threads", "workspaces.menu",
             "rooms.display", "rooms.account", "display.close", "sheet.close", "file.close", "send.cancel",
+            "unlock.later",
         ].contains(part.id)
             || part.id.isEmpty && part.type == .staticText && part.label.count == 1
                 && part.label.allSatisfy(\.isLetter)

@@ -20,7 +20,7 @@ public struct SavedLine: Equatable, Sendable {
 }
 
 /// What can stand above the rooms.
-public enum HeadPart: Hashable, Sendable { case strip, secrets }
+public enum HeadPart: Hashable, Sendable { case strip, encryption, secrets }
 
 public enum ListRules {
     /// `wanted`: the filter the screen asks for, compared trimmed as the core filters.
@@ -71,8 +71,8 @@ public enum ListRules {
 
     /// What stands at the top of the area, first to last. The strip only at accessibility sizes (`large`):
     /// otherwise it is an inset above the list.
-    public static func head(memoryOnly: Bool, strip: Bool, large: Bool) -> [HeadPart] {
-        (strip && large ? [.strip] : []) + (memoryOnly ? [.secrets] : [])
+    public static func head(memoryOnly: Bool, strip: Bool, encryption: Bool, large: Bool) -> [HeadPart] {
+        (strip && large ? [.strip] : []) + (encryption ? [.encryption] : []) + (memoryOnly ? [.secrets] : [])
     }
 }
 

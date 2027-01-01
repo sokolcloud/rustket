@@ -44,6 +44,8 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var codeAnswer: (@Sendable (_ code: String) async throws -> LoginOutcome)?
     private var mailAnswer: (@Sendable () async throws -> Void)?
     private var pendingAnswer: (@Sendable () async throws -> Bool)?
+    private var unlockAnswer: (@Sendable (_ password: String) async throws -> Void)?
+    private var retryAnswer: (@Sendable () async throws -> Void)?
     private var beginAnswer: Begin?
     private var cancelHeld = false
     private var cancelOwed = false
@@ -154,6 +156,19 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     /// Without an answer no encryption password waits.
     func onPending(_ answer: @escaping @Sendable () async throws -> Bool) {
         lock.withLock { pendingAnswer = answer }
+    }
+
+    /// Without an answer every password is right.
+    func onUnlock(_ answer: @escaping @Sendable (_ password: String) async throws -> Void) {
+        lock.withLock { unlockAnswer = answer }
+    }
+
+    /// Without an answer nothing changes.
+    func onKeysRetry(_ answer: @escaping @Sendable () async throws -> Void) { lock.withLock { retryAnswer = answer } }
+
+    /// The next revision of the state, with the keys so.
+    func set(_ encryption: Encryption, insecure: Bool = false) {
+        lock.withLock { shownState = Records.state(shownState, encryption, insecure: insecure) }
     }
 
     /// Without an answer a sign-in by link is pending, at the address `Records.page`.
@@ -307,6 +322,23 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
             return pendingAnswer
         }
         return try await answer?() ?? false
+    }
+
+    func encryptionUnlock(_ password: Secret) async throws {
+        let answer = lock.withLock {
+            madeCalls.append("unlock")
+            return unlockAnswer
+        }
+        if let answer { return try await answer(password.reveal()) }
+        set(.ready)
+    }
+
+    func encryptionRetry() async throws {
+        let answer = lock.withLock {
+            madeCalls.append("retryKeys")
+            return retryAnswer
+        }
+        try await answer?()
     }
 
     func reloadLoginOptions() async throws -> LoginOptions {
