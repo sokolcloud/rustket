@@ -119,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android app: when you come back to the app, an encrypted message that this device
   cannot open keeps its sentence while the keys load. It changed for a moment at every
   return, and what stood below it moved.
+- Android app: a room that asks before a readable text goes out, because Rustket could
+  not read yet which rooms were encrypted, stops asking as soon as it has read that. The
+  question could stay until something else changed in the room.
 
 ## [0.7.0] - 2026-12-30
 

@@ -254,8 +254,9 @@ pub(super) struct E2eState {
     waiting: BTreeSet<String>,
     /// The next batch processes every room with encrypted messages.
     all: bool,
-    /// Grows with every change of the manager or its state: snapshots that
-    /// show the encryption (a room's header) are built again.
+    /// Grows with every change of the manager or its state, and when the
+    /// memory of encrypted rooms was read: snapshots that show the encryption
+    /// (a room's header) are built again.
     pub(super) rev: u64,
     quotes: QuoteFetches,
     /// The key operations running.

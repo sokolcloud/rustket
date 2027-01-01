@@ -5639,6 +5639,38 @@ mod tests {
         assert!(Arc::ptr_eq(&last, &shared(&actor)), "published unchanged");
     }
 
+    /// A memory of encrypted rooms that is read late ends the question in a
+    /// room that is open, though nothing else changes there. Seen red without
+    /// the new `rev` in `kept::done`: the room asked until something else came.
+    #[test]
+    fn an_open_room_hears_of_a_memory_read_late() {
+        use crate::SendAvailability::{Allowed, AskUnencrypted};
+        use crate::account::actor::tests::{app, next_done};
+        use crate::account::cache::tests::{end_batch, live_actor};
+        use crate::account::kept;
+
+        let (_rk, app, _listener) = app();
+        let mut actor = live_actor(&app, "kept-late");
+        actor.ws.restore_encryption_memory("u1", None);
+        let room = RoomShared::new(actor.shared.notify_handle(), Arc::new(Quiet));
+        {
+            let _rt = runtime::runtime().unwrap().enter();
+            assert_eq!(open(&mut actor, "r1".into(), 1, room.clone()), Ok(()));
+        }
+        // Its end begins the read.
+        end_batch(&mut actor);
+        let send = || room.timeline.get().unwrap().header.send;
+        assert!(matches!(send(), AskUnencrypted { .. }), "{:?}", send());
+        let read = loop {
+            if let Done::Kept(d) = next_done(&mut actor) {
+                break d;
+            }
+        };
+        kept::done(&mut actor, read);
+        end_batch(&mut actor);
+        assert_eq!(send(), Allowed);
+    }
+
     #[test]
     fn asset_url_strips_credentials_and_refuses_other_routes() {
         let server = ServerUrl::parse("https://chat.example.com/sub").unwrap();

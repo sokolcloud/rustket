@@ -95,6 +95,8 @@ pub(super) fn done(actor: &mut Actor, done: KeptDone) {
     if actor.ws.encryption_memory().is_unread() {
         let saved = done.saved.map(|s| *s);
         actor.ws.restore_encryption_memory(&done.user, saved);
+        // What an open room asks before a text goes out hangs on it.
+        actor.e2e.rev += 1;
     }
     if done.file {
         mark_kept(actor);
