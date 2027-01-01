@@ -1808,7 +1808,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..44> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..45> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1894,7 +1894,8 @@ last is `stuck-<test>`.
 | `41-files-largest-ru` | dark, Russian, the largest text: files in their rows, failed and on their way, a sound that waits, the page of one that cannot be shown, the sheet with one that cannot go, the strip with one on its way and one that has failed; all also on a turned phone |
 | `42-keys-light-en` | light, English: the keys of encrypted messages (below): the page for the password from the banner over the rooms, "My account", a locked message in the middle of a room and the button over the messages; "Later"; a wrong password, the right one, shown, pasted with line breaks around it; the home screen, after which the field is empty; the room stays where it was read; a room whose key comes later; keys that the server does not give, and a return during which it does not answer. Each test ends with a look that nothing went readable into an encrypted room |
 | `43-password-light-en` | light, English: the password that this phone made: the banner, its page, the pictures that iOS keeps of the app for the switcher (`kept-<n>`: the box, and no letter in it), the same words after the home screen, a copy, "I saved my password" and its question; signed out and in again, what was copied opens the keys; both ways out with "Show password"; a screen that is recorded (`RUSTKET_UI_CAPTURED`), and a phone that cannot keep the keys |
-| `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; the page with the password that this phone made, to its last button, its question and the warning before signing out; that page in Thai too, and in English, where two taps on "I saved my password" are no yes; two taps on "Sign out", which sign nobody out; most also on a turned phone |
+| `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; most also on a turned phone |
+| `45-password-largest-ru` | dark, Russian, the largest text: the page with the password that this phone made, to its last button, also on a turned phone, its question and the warning before signing out; that page in Thai too, and in English, where two taps on "I saved my password" are no yes; two taps on "Sign out", which sign nobody out |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -2120,6 +2121,7 @@ instead. Nine more have a likely cause, not a proven one:
   | 42 | 36 |
   | 43 | 9 |
   | 44 | 9 |
+  | 45 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
@@ -2230,11 +2232,13 @@ under the message, a room in the list or the last message of a room. The app giv
 file after 30 without a piece of it: the mock sends half of a held file, and goes on with a large one alone, for about
 100 seconds. Where audits or turns lie between the tap and the last look that needs the request or the file under way,
 that look is `isUnderWay`: from five sixths of that time on it writes a line such as `saving-02-ring | too slow` where
-it has ended, and before that it fails. `Control Center | lost drag` and `Notification Center | lost drag` say that it
-still lay over the app after the push that closes it, as one does that is still loading, and was pushed once more: three
-times at most, and only while the app says that it is covered. The app forgets who types after 15 seconds: while a
-picture or an audit of that line is made, the mock goes on saying it (`whileTyping`), and where the line only says that
-everything told before has come, it goes before the picture (`needToldBefore`).
+it has ended, and before that it fails. `the page files | took one` says that the system's page for files went with the
+first of several, as it does now and then: the walk closes the sheet and chooses again, three times at most.
+`Control Center | lost drag` and `Notification Center | lost drag` say that it still lay over the app after the push
+that closes it, as one does that is still loading, and was pushed once more: three times at most, and only while the app
+says that it is covered. The app forgets who types after 15 seconds: while a picture or an audit of that line is made,
+the mock goes on saying it (`whileTyping`), and where the line only says that everything told before has come, it goes
+before the picture (`needToldBefore`).
 
 Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOptions.swift`):
 
