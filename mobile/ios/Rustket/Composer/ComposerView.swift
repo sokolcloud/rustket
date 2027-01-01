@@ -211,6 +211,7 @@ final class ComposerView: UIView {
         aim(from: old)
         if new.question != old.question { showAnswer() }
         if new.words != old.words || (new.send, new.rests, new.hasField) != (old.send, old.rests, old.hasField)
+            || new.hasRing != old.hasRing
             || new.edit?.id != old.edit?.id
         {
             showRow()
@@ -350,11 +351,13 @@ final class ComposerView: UIView {
             }
         }
         field.accessibilityIdentifier = value.hasField ? "composer.field" : "composer.kept"
-        let waits = value.send == .waits
-        sendButton.setImage(waits ? nil : symbol, for: .normal)
-        if waits != ring.isAnimating { waits ? ring.startAnimating() : ring.stopAnimating() }
+        sendButton.setImage(hasRing ? nil : symbol, for: .normal)
+        if hasRing != ring.isAnimating { hasRing ? ring.startAnimating() : ring.stopAnimating() }
         textChanged()
     }
+
+    /// Until then the button that waits is only off.
+    private var hasRing: Bool { value.send == .waits && value.hasRing }
 
     private func tapped() {
         if sendButton.isEnabled { field.send() }
@@ -384,7 +387,7 @@ final class ComposerView: UIView {
         }
         arrow = UIImage(systemName: "arrow.up.circle.fill", withConfiguration: size(28, 34))
         tick = UIImage(systemName: "checkmark.circle.fill", withConfiguration: size(28, 34))
-        sendButton.setImage(value.send == .waits ? nil : symbol, for: .normal)
+        sendButton.setImage(hasRing ? nil : symbol, for: .normal)
         hideButton.setImage(UIImage(systemName: "keyboard.chevron.compact.down"), for: .normal)
         hideButton.setPreferredSymbolConfiguration(size(20, 26), forImageIn: .normal)
         attachButton.setImage(UIImage(systemName: "plus.circle"), for: .normal)

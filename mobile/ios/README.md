@@ -746,7 +746,8 @@ there are and what stays in place, the views only draw.
   room does not know it.
 - The key beside the room's name follows the room's own header (`encryption.marked`, `RowRules.marks`), not the list,
   which calls a room encrypted also while it asks before readable text and after a yes to it. Until the header is there
-  the list's row says it. The other marks are always the list's.
+  the list's row says it. The other marks are always the list's, but for the draft's pencil: it is left out there, for
+  the text stands in the field below.
 - A room that is gone keeps its messages until its page has slid away. The short message says it.
 - VoiceOver hears once why the room was not opened or a page did not come, and again when it fails again: the page goes
   by `RoomModel.failures`, not by the cell of the top line. What failed while nobody saw the page, since the app was not
@@ -780,6 +781,11 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   composer's edge would lie under the turned keyboard. In the window of a hosted test, which is not the app's own, the
   composer would be off the screen and the list hidden. So before iOS 27 the page goes by the keyboard's own word there
   (`heedKeyboard`), and never by that of another app's.
+- A page that slides in while the keyboard of another page is up, as a room does on the way back from its thread, has that
+  keyboard's place in its guide until after the slide. It stands at the lower safe edge meanwhile (`isApart`), without
+  the button that hides the keyboard, until the guide is down again or its own field has the focus: UIKit gives that
+  back before the first frame to a field that had it, and then the page stands on the keyboard all the way.
+  iOS 27.3 can leave that guide up for good when the phone is turned during the slide: the page stays at the edge then.
 - `ComposerView` stands on the keyboard: hairline, who is typing, `composer.line`, the box of a thread, the row. What stands in it is one
   `ComposerValue` of words that are resolved already; for a room `RoomComposer.swift` makes it. Where the height is low the
   parts give way in this order: who is typing, a line that says so of itself (`givesWay`), the bars of the quotes but the
@@ -797,6 +803,10 @@ The page on which one writes (`Rustket/Composer/`; a room shows it, and the tria
   a menu, an alert, another page or the way out of the app stood over it (`QuestionGate`): a tap that was meant for "Send"
   is not the yes. A finger that comes down meanwhile makes it wait again. The same holds for VoiceOver's double tap. Known:
   the button looks the same while it waits.
+- "Quote" gives the field the keyboard, as "Reply in thread" and "Edit" do (`RoomWriting.wantsField`): once the menu has
+  gone, and not later when another page or the background came first. Android leaves it closed there on purpose.
+- While a message or a saved edit is under way the button is off at once and says why by ear; the ring takes the arrow's
+  or the tick's place only after 0.6 s (`OutLine.quick`), so a quick send does not blink.
 - The quotes stand as bars under the line (`HostedLine`, `QuoteBar`), an author's name in at most two lines and by ear
   whole. Only what was before the person's eyes goes out: a tap on "Send" while the first bar was never in sight, by 24
   points at least, sends nothing, closes the keyboard and scrolls to that bar (`ComposerView.seenQuotes`, `showUnseen`),

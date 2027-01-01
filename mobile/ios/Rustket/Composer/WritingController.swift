@@ -58,6 +58,12 @@ final class WritingController: UIViewController {
     private lazy var guide = makeGuide(view)
     /// So far from the guide the composer stands: only while that is wrong it is not 0, see `heedKeyboard`.
     private lazy var stand = composer.bottomAnchor.constraint(equalTo: guide.topAnchor)
+    /// In place of `stand` while `isApart`.
+    private lazy var lowest = composer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+    /// The page slides in, or did just now, and the keyboard that is up is not its own field's: it goes away with the
+    /// page before. The guide of this page names that one's place all the same, and until after the slide.
+    private(set) var isApart = false
+    private var isSliding = false
     /// After a turn, see `heedKeyboard`. Not from iOS 27 on; a test with a guide of its own can say otherwise.
     var canGuideBeWrong: Bool = {
         if #available(iOS 27.0, *) { false } else { true }
@@ -170,6 +176,19 @@ final class WritingController: UIViewController {
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardTells), name: name, object: nil)
         }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(fieldBegins), name: MessageField.getsFocus, object: field)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        standApart(isSlidingIn && !field.isFirstResponder)
+        guard isApart, let slide = transitionCoordinator else { return }
+        isSliding = true
+        slide.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.isSliding = false
+            self?.view.setNeedsLayout()
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -193,6 +212,14 @@ final class WritingController: UIViewController {
     private var isBeforeEyes: Bool {
         guard hasAppeared, !isTurning, transitionCoordinator == nil, let window = view.window else { return false }
         return window.isKeyWindow && window.windowScene?.activationState == .foregroundActive && !isPresentedOver
+    }
+
+    /// Not the page that a finger had half-way out and lets back.
+    private var isSlidingIn: Bool {
+        guard let slide = transitionCoordinator, slide.presentationStyle == .none,
+            let new = slide.viewController(forKey: .to)
+        else { return false }
+        return sequence(first: self, next: \UIViewController.parent).contains { $0 === new }
     }
 
     // The keyboard
@@ -342,7 +369,9 @@ final class WritingController: UIViewController {
     /// Below the bars and what lies over the list.
     var upperEnd: CGFloat { view.safeAreaInsets.top + (isTopShown ? top : 0) }
 
-    var keyboardTop: CGFloat { guide.layoutFrame.minY + stand.constant }
+    var keyboardTop: CGFloat {
+        isApart ? view.bounds.height - view.safeAreaInsets.bottom : guide.layoutFrame.minY + stand.constant
+    }
 
     /// While the phone is turned the guide can still have the other height of the home indicator.
     private var isKeyboardUp: Bool { isUp(keyboardTop) }
@@ -388,7 +417,26 @@ final class WritingController: UIViewController {
         // That of another app, as where its banner is answered, says nothing of this one's.
         guard note.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool != false else { return }
         toldKeyboard = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-        if guideAfterTurn != nil { view.setNeedsLayout() }
+        if guideAfterTurn != nil || isApart { view.setNeedsLayout() }
+    }
+
+    /// UIKit gives a page that comes back the focus that it had: from then on the keyboard is its own.
+    @objc private func fieldBegins() {
+        guard isApart else { return }
+        standApart(false)
+        view.setNeedsLayout()
+    }
+
+    private func standApart(_ new: Bool) {
+        guard new != isApart else { return }
+        isApart = new
+        (new ? stand : lowest).isActive = false
+        (new ? lowest : stand).isActive = true
+    }
+
+    /// The keyboard of the page before has gone: the guide says again what this page needs. Nothing moves.
+    private func endApart() {
+        if isApart, !isSliding, !isUp(guide.layoutFrame.minY) { standApart(false) }
     }
 
     /// iOS 26.5 (23F77), not 27.3, leaves the guide wrong when the phone is turned with the keyboard open, under a bare text
@@ -416,6 +464,7 @@ final class WritingController: UIViewController {
 
     /// The parts of the composer, and the button over it, get the heights that are right. True: one had another.
     private func fit() -> Bool {
+        endApart()
         let moves = heedKeyboard()
         composer.isKeyboardUp = isKeyboardUp
         let isOther = composer.fit(

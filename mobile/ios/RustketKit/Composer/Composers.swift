@@ -94,7 +94,7 @@ final class Composers {
         if let desk = desks[chat] { return desk }
         let composer = ComposerModel(before: { [store] in await store.saved() }, log: log)
         let line = OutLine(clock: clock, time: time, isInFront: isInFront)
-        let edit = MessageEdit()
+        let edit = MessageEdit(clock: clock)
         let texts = RoomTexts(
             chat, store, composer, edit, clock: clock, isOnline: isOnline, isInFront: isInFront, log: log)
         composer.keeper = texts

@@ -36,7 +36,9 @@ extension RoomModel {
         let words = row?.quoteWords(showsAnyway: shownAnyway.contains(id))
         let choice = writing.composer.choose(Quote(id: id, atMs: atMs, words: words))
         switch choice {
-        case .added, .there: writing.quoted(name(words, atMs: atMs))
+        case .added, .there:
+            writing.quoted(name(words, atMs: atMs))
+            writing.asksForField()
         case .full: saysFull()
         case nil: break
         }

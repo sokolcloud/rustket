@@ -457,7 +457,7 @@ extension View {
 }
 
 /// What the bar says of a room: its own header, before that the room list's row. The marks but the key are always the
-/// row's.
+/// row's, without the draft's.
 struct RoomFacts: Unprinted {
     let name: String
     let kind: KindIcon

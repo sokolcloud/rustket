@@ -18,6 +18,7 @@ extension ComposerValue {
             sendState: Self.state(composer.state).map(texts.resolve),
             hide: texts.resolve(L10n.mobile_composer_hide_keyboard))
         send = composer.state != .ready ? .waits : model.phase == .open && !composer.isDropped ? .on : .off
+        hasRing = composer.hasRing
         (tap, rests) = (model.writing.button, model.writing.restsUntil != nil)
         uploads = sizes.map { sizes in model.uploads.still.map { Upload($0, in: texts, sizes) } } ?? []
         begun = model.writing.edit.begun
@@ -78,6 +79,7 @@ extension ComposerValue {
         words.send = texts.resolve(L10n.room_composer_save)
         words.sendState = model.isSavingEdit ? texts.resolve(L10n.mobile_settings_saving) : nil
         send = model.isSavingEdit ? .waits : model.canSaveEdit ? .on : .off
+        hasRing = model.hasEditRing
     }
 
     /// Why "Send" waits, by ear.

@@ -16,8 +16,8 @@ public final class RoomWriting {
     /// says why it was not done. Nil: it takes one.
     public private(set) var restsUntil: ContinuousClock.Instant?
     @ObservationIgnored private var rest: Task<Void, Never>?
-    /// The person has come here to write: the field is to have the focus once it is there. `fieldHasFocus()` ends it, and
-    /// anything that stands in the field's place.
+    /// The person has come here to write, or has chosen a message to answer to: the field is to have the focus once it
+    /// can. `fieldHasFocus()` ends it, and anything that stands in the field's place, another page and the background.
     public private(set) var wantsField = false
 
     /// The tap on "Send" has taken a message.
@@ -107,7 +107,7 @@ public final class RoomWriting {
         around.tell(Sentences.inRoom(error))
     }
 
-    /// The person has chosen to answer in this thread.
+    /// The person has chosen to answer, in this thread or to a message that they quote.
     func asksForField() { wantsField = true }
 
     public func fieldHasFocus() { if wantsField { wantsField = false } }
@@ -190,6 +190,8 @@ public final class RoomWriting {
 
     /// Whether the room is before the person's eyes may have changed.
     func refresh() {
+        // The keyboard would open late, when they come back.
+        if !around.isOnTop() { fieldHasFocus() }
         sayFailures()
         tellMissed()
     }

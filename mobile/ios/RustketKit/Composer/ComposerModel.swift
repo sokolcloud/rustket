@@ -17,6 +17,8 @@ protocol RoomOut: AnyObject {
     var isBusy: Bool { get }
     /// It has been so for a while. Observed.
     var isSlow: Bool { get }
+    /// Long enough for a ring on the button. Observed.
+    var isLasting: Bool { get }
     /// The core has said that the room is not there any more.
     var isGone: Bool { get }
     /// The room as last published.
@@ -134,6 +136,9 @@ public final class ComposerModel {
         if isTaking { return .taking }
         return out?.isBusy == true ? .waiting : .ready
     }
+
+    /// "Send" shows that it waits by a ring; until then it is only off.
+    public var hasRing: Bool { state != .ready && out?.isLasting == true }
 
     public var canSend: Bool { out != nil && state == .ready && !FieldRules.isBlank(text) }
 

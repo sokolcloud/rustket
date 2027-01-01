@@ -42,6 +42,13 @@ extension RoomModel: EditRoom {
         return edit.isSaving || edit.message.map { state(of: $0).isUnderWay(.edit) } == true
     }
 
+    /// "Save" shows that by a ring; until then it is only off. A save that was given up has its time from the message.
+    public var hasEditRing: Bool {
+        let edit = writing.edit
+        guard isSavingEdit, let message = edit.message else { return false }
+        return edit.hasRing || !edit.isSaving && state(of: message).isSlow
+    }
+
     /// Why the edit was not saved, or what its next save replaces, to be told by ear: each once, and what stands there
     /// from before the page as well.
     public func untoldOfEdit() -> LocalizedText? {

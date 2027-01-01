@@ -619,6 +619,21 @@ final class RoomEditTests: RoomReadingTestCase {
     }
 
     /// What is there first stays, and the question comes after it.
+    /// The question first, then the quote, whose field has the keyboard.
+    func testAQuoteOverAnEditOpensTheKeyboard() async throws {
+        try await begin()
+        try await choose()
+        field.insertText("er")
+        page.hideButton.sendActions(for: .primaryActionTriggered)
+        try await waitUntil("no keyboard") { !self.field.isFirstResponder }
+        acts.quote("28", 28_000)
+        try await answer(true)
+        try await waitUntil("the keyboard") { self.isKeyboardUp && !self.page.isFieldAwaited }
+        XCTAssertEqual(value.quotes.map(\.id), ["28"])
+        XCTAssertNil(value.edit)
+        XCTAssertTrue(heard.last === field)
+    }
+
     func testNeverTwoThingsAtATime() async throws {
         try await begin()
         try await choose()

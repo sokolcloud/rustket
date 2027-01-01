@@ -50,6 +50,7 @@ final class FakeOut: RoomOut {
     func snapshot() -> TimelineSnapshot { room.snapshot() }
 
     var isSlow = false
+    var isLasting = false
     /// What became of each text, in order.
     private(set) var ends: [OutEnd] = []
 

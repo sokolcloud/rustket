@@ -80,9 +80,17 @@ final class RowRulesTests: XCTestCase {
         }
         // Encrypted since the list was told, or not in the list at all; in the order of the list.
         XCTAssertEqual(
-            RowRules.marks([.invited, .draft], header: Records.header(encrypted: true, marked: true)),
-            [.draft, .encrypted, .invited])
+            RowRules.marks([.invited, .waiting], header: Records.header(encrypted: true, marked: true)),
+            [.waiting, .encrypted, .invited])
         XCTAssertEqual(RowRules.marks([], header: Records.header(marked: true)), [.encrypted])
+    }
+
+    /// It stands in the field below, and would come at the first letter.
+    func testTheDraftIsNoMarkOfAnOpenRoom() {
+        for header in [nil, Records.header()] {
+            XCTAssertEqual(RowRules.marks([.muted, .draft], header: header), [.muted])
+            for mark in [RowMark.notSent, .waiting] { XCTAssertEqual(RowRules.marks([mark], header: header), [mark]) }
+        }
     }
 
     func testEveryKindHasItsSymbol() {

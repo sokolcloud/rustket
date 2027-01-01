@@ -27,6 +27,8 @@ final class OutLine {
     static let longest = Duration.seconds(95)
     /// Then a person is told what they wait for.
     static let patience = Duration.seconds(2)
+    /// From when on the button shows a ring in place of its arrow or tick: one that is over before blinks at nobody.
+    static let quick = Duration.milliseconds(600)
 
     /// A place in the line, from the tap until its row is known.
     private struct Turn {
@@ -47,6 +49,8 @@ final class OutLine {
     private var taken: [String: FailedSaid.At] = [:]
     /// It has been busy for a while.
     private(set) var isSlow = false
+    /// Busy for longer than `quick`.
+    private(set) var isLasting = false
 
     @ObservationIgnored weak var keeper: (any RoomWatch)?
     @ObservationIgnored private var newest: (epoch: UInt64, version: UInt64)?
@@ -57,6 +61,7 @@ final class OutLine {
     @ObservationIgnored private var isDropped = false
     @ObservationIgnored private var limit: Task<Void, Never>?
     @ObservationIgnored private var slow: Task<Void, Never>?
+    @ObservationIgnored private var ring: Task<Void, Never>?
     @ObservationIgnored private var span: Int?
     /// The system wanted its time back: it is not asked again before the next tap or the return to the app.
     @ObservationIgnored private var isTakenBack = false
@@ -203,6 +208,9 @@ final class OutLine {
             slow?.cancel()
             slow = nil
             if isSlow { isSlow = false }
+            ring?.cancel()
+            ring = nil
+            if isLasting { isLasting = false }
             endTime()
         }
         next()
@@ -239,6 +247,7 @@ final class OutLine {
     private func watch() {
         guard slow == nil else { return }
         slow = after(Self.patience) { $0.isSlow = true }
+        ring = after(Self.quick) { $0.isLasting = true }
     }
 
     private func after(_ time: Duration, _ then: @escaping @MainActor (OutLine) -> Void) -> Task<Void, Never> {

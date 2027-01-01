@@ -295,6 +295,8 @@ final class WriteGalleryWalk: WalkCase {
                 try await walk.needRest()
             }
             try await walk.quote(line)
+            try await walk.needWritable()
+            try await walk.closeKeyboardByButton()
         }
         try await menu("quotes-01-menu", "m:\(id(5))")
         if walk.isLargest {

@@ -69,6 +69,7 @@ final class RoomExit: RoomOut {
 
     var isBusy: Bool { line.isBusy }
     var isSlow: Bool { line.isSlow }
+    var isLasting: Bool { line.isLasting }
 
     /// The line hears of it too: a timeline can be on its way to the main actor still.
     @discardableResult

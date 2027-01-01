@@ -200,16 +200,17 @@ final class WritingComposerTests: WritingTestCase {
         XCTAssertTrue(page.sendButton.isEnabled)
         let ring = try XCTUnwrap(page.sendButton.subviews.compactMap { $0 as? UIActivityIndicatorView }.first)
         let place = page.sendButton.frame
-        for send in [ComposerValue.Sending.off, .waits] {
+        for (send, hasRing) in [(ComposerValue.Sending.off, false), (.waits, false), (.waits, true)] {
             page.show(
                 value {
                     $0.send = send
+                    $0.hasRing = hasRing
                     $0.words.sendState = "why"
                 })
             XCTAssertFalse(page.sendButton.isEnabled)
             XCTAssertEqual(page.sendButton.accessibilityValue, "why")
-            XCTAssertEqual(ring.isAnimating, send == .waits)
-            XCTAssertEqual(page.sendButton.currentImage == nil, send == .waits, "ring and arrow")
+            XCTAssertEqual(ring.isAnimating, hasRing)
+            XCTAssertEqual(page.sendButton.currentImage == nil, hasRing, "ring and arrow")
             XCTAssertEqual(page.sendButton.frame, place)
             // The key of a keyboard does not ask the button.
             field.send()
@@ -217,7 +218,7 @@ final class WritingComposerTests: WritingTestCase {
             XCTAssertFalse(page.sendButton.isEnabled, "a key switches it on")
         }
         XCTAssertEqual(sent, 0)
-        XCTAssertTrue(field.text == "words more more")
+        XCTAssertTrue(field.text == "words more more more")
         page.show(value())
         try await frames(2)
         let arrow = try XCTUnwrap(page.sendButton.imageView).frame.height

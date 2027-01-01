@@ -60,6 +60,32 @@ final class OutLineTests: XCTestCase {
         composer.send(text, base: composer.version)
     }
 
+    /// A quick send draws none, and what the button waits for is known at once.
+    func testTheRingComesAfterAWhile() async throws {
+        let handle = handle()
+        let sent = Gate()
+        handle.room.onSend { _ in await sent.pass() }
+        write("one")
+        XCTAssertNotEqual(composer.state, .ready)
+        XCTAssertFalse(composer.hasRing || composer.canSend)
+        try await waitUntil("the clock") { clock.waits.contains(OutLine.quick) }
+        clock.advance(by: OutLine.quick - .milliseconds(1))
+        try await quietWindow(0.05)
+        XCTAssertFalse(composer.hasRing)
+        clock.advance(by: .milliseconds(1))
+        try await waitUntil("the ring") { composer.hasRing }
+        sent.open()
+        try await waitUntil("its row") { handle.room.snapshot().onItsWay.count == 1 }
+        XCTAssertTrue(composer.hasRing, "the same message")
+        try handle.room.settle(try XCTUnwrap(handle.room.snapshot().onItsWay.first))
+        try await waitUntil("through") { composer.state == .ready }
+        XCTAssertFalse(composer.hasRing || line.isLasting)
+        // The next one has its own time.
+        write("two")
+        try await waitUntil("the clock again") { clock.waits.contains(OutLine.quick) }
+        XCTAssertFalse(composer.hasRing)
+    }
+
     func testRetriesGoOutOneAfterTheOtherInTheOrderOfTheTaps() async throws {
         let handle = handle(failed("a"), failed("b"), failed("c"))
         for id in ["b", "a", "b", "c"] { handle.exit.retry(id) }

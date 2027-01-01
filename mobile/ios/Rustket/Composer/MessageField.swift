@@ -98,6 +98,9 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         }
     }
 
+    /// Posted with the field once it has the focus, by whomever.
+    static let getsFocus = UITextView.textDidBeginEditingNotification
+
     /// The person has asked for the field.
     func openKeyboard() { if !isFirstResponder { becomeFirstResponder() } }
 

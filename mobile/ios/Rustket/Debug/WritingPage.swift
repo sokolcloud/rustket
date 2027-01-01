@@ -247,6 +247,7 @@
             change { value in
                 value.typing = state == 1 ? TrialWords.typing : nil
                 value.send = state == 2 ? .waits : .on
+                value.hasRing = state == 2
                 value.hasField = state != 3
                 switch state {
                 case 1: value.line = ComposerValue.Line(kind: .error, text: TrialWords.error)

@@ -72,6 +72,27 @@ final class EditButtonTests: EditTestCase {
 
     // A page that is drawn late
 
+    /// A quick save draws no ring, and is known at once as one that takes no tap.
+    func testTheRingOfASaveComesAfterAWhile() async throws {
+        try await enter()
+        try await begin()
+        change("mine")
+        let gate = edits.hold()
+        field.send()
+        XCTAssertTrue(model.isSavingEdit)
+        XCTAssertFalse(model.hasEditRing || model.canSaveEdit)
+        try await waitUntil("the clock") { clock.waits.contains(OutLine.quick) }
+        clock.advance(by: OutLine.quick - .milliseconds(1))
+        try await quietWindow(0.05)
+        XCTAssertFalse(edit.hasRing)
+        clock.advance(by: .milliseconds(1))
+        try await waitUntil("the ring") { edit.hasRing }
+        XCTAssertTrue(model.hasEditRing)
+        gate.open()
+        try await waitUntil("ended") { !edit.isOpen }
+        XCTAssertFalse(model.hasEditRing || edit.hasRing)
+    }
+
     func testATapOnAButtonThatWasDrawnForAnotherText() async throws {
         try await enter()
         field.type("a draft")

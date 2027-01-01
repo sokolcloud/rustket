@@ -96,7 +96,12 @@ final class QuoteWalk: WalkCase {
     @MainActor
     func testSeveral() async throws {
         let (walk, server) = try await enter()
-        for number in [398, 400, 397, 399] { try await walk.quote(Walk.message(number)) }
+        // The keyboard comes with each quote and leaves too little room for the next message.
+        for number in [398, 400, 397, 399] {
+            try await walk.quote(Walk.message(number))
+            try await walk.needWritable()
+            try await walk.closeKeyboardByButton()
+        }
         try await walk.shoot("several-01-four")
         try await walk.removeQuote(2)
         // One bar goes, also without the wait after a tap: that one is held by `RoomQuoteBarsTests`.
@@ -108,6 +113,8 @@ final class QuoteWalk: WalkCase {
         XCTAssertEqual(walk.bars, 2, "two quick taps on a button")
         try await walk.needPageRest()
         try await walk.quote(Walk.message(396))
+        try await walk.needWritable()
+        try await walk.closeKeyboardByButton()
         // 398, 399, 396.
         try await walk.shoot("several-02-three")
 

@@ -145,6 +145,8 @@ struct ComposerValue: Equatable, Unprinted {
     /// Only without a field.
     var question: Question?
     var send = Sending.on
+    /// It has waited for a while.
+    var hasRing = false
     /// Whose button it is. A tap brings it back to the model.
     var tap: FieldTap?
     /// The button takes no tap now, nor its key.

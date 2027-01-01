@@ -37,7 +37,11 @@ public final class MessageEdit: FieldOwner {
     /// that comes from the disk does not count.
     public private(set) var begun = 0
     /// A call is under way.
-    public private(set) var isSaving = false
+    public private(set) var isSaving = false {
+        didSet { if isSaving != oldValue { startRing() } }
+    }
+    /// For longer than `OutLine.quick`.
+    private(set) var hasRing = false
     /// Why the last save was not done, or that nobody knows it. It stays until the text is another one.
     public private(set) var error: LocalizedText?
     /// Grows with each `error`: the same sentence twice is two of them.
@@ -74,6 +78,8 @@ public final class MessageEdit: FieldOwner {
     @ObservationIgnored private var asking: Int?
     @ObservationIgnored private var numbers = 0
     @ObservationIgnored private var isDropped = false
+    @ObservationIgnored private var ring: Task<Void, Never>?
+    @ObservationIgnored private let clock: ModelClock
 
     @ObservationIgnored weak var room: (any EditRoom)?
     @ObservationIgnored weak var field: RoomField?
@@ -88,7 +94,19 @@ public final class MessageEdit: FieldOwner {
         let known: String?
     }
 
-    init() {}
+    init(clock: ModelClock = .system) { self.clock = clock }
+
+    private func startRing() {
+        ring?.cancel()
+        ring = nil
+        if hasRing { hasRing = false }
+        guard isSaving else { return }
+        let until = clock.now() + OutLine.quick
+        ring = Task { [weak self, clock] in
+            do { try await clock.wait(until) } catch { return }
+            if !Task.isCancelled { self?.hasRing = true }
+        }
+    }
 
     public var isOpen: Bool { message != nil }
     /// Of the message, in the list. Nil: no edit is open.

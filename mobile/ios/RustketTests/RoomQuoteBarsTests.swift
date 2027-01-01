@@ -68,6 +68,13 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await waitForBars()
     }
 
+    /// It comes for each quote.
+    private func closeKeyboard() async throws {
+        try await waitUntil("the keyboard") { self.isKeyboardUp && !self.page.isFieldAwaited }
+        field.resignFirstResponder()
+        try await waitUntil("no keyboard") { !self.isKeyboardUp && !self.page.isUnderWay }
+    }
+
     private func waitForBars(line: UInt = #line) async throws {
         try await waitUntil("the bars", line: line) { self.shown == self.composer.quotes.map(\.id) }
     }
@@ -196,6 +203,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
             try await rest()
             for id in try seen().sorted().prefix(2) { XCTAssertEqual(model.quote(id), .added) }
             try await waitForBars()
+            if !isOpen { try await closeKeyboard() }
             pass()
             let button = try XCTUnwrap(area.bars.first).button
             let place = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
@@ -281,6 +289,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
                 try await waitUntil("the line") { self.part("composer.line") != nil }
             }
             try await quote(29, 28, 27)
+            try await closeKeyboard()
             var heard: [UIView] = []
             Say.heard = { heard.append($0) }
             for (number, id) in [(2, "27"), (2, "29")] {
@@ -316,7 +325,56 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await waitUntil("said again") { told.count >= 2 }
         try await settle()
         XCTAssertEqual(told, [words, words])
-        XCTAssertFalse(isKeyboardUp || field.isFirstResponder)
+    }
+
+    /// The field gets the keyboard, and VoiceOver goes there, once the menu has gone.
+    func testAQuoteOpensTheKeyboard() async throws {
+        try await begin()
+        field.keyboardType = .asciiCapable
+        var heard: [UIView] = []
+        Say.heard = { heard.append($0) }
+        let acts = controller.drawing.acts
+        let menu = try XCTUnwrap(try MadeMenu(controller, on: "m:29"))
+        try await menu.open(over: page)
+        acts.quote("29", 29_000)
+        try await waitForBars()
+        XCTAssertFalse(field.isFirstResponder, "under the menu")
+        try await menu.close()
+        func opened(_ count: Int, line: UInt = #line) async throws {
+            try await waitUntil("the keyboard", line: line) {
+                self.isKeyboardUp && self.field.isFirstResponder && !self.page.isFieldAwaited
+                    && heard.count { $0 === self.field } == count
+            }
+            XCTAssertFalse(model.writing.wantsField, line: line)
+        }
+        try await opened(1)
+        // With the keyboard open, and the same one once more.
+        for (number, id) in ["28", "29"].enumerated() {
+            acts.quote(id, Int64(id)! * 1000)
+            try await opened(number + 2)
+        }
+        XCTAssertEqual(shown, ["29", "28"])
+        // Hidden by the person, it stays so, whatever happens to the bars.
+        page.hideButton.sendActions(for: .primaryActionTriggered)
+        try await waitUntil("no keyboard") { !self.isKeyboardUp }
+        pass()
+        try remove(1)
+        try await waitForBars()
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertFalse(field.isFirstResponder || page.isFieldAwaited)
+    }
+
+    /// The room is left before its field had the keyboard, and has none when it is opened again.
+    func testAQuoteThatIsLeftOpensNoKeyboardLater() async throws {
+        try await begin()
+        model.quote("29")
+        stage.app.setPath([], for: "a")
+        try await waitUntil("the list") { self.stage.page == nil }
+        try await Task.sleep(for: .milliseconds(600))
+        room = try await stage.open(Records.timeline(rows(0..<30), version: 9))
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertEqual(composer.quotes.count, 1)
+        XCTAssertFalse(field.isFirstResponder || page.isFieldAwaited)
     }
 
     /// Chosen when it is out of sight.

@@ -9,6 +9,7 @@ final class ComposerNoteTests: XCTestCase {
     private final class Out: RoomOut {
         var isBusy = false
         var isSlow = false
+        var isLasting = false
         var isGone = false
         func snapshot() -> TimelineSnapshot { Records.timeline() }
         func takePlace() -> Int { 1 }

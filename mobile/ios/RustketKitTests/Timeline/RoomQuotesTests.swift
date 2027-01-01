@@ -44,6 +44,42 @@ final class RoomQuotesTests: WritingAppTestCase {
         XCTAssertNil(app.messages.current)
     }
 
+    /// As after "Reply in thread", and never later than that.
+    func testAQuoteAsksForTheField() async throws {
+        let (model, room) = try await opened(message("a", "hello"), message("b", "it"))
+        let writing = model.writing
+        for choice in [ComposerModel.Choice.added, .there] {
+            XCTAssertFalse(writing.wantsField)
+            XCTAssertEqual(model.quote("a"), choice)
+            XCTAssertTrue(writing.wantsField)
+            writing.fieldHasFocus()
+        }
+        writing.composer.removeQuote("a")
+        XCTAssertFalse(writing.wantsField)
+        // Another page comes over the room, or the app goes away.
+        model.quote("a")
+        app.openThread(of: "b", in: model)
+        XCTAssertTrue(model.isUnderPage)
+        XCTAssertFalse(writing.wantsField)
+        app.setPath(app.places.dropLast(), for: "a")
+        try await waitUntil("on top") { !model.isUnderPage }
+        XCTAssertFalse(writing.wantsField)
+        model.quote("a")
+        app.scene(.background)
+        XCTAssertFalse(writing.wantsField)
+        app.scene(.active)
+        // No field is there any more.
+        model.quote("a")
+        XCTAssertTrue(writing.wantsField)
+        let version = room.snapshot().version + 1
+        try room.publish(
+            Records.changed(
+                Records.timeline([message("a", "hello")], version: version), header: Records.header(send: .readOnly)))
+        try await waitUntil("nobody writes") { !writing.wantsField }
+        XCTAssertNil(model.quote("a"))
+        XCTAssertFalse(writing.wantsField)
+    }
+
     func testTheTwentyFirstIsRefusedWithAWord() async throws {
         let (model, room) = try await opened()
         let rows = (0..<21).map { message("q\($0)", "hello", at: Int64($0)) }
