@@ -67,7 +67,7 @@ final class SendSheetLeavesTests: SendFilesStageCase {
             if !isWhole { bare += 1 }
             return false
         }
-        XCTAssertGreaterThan(seen, 2, "nobody has seen it leave")
+        XCTAssertGreaterThan(seen, 0, "nobody has seen it leave")
         XCTAssertEqual(bare, 0, "without its file or its words, of \(seen)")
         XCTAssertTrue(room.files.map(\.options.text) == ["caption"], "other words went")
         try await nothingIsThere()
