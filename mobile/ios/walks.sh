@@ -3,10 +3,11 @@
 # forty-one passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests [kit|writing|others]|pass <1..41>|all]
+# usage: mobile/ios/walks.sh [build|tests [kit|writing|room|others]|pass <1..41>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones; `kit`: the Kit's alone, `writing`: the hosted ones about writing in a
-#             room, `others`: the hosted ones but these (one Mac of ios.yml has too little time for all)
+#             room, `room`: most of the others about a room, `others`: the hosted ones but these two (one Mac of ios.yml
+#             has too little time for all)
 #   pass <n>  1 to 3 up to a workspace, 4 to 6 its sign-in, 7 the sign-in in the browser and links,
 #             8 to 10 its rooms, 11 finding one of them, 12 to 16 a room and its messages (15 and 16: with taps
 #             on quotes and what lies in them),
@@ -52,8 +53,8 @@ tests)
     part="${1:-}"
     [ $# -eq 0 ] || shift
     case "$part" in
-    "" | kit | writing | others) ;;
-    *) die "tests takes kit, writing, others or nothing" ;;
+    "" | kit | writing | room | others) ;;
+    *) die "tests takes kit, writing, room, others or nothing" ;;
     esac
     ;;
 pass)
@@ -363,25 +364,30 @@ with_extra() {
 writing="ComposedWord ComposerFit FailedRow KeptText LeaveDialogs QuestionGate RoomComposer RoomEndCovered
     RoomGrownField SecondTap WritingBound WritingComposer WritingEar WritingField WritingHeights WritingPage WritingTrial
     WritingWay"
+# About a room, its messages and its threads: with the ones above about half of all the time. A new class that takes
+# minutes goes where the sum is smaller.
+room="Reaction RoomCovered RoomEdit RoomEnd RoomJump RoomPlace RoomQuoteBars RoomReading RoomReadingRandom RoomStack
+    RoomThread RoomWay RowChange RowMenu TextPage ThreadListPage Timeline"
 
 # $1: the part, empty for all of them.
 unit_tests() {
-    local name how=-only-testing chosen=()
+    local name names how=-only-testing chosen=()
     extra=()
     case "$1" in
     "") chosen=(-only-testing:RustketKitTests -only-testing:RustketTests) ;;
     kit) chosen=(-only-testing:RustketKitTests) ;;
-    others)
-        chosen=(-only-testing:RustketTests)
-        how=-skip-testing
-        ;;
+    others) chosen=(-only-testing:RustketTests) how=-skip-testing ;;
     esac
-    if [ "$1" = writing ] || [ "$1" = others ]; then
-        for name in $writing; do
-            [ -f "$ios/RustketTests/${name}Tests.swift" ] || die "no tests called ${name}Tests"
-            chosen+=("$how:RustketTests/${name}Tests")
-        done
-    fi
+    case "$1" in
+    writing) names=$writing ;;
+    room) names=$room ;;
+    others) names="$writing $room" ;;
+    *) names= ;;
+    esac
+    for name in $names; do
+        [ -f "$ios/RustketTests/${name}Tests.swift" ] || die "no tests called ${name}Tests"
+        chosen+=("$how:RustketTests/${name}Tests")
+    done
     tell_failure "tests${1:+-$1}" "${chosen[@]}"
 }
 
