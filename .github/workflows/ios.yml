@@ -159,7 +159,7 @@ jobs:
     # Apple silicon runner: the library has arm64 slices only.
     # The Xcode is pinned like in release.yml and app-store.yml (docs/app-store.md: Xcode pin).
     runs-on: macos-26
-    # Seven Macs: all walks on one would take ten hours, and their limits together more than the 360
+    # Eight Macs: all walks on one would take ten hours, and their limits together more than the 360
     # minutes that GitHub gives a job. Each builds the app, and the library when the cache has none.
     # `minutes`: above the sum of the part's step limits.
     strategy:
@@ -170,6 +170,10 @@ jobs:
       matrix:
         include:
           # The newest walks start first.
+          - part: tests of a room
+            passes: ' 6 '
+            pictures: ios-pictures-8
+            minutes: 360
           - part: people
             passes: ' 32 34 36 '
             pictures: ios-pictures-7
@@ -179,7 +183,7 @@ jobs:
             pictures: ios-pictures-6
             minutes: 360
           - part: tests, signing in
-            passes: ' 1 2 3 4 5 6 24 '
+            passes: ' 1 2 3 4 5 24 '
             pictures: ios-pictures-1
             minutes: 360
           - part: rooms
@@ -388,11 +392,18 @@ jobs:
       # after it would change the simulator's look under the next pass.
       - name: Tests of the app
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-1' }}
-        timeout-minutes: 110
+        timeout-minutes: 150
         shell: bash
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh tests others
+      - name: Tests of a room
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-8' }}
+        timeout-minutes: 140
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh tests room
       - name: Tests of the Kit
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.pictures == 'ios-pictures-7' }}
         timeout-minutes: 90
