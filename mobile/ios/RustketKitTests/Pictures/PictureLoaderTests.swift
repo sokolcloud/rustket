@@ -141,6 +141,8 @@ final class PictureLoaderTests: XCTestCase {
         _ = ask("/avatar/first", for: first)
         _ = ask("/avatar/second", for: second)
         _ = ask("/avatar/first", for: first)
+        // Each begins in a task of its own: only what begins after them has its place.
+        try await waitUntil("four") { server.inside == 4 }
         server.open("/avatar/0")
         try await waitUntil("the next") { server.asked.count >= 5 }
         XCTAssertEqual(server.asked[4], "s1 /avatar/first")
@@ -153,6 +155,7 @@ final class PictureLoaderTests: XCTestCase {
         }
         _ = ask("/avatar/old")
         _ = ask("/avatar/new")
+        try await waitUntil("four") { server.inside == 4 }
         server.openAll()
         try await settled(5)
         XCTAssertEqual(server.asked.last, "s1 /avatar/new")
