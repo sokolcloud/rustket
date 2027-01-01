@@ -91,6 +91,8 @@ final class ComposerView: UIView {
     /// The same of "Save".
     private var tick: UIImage?
     private var symbol: UIImage? { value.edit == nil ? arrow : tick }
+    /// Whether what is typed goes out encrypted. By ear it is a part of the field's name.
+    let lock = UIImageView()
     private let ring = UIActivityIndicatorView(style: .large)
     private lazy var height = heightAnchor.constraint(equalToConstant: 0)
     /// As the parts were given their room last.
@@ -119,12 +121,14 @@ final class ComposerView: UIView {
     private static let button: CGFloat = 44
     private static let side: CGFloat = 8
     private static let gap: CGFloat = 4
+    /// Of the field's text from its edge, without a lock.
+    private static let inset: CGFloat = 8
 
     init() {
         super.init(frame: .zero)
         height.isActive = true
         for part in [
-            uploads, typing, line, ownWords, answer, also, field, prompt, hideButton, attachButton, sendButton,
+            uploads, typing, line, ownWords, answer, also, field, prompt, lock, hideButton, attachButton, sendButton,
             hairline,
         ] {
             addSubview(part)
@@ -151,6 +155,8 @@ final class ComposerView: UIView {
         prompt.adjustsFontForContentSizeCategory = true
         prompt.textColor = UIColor(resource: .secondaryText)
         prompt.numberOfLines = 0
+        lock.contentMode = .center
+        lock.tintColor = UIColor(resource: .secondaryText)
         hairline.isUserInteractionEnabled = false
         hairline.translatesAutoresizingMaskIntoConstraints = false
         typing.show(TypingWords(words: nil))
@@ -212,10 +218,11 @@ final class ComposerView: UIView {
         if new.question != old.question { showAnswer() }
         if new.words != old.words || (new.send, new.rests, new.hasField) != (old.send, old.rests, old.hasField)
             || new.hasRing != old.hasRing
-            || new.edit?.id != old.edit?.id
+            || new.edit?.id != old.edit?.id || new.mark != old.mark
         {
             showRow()
         }
+        if new.mark?.isClosed != old.mark?.isClosed { look() }
         if (new.hasField, new.keepsPlace) != (old.hasField, old.keepsPlace) { look() }
     }
 
@@ -334,7 +341,8 @@ final class ComposerView: UIView {
 
     private func showRow() {
         let words = value.words
-        field.accessibilityLabel = words.spokenField ?? words.field
+        let name = [words.spokenField ?? words.field, value.mark?.words].compactMap(\.self).joined(separator: ", ")
+        if field.accessibilityLabel != name { field.accessibilityLabel = name }
         prompt.text = words.field
         sendButton.accessibilityLabel = words.send
         sendButton.accessibilityValue = words.sendState
@@ -392,6 +400,9 @@ final class ComposerView: UIView {
         hideButton.setPreferredSymbolConfiguration(size(20, 26), forImageIn: .normal)
         attachButton.setImage(UIImage(systemName: "plus.circle"), for: .normal)
         attachButton.setPreferredSymbolConfiguration(size(24, 32), forImageIn: .normal)
+        lock.image = value.mark.flatMap {
+            UIImage(systemName: $0.isClosed ? "lock.fill" : "lock.open.fill", withConfiguration: size(14, 24))
+        }
         let scale = (arrow?.size.height ?? 0) / max(1, ring.intrinsicContentSize.height)
         ring.transform = CGAffineTransform(scaleX: scale, y: scale)
         setNeedsLayout()
@@ -431,6 +442,14 @@ final class ComposerView: UIView {
     /// Of the row, beside the field itself.
     private func rest(_ isStacked: Bool) -> CGFloat { 2 * Self.gap + (isStacked ? Self.gap + Self.button : 0) }
 
+    /// The lock stands within the field, before its text. Where the buttons stand under the field it is among them: there
+    /// the text needs the whole width. The field's text, cursor and keyboard know nothing of it.
+    private func placeLock(isStacked: Bool) {
+        let width = isStacked ? 0 : (lock.image?.size.width ?? 0).rounded(.up)
+        let inset = Self.inset + (width > 0 ? width + Self.gap : 0)
+        if field.textContainerInset.left != inset { field.textContainerInset.left = inset }
+    }
+
     /// As high as it is to be; its frame gets there with the next layout.
     var fitted: CGFloat { height.constant }
 
@@ -452,6 +471,7 @@ final class ComposerView: UIView {
     func fit(_ room: Room) -> Bool {
         guard bounds.width > 0 else { return false }
         var new = Heights(isStacked: isStacked)
+        placeLock(isStacked: new.isStacked)
         let rest = rest(new.isStacked)
         let asks = value.question != nil
         if asks { new.answer = answer.size(width: bounds.width).height.rounded(.up) }
@@ -559,6 +579,7 @@ final class ComposerView: UIView {
         (field.isHidden, sendButton.isHidden) = (isGone, isGone || !value.hasField)
         hideButton.isHidden = !(isKeyboardUp && value.hasField)
         attachButton.isHidden = isGone || !value.hasField || value.attach == nil
+        lock.isHidden = lock.image == nil
         guard !isGone else { return }
         let top = typing.frame.maxY + (value.question == nil ? heights.line : 0) + heights.also + Self.gap
         let isStacked = heights.isStacked
@@ -572,6 +593,18 @@ final class ComposerView: UIView {
         hideButton.frame = CGRect(x: places[isFirst ? 0 : 1], y: end - size, width: size, height: size)
         attachButton.frame = CGRect(x: places[isFirst ? 1 : 0], y: end - size, width: size, height: size)
         sendButton.frame = CGRect(x: width - Self.side - size, y: end - size, width: size, height: size)
+        if let image = lock.image?.size {
+            let line = (field.font?.lineHeight ?? 0).rounded(.up)
+            let place = CGPoint(
+                x: isStacked
+                    ? sendButton.frame.minX - Self.gap - image.width
+                    : field.frame.minX + Self.inset + field.textContainer.lineFragmentPadding,
+                y: isStacked ? sendButton.frame.midY : field.frame.minY + field.textContainerInset.top + line / 2)
+            lock.frame =
+                CGRect(
+                    x: place.x, y: place.y - image.height / 2, width: image.width, height: image.height
+                ).integral
+        }
         ring.center = CGPoint(x: size / 2, y: size / 2)
         let edges = field.textContainerInset
         let inner = field.frame.inset(by: edges).insetBy(dx: field.textContainer.lineFragmentPadding, dy: 0)

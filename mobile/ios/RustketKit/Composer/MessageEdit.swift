@@ -20,6 +20,8 @@ protocol EditRoom: AnyObject {
     func quoteNow(_ id: String, atMs: Int64?)
     /// The person does something.
     func acts()
+    /// The row of the message is shown decrypted.
+    func isDecrypted(_ message: String) -> Bool
 }
 
 /// The edit of a message, one at a time for each room, beside the room's composer: that one's text and quotes stay as
@@ -55,6 +57,9 @@ public final class MessageEdit: FieldOwner {
     var isInMemoryOnly = false
     var isRefusedByDisk = false
     var isOnDisk = false
+
+    /// Of the text and of `base`, for as long as the edit is open: also of one that is as it began.
+    private(set) var secret: KeptTexts.Secret?
 
     private var content = ComposerText()
     /// The text that the server is known to have. Nil: nobody knows it.
@@ -121,7 +126,16 @@ public final class MessageEdit: FieldOwner {
     public var keptNote: LocalizedText? {
         guard isInMemoryOnly || isRefusedByDisk && !isOnDisk, isChanged, !FieldRules.isBlank(content.whole)
         else { return nil }
-        return isInMemoryOnly ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
+        return isInMemoryOnly && !isTypedInSecret
+            ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
+    }
+
+    var isTypedInSecret: Bool { secret == .typed }
+
+    /// The room is encrypted.
+    func isSecret() {
+        if isOpen, secret == nil { secret = isChanged ? .turned : .typed }
+        for index in waiting.indices where waiting[index].secret == nil { waiting[index].secret = .turned }
     }
 
     var saysKept: Bool { keptNote != nil && error == nil }
@@ -129,7 +143,7 @@ public final class MessageEdit: FieldOwner {
     /// What is to be kept, with a word that is being composed; the first one is open.
     var kept: [KeptTexts.Edit] {
         guard let message, isChanged else { return waiting }
-        return [KeptTexts.Edit(message: message, base: base, text: content.whole, atMs: atMs)]
+        return [KeptTexts.Edit(message: message, base: base, text: content.whole, atMs: atMs, secret: secret)]
             + waiting
     }
 
@@ -181,6 +195,7 @@ public final class MessageEdit: FieldOwner {
                 let isNew = !isChanged
                 (base, known) = (edit.base, nil)
                 atMs = atMs ?? edit.atMs
+                secret = secret ?? edit.secret
                 if isNew { content.clear() }
                 content.comesBack(edit.text)
                 field?.follow()
@@ -209,6 +224,7 @@ public final class MessageEdit: FieldOwner {
         content.comesBack(edit.text)
         excerpt = Self.excerpt(edit.base ?? edit.text)
         message = edit.message
+        secret = edit.secret ?? (room?.isDecrypted(edit.message) == true ? .typed : nil)
         field?.follow()
         saysWhatItReplaces()
     }
@@ -243,7 +259,7 @@ public final class MessageEdit: FieldOwner {
     }
 
     /// The tap on "Save". The text stays in the field, and what is typed from now on is a new change of this edit.
-    func send(_ text: String, base: UInt64, seen: [String]?) {
+    func send(_ text: String, base: UInt64, seen: [String]?, onlyEncrypted: Bool) {
         guard isOpen else { return }
         room?.acts()
         let isWhole = content.sent(text, base: base, mayGo: false) == text
@@ -386,7 +402,7 @@ public final class MessageEdit: FieldOwner {
     /// Whatever stands there goes. `next`: what the person has chosen in its place.
     private func close(then next: EditNext? = nil) {
         (saving, isSaving, isUnsure, known, base, atMs) = (nil, false, false, nil, nil, nil)
-        (message, excerpt, question) = (nil, nil, nil)
+        (message, excerpt, question, secret) = (nil, nil, nil, nil)
         forgetError()
         content.clear()
         if case .edit(let id, let source, let atMs)? = next, let edit = taken(id, source, atMs) {

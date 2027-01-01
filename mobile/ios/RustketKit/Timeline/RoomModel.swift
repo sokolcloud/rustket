@@ -283,6 +283,11 @@ public final class RoomModel {
         writing.edit.room = self
         files.begin(self)
         writing.taken = { [weak reading] in reading?.sends() }
+        writing.rowsChanged = { [weak self] in
+            guard let self, newest != nil else { return }
+            isWaiting = true
+            build()
+        }
         writing.timeline = { [weak self] in self.flatMap { $0.isHeld ? nil : $0.newest } }
         writing.page = { [weak self] in
             guard let self else { return $0(.none) }
@@ -552,9 +557,10 @@ public final class RoomModel {
         guard isWaiting, !isBuilding, let newest, let setting else { return }
         isWaiting = false
         isBuilding = true
-        let (header, keys) = (drawnHeader(newest), around.keys().settled)
+        let (header, keys, sealed) = (drawnHeader(newest), around.keys().settled, writing.sealed)
         Task { [weak self, builder, divider, number] in
-            let lines = await builder.build(newest, header: header, keys: keys, divider: divider, in: setting)
+            let lines = await builder.build(
+                newest, header: header, keys: keys, sealed: sealed, divider: divider, in: setting)
             self?.finished(lines, of: newest, header, number)
         }
     }
@@ -590,6 +596,7 @@ public final class RoomModel {
         drawnViewing = snapshot.viewing
         drawnFromMs = snapshot.loadedFromMs ?? (snapshot.hasMoreBefore ? .max : nil)
         if self.header != header { self.header = header }
+        writing.draws(header)
         let typing = isHeld ? nil : snapshot.typing
         if self.typing != typing { self.typing = typing }
         if savedRows != snapshot.savedRows { savedRows = snapshot.savedRows }

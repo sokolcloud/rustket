@@ -7,12 +7,14 @@ extension Records {
     /// The name is not the id: a test sees which of the two is shown.
     static func header(
         _ name: String = "Lounge", body: EncryptedBody? = nil, send: SendAvailability = .allowed,
-        join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption = .off, marked: Bool = false,
+        join: JoinOffer? = nil, encrypted: Bool = false, sending: SendEncryption? = nil, marked: Bool = false,
         canReact: Bool = true, threads: Bool = true, unreadThreads: [String] = [], mark: Indicator? = nil,
         search: SearchBlock? = nil, upload: UploadAvailability = .allowed, maxBytes: UInt64? = nil,
         filesEncrypted: Bool = false, kind: RoomKind = .channel
     ) -> RoomHeader {
-        RoomHeader(
+        // As the facade does it, where a test does not say it.
+        let sending = sending ?? (encrypted && send == .allowed ? .encrypted : .off)
+        return RoomHeader(
             name: name, kind: kind, avatarUrl: "", topic: nil, send: send, canReact: canReact, dmStatus: nil,
             threads: threads, threadsUnread: mark, unreadThreads: unreadThreads, upload: upload,
             uploadMaxBytes: maxBytes,
@@ -51,11 +53,12 @@ extension Records {
         divider: String? = nil, typing: LocalizedText? = nil, saved: Bool = false, body: EncryptedBody? = nil,
         reading: RoomReading = .notWaiting, first: String? = nil, version: UInt64 = 1, viewing: UInt64 = 1,
         send: SendAvailability = .allowed, join: JoinOffer? = nil, encrypted: Bool = false, from: Int64? = nil,
-        thread: ThreadInfo? = nil, kind: RoomKind = .channel
+        thread: ThreadInfo? = nil, kind: RoomKind = .channel, header given: RoomHeader? = nil
     ) -> TimelineSnapshot {
         TimelineSnapshot(
             rid: rid, epoch: epoch, version: version,
-            header: header(name, body: body, send: send, join: join, encrypted: encrypted, kind: kind),
+            header: given
+                ?? header(name, body: body, send: send, join: join, encrypted: encrypted, kind: kind),
             rows: rows, hasMoreBefore: more, loadingBefore: loading, firstPageLoaded: loaded, historyError: error,
             unreadDividerId: divider, typing: typing, reading: reading, firstUnreadId: first, thread: thread,
             savedRows: saved,

@@ -193,7 +193,8 @@ final class MessageEditEndTests: EditTestCase {
             saveEdit()
             try await answered()
             XCTAssertEqual(edits.saves.count, 0)
-            XCTAssertNotNil(edit.error)
+            XCTAssertNotNil(model.composerNote)
+            if send == .allowed { XCTAssertEqual(model.composerNote?.text, L10n.mobile_refusal_encrypted) }
             XCTAssertTrue(edit.isOpen && edit.text == "new")
         }
         try await publish(send: .readOnly)

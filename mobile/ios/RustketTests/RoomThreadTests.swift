@@ -127,6 +127,14 @@ final class RoomThreadTests: RoomReadingTestCase {
             && !page.isUnderWay
     }
 
+    /// Nothing is encrypted there, and the person has said yes to that.
+    func testTheEmptyFieldOfAReadableThread() async throws {
+        try await openRoom()
+        let first = timeline(info())
+        try await openThread(first.with(header: Records.header(sending: .agreed)))
+        XCTAssertEqual(part("composer.field")?.label, label(L10n.room_composer_placeholder_thread_readable))
+    }
+
     // The bar
 
     func testTheBarSaysTheTitleAndHowManyReplies() async throws {

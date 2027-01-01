@@ -141,10 +141,13 @@ protocol RoomCalls: AnyObject, Sendable {
     func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget?
     /// The id of the row, which is there before this returns; the network comes after it. A refusal leaves no row.
     /// Only `SendCall` calls it. `quoting`: ids of messages of the room; `id`: from `newMessageId`; `alsoToRoom`: a
-    /// reply that the room shows too, nothing in the room itself.
-    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String
+    /// reply that the room shows too, nothing in the room itself; `onlyEncrypted`: the closed lock stood there at the
+    /// tap, and it is refused (`encryptionChanged`) where it would go out readable.
+    func send(
+        _ text: String, quoting: [String], alsoToRoom: Bool, onlyEncrypted: Bool, id: String?
+    ) async throws -> String
     /// The same message once more, by the same id. Nothing for one that is on its way. Only `SendCall` calls it.
-    func retrySend(_ id: String) async throws
+    func retrySend(_ id: String, onlyEncrypted: Bool) async throws
     /// The person agreed to write readable text into a room that was encrypted, for the reason they were shown. The
     /// room takes messages when this returns; it sends nothing by itself. Only `SendCall` calls it.
     func writeUnencrypted(_ why: UnencryptedReason) async throws

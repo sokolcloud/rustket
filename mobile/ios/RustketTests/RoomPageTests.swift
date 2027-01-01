@@ -328,7 +328,7 @@ final class RoomPageTests: XCTestCase {
 
     func testMessagesComeBeforeTheLineBelowThem() async throws {
         stage = try await RoomStage()
-        let timeline = Records.timeline(rows(0..<3), body: .waitingKeys)
+        let timeline = Records.timeline(rows(0..<3), body: .waitingKeys, send: .readOnly)
         try await stage.publish(
             timeline.with(typing: L10n.mobile_text(text: "Leo is typing")), in: try await stage.open(timeline))
         try stage.connect(.offline, saved: SavedData(atMs: 1_000_000))

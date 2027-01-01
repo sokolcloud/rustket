@@ -23,6 +23,8 @@ public final class RoomWriting {
 
     /// The tap on "Send" has taken a message.
     @ObservationIgnored var taken: @MainActor () -> Void = {}
+    /// A row is to be drawn otherwise, without another timeline.
+    @ObservationIgnored var rowsChanged: @MainActor () -> Void = {}
     /// Of the room's model, for the older pages: as for `UnreadJump`.
     @ObservationIgnored var timeline: @MainActor () -> TimelineSnapshot? = { nil }
     @ObservationIgnored var page: @MainActor (@escaping @MainActor (UnreadJump.Page) -> Void) -> Void = { $0(.none) }
@@ -33,7 +35,12 @@ public final class RoomWriting {
             guard let self else { return $0(.none) }
             page($0)
         })
-    @ObservationIgnored private let line: OutLine
+    @ObservationIgnored private let drawn: DrawnLine
+    /// The closed lock stood beside the composer's field when it was there last.
+    @ObservationIgnored private var hadClosedLock = false
+    /// Since when a row that waits for the room's key is drawn with "Send now".
+    @ObservationIgnored private var offered: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private let outLine: OutLine
     @ObservationIgnored private let texts: RoomTexts
     @ObservationIgnored private let tellers: ReplyTellers
     @ObservationIgnored private let around: RoomSurroundings
@@ -56,22 +63,42 @@ public final class RoomWriting {
         _ desk: Composers.Desk, around: RoomSurroundings, tracker: CallTracker,
         log: @escaping @Sendable (String) -> Void
     ) {
-        (composer, edit, line, texts) = (desk.composer, desk.edit, desk.line, desk.texts)
+        (composer, edit, outLine, texts) = (desk.composer, desk.edit, desk.line, desk.texts)
         tellers = desk.tellers
         self.around = around
         self.tracker = tracker
         self.log = log
+        drawn = DrawnLine(clock: around.clock, isOnline: desk.texts.isOnline)
+        drawn.changed = { [weak self] in self?.lineChanged() }
+        desk.texts.wentOnline = { [weak self] in self?.drawn.online($0) }
+        desk.texts.freed = { [weak self] in self?.edit.field?.forgetsUndo() }
         // The composer outlives this.
         composer.acted = { [weak self] in self?.around.goesOn() }
     }
 
     /// Of a row that is drawn with its buttons: its "Retry" or "Send now" was tapped, and what became of that is not
     /// drawn yet. A ring stands in their place.
-    public func isRetrying(_ id: String) -> Bool { line.hasRing(id) }
+    public func isRetrying(_ id: String) -> Bool { outLine.hasRing(id) }
 
     public func retry(_ id: String) {
         around.goesOn()
-        exit?.retry(id)
+        guard line != .held, !restsNow(id) else { return }
+        exit?.retry(id, onlyEncrypted: hasClosedLock)
+    }
+
+    /// "Send now" sends a message that waits for the room's key unencrypted. It has come just now, perhaps in place of
+    /// another button, or is not drawn yet.
+    private func restsNow(_ id: String) -> Bool {
+        guard exit?.snapshot().unsent(id)?.delivery == .waiting(reason: .roomKey) else { return false }
+        return offered[id].map { around.clock.now() < $0 + FieldTap.rest } ?? true
+    }
+
+    private func rowsDrawn(_ room: TimelineSnapshot) {
+        let takesNow = SendFailure.takesNow(.roomKey, line: line, sending: drawn.sending)
+        let rows = takesNow ? room.rows.filter { $0.delivery == .waiting(reason: .roomKey) } : []
+        if rows.isEmpty, offered.isEmpty { return }
+        let now = around.clock.now()
+        offered = Dictionary(rows.map { ($0.id, offered[$0.id] ?? now) }) { first, _ in first }
     }
 
     /// Asks nothing. One that is on its way may still arrive.
@@ -113,13 +140,66 @@ public final class RoomWriting {
 
     public func fieldHasFocus() { if wantsField { wantsField = false } }
 
+    /// To be asked when the person copies, cuts or drags out of the field, be it the composer's or an edit's: the room
+    /// is encrypted, or the text was typed while it was. Then it goes to no other device and into no other app.
+    public var textStaysHere: Bool { texts.staysHere }
+
+    /// The same of a message of theirs that the server does not have.
+    func staysHere(unsent id: String) -> Bool { texts.staysHere(unsent: id) }
+
+    /// As of `OutLine`.
+    var sealed: Set<String> { outLine.sealed }
+
+    // The line
+
+    /// As it is to be drawn now, in place of `ComposerLine.of` the header that is drawn.
+    public var line: ComposerLine { drawn.line }
+
+    /// The field is held for so long that it says why.
+    var waitsForKeys: Bool { drawn.isLong }
+
+    /// The lock beside the field as it is to be drawn now, be it the composer's or an edit's. Nil: there is none.
+    public var mark: FieldMark? {
+        EncryptionRules.mark(drawn.sending, isHeld: holdsLock, isEditing: edit.isOpen)
+    }
+
+    private var holdsLock: Bool { line == .held && !drawn.isHeldOpen }
+
+    /// What is sent from here now goes out encrypted, by what the person sees: also of a row's "Retry" under an edit.
+    private var hasClosedLock: Bool {
+        EncryptionRules.mark(drawn.sending, isHeld: holdsLock, isEditing: false)?.isClosed == true
+    }
+
+    /// The header that the page shows from now on.
+    func draws(_ header: RoomHeader) { drawn.follow(header) }
+
+    private func lineChanged() {
+        if case .closed = line { fieldHasFocus() }
+        looksAtLock()
+    }
+
+    /// A text that was typed under the closed lock stands without it now: the next tap is to be one for that, and who
+    /// does not see the lock is told.
+    func looksAtLock() {
+        guard [.field, .held].contains(line), !edit.isOpen else { return }
+        let had = hadClosedLock
+        hadClosedLock = hasClosedLock
+        guard had, !hadClosedLock, !FieldRules.isBlank(composer.whole.text) else { return }
+        buttonRests()
+        if let mark {
+            say(mark.words)
+        } else if let header = drawn.header, EncryptionRules.isReadable(drawn.sending) {
+            say(ComposerLine.placeholder(header, isThread: newest?.thread != nil))
+        }
+    }
+
     // The button
 
     /// As it is to be drawn now.
     public var button: FieldTap {
         edit.isOpen
             ? FieldTap(message: edit.message, failures: edit.failures)
-            : FieldTap(message: nil, failures: composer.failures)
+            : FieldTap(message: nil, failures: composer.failures, onlyEncrypted: hasClosedLock)
     }
 
     func buttonRests() {
@@ -132,15 +212,19 @@ public final class RoomWriting {
         }
     }
 
+    /// The edit that is open cannot be saved: the room was encrypted under it. Over the field stands that it is so.
+    var refusesEdit: Bool { edit.isOpen && drawn.header.map(ComposerLine.refusesEdits) ?? false }
+
     /// Asked at the tap itself. Nothing is said of one that does not count.
     func takes(_ tap: FieldTap?) -> Bool {
-        tap == button && restsUntil.map { around.clock.now() >= $0 } ?? true
+        guard let tap, tap.isSame(as: button), line != .held, !refusesEdit else { return false }
+        return restsUntil.map { around.clock.now() >= $0 } ?? true
     }
 
     // From the room's model
 
     func begin(_ calls: any RoomCalls, _ opened: RoomExit? = nil) {
-        let exit = opened ?? RoomExit(calls, line: line, tellers: tellers, tracker: tracker, log: log)
+        let exit = opened ?? RoomExit(calls, line: outLine, tellers: tellers, tracker: tracker, log: log)
         exit.page = RoomExit.Page(
             tell: around.tell,
             taken: { [weak self] in self?.taken() },
@@ -152,6 +236,12 @@ public final class RoomWriting {
                 self?.sayFailures()
             },
             cameBack: { [weak self] in self?.missed($0) },
+            late: { [weak self] in
+                guard let self else { return }
+                // The row is as before the tap, and nothing else says why.
+                if isFieldSeen { around.tell(L10n.room_timeline_not_sent) } else { misses($0) }
+            },
+            sealed: { [weak self] in self?.rowsChanged() },
             changed: { [weak self] in self?.tellMissed() },
             older: QuotePages(
                 clock: around.clock,
@@ -174,7 +264,9 @@ public final class RoomWriting {
         composer.saw(room.header)
         composer.thread(room.thread)
         switch ComposerLine.of(room.header) {
-        case .unknown, .field: break
+        case .unknown, .field, .held: break
+        // The field may be back before it closes (`DrawnLine`).
+        case .closed where ComposerLine.isClosedByKeys(room.header): break
         case .question, .closed: fieldHasFocus()
         }
         sayFailures()
@@ -187,7 +279,10 @@ public final class RoomWriting {
     }
 
     /// The page shows this timeline now.
-    func drew(_ room: TimelineSnapshot) { line.drew(room) }
+    func drew(_ room: TimelineSnapshot) {
+        outLine.drew(room)
+        rowsDrawn(room)
+    }
 
     /// Whether the room is before the person's eyes may have changed.
     func refresh() {
@@ -279,7 +374,7 @@ public final class RoomWriting {
     /// background or under a question, it is not known yet whether the person will see it.
     private func tellMissed() {
         if isFieldSeen { untold = nil }
-        guard let end = untold, !line.isBusy, !around.isOnTop() || edit.isOpen, let newest else { return }
+        guard let end = untold, !outLine.isBusy, !around.isOnTop() || edit.isOpen, let newest else { return }
         untold = nil
         around.tell(end.text(around.named(newest.header.name)))
     }

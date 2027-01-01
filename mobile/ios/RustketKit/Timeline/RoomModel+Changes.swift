@@ -129,7 +129,7 @@ extension RoomModel {
         let revision = newest?.row(id)?.revision
         if known?.message != id || known?.revision != revision { known = nil }
         let first = MenuRules.menu(
-            known?.actions ?? [], own: own, reactions: reactions(id), line: ComposerLine.of(newest?.header),
+            known?.actions ?? [], own: own, reactions: reactions(id), line: ComposerLine.ofRows(newest?.header),
             isInThread: chat.thread != nil)
         let next = MenuOpening(id, first)
         opening = next
@@ -144,7 +144,7 @@ extension RoomModel {
                 if let next, next === opening {
                     known = KnownActions(message: id, revision: revision, actions: actions)
                 }
-                let line = ComposerLine.of(newest?.header)
+                let line = ComposerLine.ofRows(newest?.header)
                 next?.end(
                     MenuRules.menu(
                         actions, own: own, reactions: reactions(id), line: line, isInThread: chat.thread != nil))

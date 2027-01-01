@@ -27,6 +27,10 @@ final class RoomExit: RoomOut {
         var retried: @MainActor (String, TimelineSnapshot, TimelineSnapshot) -> Void = { _, _, _ in }
         /// A text of the person's is in the field again, or stays in its row.
         var cameBack: @MainActor (LeftEnd) -> Void = { _ in }
+        /// A retry did not go out, since its turn came too late.
+        var late: @MainActor (LeftEnd) -> Void = { _ in }
+        /// `OutLine.sealed` has another row.
+        var sealed: @MainActor () -> Void = {}
         /// Something in the line is another way.
         var changed: @MainActor () -> Void = {}
         /// The older pages for a message that waits for them.
@@ -115,7 +119,8 @@ final class RoomExit: RoomOut {
     // The rows
 
     /// The person's tap on a row that failed or waits. It waits for its turn; one for each row.
-    func retry(_ id: String) {
+    /// `onlyEncrypted`: it was made under the closed lock.
+    func retry(_ id: String, onlyEncrypted: Bool) {
         let now = snapshot()
         guard calls != nil, !line.isRetrying(id), now.unsent(id) != nil, ComposerLine.of(now.header) == .field else {
             return
@@ -123,16 +128,15 @@ final class RoomExit: RoomOut {
         tellers.tried(id, in: now)
         let place = line.takePlace(self, retry: id)
         Task {
-            await retry(id, at: place)
+            await retry(id, onlyEncrypted, at: place)
             line.leave(place)
         }
     }
 
-    private func retry(_ id: String, at place: Int) async {
+    private func retry(_ id: String, _ onlyEncrypted: Bool, at place: Int) async {
         do {
-            guard let (before, after) = try await inTurn(place, { try await SendCall.retry(id, on: $0) }) else {
-                return
-            }
+            let end = try await inTurn(place) { try await SendCall.retry(id, onlyEncrypted: onlyEncrypted, on: $0) }
+            guard let (before, after) = end else { return }
             line.took(id, after: after)
             saw(after, with: id)
             page?.retried(id, before, after)
@@ -140,14 +144,29 @@ final class RoomExit: RoomOut {
             left?.rows.insert(id)
             // It may have gone out meanwhile, by itself.
             guard calls != nil, let row = snapshot().unsent(id) else { return }
-            // The line in place of the field says why, or the row stands there as before the tap.
-            guard !(error is NotWritable), !(error is TooLate) else {
-                page?.cameBack(row.maybeSent ? .maybeSent : .notSent)
-                return
-            }
+            let end = row.maybeSent ? LeftEnd.maybeSent : .notSent
+            if error is TooLate { return page?.late(end) ?? () }
+            // The line in place of the field says why.
+            if error is NotWritable { return page?.cameBack(end) ?? () }
             log("retry refused: \(ErrorName.of(error))")
-            page?.tell(SendFailure.text(error, send: last.header.send, isGone: isGone))
+            let why = why(error, onlyEncrypted)
+            page?.tell(why)
+            if why == L10n.mobile_e2e_only_encrypted {
+                line.seals(id)
+                page?.sealed()
+            }
         }
+    }
+
+    private func why(_ error: any Error, _ onlyEncrypted: Bool) -> LocalizedText {
+        if let why = SendFailure.lessSecret(error, onlyEncrypted: onlyEncrypted) { return why }
+        let header = last.header
+        if let info = (error as? FfiError)?.info(), header.send == .allowed,
+            SendFailure.isSealed(info, send: header.send, sending: header.encryption.sending)
+        {
+            return L10n.mobile_e2e_only_encrypted
+        }
+        return SendFailure.text(error, send: header.send, isGone: isGone)
     }
 
     /// False: there is no such message that did not go out.

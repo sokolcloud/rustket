@@ -96,23 +96,23 @@ final class FailedRowTests: RoomReadingTestCase {
         }
     }
 
-    /// One that waits for the keys of its room: the button that would do nothing keeps its place.
-    func testSendNowIsOffWhileTheKeysAreNotThere() async throws {
+    /// One that waits for the keys: the core takes no "Send now", and the row has none.
+    func testARowThatWaitsForTheKeysHasNoSendNow() async throws {
         stage = try await RoomStage()
-        var frames: [CGRect] = []
-        for (reason, isOn) in [(WaitReason.nextTry, true), (.encryption, false)] {
+        var heights: [CGFloat] = []
+        for (reason, hasIt) in [(WaitReason.nextTry, true), (.encryption, false)] {
             let line = try line(.allowed, .waiting(reason: reason))
             XCTAssertNil(line.reason)
             stage.window.rootViewController = UIHostingController(
                 rootView: FailedParts(line: line, id: "1", isRetrying: false) { _ in }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading))
-            try await waitUntil("the buttons") { Ear.element("row.1.discard", in: self.stage.window) != nil }
-            let now = try element("row.1.retry").object
-            XCTAssertEqual(now.accessibilityLabel, "Send now")
-            XCTAssertEqual(now.accessibilityTraits.contains(.notEnabled), !isOn)
-            frames.append(now.accessibilityFrame)
+            try await waitUntil("its buttons") {
+                Ear.element("row.1.discard", in: self.stage.window) != nil
+                    && (Ear.element("row.1.retry", in: self.stage.window) != nil) == hasIt
+            }
+            heights.append(try element("row.1.discard").object.accessibilityFrame.minY)
         }
-        XCTAssertEqual(frames[0], frames[1])
+        XCTAssertEqual(heights[0], heights[1])
     }
 
     // On the page
@@ -144,15 +144,16 @@ final class FailedRowTests: RoomReadingTestCase {
     func testWhatWaitsForTheKeyFollowsTheLineOfTheRoom() async throws {
         let waiting = Records.message(
             "20", at: 20_000, body: R.plain("words"), mine: true, delivery: .waiting(reason: .roomKey))
-        try await open(Records.timeline(rows(0..<20) + [waiting]))
+        let agreed = Records.header(sending: .agreed)
+        try await open(Records.timeline(rows(0..<20) + [waiting]).with(header: agreed))
         let texts = stage.shown.texts
         let (plain, key) = (texts.resolve(L10n.cache_waiting_key_plain), texts.resolve(L10n.cache_waiting_key))
-        let why = texts.resolve(L10n.mobile_room_no_encrypted_writing)
         for encrypted in [false, true, false] {
-            try await stage.publish(room.snapshot().with(header: Records.header(encrypted: encrypted)), in: room)
+            let header = encrypted ? Records.header(encrypted: true) : agreed
+            try await stage.publish(room.snapshot().with(header: header), in: room)
             try await waitUntil("encrypted \(encrypted)") {
                 guard let row = try? self.element("row.20") else { return false }
-                return row.label.contains(encrypted ? key : plain) && row.label.contains(why) == encrypted
+                return row.label.contains(encrypted ? key : plain)
                     && row.own.map(\.name) == (encrypted ? ["Discard"] : ["Send now", "Discard"])
             }
             XCTAssertEqual(try element("row.20").label.contains(plain), !encrypted)

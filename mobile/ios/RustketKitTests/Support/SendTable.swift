@@ -40,7 +40,7 @@ extension FilesTable {
         }
     }
 
-    enum Sending: String, Decodable {
+    enum Sending: String, Decodable, CaseIterable {
         case off, encrypted, agreed, notEncrypted
 
         var value: SendEncryption {

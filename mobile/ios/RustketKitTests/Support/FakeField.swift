@@ -13,6 +13,8 @@ final class FakeField {
     private(set) var text = ""
     private(set) var word: String?
     private(set) var version: UInt64 = 0
+    /// How often nothing could be undone any more.
+    private(set) var forgotten = 0
     private var told = ""
     private var toldWithWord: String?
     private var held: (text: String, version: UInt64, told: String)?
@@ -41,6 +43,7 @@ final class FakeField {
         } write: { [weak self] in
             self?.write($0, version: $1)
         }
+        link?.forgetsUndo = { [weak self] in self?.forgotten += 1 }
     }
 
     /// The page goes.
@@ -112,7 +115,7 @@ final class FakeField {
         let text = text
         (self.text, told) = ("", "")
         let seen = bars ?? composer.quotes.map(\.id)
-        guard let link else { return model.send(text, base: version, seen: seen) }
+        guard let link else { return model.send(text, base: version, seen: seen, onlyEncrypted: false) }
         link.sent(text, base: version, seen: seen, for: drawn ?? writing?.button)
     }
 

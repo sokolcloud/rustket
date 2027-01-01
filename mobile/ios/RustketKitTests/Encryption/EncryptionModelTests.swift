@@ -240,7 +240,7 @@ final class EncryptionModelTests: KeysTestCase {
         try await waitUntil("taken") { model.newest?.version == 205 }
         core(says: .ready)
         try await waitUntil("nothing asks") { model.header?.encryption.body == nil }
-        XCTAssertEqual(ComposerLine.of(model.header), .closed(L10n.mobile_room_no_encrypted_writing))
+        XCTAssertEqual(model.writing.line, .held)
         try await waitUntil("nor does a row") { placeholder(model)?.unlock == nil }
     }
 

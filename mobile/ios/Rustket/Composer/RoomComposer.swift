@@ -14,7 +14,8 @@ extension ComposerValue {
             newest = Newest(label: texts.resolve(words), count: model.reading.below)
         }
         words = Words(
-            field: texts.resolve(ComposerLine.placeholder(model.header)), send: texts.resolve(L10n.room_composer_send),
+            field: texts.resolve(ComposerLine.placeholder(model.header, isThread: model.chat.thread != nil)),
+            send: texts.resolve(L10n.room_composer_send),
             sendState: Self.state(composer.state).map(texts.resolve),
             hide: texts.resolve(L10n.mobile_composer_hide_keyboard))
         send = composer.state != .ready ? .waits : model.phase == .open && !composer.isDropped ? .on : .off
@@ -25,14 +26,16 @@ extension ComposerValue {
         wantsField = model.writing.wantsField
         let note = model.composerNote
         let failures = model.writing.edit.isOpen ? model.writing.edit.failures : composer.failures
-        switch model.isEnded ? nil : ComposerLine.of(model.header) {
+        switch model.isEnded ? nil : model.writing.line {
         case nil:
             hasField = false
         case .unknown?:
             hasField = false
             keepsPlace = true
             keepsAttachPlace = !model.writing.edit.isOpen
-        case .field?:
+        case .field?, .held?:
+            mark = model.writing.mark.map { Mark(isClosed: $0.isClosed, words: texts.resolve($0.words)) }
+            if model.writing.line == .held, send == .on { send = .off }
             line = note.map { Line($0, failures: failures, in: texts) }
             chosen = composer.chosen
             if let line = model.writing.edit.line {
@@ -132,7 +135,7 @@ extension ComposerValue.Line {
         case .error: self.init(kind: .error, text: text, number: failures)
         case .loading:
             self.init(kind: .waiting, text: text, cancel: texts.resolve(L10n.room_composer_cancel))
-        case .kept: self.init(kind: .note, text: text)
+        case .refused, .kept, .keys: self.init(kind: .note, text: text)
         case .waiting: self.init(kind: .waiting, text: text)
         }
     }

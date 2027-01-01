@@ -57,9 +57,15 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         didSet {
             guard isOnline != oldValue else { return }
             unsent?.online(isOnline)
+            wentOnline(isOnline)
             looksForThreads()
         }
     }
+    /// What is typed in the page's field from now on is no secret any more, as what stood there until now was.
+    var freed: @MainActor () -> Void = {}
+    private var wasSecret = false
+    /// Of the page that has the room open.
+    var wentOnline: @MainActor (Bool) -> Void = { _ in }
     /// The app is not in the background.
     var isInFront: Bool { didSet { looksForThreads() } }
 
@@ -74,9 +80,10 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
         (self.isOnline, self.isInFront) = (isOnline, isInFront)
         self.log = log
         coreDraft = CoreDraft(clock: clock)
-        composer.isInMemoryOnly = store.secrecy(chat.rid) == .secret
+        secretFollows()
         composer.isRefusedByDisk = store.isRefused
         if let draft = store.draft(chat) { composer.restore(draft) }
+        secretFollows()
         composer.isOnDisk = store.isOnDisk(chat, composer.whole.text)
         edit.restore(store.edits(chat))
         edit.changed = { [weak self] in self?.editChanged() }
@@ -100,6 +107,7 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     func changed() {
         guard !isDropped else { return }
         store.typed(chat, composer.whole)
+        secretFollows()
         followed()
         movesOn()
     }
@@ -119,19 +127,42 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
 
     /// As `storeChanged` for the composer.
     private func editFollows() {
-        let isSecret = store.secrecy(chat.rid) == .secret
-        if edit.isInMemoryOnly != isSecret { edit.isInMemoryOnly = isSecret }
+        if store.secrecy(chat.rid) == .secret { edit.isSecret() }
+        let isInMemoryOnly = store.secrecy(chat.rid) == .secret || edit.secret != nil
+        if edit.isInMemoryOnly != isInMemoryOnly { edit.isInMemoryOnly = isInMemoryOnly }
         if edit.isRefusedByDisk != store.isRefused { edit.isRefusedByDisk = store.isRefused }
         let isOnDisk = edit.isChanged && edit.kept.first.map { store.isOnDisk(chat, $0) } ?? false
         if edit.isOnDisk != isOnDisk { edit.isOnDisk = isOnDisk }
     }
 
     /// The core's draft knows no quotes, and never an edit.
-    private func followed() { coreDraft.follow(store.secrecy(chat.rid) == .plain ? composer.text : "") }
+    private func followed() { coreDraft.follow(store.isSecret(chat) ? "" : composer.text) }
+
+    private func secretFollows() {
+        let secret = store.secret(chat)
+        let isInMemoryOnly = store.secrecy(chat.rid) == .secret || secret != nil
+        if composer.isInMemoryOnly != isInMemoryOnly { composer.isInMemoryOnly = isInMemoryOnly }
+        if composer.isTypedInSecret != (secret == .typed) { composer.isTypedInSecret = secret == .typed }
+        let isSecret = store.isSecret(chat)
+        let isFreed = wasSecret && !isSecret
+        wasSecret = isSecret
+        if isFreed { freed() }
+    }
+
+    /// What stands in the page's field is not for the person's other devices, nor for another app.
+    var staysHere: Bool {
+        edit.isOpen ? store.secrecy(chat.rid) != .plain || edit.secret != nil : store.isSecret(chat)
+    }
+
+    /// Nor is a message of the person's that the server does not have.
+    func staysHere(unsent id: String) -> Bool { store.isSecret(chat.rid, unsent: id) }
 
     func took(_ message: Written) -> Int? {
         guard !isDropped else { return nil }
-        defer { followed() }
+        defer {
+            secretFollows()
+            followed()
+        }
         return store.took(chat, message, rest: composer.whole)
     }
 
@@ -170,8 +201,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     /// What is known of the room's encryption, or whether the disk takes anything, may have changed.
     func storeChanged() {
         guard !isDropped else { return }
-        let isSecret = store.secrecy(chat.rid) == .secret
-        if composer.isInMemoryOnly != isSecret { composer.isInMemoryOnly = isSecret }
+        // The store has none before the file was read.
+        store.marks(chat, composer.whole.text, .turned)
+        secretFollows()
         if composer.isRefusedByDisk != store.isRefused { composer.isRefusedByDisk = store.isRefused }
         let isOnDisk = store.isOnDisk(chat, composer.whole.text)
         if composer.isOnDisk != isOnDisk { composer.isOnDisk = isOnDisk }
@@ -237,6 +269,9 @@ final class RoomTexts: ComposerKeeper, RoomWatch {
     }
 
     func giveDraft() { coreDraft.give() }
+
+    /// The core has put into its draft of the room what it has given back.
+    func emptiesDraft() { if store.isSecret(chat) { coreDraft.empties() } }
 
     func drop() {
         isDropped = true

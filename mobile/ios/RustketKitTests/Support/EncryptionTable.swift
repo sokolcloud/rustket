@@ -132,6 +132,17 @@ struct EncryptionTable: Decodable {
     struct LineCase: Decodable {
         enum Block: String, Decodable, CaseIterable {
             case settingsUnknown, roomUnknown, locked, waitingKeys, unavailable, keysLoading
+
+            var value: EncryptionBlock {
+                switch self {
+                case .settingsUnknown: .settingsUnknown
+                case .roomUnknown: .roomUnknown
+                case .locked: .locked
+                case .waitingKeys: .waitingKeys
+                case .unavailable: .unavailable
+                case .keysLoading: .keysLoading
+                }
+            }
         }
 
         let name: String
@@ -183,7 +194,17 @@ struct EncryptionTable: Decodable {
     }
 
     struct QuestionCase: Decodable {
-        enum Why: String, Decodable, CaseIterable { case roomOff, serverOff, noKey }
+        enum Why: String, Decodable, CaseIterable {
+            case roomOff, serverOff, noKey
+
+            var value: UnencryptedReason {
+                switch self {
+                case .roomOff: .roomOff
+                case .serverOff: .serverOff
+                case .noKey: .noKey
+                }
+            }
+        }
 
         let name: String
         let why: Why

@@ -67,6 +67,8 @@ final class Walk {
 
     private let test: XCTestCase
     let language: String
+    /// Another text size than that of the pass, by the system's name for it.
+    var textSize: String?
     private let strings: Strings
     let folder: URL
 
@@ -176,6 +178,7 @@ final class Walk {
             }
         #endif
         app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", Self.locales[language] ?? ""]
+        if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
         app.launchEnvironment = ["RUSTKET_UI_STATE": state]
         if !isAnimated { app.launchEnvironment["RUSTKET_UI_STILL"] = "1" }
         if let frames { app.launchEnvironment["RUSTKET_UI_FRAMES"] = frames.next() }

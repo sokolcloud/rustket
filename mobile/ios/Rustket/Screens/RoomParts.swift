@@ -92,7 +92,7 @@ struct RoomEnd: Equatable, Unprinted {
     static func of(_ model: RoomModel, note: EncryptionNote?, _ keys: EncryptionModel) -> RoomEnd? {
         var end = RoomEnd(note: note)
         // The field and its line go with the session, too.
-        if !model.isEnded, case .closed(let reason) = ComposerLine.of(model.header) {
+        if !model.isEnded, case .closed(let reason) = model.writing.line {
             (end.reason, end.more) = (reason, model.note(behind: reason))
             if note?.button == nil { end.button = KeysButton(model.header, keys) }
         }

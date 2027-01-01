@@ -120,7 +120,7 @@ final class RoomQuoteBarsTests: RoomReadingTestCase {
         try await quote(29, 28)
         let timeline = Records.timeline(rows(0..<30))
         for header in [
-            Records.header(send: .readOnly), Records.header(encrypted: true),
+            Records.header(send: .readOnly), Records.header(send: .muted, encrypted: true),
             Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)),
         ] {
             try room.publish(timeline.with(header: header))

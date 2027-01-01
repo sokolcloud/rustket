@@ -100,10 +100,7 @@ final class KeysFlowTests: WritingFlowTestCase {
         XCTAssertEqual(phone.app.messages.current?.text, L10n.e2e_enabled_toast)
         XCTAssertEqual(keys.words, EncryptionRules.words(.ready))
         XCTAssertNil(keys.banner)
-        // Reading only, so far.
-        try await waitUntil("the lower end", timeout: 30) {
-            room.newest.map { ComposerLine.of($0.header) } == .closed(L10n.mobile_room_no_encrypted_writing)
-        }
+        try await waitUntil("the lower end", timeout: 30) { room.writing.line == .field }
         XCTAssertEqual(messages(room), before, "the same rows")
         for word in ["own", "edited", "markup"] { XCTAssertEqual(row(word).map(isRead), true, word) }
         // No password opens these.
@@ -213,10 +210,12 @@ final class KeysFlowTests: WritingFlowTestCase {
     }
 
     private var look: Look? {
-        room.header.map {
+        // A field that is held looks as one that is not.
+        let line = room.writing.line == .held ? ComposerLine.field : room.writing.line
+        return room.header.map {
             Look(
                 name: $0.name, kind: $0.kind, marks: RowRules.marks([.encrypted], header: $0),
-                body: $0.encryption.body, search: $0.encryption.search, line: ComposerLine.of($0),
+                body: $0.encryption.body, search: $0.encryption.search, line: line,
                 opens: ComposerLine.opens($0, keys))
         }
     }

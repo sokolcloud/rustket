@@ -40,6 +40,13 @@ final class CoreDraft {
         given = text
     }
 
+    /// The core has written one by itself, which it is not to have.
+    func empties() {
+        guard let calls, text.isEmpty else { return }
+        calls.setDraft("")
+        given = ""
+    }
+
     func open(_ calls: any RoomCalls) {
         self.calls = calls
         give()

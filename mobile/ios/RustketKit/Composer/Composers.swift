@@ -178,10 +178,14 @@ final class Composers {
         let opening = to.texts.openings
         guard to.texts.isOpen, refused[thread] != opening, let asked = store.recovers(thread) else { return }
         recovering.insert(thread)
+        // The core would write it into its draft of the room.
+        let isSecret = store.isSecret(thread)
         Task {
             let answer: Result<String?, any Error>
             do {
-                answer = .success(try await to.texts.recover(id, draft: draft))
+                let given = try await to.texts.recover(id, draft: isSecret ? "" : draft)
+                let own = isSecret && !draft.isEmpty ? [FieldRules.trimmed(draft)] : []
+                answer = .success((([given].compactMap(\.self)) + own).joined(separator: "\n"))
             } catch {
                 answer = .failure(error)
             }
@@ -210,6 +214,7 @@ final class Composers {
         if !moved.isEmpty { to.composer.restore(Written(text: moved, quotes: [])) }
         store.recovered(thread, asked, in: text, draft: isAll, to.composer.whole)
         to.texts.giveDraft()
+        to.texts.emptiesDraft()
     }
 
     /// The core's answer without the draft that it was given.

@@ -164,6 +164,7 @@ final class RoomKeeper {
         } write: { [weak field] in
             field?.write($0, version: $1)
         }
+        link?.forgetsUndo = { [weak field] in field?.forgetUndo() }
         field.typed = { [weak self] in self?.typed($0, $1, $2) }
         field.sent = { [weak self] in self?.sent($0, $1) }
         // Blank there is nothing that could go out by mistake but the question whether the message is to be deleted.
@@ -172,6 +173,7 @@ final class RoomKeeper {
             model?.saveEdit(for: value.tap)
         }
         field.wasCut = { [weak self] in self?.didNotPut(isPaste: false) }
+        field.staysHere = { [weak model] in model?.writing.textStaysHere ?? true }
         field.pasteFailed = { [weak self] in self?.didNotPut(isPaste: true) }
         page.toNewest = { [weak self, weak model] in
             // It comes under a finger that taps once more, too: the place in the list would be lost.
@@ -233,7 +235,7 @@ final class RoomKeeper {
         chosen = model.writing.composer.chosen
         page.agreed = { [weak model] in model?.writing.agree($0) }
         page.gate.seen = { [weak self] in
-            if case .question(let why) = ComposerLine.of(self?.model?.header) { self?.say(ComposerLine.text(of: why)) }
+            if case .question(let why) = self?.model?.writing.line { self?.say(ComposerLine.text(of: why)) }
         }
         model.files.says = { [weak self] said in
             switch said {
@@ -339,7 +341,7 @@ final class RoomKeeper {
         var value = value
         let old = page.composer.value
         // A message that had to wait for older pages takes the text away without a tap, or says why it does not go.
-        if let unput, !unput.stands(with: page.field.textStorage.length) || model?.writing.button != unput.owner {
+        if let unput, !unput.stands(with: page.field.textStorage.length) || !isOwner(unput.owner) {
             self.unput = nil
         }
         // What waits for older pages can be stopped only there.
@@ -394,6 +396,12 @@ final class RoomKeeper {
         guard value.edit == nil, !page.isPresentedOver else { return }
         let row = page.timeline.flatMap { $0.cell($0.drawing.acts.back(to: line)) }
         if let place = row ?? page.composer.editStop { Say.changed(place) }
+    }
+
+    /// The button was drawn for the text that stands there. Its lock may be another one since.
+    private func isOwner(_ tap: FieldTap?) -> Bool {
+        guard let tap, let now = model?.writing.button else { return tap == nil && model == nil }
+        return tap.isSame(as: now)
     }
 
     /// Only what the person has seen goes out: the bars on the page are told, not the quotes of the model.

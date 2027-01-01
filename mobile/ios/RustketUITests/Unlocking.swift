@@ -6,8 +6,11 @@ extension Walk {
     static let gifts = Place(rid: "demo-gifts", name: "gift-list")
 
     /// Signed in, and the password is asked for.
-    static func withLockedKeys(_ test: XCTestCase) async throws -> (Walk, Mock.Server) {
-        let walk = try Walk(test)
+    static func withLockedKeys(
+        _ test: XCTestCase, language: String? = nil, size: String? = nil
+    ) async throws -> (Walk, Mock.Server) {
+        let walk = try Walk(test, language: language)
+        walk.textSize = size
         let server = try await walk.enterReading("keys")
         try await walk.needKeysBanner("e2e.banner_enter_password")
         return (walk, server)
@@ -147,6 +150,107 @@ extension Walk {
             }
         }
         try await needPageRest()
+    }
+
+    // Writing
+
+    /// In `party`, with the password given and its field open for writing.
+    static func inSecret(
+        _ test: XCTestCase, language: String? = nil, size: String? = nil
+    ) async throws -> (Walk, Mock.Server) {
+        let (walk, server) = try await withLockedKeys(test, language: language, size: size)
+        try await walk.openLockedRoom()
+        try await walk.unlockRoom()
+        try await walk.needLock(true)
+        return (walk, server)
+    }
+
+    /// By the button over the messages. The short message is closed: an audit complains of it while it goes.
+    func unlockRoom() async throws {
+        try await openUnlock(by: button("timeline.unlock"), "timeline.unlock")
+        try await typeSecret(Mock.keysPassword)
+        try await sendSecret()
+        try await needUnlocked()
+        try await closeMessage()
+        try await needOpenRows()
+    }
+
+    /// The field says what its lock means, after its name and as one with it; or it has none.
+    func needLock(_ isThere: Bool) async throws {
+        let words = try words("mobile.e2e.composer_encrypted")
+        try await need("the field \(isThere ? "says nothing" : "speaks") of a lock") {
+            field.exists && field.label.hasSuffix(", \(words)") == isThere
+        }
+    }
+
+    /// The keys are fetched and not there: that is said over the field, which stays as it is, and "Send" is off.
+    func needHeld(_ text: String) async throws {
+        try await needLine(try words("e2e.account_state_loading"))
+        XCTAssertTrue(field.exists, "no field while the keys load")
+        XCTAssertTrue(typed == text, "the field holds another text while the keys load")
+        XCTAssertFalse(button("composer.send").isEnabled, "\"Send\" while the keys load")
+        try await needLock(true)
+    }
+
+    /// The thread of `party`, with its field.
+    func openPartyThread() async throws {
+        let first = Walk.party.id("thread")
+        try await touch(try await way(first, .replies), "row.\(first).thread")
+        try await need("no page of the thread") { element("thread.bar").exists && !element("room.title").exists }
+        try await needPageRest()
+        try await need(field, "composer.field")
+    }
+
+    /// A message that failed in an encrypted room, and would go out readable by now: it says so, and has no "Retry".
+    func needSealed(_ id: String) async throws {
+        let words = try words("mobile.e2e.only_encrypted")
+        try await need("the row does not say that it goes out encrypted only") {
+            element("row.\(id)").exists && element("row.\(id)").label.contains(words)
+        }
+        try await need(button("row.\(id).discard"), "row.discard")
+        XCTAssertFalse(button("row.\(id).retry").exists, "\"Retry\" of a sealed message")
+    }
+
+    struct Sealed: Equatable, CustomStringConvertible {
+        let text: Int
+        var thread: String?
+        var stored = true
+        var encrypted = true
+
+        var description: String {
+            "text \(text) to \(thread ?? "the room"), \(encrypted ? "encrypted" : "readable"), stored \(stored)"
+        }
+    }
+
+    /// Exactly these came in, in this order, each encrypted one with the key of its room; `texts`: what they say, by
+    /// number from 1. Tries of one message after the other that the server did not keep count once.
+    func expectSealed(
+        _ server: Mock.Server, _ texts: [String], _ expected: [Sealed], file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        func came() async throws -> [Mock.Sending] {
+            try await mock.sent(server).reduce(into: []) { all, next in
+                if let last = all.last, last.id == next.id, !last.stored, !next.stored { return }
+                all.append(next)
+            }
+        }
+        let end = Date().addingTimeInterval(20)
+        while try await came().count < expected.count, Date() < end {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        // One too many would come on the heels of what the walk did last.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let all = try await came()
+        let sent = all.map { one in
+            Sealed(
+                text: (texts.firstIndex(of: one.text) ?? -1) + 1, thread: one.tmid, stored: one.stored,
+                encrypted: one.encrypted == true)
+        }
+        XCTAssertEqual(sent, expected, "what was sent", file: file, line: line)
+        XCTAssertTrue(
+            all.allSatisfy { $0.encrypted != true || $0.opened == true }, "the key does not open what was sent",
+            file: file, line: line)
+        try await expectNothingPlain(server, file: file, line: line)
     }
 
     func expectNothingPlain(

@@ -15,6 +15,7 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
     private var seenTimelines: [TimelineSnapshot] = []
     private var openGate: Gate?
     private var givenDrafts: [String] = []
+    private var sendGate: Gate?
 
     init(_ real: any CoreCalls) {
         self.real = real
@@ -40,6 +41,9 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
 
     /// A room that is opened from now on is there only once the gate is open.
     func holdRooms(at gate: Gate) { lock.withLock { openGate = gate } }
+
+    /// A send from now on reaches the core only once the gate is open. Nil: at once.
+    func holdSends(at gate: Gate?) { lock.withLock { sendGate = gate } }
 
     /// Until it is nil `acceptTerms` throws this and saves nothing.
     func refuseTerms(with error: (any Error)?) { lock.withLock { refusal = error } }
@@ -128,7 +132,8 @@ final class RecordingCore: CoreCalls, @unchecked Sendable {
                 record: { self.record($0) },
                 draft: { draft in self.lock.withLock { self.givenDrafts.append(draft) } },
                 see: { timeline in self.lock.withLock { self.seenTimelines.append(timeline) } },
-                passes: { await self.lock.withLock { self.openGate }?.pass() }))
+                passes: { await self.lock.withLock { self.openGate }?.pass() },
+                sends: { await self.lock.withLock { self.sendGate }?.pass() }))
     }
 
     private func record(_ call: String) { lock.withLock { recorded.append(call) } }
@@ -157,6 +162,8 @@ private struct RecordingRooms: Sendable {
     let see: @Sendable (TimelineSnapshot) -> Void
     /// Runs before an opened room is given to the app.
     let passes: @Sendable () async -> Void
+    /// Runs before a message is given to the core.
+    let sends: @Sendable () async -> Void
 }
 
 private final class RecordingRoomObserver: RoomObserver {
@@ -182,14 +189,16 @@ private final class RecordingRoom: RoomCalls {
     private let real: any RoomCalls
     private let record: @Sendable (String) -> Void
     private let draft: @Sendable (String) -> Void
+    private let sends: @Sendable () async -> Void
 
     init(
         _ real: any RoomCalls, record: @escaping @Sendable (String) -> Void,
-        draft: @escaping @Sendable (String) -> Void
+        draft: @escaping @Sendable (String) -> Void, sends: @escaping @Sendable () async -> Void
     ) {
         self.real = real
         self.record = record
         self.draft = draft
+        self.sends = sends
     }
 
     func rid() -> String { real.rid() }
@@ -241,9 +250,12 @@ private final class RecordingRoom: RoomCalls {
         try await real.quoteTarget(messageId, quoted: quoted)
     }
 
-    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String {
+    func send(
+        _ text: String, quoting: [String], alsoToRoom: Bool, onlyEncrypted: Bool, id: String?
+    ) async throws -> String {
         record("send")
-        return try await real.send(text, quoting: quoting, alsoToRoom: alsoToRoom, id: id)
+        await sends()
+        return try await real.send(text, quoting: quoting, alsoToRoom: alsoToRoom, onlyEncrypted: onlyEncrypted, id: id)
     }
 
     func followThread(_ messageId: String, follow: Bool) async throws {
@@ -251,9 +263,9 @@ private final class RecordingRoom: RoomCalls {
         try await real.followThread(messageId, follow: follow)
     }
 
-    func retrySend(_ id: String) async throws {
+    func retrySend(_ id: String, onlyEncrypted: Bool) async throws {
         record("retry \(id)")
-        try await real.retrySend(id)
+        try await real.retrySend(id, onlyEncrypted: onlyEncrypted)
     }
 
     func writeUnencrypted(_ why: UnencryptedReason) async throws {
@@ -542,7 +554,7 @@ private final class RecordingAccount: AccountCalls {
     private func opened(_ room: any RoomCalls) async -> any RoomCalls {
         await rooms.passes()
         rooms.record("open")
-        return RecordingRoom(room, record: rooms.record, draft: rooms.draft)
+        return RecordingRoom(room, record: rooms.record, draft: rooms.draft, sends: rooms.sends)
     }
 
     private func keepingErrors<T>(_ call: () async throws -> T) async throws -> T {

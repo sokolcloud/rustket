@@ -111,6 +111,8 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     private var givenIds: [String] = []
     private var quoted: [[String]] = []
     private var alsoGiven: [Bool] = []
+    private var onlyGiven: [Bool] = []
+    private var onlyRetried: [Bool] = []
     private var givenDrafts: [String] = []
     private var most = 5000
     private var quoteAnswer: (@Sendable (_ quoted: String) async throws -> LinkTarget?)?
@@ -231,6 +233,9 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
 
     /// Whether each of them was for the room too.
     var alsoToRoom: [Bool] { lock.withLock { alsoGiven } }
+    /// Of each message, and of each retry: whether it may go out encrypted only.
+    var onlyEncrypted: [Bool] { lock.withLock { onlyGiven } }
+    var onlyEncryptedRetries: [Bool] { lock.withLock { onlyRetried } }
 
     /// The longest message in UTF-16 units.
     func limit(_ units: Int) { lock.withLock { most = units } }
@@ -352,13 +357,16 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
     }
 
     /// Refuses what the core refuses, in its order, and then leaves no row.
-    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id given: String?) async throws -> String {
+    func send(
+        _ text: String, quoting: [String], alsoToRoom: Bool, onlyEncrypted: Bool, id given: String?
+    ) async throws -> String {
         let answer = lock.withLock {
             made.append("send")
             self.given.append(text)
             if let given { givenIds.append(given) }
             quoted.append(quoting)
             alsoGiven.append(alsoToRoom)
+            onlyGiven.append(onlyEncrypted)
             return sendAnswer
         }
         try await answer?(text)
@@ -371,7 +379,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         if words.hasPrefix("/"), !command.isEmpty, !command.contains("/") {
             throw FfiError.Refused(refusal: .commandNotSent)
         }
-        try refuse()
+        try refuse(onlyEncrypted)
         let most = lock.withLock { self.most }
         guard words.utf16.count <= most else { throw FfiError.MessageTooLong(max: UInt32(most)) }
         let now = snapshot()
@@ -383,17 +391,21 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         return id
     }
 
-    private func refuse() throws {
-        switch snapshot().header.send {
-        case .allowed: return
+    private func refuse(_ onlyEncrypted: Bool) throws {
+        let header = snapshot().header
+        switch header.send {
+        case .allowed:
+            guard onlyEncrypted, header.encryption.sending != .encrypted else { return }
+            throw FfiError.Refused(refusal: .encryptionChanged)
         case .encryptionRequired, .askUnencrypted: throw FfiError.EncryptionRequired
         case .notJoined, .archived, .muted, .readOnly, .youBlocked, .blockedByPartner:
             throw FfiError.Refused(refusal: .roomNotWritable)
         }
     }
 
-    func retrySend(_ id: String) async throws {
+    func retrySend(_ id: String, onlyEncrypted: Bool) async throws {
         let answer = lock.withLock {
+            onlyRetried.append(onlyEncrypted)
             made.append("retry \(id)")
             return retryAnswer
         }
@@ -403,7 +415,7 @@ final class FakeRoom: RoomCalls, @unchecked Sendable {
         case .sent?, nil: throw FfiError.InvalidArgument(reason: "not a message that failed")
         case .sending?: return
         case .failed?, .waiting?:
-            try refuse()
+            try refuse(onlyEncrypted)
             try settle(id, .sending)
             await lock.withLock { retriedAnswer }?()
         }

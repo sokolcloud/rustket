@@ -34,6 +34,13 @@ struct RowLock: Equatable, Sendable, Unprinted {
     var note: LocalizedText?
 }
 
+/// The lock beside the field: whether what is typed there goes out encrypted.
+public struct FieldMark: Equatable, Sendable, Unprinted {
+    public let isClosed: Bool
+    /// For the ear, as a part of the field's own words.
+    public let words: LocalizedText
+}
+
 /// What is shown of the encryption (`mobile/rules/encryption.json`). The core decides; nothing here guesses.
 public enum EncryptionRules {
     /// Of the row in "My account".
@@ -106,6 +113,23 @@ public enum EncryptionRules {
         case .decryptedPlaintextEdited?:
             RowLock(isClosed: true, words: L10n.e2e_encrypted_message, note: L10n.e2e_msg_plaintext_edit)
         case nil: openLock ? RowLock(isClosed: false, words: L10n.e2e_msg_not_encrypted) : nil
+        }
+    }
+
+    /// Beside the field. `isHeld`: `ComposerLine.held`; `isEditing`: the field is that of an edit, which goes out as its
+    /// message did. Nil: there is none.
+    public static func mark(_ sending: SendEncryption, isHeld: Bool, isEditing: Bool) -> FieldMark? {
+        if isHeld || sending == .encrypted {
+            return isEditing ? nil : FieldMark(isClosed: true, words: L10n.mobile_e2e_composer_encrypted)
+        }
+        return sending == .notEncrypted ? FieldMark(isClosed: false, words: L10n.e2e_composer_unencrypted) : nil
+    }
+
+    /// What is sent goes out readable, by the person's yes or where the server allows it.
+    static func isReadable(_ sending: SendEncryption) -> Bool {
+        switch sending {
+        case .agreed, .notEncrypted: true
+        case .encrypted, .off: false
         }
     }
 

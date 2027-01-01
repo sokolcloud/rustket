@@ -384,6 +384,7 @@ final class KeptDraftsTests: KeptTextsTestCase {
 
     func testWhatIsKnownOfARoomComesAndGoes() async throws {
         let (model, room) = try await open()
+        model.draw(in: Records.setting())
         let composer = model.writing.composer
         type("Walnuts", composer)
         try await pause()
@@ -412,10 +413,22 @@ final class KeptDraftsTests: KeptTextsTestCase {
         try await written()
         XCTAssertEqual(disk.names, [])
         model.writing.agree(.roomOff)
-        try await waitUntil("agreed") { disk.holds("Walnuts, pecans") }
+        try await waitUntil("agreed") { model.header?.send == .allowed }
+        // What stood there in an encrypted room stays off the disk, also in front of something new.
+        type("Walnuts, pecans, almonds", composer)
+        try await pause()
+        try await written()
+        XCTAssertEqual(disk.names, [])
+        XCTAssertTrue(room.drafts.last == "")
+        XCTAssertEqual(model.composerNote?.text, L10n.mobile_composer_kept_until_closed)
+        // A new text is no secret.
+        type("", composer)
+        type("Zucchini", composer)
+        try await pause()
+        has("Zucchini")
         XCTAssertNil(composer.keptNote)
         clock.advance(by: CoreDraft.pause)
-        try await waitUntil("the core has it") { room.drafts.last == "Walnuts, pecans" }
+        try await waitUntil("the core has it") { room.drafts.last == "Zucchini" }
     }
 
     /// The header changes without another version, so a timeline from before cannot be told by it.
@@ -444,8 +457,16 @@ final class KeptDraftsTests: KeptTextsTestCase {
             has("pecans", false)
             // One that says what holds now does.
             try room.publish(Records.timeline(version: 2))
-            try await waitUntil("plain") { disk.holds("Walnuts, pecans") }
-            XCTAssertNil(composer.keptNote)
+            try await waitUntil("plain") { model.newest?.header.send == .allowed }
+            if isSecret {
+                try await pause()
+                try await written()
+                XCTAssertEqual(disk.names, [])
+                XCTAssertEqual(model.composerNote?.text, L10n.mobile_composer_kept_until_closed)
+            } else {
+                try await waitUntil("written") { disk.holds("Walnuts, pecans") }
+                XCTAssertNil(composer.keptNote)
+            }
             type("", composer)
             try await pause()
             try await restart()

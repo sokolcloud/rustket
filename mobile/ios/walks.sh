@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# forty-five passes, each with its own look, text size and language, that leave pictures, accessibility
+# forty-seven passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests [kit|writing|room|others]|pass <1..45>|all]
+# usage: mobile/ios/walks.sh [build|tests [kit|writing|room|others]|pass <1..47>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones; `kit`: the Kit's alone, `writing`: the hosted ones about writing in a
 #             room, `room`: most of the others about a room, `others`: the hosted ones but these two (one Mac of ios.yml
@@ -16,10 +16,11 @@
 #             26 to 28 what can be done with a message (27: when its room is left meanwhile), 29 and 30 its edit,
 #             31 and 35 threads, 32 and 36 the card of a person and reports, 33 and 34 the pictures of messages,
 #             37 and 38 the picture viewer, 39 and 41 the files of messages, 40 and 41 files that are sent,
-#             42 to 45 the keys of encrypted messages;
-#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21, 22, 23, 26, 29, 31 to 33, 37, 39, 40, 42 and 43: light, English; 2, 5, 9, 13,
-#             19, 24 and 27: dark, Russian; 3, 6, 10, 14, 16, 20 and 25: light, Thai, the largest text; 28, 30, 34 to
-#             36, 38, 41, 44 and 45: dark, Russian, the largest text
+#             42 to 45 the keys of encrypted messages, 46 and 47 writing in an encrypted room;
+#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21, 22, 23, 26, 29, 31 to 33, 37, 39, 40, 42, 43 and 46: light,
+#             English; 2, 5, 9, 13, 19, 24, 27 and 47: dark, Russian (47 also in Thai at the largest text); 3, 6, 10,
+#             14, 16, 20 and 25: light, Thai, the largest text; 28, 30, 34 to 36, 38, 41, 44 and 45: dark, Russian, the
+#             largest text
 #   all       (default) build, tests and every pass, also after one of them failed
 #
 # env: RUSTKET_SHOTS (the pictures' folder, default build/shots; the pass's own folder in it is
@@ -62,8 +63,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    [1-9] | [123][0-9] | 4[0-5]) ;;
-    *) die "pass needs a number from 1 to 45" ;;
+    [1-9] | [123][0-9] | 4[0-7]) ;;
+    *) die "pass needs a number from 1 to 47" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -368,7 +369,7 @@ writing="ComposedWord ComposerFit FailedRow KeptText LeaveDialogs QuestionGate R
 # About a room, its messages and its threads: with the ones above about half of all the time. A new class that takes
 # minutes goes where the sum is smaller.
 room="KeysRoom Reaction RoomCovered RoomEdit RoomEnd RoomJump RoomPlace RoomQuoteBars RoomReading RoomReadingRandom
-    RoomSlide RoomStack RoomThread RoomWay RowChange RowMenu SaveSheet TextPage ThreadListPage
+    RoomSlide RoomStack RoomThread RoomWay RowChange RowMenu SaveSheet SecretComposer TextPage ThreadListPage
     Timeline"
 
 # $1: the part, empty for all of them.
@@ -678,6 +679,8 @@ pass() {
         name=45-password-largest-ru look=dark size=accessibility-extra-extra-extra-large
         walk=PasswordGalleryWalk language=ru
         ;;
+    46) name=46-secret-light-en look=light size=large walk=SecretWalk language=en ;;
+    47) name=47-secret-gallery-dark-ru look=dark size=large walk=SecretGalleryWalk language=ru ;;
     esac
     folder="$shots/$name"
     if [ -L "$folder" ] || { [ -e "$folder" ] && [ ! -d "$folder" ]; }; then
@@ -773,7 +776,7 @@ all)
     prepare
     failures=
     unit_tests "" || failures="tests"
-    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45; do
+    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"

@@ -47,6 +47,11 @@ final class OutLine {
     /// The retries that the core has taken, with the first timeline that shows it, until one is drawn in which the
     /// message has failed or waits all the same.
     private var taken: [String: FailedSaid.At] = [:]
+    /// The room's keys load in the newest timeline: nothing goes out until that has ended, which it does by itself.
+    @ObservationIgnored private var keysLoad = false
+    /// Rows that failed and of which the core has said at a retry that they were to go out encrypted: it sends them in no
+    /// other way.
+    @ObservationIgnored private(set) var sealed: Set<String> = []
     /// It has been busy for a while.
     private(set) var isSlow = false
     /// Busy for longer than `quick`.
@@ -96,6 +101,8 @@ final class OutLine {
         taken[id] = after
     }
 
+    func seals(_ id: String) { sealed.insert(id) }
+
     /// A page shows this timeline now. A message that is on its way in it stays here: a row that is about to be drawn anew
     /// must not have its buttons before that, and nobody asks for the others.
     func drew(_ room: TimelineSnapshot) {
@@ -142,9 +149,10 @@ final class OutLine {
         guard !isDropped, newest.map({ $0 <= (room.epoch, room.version) }) ?? true else { return false }
         newest = (room.epoch, room.version)
         let isDoubted = keeper?.saw(room, isFresh: isFresh) ?? false
-        let next = room.onItsWay
-        guard next != sending else { return isDoubted }
-        sending = next
+        let (next, isHeld) = (room.onItsWay, ComposerLine.of(room.header) == .held)
+        guard next != sending || isHeld != keysLoad else { return isDoubted }
+        if next != sending { sending = next }
+        keysLoad = isHeld
         changed()
         return isDoubted
     }
@@ -188,7 +196,7 @@ final class OutLine {
     }
 
     private func next() {
-        guard !isDropped, sending.isEmpty, let go = turns.first?.go else { return }
+        guard !isDropped, sending.isEmpty, !keysLoad, let go = turns.first?.go else { return }
         turns[0].go = nil
         // Asked now, of the clock: a timer may fire later, and nothing goes out hours after its tap.
         let (now, tapped) = (clock.now(), turns[0].tapped)

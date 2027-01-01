@@ -60,12 +60,18 @@ public struct RowContext: Equatable, Sendable, Unprinted {
     let send: SendAvailability
     /// Only then a message can be tried again.
     let line: ComposerLine
+    /// As of `ComposerLine.ofRows`.
+    let rows: ComposerLine
+    /// How a message goes out now.
+    let sending: SendEncryption
     /// Whether the reader can react here.
     let canReact: Bool
     /// The page is a thread's: that its messages are of one is not said there.
     var isInThread = false
     /// How the account's keys stand: whether a tap on a locked message leads to the password.
     var keys = Encryption.off
+    /// As of `OutLine.sealed`.
+    var sealed: Set<String> = []
     /// The start of the day it is.
     private let today: Date
 
@@ -77,7 +83,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
         isExplained = header.encryption.body != nil
         waitsForKey = header.encryption.key != .establishing
         send = header.send
-        line = ComposerLine.of(header)
+        (line, rows) = (ComposerLine.of(header), ComposerLine.ofRows(header))
+        sending = header.encryption.sending
         canReact = header.canReact
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = formats.zone
@@ -88,7 +95,8 @@ public struct RowContext: Equatable, Sendable, Unprinted {
         one.texts.language == other.texts.language && one.formats == other.formats && one.me == other.me
             && one.saysPassword == other.saysPassword && one.saysWaiting == other.saysWaiting
             && one.send == other.send
-            && one.line == other.line && one.canReact == other.canReact && one.isInThread == other.isInThread
+            && one.line == other.line && one.rows == other.rows && one.sending == other.sending
+            && one.canReact == other.canReact && one.isInThread == other.isInThread && one.sealed == other.sealed
             && EncryptionRules.unlocks(one.keys) == EncryptionRules.unlocks(other.keys) && one.today == other.today
     }
 
@@ -382,6 +390,8 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
     public let isMine: Bool
     /// It is on its way: the avatar is dimmed, not the text.
     public let isPending: Bool
+    /// The server has it, as far as the row tells.
+    let isSent: Bool
     /// It came encrypted and is shown decrypted.
     let isDecrypted: Bool
     /// The end of its text is not shown.
@@ -400,6 +410,7 @@ public struct RowValue: Equatable, Sendable, Identifiable, Unprinted {
         atMs = row.tsMs
         isMine = row.author.isMe
         isPending = row.delivery == .sending
+        isSent = row.delivery == .sent
         isDecrypted = row.encrypted != nil
 
         let builder = RowBuilding(row, context)
@@ -522,7 +533,7 @@ private struct RowBuilding {
 
     func look(_ content: RowContent) -> RowValue.Look {
         let choices = RowChoices(
-            quote: QuoteRules.canQuote(row, context.line), copy: hasText(content), more: MenuRules.mayAct(row),
+            quote: QuoteRules.canQuote(row, context.rows), copy: hasText(content), more: MenuRules.mayAct(row),
             // The name of a covered message's file is no secret, but a tap anywhere shows what is covered first.
             files: content.isCovered ? [] : FileChoice.of(content.attachments))
         if isSystem {
@@ -664,26 +675,40 @@ private struct RowBuilding {
     private var failed: FailedLine? {
         switch row.delivery {
         case .sent, .sending: return nil
-        case .failed(let error):
-            let lines = SendFailure.lines(error, maybeSent: row.maybeSent, send: context.send)
-            return line(row.maybeSent ? .maybeSent : .notSent, lines.text, lines.why, L10n.room_timeline_retry)
+        case .failed(let reason):
+            // The server's refusal stays the reason of one of which the core has told only at a retry that it is sealed,
+            // and is it again where the room is encrypted.
+            let sealed = ErrorInfo(kind: .encryptionRequired, reason: nil)
+            let isRefused =
+                context.sealed.contains(row.id)
+                && SendFailure.isSealed(sealed, send: context.send, sending: context.sending)
+            let error = isRefused ? sealed : reason
+            let lines = SendFailure.lines(
+                error, maybeSent: row.maybeSent, send: context.send, sending: context.sending)
+            // One that was written to go out encrypted does not do so here any more.
+            let isSealed = SendFailure.isSealed(error, send: context.send, sending: context.sending)
+            return line(
+                row.maybeSent ? .maybeSent : .notSent, lines.text, lines.why,
+                isSealed ? nil : L10n.room_timeline_retry)
         case .waiting(let reason):
-            let lines = SendFailure.lines(reason, line: context.line, isLost: row.lostWithApp)
-            // Until its keys are there the core takes no "Send now".
-            let takesIt = reason != .encryption
-            return line(.waits, lines.text, lines.why, L10n.scheduled_send_now, isOn: takesIt)
+            let lines = SendFailure.lines(
+                reason, line: context.line, sending: context.sending, isLost: row.lostWithApp)
+            let takesIt = SendFailure.takesNow(reason, line: context.line, sending: context.sending)
+            return line(.waits, lines.text, lines.why, takesIt ? L10n.scheduled_send_now : nil)
         }
     }
 
+    /// `again`: the words of the button that sends it now; nil: it has none.
     private func line(
-        _ mark: FailedLine.Mark, _ text: LocalizedText, _ why: LocalizedText?, _ again: LocalizedText,
-        isOn: Bool = true
+        _ mark: FailedLine.Mark, _ text: LocalizedText, _ why: LocalizedText?, _ again: LocalizedText?
     ) -> FailedLine {
         let texts = context.texts
-        let retry = FailedAction(kind: .retry, name: texts.resolve(again), isOn: isOn && context.line == .field)
+        let retry = again.map {
+            FailedAction(kind: .retry, name: texts.resolve($0), isOn: context.line == .field)
+        }
         let discard = FailedAction(kind: .discard, name: texts.resolve(L10n.room_timeline_discard), isOn: true)
         return FailedLine(
             mark: mark, text: texts.resolve(text), reason: why.map(texts.resolve),
-            actions: [retry, discard], waits: texts.resolve(L10n.mobile_room_sending))
+            actions: [retry, discard].compactMap(\.self), waits: texts.resolve(L10n.mobile_room_sending))
     }
 }

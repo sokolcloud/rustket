@@ -241,8 +241,12 @@ final class FacadeRoom: RoomCalls {
         try await room.quoteTarget(messageId: messageId, quotedMessageId: quoted)
     }
 
-    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String {
-        try await room.send(text: text, options: SendOptions(quoting: quoting, alsoToRoom: alsoToRoom, id: id))
+    func send(
+        _ text: String, quoting: [String], alsoToRoom: Bool, onlyEncrypted: Bool, id: String?
+    ) async throws -> String {
+        try await room.send(
+            text: text,
+            options: SendOptions(quoting: quoting, alsoToRoom: alsoToRoom, id: id, onlyEncrypted: onlyEncrypted))
     }
 
     func followThread(_ messageId: String, follow: Bool) async throws {
@@ -255,7 +259,9 @@ final class FacadeRoom: RoomCalls {
         FacadeThreadList(try await room.threadList(filter: filter, text: words, observer: observer))
     }
 
-    func retrySend(_ id: String) async throws { try await room.retrySend(messageId: id) }
+    func retrySend(_ id: String, onlyEncrypted: Bool) async throws {
+        try await room.retrySend(messageId: id, onlyEncrypted: onlyEncrypted)
+    }
 
     func writeUnencrypted(_ why: UnencryptedReason) async throws { try await room.writeUnencrypted(why: why) }
 

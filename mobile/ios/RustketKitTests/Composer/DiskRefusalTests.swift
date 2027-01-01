@@ -47,6 +47,39 @@ final class DiskRefusalTests: XCTestCase {
 
     private let kept = L10n.mobile_composer_kept_until_closed
 
+    // What was typed in an encrypted room
+
+    /// It comes back into the draft of a room that is plain by now. That takes no write, so the file goes.
+    func testADraftThatASecretComesBackToLeavesTheDisk() async throws {
+        await start()
+        let chat = Chat(rid: "r1")
+        encrypt()
+        type("Walnuts")
+        let number = try XCTUnwrap(store.took(chat, Written(text: "Walnuts", quotes: []), rest: .none))
+        type("")
+        _ = store.saw("r1", Records.header(), isFresh: true)
+        type("Pecans")
+        await save()
+        has("Pecans")
+        files.refuse(true, [.write])
+        store.returned(number, chat, Written(text: "Walnuts\nPecans", quotes: []))
+        await save()
+        has(nil)
+        XCTAssertNil(files.stored)
+    }
+
+    /// It was in memory only from its first letter on: the disk that refuses is not why.
+    func testASecretIsNoTextThatTheDiskRefused() async {
+        await start()
+        encrypt()
+        type("Walnuts")
+        _ = store.saw("r1", Records.header(), isFresh: true)
+        files.refuse(true, [.write])
+        type("Pecans", "r2")
+        await save()
+        XCTAssertEqual(store.unsaved([:]).drafts, [Chat(rid: "r2")])
+    }
+
     // The note
 
     func testItIsSaidFromTheFirstFailureUntilATrySucceeds() async throws {
@@ -366,7 +399,7 @@ final class DiskRefusalTests: XCTestCase {
     }
 
     /// The same person is back while the old file goes, and the room is not encrypted any more: the file that has gone
-    /// does not count as written.
+    /// does not count as written. What was typed there stays off the disk.
     func testTheSamePersonComesBackInTheMiddle() async throws {
         try await fill()
         files.refuse(true, [.write])
@@ -381,7 +414,8 @@ final class DiskRefusalTests: XCTestCase {
         XCTAssertNil(files.stored)
         files.refuse(false)
         await comeToTheFront()
-        has("Walnuts")
+        hasNothingOfTheRoom()
+        XCTAssertTrue(composers.of("r1").text == "Walnuts")
         has("Pecans", "r2")
     }
 

@@ -24,7 +24,7 @@ final class RoomEndCoveredTests: RoomReadingTestCase {
     }
 
     /// The note on encryption stands below the messages, and why nothing can be written.
-    private func closed(_ count: Int = 60, send: SendAvailability = .allowed) -> TimelineSnapshot {
+    private func closed(_ count: Int = 60, send: SendAvailability = .readOnly) -> TimelineSnapshot {
         version += 1
         return Records.timeline(
             rows(0..<count, lines: 0), body: .waitingKeys, version: version, send: send, encrypted: true)

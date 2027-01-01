@@ -3,8 +3,10 @@ import XCTest
 
 @testable import RustketKit
 
-/// The rules for encrypted rooms that Android has too. One difference: this app writes nothing into encrypted rooms, so
-/// of `line` only the locked room is followed, and `mark`, `question` and `tap` are read and not followed.
+/// The rules for encrypted rooms that Android has too. `question` is read and not followed yet, but for its first words:
+/// of a server whose encryption is off, and of a room whose key is missing where the server allows readable text, this
+/// app asks nothing and has no field (`ComposerLine.of`), nor one where readable text goes out without a question
+/// (`notEncrypted`). Of that one `mark` is followed all the same.
 final class EncryptionTableTests: XCTestCase {
     func testTheAccount() throws {
         let cases = try EncryptionTable.read().account
@@ -26,20 +28,39 @@ final class EncryptionTableTests: XCTestCase {
                 }))
     }
 
-    func testTheLineOfALockedRoom() throws {
+    func testTheLine() throws {
         let cases = try EncryptionTable.read().line
-        XCTAssertEqual(Set(cases.map(\.block)), Set(EncryptionTable.LineCase.Block.allCases))
-        let locked = cases.filter { $0.block == .locked }
-        XCTAssertEqual(Set(locked.map(\.state)), Set(EncryptionTable.State.allCases))
-        for one in locked {
-            let header = Records.header(send: .encryptionRequired(block: .locked), encrypted: true)
-            guard case .closed(let words) = ComposerLine.of(header) else { return XCTFail(one.name) }
-            XCTAssertEqual(words.key, one.words, one.name)
-            let opens = ComposerLine.opens(header, one.state.value)
-            XCTAssertEqual(opens, one.opens.map(page), one.name)
-            XCTAssertEqual(opens.map { EncryptionRules.action($0).key }, one.action, one.name)
+        typealias Block = EncryptionTable.LineCase.Block
+        XCTAssertEqual(cases.count, Block.allCases.count * EncryptionTable.State.allCases.count)
+        XCTAssertEqual(Set(cases.map(\.block)), Set(Block.allCases))
+        XCTAssertEqual(Set(cases.map(\.state)), Set(EncryptionTable.State.allCases))
+        for one in cases {
+            for isEncrypted in [false, true] {
+                let header = Records.header(
+                    send: .encryptionRequired(block: one.block.value), encrypted: isEncrypted)
+                let line = ComposerLine.of(header)
+                XCTAssertEqual(line == .held, one.held, one.name)
+                XCTAssertEqual(line.why?.key, one.words, one.name)
+                let opens = ComposerLine.opens(header, one.state.value)
+                XCTAssertEqual(opens, one.opens.map(page), one.name)
+                XCTAssertEqual(opens.map { EncryptionRules.action($0).key }, one.action, one.name)
+            }
         }
-        for one in cases where one.block != .locked { XCTAssertNil(one.opens, one.name) }
+    }
+
+    func testTheMarkBesideTheField() throws {
+        let cases = try EncryptionTable.read().mark
+        for one in cases {
+            let sending = one.sending.value
+            let mark = EncryptionRules.mark(sending, isHeld: one.held, isEditing: one.editing)
+            XCTAssertEqual(mark.map { $0.isClosed ? .closed : .open }, one.mark, one.name)
+            XCTAssertEqual(mark?.words.key, one.words, one.name)
+            let header = Records.header(encrypted: true, sending: sending)
+            XCTAssertEqual(ComposerLine.placeholder(header).key, one.emptyRoom, one.name)
+            XCTAssertEqual(ComposerLine.placeholder(header, isThread: true).key, one.emptyThread, one.name)
+        }
+        XCTAssertEqual(Set(cases.map(\.sending)), Set(FilesTable.Sending.allCases))
+        XCTAssertEqual(Set(cases.map(\.mark)), [.open, .closed, nil])
     }
 
     func testTheLock() throws {
@@ -93,7 +114,17 @@ final class EncryptionTableTests: XCTestCase {
     /// Read whole, so that a member or a word that is not known fails.
     func testWhatIsNotFollowedYet() throws {
         let table = try EncryptionTable.read()
-        for count in [table.mark.count, table.question.count, table.tap.count] { XCTAssertGreaterThan(count, 0) }
+        XCTAssertEqual(table.question.count, 6)
+        for one in table.question {
+            let line = ComposerLine.of(
+                Records.header(send: .askUnencrypted(why: one.why.value, keyLocked: one.keyLocked)))
+            // The others are asked nothing yet.
+            guard one.why == .roomOff else {
+                XCTAssertEqual(line, .closed(L10n.mobile_room_no_encrypted_writing), one.name)
+                continue
+            }
+            XCTAssertEqual(line.why?.key, one.words, one.name)
+        }
     }
 
     private func page(_ page: EncryptionTable.Page) -> EncryptionPage {

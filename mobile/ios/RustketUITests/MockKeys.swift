@@ -24,6 +24,16 @@ extension Mock {
         try await asked(server).count { $0.path == "/api/v1/e2e.fetchMyKeys" }
     }
 
+    /// The whole server: whether there is encryption.
+    func encryption(_ server: Server, on: Bool) async throws {
+        _ = try await ask("POST", "setting?id=\(server.id)&key=E2E_Enable&value=\(on)")
+    }
+
+    /// Another member gives the room a new key, for which the user waits until somebody hands it on.
+    func changeKey(_ server: Server, _ rid: String) async throws {
+        _ = try await ask("POST", "roomKey?id=\(server.id)&how=change&rid=\(rid)")
+    }
+
     /// Somebody hands on the key of a room.
     func offerKey(_ server: Server, _ rid: String) async throws {
         _ = try await ask("POST", "roomKey?id=\(server.id)&how=offer&rid=\(rid)")
