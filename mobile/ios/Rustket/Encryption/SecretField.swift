@@ -51,7 +51,7 @@ final class SecretField: UITextField, UITextFieldDelegate, UITextPasteDelegate {
     }
 
     /// A tap anywhere on its row.
-    func takeFocus() { if !isFirstResponder { becomeFirstResponder() } }
+    func takeFocus() { if !isFirstResponder { _ = becomeFirstResponder() } }
 
     // It fills its box: a long finger brings the system's menu, with "Paste", wherever it comes down there.
     override func textRect(forBounds bounds: CGRect) -> CGRect {

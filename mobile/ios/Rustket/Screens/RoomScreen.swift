@@ -86,10 +86,12 @@ struct RoomPage: View, Unprinted {
                     .accessibilitySortPriority(1)
                 if place != .list {
                     // Over the page and never over the composer, whose touches it would take.
-                    WithoutMessages(end: end, top: composer.topFits ? top : 0, bottom: message) { instead(place) }
-                        .background { if model.content == .empty { EmptyRoomWitness(reading: model.reading) } }
-                        .padding(.bottom, composer.height)
-                        .accessibilitySortPriority(2)
+                    WithoutMessages(
+                        end: end, top: composer.topFits ? top : 0, bottom: message, unlock: acts.unlock
+                    ) { instead(place) }
+                    .background { if model.content == .empty { EmptyRoomWitness(reading: model.reading) } }
+                    .padding(.bottom, composer.height)
+                    .accessibilitySortPriority(2)
                 }
                 // The short messages stand above the composer.
                 Color.clear

@@ -55,6 +55,8 @@ final class KeysRoomTests: KeysPageTestCase {
             XCTAssertGreaterThanOrEqual(frame.height, 44)
             XCTAssertTrue(frame.minX >= 0 && frame.maxX <= stage.window.bounds.maxX)
             try await closes("the panel")
+            try await tap("room.unlock")
+            try await closes("the line in place of the field")
             core(says: .loading)
             try await waitUntil("it rests, once that lasts") {
                 self.there("timeline.unlock")?.object.accessibilityTraits.contains(.notEnabled) ?? false

@@ -105,7 +105,7 @@ struct RoomEnd: Equatable, Unprinted {
 /// The line at the lower end of a room, but for the note.
 struct RoomEndLine: View, Unprinted {
     let end: RoomEnd
-    var unlock: @MainActor () -> Void = {}
+    let unlock: @MainActor () -> Void
 
     @Environment(\.texts) private var texts
 
@@ -180,7 +180,7 @@ struct TypingWords: View, Unprinted {
 /// Above messages that the server sends all the same.
 struct EncryptionStrip: View, Unprinted {
     let note: EncryptionNote
-    var unlock: @MainActor () -> Void = {}
+    let unlock: @MainActor () -> Void
 
     @Environment(\.texts) private var texts
     @Environment(\.dynamicTypeSize) private var textSize
@@ -224,7 +224,7 @@ struct EncryptionStrip: View, Unprinted {
 /// In place of the messages.
 struct EncryptionPanel: View, Unprinted {
     let note: EncryptionNote
-    var unlock: @MainActor () -> Void = {}
+    let unlock: @MainActor () -> Void
 
     @Environment(\.texts) private var texts
 
@@ -264,6 +264,7 @@ struct WithoutMessages<Content: View>: View, Unprinted {
     let end: RoomEnd?
     let top: CGFloat
     let bottom: CGFloat
+    let unlock: @MainActor () -> Void
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -274,7 +275,7 @@ struct WithoutMessages<Content: View>: View, Unprinted {
                         .multilineTextAlignment(.center)
                         .padding(24)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if let first = end?.first { RoomEndLine(end: first) }
+                    if let first = end?.first { RoomEndLine(end: first, unlock: unlock) }
                     if let note = end?.more { RoomNoteLine(note: note) }
                 }
                 .frame(minHeight: max(0, area.size.height - top - bottom))

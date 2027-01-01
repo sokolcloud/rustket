@@ -112,6 +112,59 @@ final class UnlockSheetTests: KeysPageTestCase {
         XCTAssertNil(stage.app.keysPage)
     }
 
+    /// As it also puts the keyboard away.
+    private func dragDown() async throws {
+        let places = stride(from: 130, through: 610, by: 30).map { CGPoint(x: 200, y: $0) }
+        try await TestFinger.drag(places, in: stage.window)
+    }
+
+    func testNoDragTakesWhatWasTypedAway() async throws {
+        let (model, field) = try await opened()
+        // A space counts: it may be one of the password's.
+        for text in [Self.password, " "] {
+            field.insertText(text)
+            try await waitUntil("typed") { !model.isEmpty }
+            try await dragDown()
+            // Only bounds the time in which the page may not go.
+            try await Task.sleep(for: .milliseconds(900))
+            XCTAssertTrue(isThere("unlock.sheet") && stage.app.unlocking === model)
+            XCTAssertTrue(field.text == text, "another text")
+            while !model.isEmpty { field.deleteBackward() }
+        }
+        try await dragDown()
+        try await nothing("drawn down empty")
+        XCTAssertNil(stage.app.keysPage)
+    }
+
+    /// What was sent goes on without the page, and a message tells how it went.
+    func testADragTakesItAwayDuringACheck() async throws {
+        let (model, field) = try await opened()
+        let gate = answers { $0.set(.ready) }
+        field.insertText(Self.password)
+        try await press("unlock.send")
+        try await waitUntil("asked") { model.isBusy }
+        try await dragDown()
+        try await nothing("drawn down")
+        gate.open()
+        try await waitUntil("told") { self.stage.app.messages.current?.text == L10n.e2e_enabled_toast }
+    }
+
+    /// The keyboard goes, and a tap brings it back before the answer.
+    func testATapIntoItDuringACheckKeepsWhatWasTyped() async throws {
+        let (model, field) = try await opened()
+        let gate = answers { _ in throw FfiError.NotConnected }
+        field.insertText(Self.password)
+        try await press("unlock.send")
+        try await waitUntil("it takes nothing") { field.isResting }
+        field.resignFirstResponder()
+        field.takeFocus()
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertTrue(field.text == Self.password, "another text")
+        gate.open()
+        try await waitUntil("it takes text again") { !field.isResting }
+        XCTAssertTrue(field.text == Self.password && model.secret.reveal() == Self.password, "another text at the end")
+    }
+
     func testWhatIsBelowMakesNoSecondPage() async throws {
         let (first, _) = try await opened()
         stage.app.closeKeys()

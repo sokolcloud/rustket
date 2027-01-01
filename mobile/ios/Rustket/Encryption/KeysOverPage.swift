@@ -133,6 +133,7 @@ final class KeysOver {
             UnlockSheet(model: model, close: close).environment(\.texts, texts), id: "unlock.sheet", isWhole: true,
             isWanted: { [weak app] in app?.unlocking?.number == number },
             closed: { [weak app] in app?.closeKeys(number) })
+        next.mayClose = { [weak model] in model?.mayGo != false }
         next.escapes = close
         return next
     }

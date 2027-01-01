@@ -101,6 +101,21 @@ final class SecretFieldTests: XCTestCase {
             field.textField(field, shouldChangeCharactersIn: NSRange(location: 3, length: 0), replacementString: "d"))
     }
 
+    /// The keyboard was put away while the password is being checked.
+    func testATapBackIntoItWhileItRestsLosesNothing() async throws {
+        field.insertText("abc")
+        field.isResting = true
+        field.resignFirstResponder()
+        XCTAssertTrue(field.becomeFirstResponder())
+        XCTAssertTrue(holds("abc"), "another text after the tap")
+        XCTAssertFalse(
+            field.textField(field, shouldChangeCharactersIn: NSRange(location: 3, length: 0), replacementString: "d"))
+        field.isResting = false
+        field.insertText("d")
+        XCTAssertTrue(holds("abcd"), "another text after the change")
+        XCTAssertEqual(lengths.last, 4)
+    }
+
     func testNothingBringsBackWhatWasEmptied() async throws {
         field.insertText("abc")
         field.empty()

@@ -472,7 +472,10 @@ public final class AccountModel: Identifiable {
         case .sessionEnded: composers.sessionEnded()
         case .closed: composers.close()
         }
-        if case .closed = end { encryption.close() } else { encryption.drop() }
+        switch end {
+        case .signedOut, .sessionEnded: encryption.drop()
+        case .removed, .closed: encryption.close()
+        }
         leftRooms.drop()
         files.copies.drop()
         files.sounds.stop(account: files.id)

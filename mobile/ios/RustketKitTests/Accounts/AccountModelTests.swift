@@ -227,15 +227,17 @@ final class AccountModelTests: XCTestCase {
     }
 
     func testCloseLetsTheAccountGo() async throws {
-        var account: FakeAccount? = FakeAccount()
-        let held = FakeLife.Weak(object: account)
-        let model = AccountModel(calls: try XCTUnwrap(account), tracker: tracker, log: { _ in })
-        account = nil
-        await model.login.signIn(user: "alice", password: "pw")
-        XCTAssertNotNil(held.object)
-        model.close()
-        try await waitUntil("the account is let go") { held.object == nil }
-        XCTAssertEqual(model.state.phase, .signedIn)
+        for isRemoved in [false, true] {
+            var account: FakeAccount? = FakeAccount()
+            let held = FakeLife.Weak(object: account)
+            let model = AccountModel(calls: try XCTUnwrap(account), tracker: tracker, log: { _ in })
+            account = nil
+            await model.login.signIn(user: "alice", password: "pw")
+            XCTAssertNotNil(held.object)
+            model.close(isRemoved: isRemoved)
+            try await waitUntil("the account is let go, removed: \(isRemoved)") { held.object == nil }
+            XCTAssertEqual(model.state.phase, .signedIn)
+        }
     }
 
     func testTheModelIsNotHeldByItsClosures() async throws {

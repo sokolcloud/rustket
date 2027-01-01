@@ -204,6 +204,22 @@ final class UnlockModelTests: KeysTestCase {
         XCTAssertNotNil(app.keysPage)
     }
 
+    func testADragTakesNothingThatWasTyped() async throws {
+        let page = try opened()
+        XCTAssertTrue(page.mayGo)
+        page.edit(Secret(" "))
+        XCTAssertFalse(page.mayGo)
+        let gate = try await sent(page) { _ in throw FfiError.NotConnected }
+        XCTAssertTrue(page.mayGo, "it is checked without the page too")
+        gate.open()
+        try await answered()
+        XCTAssertFalse(page.mayGo)
+        page.edit(Secret())
+        XCTAssertTrue(page.mayGo)
+        app.closeKeys()
+        XCTAssertTrue(page.mayGo)
+    }
+
     func testTheBackgroundTakesWhatWasTyped() async throws {
         let page = try opened()
         app.scene(.background)

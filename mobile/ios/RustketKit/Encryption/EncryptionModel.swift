@@ -377,6 +377,9 @@ public final class UnlockModel: Identifiable {
 
     public var isInsecure: Bool { keys?.isInsecure == true }
 
+    /// A drag may take the page away: nothing that was typed goes with it. What is being checked goes on without it.
+    public var mayGo: Bool { isEmpty || isBusy }
+
     /// "Enable encryption" is shown as one that takes a tap.
     public var takesTap: Bool { !isEmpty && !isBusy && keys?.opens == .unlock && keys?.takesTap == true }
 

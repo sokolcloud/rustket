@@ -1103,7 +1103,8 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
   which is one place for the finger. In a room it covers what a card covers (`KeysOverPage`). A link or a notification
   that leads elsewhere takes it away; so does a sign-out. When the keys cannot be loaded while it is open it stays, with
   what was typed, and says why its button is off. Closed while a password is checked, a short message says how that went,
-  but nothing when the encryption was switched off in that moment.
+  but nothing when the encryption was switched off in that moment. Over a typed password only "Later" and VoiceOver's
+  gesture close it (`mayGo`): the pull that puts the keyboard away is the one that takes a sheet away.
 - **The state decides how an unlock went** (`UnlockEnd`), not the answer: a session that ends in between answers "not
   connected" though the keys may be open. When neither tells, the page waits up to 10 s for the next state.
 - **The password** stands in the field, in `Secret` (which prints nothing and is no `String`) and in the call. It goes when
