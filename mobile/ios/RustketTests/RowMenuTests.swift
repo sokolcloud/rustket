@@ -370,7 +370,7 @@ final class RowMenuTests: RoomReadingTestCase {
             XCTAssertTrue(menu.isClosed, "it offers what does nothing")
             // The system has taken the choice already.
             var copies = 0
-            Clipboard.heard = { _, _ in copies += 1 }
+            Clipboard.heard = { _ in copies += 1 }
             defer { Clipboard.heard = nil }
             try menu.choose(1)
             try menu.choose(2)

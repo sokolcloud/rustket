@@ -89,7 +89,7 @@ public struct RowContext: Equatable, Sendable, Unprinted {
             && one.saysPassword == other.saysPassword && one.saysWaiting == other.saysWaiting
             && one.send == other.send
             && one.line == other.line && one.canReact == other.canReact && one.isInThread == other.isInThread
-            && EncryptionRules.opens(one.keys) == EncryptionRules.opens(other.keys) && one.today == other.today
+            && EncryptionRules.unlocks(one.keys) == EncryptionRules.unlocks(other.keys) && one.today == other.today
     }
 
     /// Whether a locked message says that the password opens it, and one that waits what for.

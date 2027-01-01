@@ -308,7 +308,7 @@ extension Walk {
         "39": 71,
         "40": 9,
         "41": 9,
-        "42": 36,
+        "42": 36, "43": 9,
         "44": 9,
     ]
 
@@ -352,7 +352,7 @@ extension Walk {
         [
             "rooms.title", "room.title", "thread.bar", "thread.bell", "room.threads", "workspaces.menu",
             "rooms.display", "rooms.account", "display.close", "sheet.close", "file.close", "send.cancel",
-            "unlock.later",
+            "unlock.later", "save.close",
         ].contains(part.id)
             || part.id.isEmpty && part.type == .staticText && part.label.count == 1
                 && part.label.allSatisfy(\.isLetter)

@@ -21,6 +21,14 @@ public final class EncryptionModel {
     public private(set) var page: UnlockModel? {
         didSet { if oldValue !== page { oldValue?.close() } }
     }
+    /// The page that shows the password which this phone made, while it is open.
+    public internal(set) var saving: SaveModel? {
+        didSet { if oldValue !== saving { oldValue?.close() } }
+    }
+    /// The phone is forgetting that password, also when its page has gone.
+    var isSaving = false
+    /// The first seconds of that.
+    var holdsPage = false
     /// A password is being checked, also when its page has gone.
     public private(set) var isUnlocking = false
 
@@ -30,16 +38,16 @@ public final class EncryptionModel {
     static let doubt = Duration.seconds(10)
 
     @ObservationIgnored private let id: String
-    @ObservationIgnored private let tracker: CallTracker
-    @ObservationIgnored private let clock: ModelClock
-    @ObservationIgnored private let log: @Sendable (String) -> Void
-    @ObservationIgnored private let tell: @MainActor (LocalizedText) -> Void
+    @ObservationIgnored let tracker: CallTracker
+    @ObservationIgnored let clock: ModelClock
+    @ObservationIgnored let log: @Sendable (String) -> Void
+    @ObservationIgnored let tell: @MainActor (LocalizedText) -> Void
     /// Reads the core's state, also into this model.
     @ObservationIgnored var readState: @MainActor () -> Void = {}
     /// The rooms are drawn by `now`, and the page may have to go.
     @ObservationIgnored var onChange: @MainActor () -> Void = {}
     /// Nil once closed.
-    @ObservationIgnored private var calls: (any AccountCalls)?
+    @ObservationIgnored private(set) var calls: (any AccountCalls)?
     @ObservationIgnored private var state = Encryption.off
     @ObservationIgnored private var slow: Task<Void, Never>?
     @ObservationIgnored private var doubtEnds: Task<Void, Never>?
@@ -47,9 +55,11 @@ public final class EncryptionModel {
     private enum Doubt { case none, waits, over }
     @ObservationIgnored private var doubt = Doubt.none
     /// Whoever is signed in: an answer for somebody else is none.
-    @ObservationIgnored private var session = 0
-    @ObservationIgnored private var isInFront = false
-    @ObservationIgnored private var pages = 0
+    @ObservationIgnored private(set) var session = 0
+    @ObservationIgnored private(set) var isInFront = false
+    @ObservationIgnored var holdEnds: Task<Void, Never>?
+    /// Of the pages of all workspaces: whoever shows them knows them by it.
+    private static var pages = 0
 
     init(
         calls: any AccountCalls, tracker: CallTracker, clock: ModelClock,
@@ -91,6 +101,20 @@ public final class EncryptionModel {
         }
     }
 
+    /// One of its pages lies over the app.
+    var hasPage: Bool { page != nil || saving != nil }
+
+    /// Of the page that does.
+    var number: Int? { page?.number ?? saving?.number }
+
+    static func newNumber() -> Int {
+        pages += 1
+        return pages
+    }
+
+    /// The core has a password that waits to be saved, and gives it at this moment.
+    var canShow: Bool { state == .passphraseToSave }
+
     /// Such a button is shown as one that takes a tap.
     public var takesTap: Bool { !isSlow }
 
@@ -120,15 +144,14 @@ public final class EncryptionModel {
 
     /// The page for the password; nil: there is nothing to be unlocked now.
     func open() -> UnlockModel? {
-        guard calls != nil, opens == .unlock, !isResting, page == nil else { return nil }
-        pages += 1
-        let page = UnlockModel(pages, self, isWrong: settled == .passphraseNeeded(lastWrong: true))
+        guard calls != nil, opens == .unlock, !isResting, page == nil, saving == nil else { return nil }
+        let page = UnlockModel(Self.newNumber(), self, isWrong: settled == .passphraseNeeded(lastWrong: true))
         self.page = page
         return page
     }
 
     /// What was typed there goes with it; a password that is being checked goes on, and a message tells how it went.
-    func closePage() { page = nil }
+    func closePage() { (page, saving) = (nil, nil) }
 
     fileprivate func unlock(with password: Secret) {
         guard let calls, !isUnlocking, opens == .unlock, !isResting else { return }
@@ -187,6 +210,8 @@ public final class EncryptionModel {
         }
         watch()
         if opens != .unlock, !isBroken { page = nil }
+        if opens != .save { saving = nil }
+        saving?.look()
         if doubt != .none, !isResting { doubtIsOver(next) }
         if now != old { onChange() }
     }
@@ -209,6 +234,7 @@ public final class EncryptionModel {
         showsSlow(false)
         watch()
         if !inFront { page?.isHidden() }
+        saving?.look()
     }
 
     private func watch() {
@@ -235,7 +261,8 @@ public final class EncryptionModel {
     /// Whoever was signed in no longer is.
     func drop() {
         session += 1
-        page = nil
+        closePage()
+        endSaving()
         slow?.cancel()
         doubtEnds?.cancel()
         (slow, doubtEnds, doubt) = (nil, nil, .none)
@@ -249,7 +276,7 @@ public final class EncryptionModel {
         (readState, onChange) = ({}, {})
     }
 
-    fileprivate static func isNotConnected(_ error: any Error) -> Bool {
+    static func isNotConnected(_ error: any Error) -> Bool {
         (error as? FfiError)?.info().kind == .notConnected
     }
 

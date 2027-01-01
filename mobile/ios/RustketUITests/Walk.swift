@@ -37,6 +37,8 @@ final class Walk {
     var now: String?
     /// The rooms say that the keychain cannot be used.
     var inMemory = false
+    /// The app takes the screen for one that is recorded.
+    var isCaptured = false
     /// The site name of the server that the walk adds.
     var site = Mock.demoName
     /// The field whose text was typed last: the keyboard's while that is open.
@@ -70,7 +72,8 @@ final class Walk {
     ]
     static let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
-    init(_ test: XCTestCase) throws {
+    /// `other`: another language than that of the pass.
+    init(_ test: XCTestCase, language other: String? = nil) throws {
         self.test = test
         let environment = ProcessInfo.processInfo.environment
         func value(_ name: String) throws -> String {
@@ -79,7 +82,7 @@ final class Walk {
         }
         mock = Mock(control: try value("RUSTKET_MOCK"))
         pass = try value("RUSTKET_PASS")
-        language = try value("RUSTKET_LANGUAGE")
+        language = try other ?? value("RUSTKET_LANGUAGE")
         guard Self.locales[language] != nil else { throw Missing(what: "RUSTKET_LANGUAGE is not en, ru or th") }
         strings = try Self.strings(language)
         folder = URL(fileURLWithPath: try value("RUSTKET_SHOTS"), isDirectory: true)
@@ -175,6 +178,7 @@ final class Walk {
         if adding { app.launchEnvironment["RUSTKET_UI_ADD"] = "1" }
         if let now { app.launchEnvironment["RUSTKET_UI_NOW"] = now }
         if inMemory { app.launchEnvironment["RUSTKET_UI_MEMORY"] = "1" }
+        if isCaptured { app.launchEnvironment["RUSTKET_UI_CAPTURED"] = "1" }
         app.launchEnvironment["RUSTKET_UI_BACKGROUND"] = "1"
         app.launchEnvironment["RUSTKET_UI_TOUCHES"] = touches.path
         if let pushes { app.launchEnvironment.merge(pushes.environment) { $1 } }

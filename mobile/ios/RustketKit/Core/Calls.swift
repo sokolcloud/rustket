@@ -48,6 +48,11 @@ protocol AccountCalls: AnyObject, Sendable {
     func encryptionPendingPassphrase() async throws -> Bool
     /// Returns once the state shows how it went. The password goes to the core and nowhere else.
     func encryptionUnlock(_ password: Secret) async throws
+    /// The password that this phone made for the keys, while it waits to be saved.
+    func encryptionPassphrase() async throws -> Secret
+    /// The person has saved it, and the phone forgets it; returns once the state shows that. Runs to its end also when
+    /// the session stops.
+    func encryptionPassphraseSaved() async throws
     /// Loads the keys once more after they failed; returns once that has ended.
     func encryptionRetry() async throws
     func logout(everywhere: Bool) async throws

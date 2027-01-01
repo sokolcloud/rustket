@@ -4,21 +4,31 @@ import RustketCore
 public enum KeysPage: Equatable, Sendable, Unprinted {
     /// The person enters their encryption password.
     case unlock(server: String)
+    /// The person is shown the one that this phone made.
+    case save(server: String)
 
     var server: String {
         switch self {
-        case .unlock(let server): server
+        case .unlock(let server), .save(let server): server
         }
     }
 }
 
-/// The page for the encryption password. There is one for the whole app, whatever it was opened from.
+/// The pages for the encryption password. There is one for the whole app, whatever it was opened from.
 extension AppModel {
     /// The model of the page that is open.
     public var unlocking: UnlockModel? {
         guard case .unlock(let id)? = keysPage else { return nil }
         return account(id)?.encryption.page
     }
+
+    public var saving: SaveModel? {
+        guard case .save(let id)? = keysPage else { return nil }
+        return account(id)?.encryption.saving
+    }
+
+    /// Of the one that is open; nil: none is.
+    public var keysNumber: Int? { unlocking?.number ?? saving?.number }
 
     /// From the rooms of this workspace and from "My account", while they are in front.
     public func openKeys(of id: String) {
@@ -39,17 +49,40 @@ extension AppModel {
     }
 
     @discardableResult
-    private func open(of account: AccountModel) -> Bool {
-        guard account.encryption.open() != nil else { return false }
+    private func open(of account: AccountModel, atRest: Bool = false) -> Bool {
+        let keys = account.encryption
+        let next: KeysPage
+        switch keys.opens {
+        case .unlock where keys.open() != nil: next = .unlock(server: account.id)
+        case .save where keys.openSaving(atRest: atRest) != nil: next = .save(server: account.id)
+        default: return false
+        }
         endWays()
         account.rooms.letGo()
-        keysPage = .unlock(server: account.id)
+        keysPage = next
         return true
+    }
+
+    /// From the question before a sign-out or a removal, which has gone for it. Whoever waits goes on when there is
+    /// nothing to be shown any more; the page lets go of it, as each page does that the person opens.
+    func showPassword(of id: String) {
+        guard !closed, screen == .home(id: id), !browser.isUp, leave.ask == nil, warning == nil, keysPage == nil,
+            let account = account(id), account.encryption.opens == .save, open(of: account, atRest: true)
+        else { return followRequest() }
+    }
+
+    /// What the question before leaving can say of a password that goes.
+    func passwordLeft(in id: String) -> LeavePassword {
+        guard let account = account(id) else { return .unsure }
+        if case .signedOut = account.state.phase { return .signedOut }
+        guard screen == .home(id: id) else { return .unsure }
+        if account.encryption.canShow { return .shown }
+        return account.encryption.isResting ? .loading : .unsure
     }
 
     /// The person has put it off, or something else has taken it away. `number`: only this page.
     public func closeKeys(_ number: Int? = nil) {
-        guard keysPage != nil, number == nil || unlocking == nil || unlocking?.number == number else { return }
+        guard keysPage != nil, number == nil || keysNumber == nil || keysNumber == number else { return }
         keysPage = nil
     }
 
@@ -65,7 +98,7 @@ extension AppModel {
 
     /// The keys of a workspace stand otherwise: its rooms are drawn by them, and the page may have done its work.
     func keysChanged(of id: String) {
-        if keysPage?.server == id, unlocking == nil { keysPage = nil }
+        if keysPage?.server == id, keysNumber == nil { keysPage = nil }
         guard navigator.path?.server == id else { return }
         openRooms.keysChanged()
     }

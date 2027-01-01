@@ -73,7 +73,9 @@ struct Shown {
     static let idOfSuggestions = "SystemInputAssistantView"
     /// What was copied last, in that bar.
     private static let idOfPaste = "RecentPaste"
-    static let idsOfClose = ["display.close", "text.close", "sheet.close", "file.close", "send.cancel", "unlock.later"]
+    static let idsOfClose = [
+        "display.close", "text.close", "sheet.close", "file.close", "send.cancel", "unlock.later", "save.close",
+    ]
     private static let idsOfLines = ["composer.line", "composer.agree", "bar.jump", "bar.words"]
 
     init(_ snapshot: any XCUIElementSnapshot) {

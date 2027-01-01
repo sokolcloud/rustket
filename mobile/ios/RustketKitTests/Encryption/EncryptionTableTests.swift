@@ -3,9 +3,8 @@ import XCTest
 
 @testable import RustketKit
 
-/// The rules for encrypted rooms that Android has too. Two differences: this app shows no password that waits to be
-/// saved yet, so nothing leads there; and it writes nothing into encrypted rooms, so of `line` only the
-/// locked room is followed, and `mark`, `question` and `tap` are read and not followed.
+/// The rules for encrypted rooms that Android has too. One difference: this app writes nothing into encrypted rooms, so
+/// of `line` only the locked room is followed, and `mark`, `question` and `tap` are read and not followed.
 final class EncryptionTableTests: XCTestCase {
     func testTheAccount() throws {
         let cases = try EncryptionTable.read().account
@@ -13,15 +12,9 @@ final class EncryptionTableTests: XCTestCase {
             XCTAssertEqual(EncryptionRules.words(one.state).key, one.words, one.name)
             let banner = EncryptionRules.banner(one.state, laterTapped: one.laterTapped, ourRetry: one.ourRetry)
             let opens = EncryptionRules.opens(one.state)
-            if one.state == .passphraseToSave {
-                XCTAssertNotNil(one.banner, one.name)
-                XCTAssertEqual(one.opens, .save, one.name)
-                XCTAssertNil(banner, one.name)
-                XCTAssertNil(opens, one.name)
-                continue
-            }
             XCTAssertEqual(banner.map(EncryptionTable.AccountCase.Banner.init), one.banner, one.name)
-            XCTAssertEqual(opens, one.opens.flatMap(page), one.name)
+            XCTAssertEqual(opens, one.opens.map(page), one.name)
+            if let banner { XCTAssertEqual(banner.opens, one.opens.map(page), one.name) }
         }
         XCTAssertEqual(cases.count, 64)
         let states = Set(cases.map(\.state))
@@ -43,7 +36,7 @@ final class EncryptionTableTests: XCTestCase {
             guard case .closed(let words) = ComposerLine.of(header) else { return XCTFail(one.name) }
             XCTAssertEqual(words.key, one.words, one.name)
             let opens = ComposerLine.opens(header, one.state.value)
-            XCTAssertEqual(opens, one.opens.flatMap(page), one.name)
+            XCTAssertEqual(opens, one.opens.map(page), one.name)
             XCTAssertEqual(opens.map { EncryptionRules.action($0).key }, one.action, one.name)
         }
         for one in cases where one.block != .locked { XCTAssertNil(one.opens, one.name) }
@@ -91,14 +84,8 @@ final class EncryptionTableTests: XCTestCase {
             let shown = one.body.map { EncryptionRules.body($0.value, room: "walnuts") }
             XCTAssertEqual(shown?.title.key, one.shows?.title, one.name)
             XCTAssertEqual(shown?.words.key, one.shows?.words, one.name)
-            guard one.body != .savePassphrase else {
-                XCTAssertEqual(one.shows?.opens, .save, one.name)
-                XCTAssertNil(shown?.action, one.name)
-                XCTAssertNil(shown?.opens, one.name)
-                continue
-            }
             XCTAssertEqual(shown?.action?.key, one.shows?.action, one.name)
-            XCTAssertEqual(shown?.opens, one.shows?.opens.flatMap(page), one.name)
+            XCTAssertEqual(shown?.opens, one.shows?.opens.map(page), one.name)
         }
         XCTAssertEqual(Set(cases.compactMap(\.body)), Set(EncryptionTable.BodyCase.Body.allCases))
     }
@@ -109,6 +96,10 @@ final class EncryptionTableTests: XCTestCase {
         for count in [table.mark.count, table.question.count, table.tap.count] { XCTAssertGreaterThan(count, 0) }
     }
 
-    /// Nil also for the page that this app does not have yet.
-    private func page(_ page: EncryptionTable.Page) -> EncryptionPage? { page == .unlock ? .unlock : nil }
+    private func page(_ page: EncryptionTable.Page) -> EncryptionPage {
+        switch page {
+        case .unlock: .unlock
+        case .save: .save
+        }
+    }
 }

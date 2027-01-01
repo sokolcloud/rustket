@@ -117,6 +117,93 @@ final class KeysGalleryWalk: WalkCase {
         try await walk.goBack()
         try await walk.expectNothingPlain(server)
     }
+
+    /// The password that this phone made, upright and turned, to its last button.
+    @MainActor
+    private func saving(_ walk: Walk, _ name: String) async throws {
+        try await both(walk, "rooms.title") { turned in
+            try await walk.shoot("\(name)-01-rooms\(turned)", to: walk.button("rooms.keys.act"))
+        }
+        XCTAssertTrue(walk.reach(walk.button("rooms.keys.act")), "the banner's button cannot be reached")
+        try await walk.openSaving(by: "rooms.keys.act")
+        try await both(walk, "save.close") { turned in
+            try await walk.shoot("\(name)-02-page\(turned)")
+            try await shootRest(walk, name, turned)
+        }
+    }
+
+    @MainActor
+    private func shootRest(_ walk: Walk, _ name: String, _ turned: String = "") async throws {
+        for (number, id) in ["save.words", "save.later"].enumerated() {
+            try await walk.reachInUnlock(walk.element(id), id)
+            try await walk.shoot("\(name)-0\(number + 3)-\(id.dropFirst(5))\(turned)")
+        }
+    }
+
+    @MainActor
+    func testTheNewPassword() async throws {
+        let (walk, server) = try await Walk.withNewPassword(self)
+        try await saving(walk, "save")
+        try await walk.inSaving("save.copy")
+        try await walk.need(walk.element("save.copied"), "save.copied")
+        try await walk.shoot("save-06-copied")
+        try await walk.inSaving("save.done")
+        try await walk.needAlert("e2e.save_password_title")
+        try await walk.shoot("save-07-question")
+        try await walk.answer("e2e.cancel")
+        try await walk.needNoAlert()
+        try await walk.inSaving("save.later")
+        try await walk.needNoSaving()
+
+        try await walk.openAccount()
+        try await walk.reachKeys("mobile.e2e.state_to_save")
+        try await walk.shoot("save-08-account")
+        try await walk.tap("home.signOut")
+        try await walk.needAlert("e2e.sign_out_warning_title")
+        try await walk.shoot("save-09-sign-out")
+        try await walk.answer("app.cancel")
+        try await walk.needNoAlert()
+        try await walk.goBack()
+        try await walk.expectNothingPlain(server)
+    }
+
+    /// "I saved my password", and once more at the same place a moment later: the yes of its question lies there, in
+    /// English, and takes no such tap.
+    @MainActor
+    func testTwoTapsAreNoYes() async throws {
+        let walk = try Walk(self, language: "en")
+        _ = try await walk.enterNewPassword()
+        XCTAssertTrue(walk.reach(walk.button("rooms.keys.act")), "the banner's button cannot be reached")
+        try await walk.openSaving(by: "rooms.keys.act")
+        for id in ["save.words", "save.later", "save.done"] { try await walk.reachInUnlock(walk.element(id), id) }
+        let button = walk.button("save.done")
+        try await walk.need("save.done is off") { button.isEnabled }
+        let frame = button.frame
+        let place = walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX, dy: frame.midY))
+        place.tap()
+        place.tap()
+        try await walk.needAlert("e2e.save_password_title")
+        let yes = walk.app.alerts.buttons[try walk.words("e2e.i_saved")].firstMatch
+        try await walk.need("the yes never works") { yes.isEnabled }
+        XCTAssertTrue(yes.frame.contains(CGPoint(x: frame.midX, y: frame.midY)), "the yes is not where the taps were")
+        XCTAssertTrue(walk.button("save.close").exists, "the page went with the second tap")
+        try await walk.shoot("save-en-07-question")
+        try await walk.answer("e2e.cancel")
+        try await walk.needNoAlert()
+        try await walk.needWords()
+    }
+
+    /// Thai has the tallest lines.
+    @MainActor
+    func testTheNewPasswordInThai() async throws {
+        let walk = try Walk(self, language: "th")
+        _ = try await walk.enterNewPassword()
+        XCTAssertTrue(walk.reach(walk.button("rooms.keys.act")), "the banner's button cannot be reached")
+        try await walk.openSaving(by: "rooms.keys.act")
+        try await walk.shoot("save-th-02-page")
+        try await shootRest(walk, "save-th")
+    }
 }
 
 extension Walk {

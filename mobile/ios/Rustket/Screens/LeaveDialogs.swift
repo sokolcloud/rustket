@@ -23,6 +23,8 @@ struct LeaveDialogs: ViewModifier {
                     app.leave.goOn()
                 } stay: {
                     app.leave.cancel()
+                } show: {
+                    app.leave.showsPassword()
                 }
             )
             .modifier(
@@ -42,7 +44,8 @@ struct LeaveDialogs: ViewModifier {
         let go = step == .confirm ? L10n.app_remove_confirm : anyway(ask.leave)
         return LeaveQuestion(
             title: texts.resolve(ask.title), message: words.joined(separator: "\n\n"), go: texts.resolve(go),
-            id: step == .confirm ? "leave.confirm" : "leave.anyway")
+            id: step == .confirm ? "leave.confirm" : "leave.anyway",
+            show: ask.showsPassword ? texts.resolve(L10n.e2e_banner_save_password_action) : nil)
     }
 
     private func label(_ ask: LeaveAsk) -> String {
@@ -64,6 +67,8 @@ private struct LeaveQuestion: Equatable, Unprinted {
     /// The button that goes on, and its identifier.
     let go: String
     let id: String
+    /// The button that shows the encryption password instead; nil: there is none.
+    var show: String?
 }
 
 /// One alert. While it goes away it keeps its words: by then the next question is asked, or none.
@@ -73,6 +78,7 @@ private struct LeaveAlert: ViewModifier {
     let cancel: LocalizedText
     let go: @MainActor () -> Void
     let stay: @MainActor () -> Void
+    var show: @MainActor () -> Void = {}
 
     @Environment(\.texts) private var texts
     @State private var last: LeaveQuestion?
@@ -85,6 +91,10 @@ private struct LeaveAlert: ViewModifier {
                 Text(verbatim: shown?.title ?? String()),
                 isPresented: Binding(get: { question != nil }, set: { _ in }), presenting: shown
             ) { shown in
+                if let words = shown.show {
+                    Button(action: show) { Text(verbatim: words) }
+                        .accessibilityIdentifier("leave.show")
+                }
                 Button(role: .destructive, action: go) { Text(verbatim: shown.go) }
                     .accessibilityIdentifier(shown.id)
                 Button(role: .cancel, action: stay) { Text(verbatim: texts.resolve(cancel)) }

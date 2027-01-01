@@ -369,7 +369,7 @@ public final class AccountModel: Identifiable {
             lostByLeft: { [weak leftRooms] in leftRooms?.end(ofGone: chat) },
             isThreadOnTop: { [isOnTop] in isOnTop(Chat(rid: chat.rid, thread: $0)) },
             threadIsGone: { [weak composers] in composers?.threadIsGone(chat) }, elsewhere: elsewhere,
-            isUnderPerson: { [weak people, weak encryption] in people?.over != nil || encryption?.page != nil },
+            isUnderPerson: { [weak people, weak encryption] in people?.over != nil || encryption?.hasPage == true },
             keys: { [weak encryption] in encryption?.now ?? KeysNow() })
         let desk = composers.desk(chat)
         let onGone = { [outgoing = files.outgoing] in

@@ -181,6 +181,76 @@ final class LeaveGuardTests: XCTestCase {
         }
     }
 
+    /// What else goes stands below it, and the question after the page begins anew.
+    func testAPasswordThatCanBeShown() async throws {
+        answer = .success(true)
+        texts = ["a": [.drafts]]
+        let unsent = L10n.mobile_leave_unsent(what: L10n.mobile_leave_drafts)
+        for (kind, body) in [
+            (Leave.signOut, L10n.e2e_sign_out_warning_body), (.remove, L10n.e2e_remove_warning_body),
+        ] {
+            var shows: [String] = []
+            let leave = LeaveGuard(
+                bound: .seconds(60), pending: { _ in true }, texts: { self.texts[$0] ?? [] }, password: { _ in .shown },
+                shown: { _, _ in true }, showPassword: { shows.append($0) },
+                leave: { self.left.append(Left(leave: $0, id: $1)) }, log: { _ in })
+            leave.showsPassword()
+            leave.ask(kind, serverId: "a")
+            leave.showsPassword()
+            XCTAssertEqual(shows, [], "before it is asked")
+            try await reach(.warning, leave)
+            XCTAssertEqual(leave.ask?.sentences(server: "x"), [body, L10n.e2e_sign_out_warning_hint, unsent])
+            leave.showsPassword()
+            XCTAssertNil(leave.ask)
+            leave.showsPassword()
+            XCTAssertEqual(shows, ["a"])
+            leave.ask(kind, serverId: "a")
+            try await reach(.warning, leave)
+            XCTAssertEqual(leave.ask?.losses, [.password, .drafts], "named anew")
+            leave.cancel()
+        }
+        XCTAssertEqual(left, [])
+    }
+
+    /// The keys are loaded for too long: then nobody knows.
+    func testItWaitsForTheKeysNoLongerThanForTheCore() async throws {
+        var password = LeavePassword.loading
+        let leave = LeaveGuard(
+            bound: .milliseconds(300), pending: { _ in true }, password: { _ in password }, shown: { _, _ in true },
+            leave: { self.left.append(Left(leave: $0, id: $1)) }, log: { [log] in log.write($0) })
+        leave.ask(.signOut, serverId: "a")
+        try await reach(.warning, leave)
+        XCTAssertEqual(leave.ask?.sentences(server: "x"), [L10n.mobile_e2e_sign_out_unsure])
+        XCTAssertEqual(leave.ask?.showsPassword, false)
+        // What stands there stays.
+        password = .shown
+        leave.screenChanged()
+        XCTAssertEqual(leave.ask?.showsPassword, false)
+        leave.cancel()
+        XCTAssertEqual(log.lines, [])
+        XCTAssertEqual(left, [])
+    }
+
+    func testTheWarningInEachLanguage() async throws {
+        for language in TextLanguage.allCases {
+            let texts = Texts(directory: KitFiles.strings, language: language) { XCTFail("\(language): \($0)") }
+            var all: Set<String> = []
+            for password in [LeavePassword.shown, .unsure, .loading, .signedOut] {
+                for kind in [Leave.signOut, .remove] {
+                    let ask = LeaveAsk(
+                        id: 1, serverId: "a", leave: kind, step: .warning, losses: [.password], password: password)
+                    XCTAssertEqual(ask.showsPassword, password == .shown)
+                    for sentence in [ask.title] + ask.sentences(server: "x") {
+                        let words = texts.resolve(sentence)
+                        XCTAssertFalse(words.isEmpty || words.contains("%{"), "\(language): \(sentence.key)")
+                        all.insert(words)
+                    }
+                }
+            }
+            XCTAssertEqual(all.count, 7, "\(language): the title, the hint and five bodies")
+        }
+    }
+
     func testARemovalTellsOfWhatIsLostOnce() async throws {
         let body = L10n.app_remove_body(server: "x")
         let password = L10n.mobile_e2e_remove_unsure

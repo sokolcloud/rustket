@@ -92,19 +92,22 @@ class SheetPage: UIViewController, UIAdaptivePresentationControllerDelegate {
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { closed() }
 }
 
-/// A sheet of SwiftUI: half the screen or all of it, or always all.
+/// A sheet of SwiftUI: half the screen or all of it, or always all; or a page over the whole screen.
 class HostedPage: SheetPage {
     private let host: UIHostingController<AnyView>
     /// Never half the screen: the keyboard would leave nothing of it.
     private let isWhole: Bool
 
     init(
-        _ content: some View, id: String, isWhole: Bool = false, isWanted: @escaping () -> Bool,
+        _ content: some View, id: String, isWhole: Bool = false, coversScreen: Bool = false,
+        isWanted: @escaping () -> Bool,
         closed: @escaping () -> Void
     ) {
         host = UIHostingController(rootView: AnyView(content))
         self.isWhole = isWhole
         super.init(isWanted: isWanted, closed: closed)
+        // What lies under it stays where it is.
+        if coversScreen { modalPresentationStyle = .overFullScreen }
         view.accessibilityIdentifier = id
     }
 

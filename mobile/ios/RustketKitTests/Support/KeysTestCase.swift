@@ -65,3 +65,9 @@ class KeysTestCase: WritingAppTestCase {
         throw FfiError.Refused(refusal: .encryptionPassphraseWrong)
     }
 }
+
+extension SaveModel {
+    /// The answers to "Have you saved it?"; nothing when that is not asked.
+    func agree() { if let asks { answer(asks, yes: true) } }
+    func decline() { if let asks { answer(asks, yes: false) } }
+}

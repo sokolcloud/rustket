@@ -477,6 +477,10 @@ private final class RecordingAccount: AccountCalls {
 
     func encryptionUnlock(_ password: Secret) async throws { try await real.encryptionUnlock(password) }
 
+    func encryptionPassphrase() async throws -> Secret { try await real.encryptionPassphrase() }
+
+    func encryptionPassphraseSaved() async throws { try await real.encryptionPassphraseSaved() }
+
     func encryptionRetry() async throws { try await real.encryptionRetry() }
 
     func reloadLoginOptions() async throws -> LoginOptions { try await real.reloadLoginOptions() }

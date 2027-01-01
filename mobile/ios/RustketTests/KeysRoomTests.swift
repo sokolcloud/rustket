@@ -67,20 +67,28 @@ final class KeysRoomTests: KeysPageTestCase {
         }
     }
 
-    func testARoomThatWaitsForSomebodyElseHasNoButton() async throws {
+    func testARoomThatWaitsForSomebodyElseOrForTheSavedPassword() async throws {
         try await start()
         core(says: .ready)
         try await openLocked([], header(.waitingKeys, .waitingKeys))
         try await waitUntil("the panel") { self.there("timeline.state") != nil }
         XCTAssertNil(there("timeline.unlock"))
         XCTAssertNil(there("room.unlock"))
-        XCTAssertFalse(there("timeline.state")?.label.contains(words(L10n.mobile_room_encryption_later)) ?? true)
         core(says: .passphraseToSave)
         try await stage.publish(Records.timeline([], version: 5).with(header: header(.savePassphrase)), in: room)
-        try await waitUntil("what comes later") {
-            self.there("timeline.state")?.label.contains(self.words(L10n.mobile_room_encryption_later)) ?? false
-        }
-        XCTAssertNil(there("timeline.unlock"))
+        try await waitUntil("its button") { self.there("timeline.unlock") != nil }
+        XCTAssertEqual(there("timeline.unlock")?.label, words(L10n.e2e_banner_save_password_action))
+        try await tap("timeline.unlock")
+        try await waitUntil("the page") { self.isThere("save.sheet") }
+        XCTAssertTrue(stage.app.isRoomCovered)
+        try await press("save.later")
+        try await nothing("later")
+        // With messages it is the strip's.
+        try await stage.publish(
+            Records.timeline(rows(0..<20), version: 6).with(header: header(.savePassphrase)), in: room)
+        try await waitUntil("the strip") { self.there("row.19") != nil && self.there("timeline.unlock") != nil }
+        try await tap("timeline.unlock")
+        try await waitUntil("the page again") { self.isThere("save.sheet") }
     }
 
     /// At the largest text all that is the end of the list, and its button is there once.

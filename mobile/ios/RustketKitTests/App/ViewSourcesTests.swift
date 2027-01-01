@@ -53,6 +53,8 @@ private enum ViewSourceRules {
         "Rustket/Screens/ThreadBar.swift": ["...DynamicTypeSize.xxLarge", "...DynamicTypeSize.xxLarge"],
         "Rustket/Screens/WorkspaceMenu.swift": ["...DynamicTypeSize.accessibility1"],
         "Rustket/Screens/RoomLine.swift": ["...DynamicTypeSize.accessibility3"],
+        // At most two steps smaller than the person's own, where a word would be broken.
+        "Rustket/Encryption/SecretWords.swift": ["size"],
     ]
 
     /// XCTest on Linux cannot start such a test, and the whole program ends before its first one.
@@ -91,8 +93,12 @@ private enum ViewSourceRules {
         // goes over plain HTTP.
         let writes = #/UIPasteboard\s*\.\s*general\s*\.\s*(?:string\s*=(?!=)|setItems\s*\()/#
         let numbers = #/UIPasteboard\s*\.\s*general\s*\.\s*(?:numberOfItems|changeCount)\b/#
+        // The type of what a copy is put there with.
+        let options = #/UIPasteboard\s*\.\s*OptionsKey\b/#
         for place in places(#/\bUIPasteboard\b/#)
-        where file != clipboard || [writes, numbers].allSatisfy({ code[place...].prefixMatch(of: $0) == nil }) {
+        where file != clipboard
+            || [writes, numbers, options].allSatisfy({ code[place...].prefixMatch(of: $0) == nil })
+        {
             report(place, "the pasteboard")
         }
         forbid(#/\bsetAllowCleartext\b/#, "cleartext allowed")
@@ -1047,6 +1053,9 @@ final class ViewSourcesTests: XCTestCase {
         let numbers = "let a = (UIPasteboard.general.numberOfItems, UIPasteboard.general.changeCount)"
         XCTAssertEqual(lines(numbers, file: clipboard), [])
         XCTAssertEqual(lines(numbers, file: "Rustket/A.swift").count, 2)
+        let options = "let a: [UIPasteboard.OptionsKey: Any] = [:]"
+        XCTAssertEqual(lines(options, file: clipboard), [])
+        XCTAssertEqual(lines(options, file: "Rustket/A.swift").count, 1)
         for source in [
             "let a = UIPasteboard.general.string", "let a = UIPasteboard.general",
             "if UIPasteboard.general.hasStrings {}",

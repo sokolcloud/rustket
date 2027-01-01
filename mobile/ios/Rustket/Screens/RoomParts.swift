@@ -51,15 +51,13 @@ struct EncryptionNote: Equatable, Unprinted {
     let reason: LocalizedText
     /// Somebody else has to do something.
     let waits: Bool
-    /// The app cannot do it yet.
-    let isLater: Bool
     var button: KeysButton?
 
     init?(_ header: RoomHeader?) {
         guard let header, let body = header.encryption.body else { return nil }
         let shown = EncryptionRules.body(body, room: header.name)
         (title, reason) = (shown.title, shown.words)
-        (waits, isLater) = (body == .waitingKeys, body == .savePassphrase)
+        waits = body == .waitingKeys
     }
 
     /// With its button while there is something to open.
@@ -208,12 +206,9 @@ struct EncryptionStrip: View, Unprinted {
                 Text(verbatim: texts.resolve(note.title)).whole()
             }
             .fontWeight(.semibold)
-            Group {
-                Text(verbatim: texts.resolve(note.reason))
-                if note.isLater { Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later)) }
-            }
-            .whole()
-            .foregroundStyle(Color(.secondaryText))
+            Text(verbatim: texts.resolve(note.reason))
+                .whole()
+                .foregroundStyle(Color(.secondaryText))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
@@ -249,10 +244,6 @@ struct EncryptionPanel: View, Unprinted {
             Text(verbatim: texts.resolve(note.title))
                 .font(.headline)
             Text(verbatim: texts.resolve(note.reason))
-            if note.isLater {
-                Text(verbatim: texts.resolve(L10n.mobile_room_encryption_later))
-                    .foregroundStyle(Color(.secondaryText))
-            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("timeline.state")

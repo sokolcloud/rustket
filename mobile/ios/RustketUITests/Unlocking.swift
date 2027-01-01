@@ -71,9 +71,10 @@ extension Walk {
         try await need("the field has not taken the password", timeout: 10) { secretLength == words.count }
     }
 
-    /// Below the page's bar and above the keyboard.
+    /// Below the bar of either page for the password and above the keyboard.
     var unlockFree: CGRect {
-        let top = button("unlock.later").frame.maxY + 8
+        let later = button("unlock.later")
+        let top = (later.exists ? later : button("save.close")).frame.maxY + 8
         let bottom = min(window.maxY - 34, keyboard?.minY ?? .infinity)
         return CGRect(x: 0, y: top, width: window.width, height: bottom - top)
     }

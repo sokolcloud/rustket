@@ -46,6 +46,13 @@ final class KeysOver {
     /// So long nothing may be there before the page counts as refused by the system.
     private static let mostMissed = Duration.milliseconds(300)
 
+    private struct Asked {
+        let number: Int
+        let model: SaveModel
+        let alert: QuestionAlert
+        var isMissed: ContinuousClock.Instant?
+    }
+
     private struct Shown {
         let number: Int
         let page: HostedPage
@@ -59,6 +66,7 @@ final class KeysOver {
     private weak var app: AppModel?
     private let stop: KeysStop
     private var shown: Shown?
+    private var asked: Asked?
     private var watch: Task<Void, Never>?
     private var hasGone = false
 
@@ -67,12 +75,12 @@ final class KeysOver {
     func follow() {
         guard !hasGone, let page, let app else { return }
         if var now = shown {
-            let isWanted = app.unlocking?.number == now.number
+            let isWanted = app.keysNumber == now.number
             if now.page.isShown {
                 now.hasCome = true
                 now.isMissed = nil
                 shown = now
-                if !isWanted { RoomOver.leave(now.page) }
+                if isWanted { ask(over: now.page) } else { RoomOver.leave(now.page) }
                 return
             }
             if !now.hasCome, isWanted {
@@ -84,12 +92,13 @@ final class KeysOver {
                 return
             }
             shown = nil
+            endQuestion()
             app.closeKeys(now.number)
         }
-        guard let model = app.unlocking else { return ended() }
+        guard let number = app.keysNumber else { return ended() }
         look()
-        guard !page.isPresentedOver, page.viewIfLoaded?.window != nil, let next = made(model) else { return }
-        shown = Shown(number: model.number, page: next)
+        guard !page.isPresentedOver, page.viewIfLoaded?.window != nil, let next = made(number) else { return }
+        shown = Shown(number: number, page: next)
         next.show(over: page)
     }
 
@@ -117,24 +126,76 @@ final class KeysOver {
     func goes() {
         hasGone = true
         watch?.cancel()
+        endQuestion()
         if let shown { RoomOver.leave(shown.page, keepsAsking: true) }
         shown = nil
     }
 
-    private func made(_ model: UnlockModel) -> HostedPage? {
-        guard let texts else { return nil }
-        let number = model.number
+    /// "Have you saved it?" An alert of SwiftUI would take its yes at once, and that can lie where the button is that has
+    /// asked. Never while the page is on its way: taken away in that moment, the alert would end the app.
+    private func ask(over sheet: HostedPage) {
+        if var now = asked {
+            let page = now.alert.page
+            let isWanted = now.model.asks == now.number
+            if page.presentingViewController != nil {
+                now.isMissed = nil
+                asked = now
+                if !isWanted { RoomOver.leave(page) }
+                return
+            }
+            // A button answers a moment after the alert has left.
+            let missed = now.isMissed ?? .now
+            now.isMissed = missed
+            asked = now
+            guard !isWanted || missed.duration(to: .now) >= Self.mostMissed else { return }
+            endQuestion()
+            now.model.answer(now.number, yes: false)
+        }
+        guard let model = app?.saving, let number = model.asks, let texts, sheet.presentedViewController == nil,
+            sheet.viewIfLoaded?.window != nil, !sheet.isBeingPresented, !sheet.isBeingDismissed
+        else { return }
+        let words = QuestionAlert.Words(
+            title: L10n.e2e_save_password_title, text: L10n.mobile_e2e_saved_confirm_body, yes: L10n.e2e_i_saved,
+            no: L10n.e2e_cancel, isDestructive: false)
+        let alert = QuestionAlert(words, in: texts) { [weak model] in
+            model?.answer(number, yes: true)
+        } no: { [weak model] in
+            model?.answer(number, yes: false)
+        }
+        asked = Asked(number: number, model: model, alert: alert)
+        sheet.present(alert.page, animated: true)
+    }
+
+    private func endQuestion() {
+        asked?.alert.goes()
+        asked = nil
+    }
+
+    private func made(_ number: Int) -> HostedPage? {
+        guard let texts, let app else { return nil }
         let close: () -> Void = { [weak self] in
-            // What was typed goes before the page does.
+            // What was typed or shown goes before the page does.
             self?.app?.closeKeys(number)
             self?.follow()
         }
-        let next = HostedPage(
-            UnlockSheet(model: model, close: close).environment(\.texts, texts), id: "unlock.sheet", isWhole: true,
-            isWanted: { [weak app] in app?.unlocking?.number == number },
-            closed: { [weak app] in app?.closeKeys(number) })
-        next.mayClose = { [weak model] in model?.mayGo != false }
-        next.escapes = close
+        let isWanted = { [weak app] in app?.keysNumber == number }
+        let closed: () -> Void = { [weak app] in app?.closeKeys(number) }
+        let next: HostedPage
+        if let model = app.unlocking {
+            next = HostedPage(
+                UnlockSheet(model: model, close: close).environment(\.texts, texts), id: "unlock.sheet", isWhole: true,
+                isWanted: isWanted, closed: closed)
+            next.mayClose = { [weak model] in model?.mayGo != false }
+            next.escapes = close
+        } else if let model = app.saving {
+            let isInMemory = { [weak app] in app?.showsSecretsInMemory == true }
+            next = HostedPage(
+                SaveSheet(model: model, isInMemory: isInMemory, close: close).environment(\.texts, texts),
+                id: "save.sheet", isWhole: true, coversScreen: true, isWanted: isWanted, closed: closed)
+            next.escapes = { if model.mayClose { close() } }
+        } else {
+            return nil
+        }
         return next
     }
 }

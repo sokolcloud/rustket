@@ -124,6 +124,8 @@ final class MockServer: Sendable {
         case media, confirm
         /// Of the encryption keys: the pair is read, the rooms' keys are asked for or handed on.
         case fetchKeys = "fetch-keys"
+        /// New ones are sent to the server, or those under another password.
+        case saveKeys = "save-keys"
         case roomKeys = "room-keys"
     }
     enum Answer: String {

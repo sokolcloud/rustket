@@ -98,7 +98,7 @@ struct ScreenView: View {
         .modifier(MessageBar(messages: app.messages, covered: app.browser.isUp || app.isRoomCovered))
         .environment(\.showsMessage) { [weak app] in app?.show($0) }
         .background {
-            KeysOverPage(app: app, texts: texts, stop: keysStop, number: app.unlocking?.number)
+            KeysOverPage(app: app, texts: texts, stop: keysStop, number: app.keysNumber)
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
         }

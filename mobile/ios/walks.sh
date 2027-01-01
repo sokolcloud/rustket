@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the app with its tests, runs the unit tests, and walks through the app in a simulator:
-# forty-three passes, each with its own look, text size and language, that leave pictures, accessibility
+# forty-four passes, each with its own look, text size and language, that leave pictures, accessibility
 # trees and audit.txt.
 #
-# usage: mobile/ios/walks.sh [build|tests [kit|writing|room|others]|pass <1..42, 44>|all]
+# usage: mobile/ios/walks.sh [build|tests [kit|writing|room|others]|pass <1..44>|all]
 #   build     xcodegen, then the app and all its tests (needs build-rust.sh to have run)
 #   tests     the Kit's tests and the hosted ones; `kit`: the Kit's alone, `writing`: the hosted ones about writing in a
 #             room, `room`: most of the others about a room, `others`: the hosted ones but these two (one Mac of ios.yml
@@ -16,8 +16,8 @@
 #             26 to 28 what can be done with a message (27: when its room is left meanwhile), 29 and 30 its edit,
 #             31 and 35 threads, 32 and 36 the card of a person and reports, 33 and 34 the pictures of messages,
 #             37 and 38 the picture viewer, 39 and 41 the files of messages, 40 and 41 files that are sent,
-#             42 and 44 the keys of encrypted messages (43 is not there yet);
-#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21, 22, 23, 26, 29, 31 to 33, 37, 39, 40 and 42: light, English; 2, 5, 9, 13,
+#             42 to 44 the keys of encrypted messages;
+#             1, 4, 7, 8, 11, 12, 15, 17, 18, 21, 22, 23, 26, 29, 31 to 33, 37, 39, 40, 42 and 43: light, English; 2, 5, 9, 13,
 #             19, 24 and 27: dark, Russian; 3, 6, 10, 14, 16, 20 and 25: light, Thai, the largest text; 28, 30, 34 to
 #             36, 38, 41 and 44: dark, Russian, the largest text
 #   all       (default) build, tests and every pass, also after one of them failed
@@ -62,8 +62,8 @@ pass)
     number="${1:-}"
     [ $# -eq 0 ] || shift
     case "$number" in
-    [1-9] | [123][0-9] | 4[0124]) ;;
-    *) die "pass needs a number from 1 to 42, or 44" ;;
+    [1-9] | [123][0-9] | 4[0-4]) ;;
+    *) die "pass needs a number from 1 to 44" ;;
     esac
     ;;
 *) die "unknown command $command (build, tests, pass or all)" ;;
@@ -368,7 +368,8 @@ writing="ComposedWord ComposerFit FailedRow KeptText LeaveDialogs QuestionGate R
 # About a room, its messages and its threads: with the ones above about half of all the time. A new class that takes
 # minutes goes where the sum is smaller.
 room="KeysRoom Reaction RoomCovered RoomEdit RoomEnd RoomJump RoomPlace RoomQuoteBars RoomReading RoomReadingRandom
-    RoomSlide RoomStack RoomThread RoomWay RowChange RowMenu TextPage ThreadListPage Timeline"
+    RoomSlide RoomStack RoomThread RoomWay RowChange RowMenu SaveSheet TextPage ThreadListPage
+    Timeline"
 
 # $1: the part, empty for all of them.
 unit_tests() {
@@ -668,6 +669,7 @@ pass() {
         walk=FilesGalleryWalk language=ru
         ;;
     42) name=42-keys-light-en look=light size=large walk=KeysWalk language=en ;;
+    43) name=43-password-light-en look=light size=large walk=PasswordWalk language=en ;;
     44)
         name=44-keys-gallery-largest-ru look=dark size=accessibility-extra-extra-extra-large
         walk=KeysGalleryWalk language=ru
@@ -767,7 +769,7 @@ all)
     prepare
     failures=
     unit_tests "" || failures="tests"
-    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 44; do
+    for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44; do
         pass "$number" || failures="${failures:+$failures, }pass $number"
     done
     [ -z "$failures" ] || die "failed: $failures"

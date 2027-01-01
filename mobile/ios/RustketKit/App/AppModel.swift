@@ -20,7 +20,7 @@ public final class AppModel {
     public private(set) var warning: LinkWarning?
     /// In the core's order; empty before the start.
     public private(set) var accounts: [AccountModel] = []
-    /// The page for the encryption password; it lies over the whole app.
+    /// The page about the encryption password; it lies over the whole app.
     public internal(set) var keysPage: KeysPage? { didSet { keysPageChanged(from: oldValue) } }
     public internal(set) var navigator = Navigator() {
         didSet {
@@ -206,7 +206,9 @@ public final class AppModel {
                 return try await account.pendingPassphrase()
             },
             texts: { owner.app?.account($0)?.lostTexts() ?? [] },
+            password: { owner.app?.passwordLeft(in: $0) ?? .unsure },
             shown: { owner.app?.canAsk($0, $1) ?? false },
+            showPassword: { owner.app?.showPassword(of: $0) },
             leave: { owner.app?.go($0, from: $1) },
             changed: { owner.app?.questionChanged($0) },
             log: log)

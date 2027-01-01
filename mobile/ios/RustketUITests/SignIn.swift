@@ -224,6 +224,8 @@ extension Walk {
     func answer(_ key: String) async throws {
         let button = app.alerts.buttons[try words(key)].firstMatch
         try await need(button, "button \(key)")
+        // The yes of some questions works only after a moment.
+        try await need("button \(key) is off") { button.isEnabled }
         button.tap()
     }
 

@@ -14,7 +14,7 @@ final class TextPageTests: RoomReadingTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        Clipboard.heard = { [unowned self] in copies.append(($0, $1)) }
+        Clipboard.heard = { [unowned self] in copies.append(($0.words, $0.staysHere)) }
     }
 
     override func tearDown() async throws {

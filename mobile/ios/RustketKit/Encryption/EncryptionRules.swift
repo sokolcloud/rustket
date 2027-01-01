@@ -15,7 +15,7 @@ public struct EncryptionBanner: Equatable, Sendable, Unprinted {
 }
 
 /// What a button about the encryption opens.
-public enum EncryptionPage: Equatable, Sendable { case unlock }
+public enum EncryptionPage: Equatable, Sendable { case unlock, save }
 
 /// What stands in place of the messages of an encrypted room, or over them.
 public struct EncryptionBody: Equatable, Sendable, Unprinted {
@@ -50,15 +50,19 @@ public enum EncryptionRules {
     }
 
     /// `laterTapped`: the person has put the password off; `ourRetry`: a retry that they asked for is under way.
-    /// None while a password waits to be saved: this app cannot show it yet.
     public static func banner(_ state: Encryption, laterTapped: Bool, ourRetry: Bool) -> EncryptionBanner? {
         switch state {
-        case .off, .loading, .ready, .passphraseToSave: return nil
+        case .off, .loading, .ready: return nil
         case .passphraseNeeded:
             guard !laterTapped else { return nil }
             return EncryptionBanner(
                 text: L10n.e2e_banner_enter_password, action: L10n.e2e_banner_enter_password_action,
                 opens: .unlock, takesTap: true, hasLater: true)
+        // Nothing puts it off: only this phone has the password.
+        case .passphraseToSave:
+            return EncryptionBanner(
+                text: L10n.e2e_banner_save_password, action: L10n.e2e_banner_save_password_action, opens: .save,
+                takesTap: true)
         case .readOnly: return EncryptionBanner(text: L10n.e2e_banner_disabled_by_admin)
         case .failed(let failure, _):
             return EncryptionBanner(
@@ -76,16 +80,23 @@ public enum EncryptionRules {
         }
     }
 
-    /// What the account's row and everything in its rooms leads to. As `banner`: nothing is there for a password that
-    /// waits to be saved.
+    /// What the banner, the account's row and a room without messages lead to.
     public static func opens(_ state: Encryption) -> EncryptionPage? {
-        if case .passphraseNeeded = state { .unlock } else { nil }
+        switch state {
+        case .passphraseNeeded: .unlock
+        case .passphraseToSave: .save
+        case .off, .loading, .ready, .readOnly, .failed: nil
+        }
     }
+
+    /// What a locked message and the line in place of the field lead to: no saving opens them.
+    static func unlocks(_ state: Encryption) -> EncryptionPage? { opens(state) == .unlock ? .unlock : nil }
 
     /// The words of the button that leads there.
     public static func action(_ page: EncryptionPage) -> LocalizedText {
         switch page {
         case .unlock: L10n.e2e_banner_enter_password_action
+        case .save: L10n.e2e_banner_save_password_action
         }
     }
 
@@ -113,10 +124,10 @@ public enum EncryptionRules {
 
     /// What a tap on such a message opens.
     static func opens(_ reason: EncryptedReason, in state: Encryption) -> EncryptionPage? {
-        reason == .locked ? opens(state) : nil
+        reason == .locked ? unlocks(state) : nil
     }
 
-    /// `room`: its name. Without a button while a password waits to be saved, as `banner`.
+    /// `room`: its name.
     public static func body(_ body: EncryptedBody, room: String) -> EncryptionBody {
         switch body {
         case .enterPassphrase:
@@ -124,14 +135,16 @@ public enum EncryptionRules {
                 title: L10n.e2e_body_encrypted_title(room: room), words: L10n.e2e_body_enter_password,
                 action: action(.unlock), opens: .unlock)
         case .savePassphrase:
-            EncryptionBody(title: L10n.e2e_body_encrypted_title(room: room), words: L10n.e2e_body_save_password)
+            EncryptionBody(
+                title: L10n.e2e_body_encrypted_title(room: room), words: L10n.e2e_body_save_password,
+                action: action(.save), opens: .save)
         case .waitingKeys: EncryptionBody(title: L10n.e2e_body_waiting_title, words: L10n.e2e_body_waiting(room: room))
         }
     }
 
     /// What the line in place of the field opens.
     static func opens(_ block: EncryptionBlock, in state: Encryption) -> EncryptionPage? {
-        block == .locked ? opens(state) : nil
+        block == .locked ? unlocks(state) : nil
     }
 }
 

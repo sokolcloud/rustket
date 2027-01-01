@@ -9,7 +9,7 @@ struct KeysActs: Unprinted {
     var later: @MainActor () -> Void = {}
 }
 
-/// A button of a room that opens the page for the encryption password.
+/// A button of a room that opens a page about the encryption password.
 struct KeysButton: Equatable, Unprinted {
     let words: LocalizedText
     let takesTap: Bool

@@ -17,10 +17,6 @@ What a person of this version meets and cannot bring to an end:
 
 - **Writing in encrypted rooms.** Their messages can be read once the encryption password was entered. Nobody can write
   or send a file there while the room encrypts, which is said in the room.
-- **The encryption password that this phone made.** Signed in with an account that has no keys yet, on a server
-  with encryption on, the core makes keys and a password, which is kept in the keychain and shown nowhere: "My account"
-  only names it as not saved. A
-  sign-out and "Remove workspace" warn that it goes; deleting the app loses it without a word.
 - **A room that one is not in**, reached by a link: it can be read where the server allows it. There is no "Join".
 - **Calls.** The message of a call says that there is one; it can be neither joined nor started.
 - **Commands.** A text that begins as a command ("/word") is refused with a sentence and stays in the field.
@@ -921,10 +917,14 @@ What the walks find on the pages by its identifier:
 | `button.newest` | the way to the newest message; its label: how many are new |
 | `room.typing` | who is typing; not there while nobody is |
 | `room.bottom` | why nothing can be written, in place of the field; at accessibility sizes a line at the list's end |
-| `timeline.unlock`, `room.unlock` | "Enter password": in the panel or strip over the messages, and beside why nothing can be written |
+| `timeline.unlock`, `room.unlock` | "Enter password", the first one also "Show password": in the panel or strip over the messages, and beside why nothing can be written |
 | `unlock.sheet`, `unlock.later` | the page for the encryption password, and its "Later" |
 | `unlock.field`, `unlock.show`, `unlock.words`, `unlock.words.hidden` | its field, "Show password", the words that are shown, and what stands there in a recording |
 | `unlock.send`, `unlock.said`, `unlock.cleared`, `unlock.waits`, `keys.insecure` | its button; what went wrong, that the field was emptied, why the button is off, that the server has no HTTPS |
+| `save.sheet`, `save.close`, `save.later` | the page with the password that this phone made, its bar's button, and "Later" |
+| `save.words`, `save.words.hidden`, `save.waits`, `save.unread`, `save.again` | the words; what stands there in a recording; that the keys are loaded; that they could not be read, and "Retry" |
+| `save.here`, `save.memory`, `save.memory.goes`, `save.stays`, `save.pictured` | that it is only on this device, or goes with the app; what a copy does; that a screenshot has it |
+| `save.copy`, `save.copied`, `save.done`, `save.unsaved` | its buttons, and what came of them |
 | `room.note` | at accessibility sizes the note beside what was typed, below `room.bottom` |
 | `composer.field`, `composer.send`, `composer.keyboard` | the row; the last one hides the keyboard and is there with it |
 | `room.attach`, `attach.photos`, `attach.camera`, `attach.files` | the button beside the field, and its menu; no camera on a simulator |
@@ -1087,8 +1087,7 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
 
 - **What is said** is decided by `EncryptionRules` alone, by the tables of `mobile/rules/encryption.json`
   (`EncryptionTableTests`): the banner over the rooms, the row in "My account", the panel or strip of a room, the words of
-  a locked message, and what a tap opens. `PassphraseToSave` has its row's words, but no banner and no action yet: the
-  reader of the table names that difference.
+  a locked message, and what a tap opens.
 - **`EncryptionModel`**, one for each account, keeps the last state that was not `Loading`. The keys are loaded anew
   after each return of the app, which takes from 60 ms to many seconds: until then everything stays as it was, a tap
   does nothing, and only after half a second do the buttons look so. `HeldRoom` does the same for the header of a room,
@@ -1098,13 +1097,14 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
   any load of the keys lasts longer than half a second, the core's own tries too. After a failure of the server or the
   network the core tries by itself too, after 5 s, doubling to 5 minutes (`retrying`): a tap takes the place of that
   wait, and never doubles a try that is under way.
-- **The page** (`UnlockSheet`, `UnlockModel`) is one for the whole app (`AppModel.keysPage`), wherever it was opened: from
-  the banner, "My account", the panel or strip of a room, the line in place of its field, or a locked message, all of
-  which is one place for the finger. In a room it covers what a card covers (`KeysOverPage`). A link or a notification
-  that leads elsewhere takes it away; so does a sign-out. When the keys cannot be loaded while it is open it stays, with
-  what was typed, and says why its button is off. Closed while a password is checked, a short message says how that went,
-  but nothing when the encryption was switched off in that moment. Over a typed password only "Later" and VoiceOver's
-  gesture close it (`mayGo`): the pull that puts the keyboard away is the one that takes a sheet away.
+- **The page for the password** (`UnlockSheet`, `UnlockModel`) is one for the whole app (`AppModel.keysPage`), wherever
+  it was opened: from the banner, "My account", the panel or strip of a room, the line in place of its field, or a
+  locked message, all of which is one place for the finger. In a room it covers what a card covers (`KeysOverPage`). A
+  link or a notification that leads elsewhere takes it away; so does a sign-out. When the keys cannot be loaded while it
+  is open it stays, with what was typed, and says why its button is off. Closed while a password is checked, a short
+  message says how that went, but nothing when the encryption was switched off in that moment. Over a typed password
+  only "Later" and VoiceOver's gesture close it (`mayGo`): the pull that puts the keyboard away is the one that takes a
+  sheet away.
 - **The state decides how an unlock went** (`UnlockEnd`), not the answer: a session that ends in between answers "not
   connected" though the keys may be open. When neither tells, the page waits up to 10 s for the next state.
 - **The password** stands in the field, in `Secret` (which prints nothing and is no `String`) and in the call. It goes when
@@ -1115,6 +1115,37 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
     asks nobody to save it.
   - `SecretWords` shows it. It is taken away at `UIScene.willDeactivateNotification`, before the system takes its picture
     for the switcher, and stands for a sentence while the screen is recorded or mirrored. Known: a screenshot has it.
+- **The password that this phone made.** Signed in with an account that has no keys yet, on a server with encryption
+  on, the core makes keys and a password of twelve words, and keeps it until the person says that it is saved. The
+  banner says so and cannot be put off, also for a password that an earlier test version made and never showed.
+  Deleting the app loses it without a word.
+  - **Its page** (`SaveSheet`, `SaveModel`) takes the place of the one above, by the same ways and the same rules, but
+    for the locked messages, which no saving opens. It lies over the whole screen, and closes when the state is
+    another one than `PassphraseToSave`, except `Loading`.
+  - **The words** are asked for when the page is before the person's eyes and dropped when it is not: at
+    `willDeactivateNotification` of its own scene, in `Loading`, with the page. Each return asks the core anew
+    (`encryption_passphrase`), and only the answer to the last question counts. The empty box keeps their height. After
+    half a second without them the page says that the keys are loaded, and its buttons look off.
+  - **"Copy"** is `Clipboard.put(_:lasts:)`: on this device alone, and the system takes it away after 10 minutes, also
+    when the app has ended. The app neither reads nor clears the clipboard, and says "Copied" no longer than that.
+  - **"I saved my password"** works once the words were in sight on this page or were copied, and rests while the screen
+    is recorded or shared and they are hidden. It asks once more, by `QuestionAlert`: at the largest text the yes lies
+    where the button was, and works only after 0.8 s, so a second tap is none. Then the core forgets it, which it finishes whatever becomes of the
+    page; the call belongs to `EncryptionModel`, so a page that is opened again meanwhile is busy too. "Later" and the
+    close button wait for it 10 seconds. A failure stands over the button, which is "Retry" then, or is a short
+    message once the page has gone.
+  - A word that is wider than a line gets a hyphen from the system. So `SecretWords` takes the next smaller text size
+    where the longest word needs it, which is on a phone 320 points wide at the largest text.
+  - A screenshot with the words on it is told (`userDidTakeScreenshotNotification`), on the page and by voice; not when
+    they are scrolled away or hidden.
+  - When the keychain cannot be used the page says above the words that they stay only until the app is closed.
+  - **Before leaving** the warning names it, and has a third button that opens the page instead, when it can be shown:
+    the state is `PassphraseToSave` at that moment, in the workspace on screen. Nobody is signed out, and the way out
+    begins anew. A link that waited behind the question is let go of then, as by every page that is opened by hand.
+    Asked while the keys are loaded, the warning waits for them, no longer than the 5 s that the core has to answer.
+    A workspace whose session has ended says that it is shown after the next sign-in; else the warning
+    says that a password may go.
+  - Known: on iOS 27 an alert of the system does not make the scene inactive, and the words stay beside it.
 - **The room stays where it was read** when its messages open, which it does in several steps: the strip leaves, the
   messages wait for the room's key, the texts come. `TimelineController.keeps` holds one line by its upper edge through
   all of them: the message that was tapped, or the first one that was seen whole when the page was opened by a button.
@@ -1772,7 +1803,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..42, 44> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..44> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1857,7 +1888,8 @@ last is `stuck-<test>`.
 | `40-send-light-en` | light, English, each test on a server of its own: files chosen on the system's pages and sent: two photos with words, no place in what arrived; "Cancel" and a finger down on both pages; one that is too large, one of a type that is not taken, one that fails, goes again and is thrown away; a failure told in another room, the question before signing out; the sheet under another room and a thread; in a thread, a pasted picture, a room that takes none; the app put away meanwhile |
 | `41-files-largest-ru` | dark, Russian, the largest text: files in their rows, failed and on their way, a sound that waits, the page of one that cannot be shown, the sheet with one that cannot go, the strip with one on its way and one that has failed; all also on a turned phone |
 | `42-keys-light-en` | light, English: the keys of encrypted messages (below): the page for the password from the banner over the rooms, "My account", a locked message in the middle of a room and the button over the messages; "Later"; a wrong password, the right one, shown, pasted with line breaks around it; the home screen, after which the field is empty; the room stays where it was read; a room whose key comes later; keys that the server does not give, and a return during which it does not answer. Each test ends with a look that nothing went readable into an encrypted room |
-| `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; most also on a turned phone. There is no pass 43 yet |
+| `43-password-light-en` | light, English: the password that this phone made: the banner, its page, the pictures that iOS keeps of the app for the switcher (`kept-<n>`: the box, and no letter in it), the same words after the home screen, a copy, "I saved my password" and its question; signed out and in again, what was copied opens the keys; both ways out with "Show password"; a screen that is recorded (`RUSTKET_UI_CAPTURED`), and a phone that cannot keep the keys |
+| `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; the page with the password that this phone made, to its last button, its question and the warning before signing out; that page in Thai too, and in English, where two taps on "I saved my password" are no yes; most also on a turned phone |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -2081,6 +2113,7 @@ instead. Nine more have a likely cause, not a proven one:
   | 40 | 9 |
   | 41 | 9 |
   | 42 | 36 |
+  | 43 | 9 |
   | 44 | 9 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
@@ -2225,8 +2258,9 @@ Switches of a Debug build for the walks (environment of the app, `Debug/LaunchOp
   `arrived silent` (while the app was in front) and `tapped`; `removed <n>` when the app has taken so many from the
   Notification Center, and `badge <n>` when the icon has got that number; nothing of their content and no identifier. A
   walk that says that nothing was shown looks there whether the notification has come at all.
-- `RUSTKET_UI_MEMORY=1`: the rooms and "My account" say that the keychain cannot be used; nothing else
-  changes.
+- `RUSTKET_UI_MEMORY=1`: the rooms, "My account" and the page with the new password say that the keychain cannot be
+  used; nothing else changes.
+- `RUSTKET_UI_CAPTURED=1`: the scene says that the screen is recorded, as no simulator does by itself.
 
 The pictures may be public: only the mock's invented workspace appears in them.
 
@@ -2350,7 +2384,6 @@ the rules below that can be read there.
 - An international host is compared in ASCII: where a server's own address is set in other letters, its links open in
   the browser.
 - An avatar that is a HEIC, an AVIF or a BMP stays a letter.
-- The warning before leaving has no "Show password" yet.
 - iOS asks whether to save a password when somebody leaves the form with one half typed. That is the
   system's own question, about what stood in the field.
 - The line "This workspace is already added." is not in the colour of an error.

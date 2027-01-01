@@ -281,11 +281,11 @@ extension Walk {
         let texts = try words("mobile.leave.unsent", ["what": what])
         try await openAccount()
         for (number, id, password) in [
-            ("01", "home.signOut", "mobile.e2e.sign_out_unsure"), ("02", "home.remove", "mobile.e2e.remove_unsure"),
+            ("01", "home.signOut", "e2e.sign_out_warning_body"), ("02", "home.remove", "e2e.remove_warning_body"),
         ] {
             try await tap(id)
             try await needAlert("e2e.sign_out_warning_title")
-            try expectAlert(says: [try words(password), texts])
+            try expectAlert(says: [try words(password), try words("e2e.sign_out_warning_hint"), texts])
             try await shoot("\(name)-\(number)-warning")
             if id == "home.remove" {
                 try await answer("e2e.remove_anyway")

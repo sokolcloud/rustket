@@ -20,6 +20,8 @@
         let now: Date?
         /// `RUSTKET_UI_MEMORY`: the rooms say that the keychain cannot be used.
         let inMemory: Bool
+        /// `RUSTKET_UI_CAPTURED`: the scene says that it is recorded, which nothing in a simulator makes it say.
+        let isCaptured: Bool
         /// `RUSTKET_UI_BACKGROUND`: the end of the work on the way to the background is told by a Darwin
         /// notification.
         let tellsBackground: Bool
@@ -54,6 +56,7 @@
             withoutCore = environment["RUSTKET_UI_NO_CORE"] == "1"
             now = environment["RUSTKET_UI_NOW"].flatMap { try? Date($0, strategy: .iso8601) }
             inMemory = environment["RUSTKET_UI_MEMORY"] == "1"
+            isCaptured = environment["RUSTKET_UI_CAPTURED"] == "1"
             tellsBackground = environment["RUSTKET_UI_BACKGROUND"] == "1"
             frames = environment["RUSTKET_UI_FRAMES"].map { URL(fileURLWithPath: $0) }
             touches = environment["RUSTKET_UI_TOUCHES"].map { URL(fileURLWithPath: $0) }
@@ -86,6 +89,17 @@
         func apply(to app: AppModel) {
             if still { UIView.setAnimationsEnabled(false) }
             if adds { app.openAddServer() }
+            if isCaptured {
+                NotificationCenter.default.addObserver(
+                    forName: UIScene.didActivateNotification, object: nil, queue: .main
+                ) { _ in
+                    MainActor.assumeIsolated {
+                        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                            scene.traitOverrides.sceneCaptureState = .active
+                        }
+                    }
+                }
+            }
             TouchFile.current?.start()
         }
 

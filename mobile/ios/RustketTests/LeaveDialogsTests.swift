@@ -197,6 +197,29 @@ final class LeaveDialogsTests: XCTestCase {
         }
     }
 
+    /// A password that the person can be shown has a button of its own, which signs nobody out.
+    func testAPasswordThatCanBeShownHasAButton() async throws {
+        for (kind, body) in [
+            (Leave.signOut, L10n.e2e_sign_out_warning_body), (.remove, L10n.e2e_remove_warning_body),
+        ] {
+            try await start([.drafts], waits: true)
+            account.set(.passphraseToSave)
+            app.accounts[0].readState()
+            app.leave.ask(kind, serverId: "a")
+            let all = [body, L10n.e2e_sign_out_warning_hint, L10n.mobile_leave_unsent(what: L10n.mobile_leave_drafts)]
+            try await expect(
+                1, L10n.e2e_sign_out_warning_title, [app.label(app.accounts[0])] + all.map(words), "\(kind)")
+            XCTAssertEqual(watch.shown?.actions.count, 3)
+            try tap(L10n.e2e_banner_save_password_action)
+            try await waitUntil("the page") { self.app.saving != nil }
+            XCTAssertNil(app.leave.ask)
+            XCTAssertFalse(account.calls.contains("logout"))
+            XCTAssertEqual(app.accounts.count, 1)
+            app.closeKeys()
+            try await end()
+        }
+    }
+
     func testEachQuestionSaysWhatIsLost() async throws {
         let named: [(Set<LeaveLoss>, LocalizedText?)] = [
             ([], nil), ([.drafts], L10n.mobile_leave_drafts), ([.messages], L10n.mobile_leave_messages),

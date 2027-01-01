@@ -45,6 +45,8 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     private var mailAnswer: (@Sendable () async throws -> Void)?
     private var pendingAnswer: (@Sendable () async throws -> Bool)?
     private var unlockAnswer: (@Sendable (_ password: String) async throws -> Void)?
+    private var wordsAnswer: (@Sendable () async throws -> String)?
+    private var savedAnswer: (@Sendable () async throws -> Void)?
     private var retryAnswer: (@Sendable () async throws -> Void)?
     private var beginAnswer: Begin?
     private var cancelHeld = false
@@ -162,6 +164,12 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
     func onUnlock(_ answer: @escaping @Sendable (_ password: String) async throws -> Void) {
         lock.withLock { unlockAnswer = answer }
     }
+
+    /// The password that the phone made. Without an answer it is "maple cabin".
+    func onWords(_ answer: (@Sendable () async throws -> String)?) { lock.withLock { wordsAnswer = answer } }
+
+    /// Without an answer the password is forgotten.
+    func onSaved(_ answer: (@Sendable () async throws -> Void)?) { lock.withLock { savedAnswer = answer } }
 
     /// Without an answer nothing changes.
     func onKeysRetry(_ answer: @escaping @Sendable () async throws -> Void) { lock.withLock { retryAnswer = answer } }
@@ -330,6 +338,23 @@ final class FakeAccount: AccountCalls, @unchecked Sendable {
             return unlockAnswer
         }
         if let answer { return try await answer(password.reveal()) }
+        set(.ready)
+    }
+
+    func encryptionPassphrase() async throws -> Secret {
+        let answer = lock.withLock {
+            madeCalls.append("words")
+            return wordsAnswer
+        }
+        return Secret(try await answer?() ?? "maple cabin")
+    }
+
+    func encryptionPassphraseSaved() async throws {
+        let answer = lock.withLock {
+            madeCalls.append("saved")
+            return savedAnswer
+        }
+        if let answer { return try await answer() }
         set(.ready)
     }
 

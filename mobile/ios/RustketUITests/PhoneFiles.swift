@@ -56,6 +56,17 @@ enum PhoneFiles {
     /// The system's folder in `tmp` for the copies that the page "Files" hands over.
     static let inbox = "\(app)-Inbox"
 
+    /// The pictures that iOS keeps of the app for its switcher, but for these; old ones stay.
+    static func kept(but before: Set<URL>) throws -> [Data] {
+        try kept().subtracting(before).sorted { $0.path < $1.path }.map { try Data(contentsOf: $0) }
+    }
+
+    static func kept() throws -> Set<URL> {
+        let folder = try container(apps, of: app).appendingPathComponent("Library/SplashBoard/Snapshots")
+        let all = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL]
+        return Set((all ?? []).filter { $0.pathExtension == "ktx" }.map(\.standardizedFileURL))
+    }
+
     /// What lies in the app's `tmp`, by the paths in it.
     static func passing() throws -> Set<String> {
         let folder = try container(apps, of: app).appendingPathComponent("tmp", isDirectory: true)
