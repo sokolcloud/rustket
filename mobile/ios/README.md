@@ -1124,7 +1124,6 @@ The core has the keys and opens the messages; the app asks for the password (`Ru
   comes from another member while it is read, with no page open, still holds a line anew at each step, and a message
   that the strip had covered can push down what is read. After other text sizes under the page the line is back where it
   was; after a phone that was turned there and back it is on screen, but not at the same place.
-- Known: for a moment after a return the core may close messages that were open. The app shows what it says.
 
 ### Writing in a room
 

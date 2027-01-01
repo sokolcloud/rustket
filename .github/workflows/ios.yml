@@ -171,7 +171,7 @@ jobs:
         include:
           # The newest walks start first.
           - part: tests of a room
-            passes: ' 6 '
+            passes: ' 6 42 44 '
             pictures: ios-pictures-8
             minutes: 360
           - part: people
@@ -705,6 +705,20 @@ jobs:
         run: |
           exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
           exec mobile/ios/walks.sh pass 41
+      - name: Walk 42 (the keys of encrypted messages; light, English)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 42 ') }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 42
+      - name: Walk 44 (the keys of encrypted messages; dark, Russian, largest text)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(matrix.passes, ' 44 ') }}
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          exec > >(tee -a "$RUNNER_TEMP/test.log") 2>&1
+          exec mobile/ios/walks.sh pass 44
       # What the pinned Xcode and its simulator do, for whoever has another one at hand: nothing
       # here fails the job.
       - name: Facts about this Xcode

@@ -7834,8 +7834,8 @@ weekly and by hand; the same log and annotations):
   to 22 on the fourth, what is done to a message with 26 to 30 and its pictures with
   33 on the fifth, threads with 31 and 35, the picture viewer with 37
   and 38 and files with 39 to 41 on the sixth, the Kit's tests, the card of a person and reports with 32 and
-  36 and the pictures with 34 on the seventh, the tests of a room and the pass 6
-  on the eighth. The step limits of the first five come near the 360
+  36 and the pictures with 34 on the seventh, the tests of a room and the
+  passes 6, 42 and 44 (the keys of encrypted messages) on the eighth. The step limits of the first five come near the 360
   minutes that GitHub gives a job, and may not go over them. A new pass gets a
   step, its number in one of the eight lists and room under that part's limit, or
   a part of its own. The hosted tests are
