@@ -111,6 +111,8 @@ enum ChangeFailure {
     /// Why something was refused. `send`: the header's now, which can know it better.
     static func why(_ error: any Error, send: SendAvailability?) -> LocalizedText {
         switch (error as? FfiError)?.info().kind {
+        // One can write there: it is the change that is not possible.
+        case .encryptionRequired where send == .allowed: return L10n.mobile_refusal_encrypted
         case .refused(.roomNotWritable), .encryptionRequired: return SendFailure.text(error, send: send)
         case .unknownRoom: return L10n.mobile_room_closed_gone
         default: return Sentences.inRoom(error)

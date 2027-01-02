@@ -2,6 +2,15 @@ import Foundation
 
 /// What was typed and is not on the server, of one person on one workspace, as it stands in the file.
 struct KeptTexts: Equatable, Sendable, Unprinted {
+    /// Why a text is never on the disk, nor in the core's draft, also once the room is plain again. It changes hands
+    /// with the text, and goes only when that has been empty. Never in the file.
+    enum Secret: Sendable {
+        /// It was typed in an encrypted room.
+        case typed
+        /// The room became encrypted under it.
+        case turned
+    }
+
     /// A quoted message. No word of it: that is somebody else's, and would outlive a message that they delete.
     struct Quote: Equatable, Sendable, Unprinted {
         let id: String
@@ -29,6 +38,7 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
         let text: String
         let quotes: [Quote]
         let at: Int64
+        var secret: Secret?
     }
 
     /// An edit of a message that is changed and not on the server.
@@ -41,6 +51,8 @@ struct KeptTexts: Equatable, Sendable, Unprinted {
         var atMs: Int64?
         /// When it was changed last, in ms since 1970; of an edit in a page's desk nobody knows it.
         var at: Int64 = 0
+        /// Of `base` too.
+        var secret: Secret?
     }
 
     /// In UTF-8. More than any server takes; a longer text stays in memory only.
@@ -71,11 +83,17 @@ extension KeptTexts.Edit {
         (message, base, text, atMs) == (other.message, other.base, other.text, other.atMs)
     }
 
+    func hidden(_ why: KeptTexts.Secret) -> Self {
+        var edit = self
+        edit.secret = secret ?? why
+        return edit
+    }
+
     /// With what was typed since of the same message behind it.
     func back(_ since: Self) -> Self {
         Self(
             message: message, base: base, text: ComposerText.back(text, since.text), atMs: atMs ?? since.atMs,
-            at: max(at, since.at))
+            at: max(at, since.at), secret: secret ?? since.secret)
     }
 
     /// Those of the file, `before`, and those since: what was open stays so.
@@ -92,7 +110,7 @@ extension KeptTexts.Message {
 
     /// Its thread is gone.
     var ofRoom: Self {
-        Self(number: number, chat: chat.room, id: id, newId: newId, text: text, quotes: [], at: at)
+        Self(number: number, chat: chat.room, id: id, newId: newId, text: text, quotes: [], at: at, secret: secret)
     }
 }
 

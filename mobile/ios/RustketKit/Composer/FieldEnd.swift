@@ -17,7 +17,7 @@ public struct FieldEnd: Unprinted {
         case .field:
             if isClosed { told = nil }
             (hadField, isClosed) = (true, false)
-        case .question, .unknown:
+        case .question, .unknown, .held:
             break
         case .closed(let reason):
             defer { (hadField, isClosed) = (false, true) }

@@ -79,6 +79,12 @@ struct ComposerValue: Equatable, Unprinted {
         }
     }
 
+    /// The lock beside the text, and what it says by ear as a part of the field's own words.
+    struct Mark: Equatable, Unprinted {
+        let isClosed: Bool
+        let words: String
+    }
+
     enum Sending {
         /// As far as the text is not blank.
         case on
@@ -130,6 +136,8 @@ struct ComposerValue: Equatable, Unprinted {
     var chosen: ComposerModel.Chosen?
     /// Over the field of a thread; nil: there is none.
     var also: Also?
+    /// Only with a field.
+    var mark: Mark?
     /// Beside the field; nil: nothing can be sent with a message here.
     var attach: Attach?
     /// Nobody knows yet whether files may be sent: the field is as wide as it will be if they may, as in most rooms.

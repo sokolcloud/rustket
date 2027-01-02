@@ -32,7 +32,8 @@ extension RoomModel: EditRoom {
 
     /// The button "Save" does something.
     public var canSaveEdit: Bool {
-        phase == .open && writing.edit.isOpen && !isSavingEdit && writing.restsUntil == nil
+        phase == .open && writing.edit.isOpen && !isSavingEdit && writing.restsUntil == nil && writing.line != .held
+            && !writing.refusesEdit
     }
 
     /// Something is on its way, and "Save" waits for it: also an edit of the same message that was given up while it
@@ -60,7 +61,7 @@ extension RoomModel: EditRoom {
 
     /// "Also send to channel" over the field of a thread; nil: it is not there.
     public var alsoToRoom: Bool? {
-        guard thread != nil, ComposerLine.of(header) == .field, !writing.edit.isOpen else { return nil }
+        guard thread != nil, [.field, .held].contains(writing.line), !writing.edit.isOpen else { return nil }
         return writing.composer.isAlsoToRoom
     }
 
@@ -69,7 +70,7 @@ extension RoomModel: EditRoom {
 
     public func sendAlsoToRoom(_ on: Bool) { if alsoToRoom != nil { writing.composer.setAlsoToRoom(on) } }
 
-    private var mayEdit: Bool { ComposerLine.of(newest?.header) == .field }
+    private var mayEdit: Bool { ComposerLine.ofRows(newest?.header) == .field }
 
     func askSource(_ id: String, atMs: Int64?, _ number: Int) {
         guard let calls else { return }
@@ -95,6 +96,8 @@ extension RoomModel: EditRoom {
         ended: @escaping @MainActor (EditEnd) -> Bool
     ) -> Bool {
         guard let calls, let newest, !state(of: message.id).isUnderWay(.edit) else { return false }
+        // Nothing is asked for before the keys are there, nor is it said of each tap.
+        guard ComposerLine.of(calls.snapshot().header) != .held else { return false }
         let (around, name, now) = (around, newest.header.name, calls.snapshot())
         let tell: @MainActor (EditEnd, (any Error)?) -> Void = { end, error in
             let isOpen = ended(end)
@@ -142,6 +145,8 @@ extension RoomModel: EditRoom {
     func quoteNow(_ id: String, atMs: Int64?) { quote(id, atMs: atMs) }
 
     func acts() { around.goesOn() }
+
+    func isDecrypted(_ message: String) -> Bool { newest?.row(message)?.encrypted != nil }
 }
 
 @MainActor

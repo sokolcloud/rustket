@@ -25,6 +25,9 @@ struct Written: Equatable, Sendable, Unprinted {
     var quotes: [Quote]
     /// A reply that the room is to show too. Not in the file.
     var alsoToRoom = false
+    /// The tap was made under the closed lock: it goes out encrypted or not at all. Only another tap of the person's
+    /// ends that. Not in the file.
+    var onlyEncrypted = false
 
     static let none = Written(text: "", quotes: [])
 
@@ -32,7 +35,8 @@ struct Written: Equatable, Sendable, Unprinted {
     static func back(_ taken: Written, _ since: Written) -> Written {
         Written(
             text: ComposerText.back(taken.text, since.text), quotes: QuoteRules.back(taken.quotes, since.quotes),
-            alsoToRoom: taken.alsoToRoom || since.alsoToRoom)
+            alsoToRoom: taken.alsoToRoom || since.alsoToRoom,
+            onlyEncrypted: taken.onlyEncrypted || since.onlyEncrypted)
     }
 
     /// The same text with quotes of the same messages.

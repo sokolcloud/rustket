@@ -162,7 +162,8 @@ final class ComposerModelTests: XCTestCase {
 
     private static let closings: [RoomHeader] = [
         Records.header(send: .readOnly), Records.header(send: .archived), Records.header(send: .muted),
-        Records.header(encrypted: true), Records.header(send: .encryptionRequired(block: .roomUnknown)),
+        Records.header(send: .encryptionRequired(block: .keysLoading), encrypted: true),
+        Records.header(send: .encryptionRequired(block: .roomUnknown)),
         Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)),
     ]
 
@@ -185,7 +186,8 @@ final class ComposerModelTests: XCTestCase {
 
     /// The room changes while something is awaited before the call.
     func testTheLineIsAskedAgainDirectlyBeforeTheCall() async throws {
-        for header in Self.closings {
+        // While the keys load it waits in the line (`SecretWritingTests`).
+        for header in Self.closings where ComposerLine.of(header) != .held {
             let (out, gate) = (FakeOut(), Gate())
             var hasBegun = false
             let model = composer(out) {
@@ -223,7 +225,9 @@ final class ComposerModelTests: XCTestCase {
             do {
                 try await SendCall.retry("own-1", on: out.room)
                 XCTFail("tried again")
-            } catch { XCTAssertTrue(error is NotWritable) }
+            } catch {
+                XCTAssertTrue(ComposerLine.of(header) == .held ? error is NotYet : error is NotWritable)
+            }
             XCTAssertEqual(out.room.count("retry own-1"), 0)
             try out.become(Records.header())
             try await SendCall.retry("own-1", on: out.room)

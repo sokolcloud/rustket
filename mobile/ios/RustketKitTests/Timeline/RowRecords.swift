@@ -17,24 +17,25 @@ enum RowRecords {
 
     static func header(
         body: EncryptedBody? = nil, send: SendAvailability = .allowed, encrypted: Bool = false,
-        canReact: Bool = true, key: RoomKeyState = .off
+        canReact: Bool = true, key: RoomKeyState = .off, sending: SendEncryption? = nil
     ) -> RoomHeader {
-        RoomHeader(
+        let sending = sending ?? (encrypted && send == .allowed ? .encrypted : .off)
+        return RoomHeader(
             name: "general", kind: .channel, avatarUrl: "", topic: nil, send: send, canReact: canReact, dmStatus: nil,
             threads: true, threadsUnread: nil, unreadThreads: [], upload: .allowed, uploadMaxBytes: nil, join: nil,
             detailsDigest: 0,
             encryption: RoomEncryption(
-                encrypted: encrypted || body != nil, key: key, body: body, sending: .off))
+                encrypted: encrypted || body != nil, key: key, body: body, sending: sending))
     }
 
     static func context(
         me: String? = "maya", body: EncryptedBody? = nil, formats: RowFormats = formats(), texts: Texts = .english,
         now: Int64 = at, send: SendAvailability = .allowed, encrypted: Bool = false,
-        canReact: Bool = true, key: RoomKeyState = .off, account: Encryption = .ready
+        canReact: Bool = true, key: RoomKeyState = .off, account: Encryption = .ready, sending: SendEncryption? = nil
     ) -> RowContext {
         var context = RowContext(
-            header(body: body, send: send, encrypted: encrypted, canReact: canReact, key: key), formats: formats,
-            texts: texts, me: me, now: Date(timeIntervalSince1970: Double(now) / 1000))
+            header(body: body, send: send, encrypted: encrypted, canReact: canReact, key: key, sending: sending),
+            formats: formats, texts: texts, me: me, now: Date(timeIntervalSince1970: Double(now) / 1000))
         context.keys = account
         return context
     }

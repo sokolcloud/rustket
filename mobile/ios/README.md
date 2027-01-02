@@ -15,8 +15,9 @@ a card, and notifications come through the push gateway.
 
 What a person of this version meets and cannot bring to an end:
 
-- **Writing in encrypted rooms.** Their messages can be read once the encryption password was entered. Nobody can write
-  or send a file there while the room encrypts, which is said in the room.
+- **Encrypted rooms.** Messages are written there, and answered in a thread, once the encryption password was entered. No
+  file can be sent there, and no message quoted or edited. Where the server has switched encryption off, or takes readable
+  messages in an encrypted room, nobody can write yet, which is said in the room.
 - **A room that one is not in**, reached by a link: it can be read where the server allows it. There is no "Join".
 - **Calls.** The message of a call says that there is one; it can be neither joined nor started.
 - **Commands.** A text that begins as a command ("/word") is refused with a sentence and stays in the field.
@@ -159,7 +160,8 @@ Rules:
   (`LoginRules.lost`). Here that would be false: the core counts its own copies, and `TextStore` keeps the texts for the
   same person (What was typed survives, below).
 - Known: the picture that iOS keeps for the app switcher can show a user name or a code that stands in
-  its field, never a password.
+  its field, never a password. It can also show a text that stands half typed in a room, an encrypted one too, as it
+  shows the messages over it.
 - `Messages` holds what belongs to no screen, one at a time: 10 seconds each while the app is in front.
   With VoiceOver the last one stays until it is closed; one with another behind it goes after 10 seconds. Under the
   sign-in window and under the page "Select text…" the time stands, and VoiceOver hears the message only when they are
@@ -546,7 +548,7 @@ there are and what stays in place, the views only draw.
     number). Each other one is read on a thread of its own and given up after 10 s. At most two are read at once, whether
     or not somebody still waits; the next one waits for its turn within its own 10 s.
 - **Files that are sent** (`RustketKit/Files`, `Rustket/Files`). `SendRules` has the rules of `mobile/rules/files.json`. An
-  encrypted room has no button, since it has no field; a sheet that is open when a room becomes one goes by the tables.
+  encrypted room has no button yet; a sheet that is open when a room becomes one goes by the tables.
   - The system gives a file only until its handler returns. `SendSheet.expect` makes a `FileSeat` for each chosen file,
     before the system has it; `FileSeat.take` runs on the handler's own thread and has the file when it returns. The
     rest is made afterwards: the file stands as "Preparing…", and taking it out stops the system's work too.
@@ -1171,10 +1173,10 @@ its mark in the list and how long its texts are kept. Below, "room" stands for t
 line, a text or a handle. What is a thread's alone stands under "Threads".
 
 - **Whether one may write** is decided by `ComposerLine.of` alone, with the newest header, in this order: the person's
-  rights (no member, archived, muted, read-only, blocked) with their sentence; an encrypted room, which has no field
-  whatever `send` says, also where the core would encrypt or the server take plain text; what the encryption waits for;
-  the question; else the field. `SendCall` alone calls `send`, `retrySend` and `writeUnencrypted`, and asks the line once
-  more directly before.
+  rights (no member, archived, muted, read-only, blocked) with their sentence; what the encryption waits for; the
+  question; an encrypted room that would take readable text, which has no field yet; else the field. A message that is
+  there can be quoted and edited only in a room that is not encrypted (`ComposerLine.ofRows`). `SendCall` alone calls
+  `send`, `retrySend` and `writeUnencrypted`, and asks the line once more directly before.
 - **The question.** A room whose encryption was switched off asks before anything readable goes out
   (`SendAvailability.askUnencrypted(roomOff)`): `ComposerLine.question` stands in place of the field, with
   `ComposerLine.text(of:)` and the button `L10n.e2e_ask_agree`. The yes is `RoomWriting.agree(why)`, one at a time
@@ -1182,6 +1184,31 @@ line, a text or a handle. What is a thread's alone stands under "Threads".
   out by the next tap. Until then nobody can send or retry. A refused yes is told as a message, but not of a room that
   was left or has ended. The core remembers the yes until encryption is back. The empty field then says that it is not
   encrypted (`ComposerLine.placeholder`). The other two reasons belong to rooms that are encrypted: no field.
+- **While the keys load**, as after each return to the app, the field is held (`ComposerLine.held`): nothing touches its
+  text, cursor, composed word or the keyboard, and it takes letters. "Send" with its key, "Save", "Retry" and "Send now"
+  are off. After a second online the line over it says so, and VoiceOver once. What is drawn is `DrawnLine`: a field that
+  would close for the keys waits a second for them to come back, one that closes for a right of the person's does not,
+  and a closed line is not opened by keys that only load. Each tap and each call asks the newest header all the same.
+  The question, which is of a room that is not encrypted, gives way to the held field once the header says encrypted.
+  A text or a "Retry" that had its tap before the keys went waits in the line (`OutLine.keysLoad`) and goes out once they
+  are there, encrypted or not at all. After `OutLine.longest`, or when the keys do not come, it does not go: the text is
+  back in the field, and both say so.
+- **The lock** in the field (`EncryptionRules.mark`) says that what is typed goes out encrypted. It is no element of its
+  own: its words end the field's name. It stands before the text; where the buttons stand under the field it is among
+  them, and the text has the whole width. Known: on a turned phone at the largest text it takes some 25 points of a wide
+  field. When it goes while a text stands there, "Send" rests for 800 ms and VoiceOver says once what holds now. A field
+  that was open to readable text and is held since shows no closed lock (`DrawnLine.isHeldOpen`) until the header says
+  encrypted.
+- **A tap counts for the lock that was seen.** `FieldTap.onlyEncrypted` goes with the text through everything that it
+  waits in, and with "Retry" and "Send now", into the call; only another tap takes it away. The core refuses such a
+  text where it would go out readable (`EncryptionChanged`): it is back in the field with that sentence, or its row stays.
+- **What the field gives out** in an encrypted room, or of a text that was typed in one: "Copy" and "Cut" are this
+  device's alone (`Clipboard.put`, without an end), and the text cannot be dragged. "Copy text" of a message of ours
+  that the server has not given back is so too when it was typed in one: the core marks it as encrypted only
+  afterwards (`RoomWriting.staysHere(unsent:)`). Undo is emptied after "Send", as everywhere, and when the field's
+  text stops being a secret one (`RoomTexts.freed`), or shaking the phone would bring it back into a field that is
+  none. Keyboards of other makers stay allowed there: who installs one trusts it with every text. The system's own
+  menu of the field ("Look Up", "Translate", "Share") is not restricted either.
 - **The field owns the text while somebody types.** It tells each change with the version it was written from last, and is
   written only with a greater one, in the same turn of the main actor. A new field is announced first
   (`ComposerModel.fieldIsNew`), or the first key in it would take a kept text away; what an older field still tells or
@@ -1199,13 +1226,15 @@ line, a text or a handle. What is a thread's alone stands under "Threads".
   else is "may have been sent" (`MessageRow.maybeSent`), and so is a call that ends without the core's own refusal
   (`SendFailure.isCertain`): its text comes back with that sentence, unless a new row of ours with these words is
   there. In doubt the text stands twice.
-- **What waits goes out by itself** (`Delivery.waiting`; the core's rule, "Sent by itself" in `docs/mobile.md`): written
-  without a connection, behind one that waits, or after a send that failed in passing. Its row says what it waits for,
-  in grey and with a clock (`FailedLine.mark`), and offers "Send now" and "Discard"; no "Send now" while the keys of its
-  room are not there. That "Send now" sends it unencrypted (`WaitReason.roomKey`) is said only where there is a field;
-  elsewhere the row says that it waits for the key, and why nobody can write. It holds up nothing in the line of the
-  room. Only what the server refuses has failed, and what was tried in vain for minutes. By ear a message that waits is
-  told of once, however often it is tried (`FailedSaid`).
+- **What waits goes out by itself** (`Delivery.waiting`; the core's rule, "Sent by itself" in `docs/mobile.md`):
+  written without a connection, behind one that waits, or after a send that failed in passing. Its row says what it
+  waits for, in grey and with a clock (`FailedLine.mark`), and offers "Send now" and "Discard"; no "Send now" while it
+  waits for keys. Only where the person has agreed to readable text does one that waits for the room's key have it,
+  for it goes out unencrypted then, and says so. A message that was to go out encrypted never goes out readable:
+  "Retry" is refused with that sentence, and one that the core has given up for it says so and has no "Retry"
+  (`isSealed`), as has one whose "Retry" the core has refused for it (`OutLine.sealed`), until the room is encrypted
+  again. What waits holds up nothing in the line of the room. Only what the server refuses has failed, and what was
+  tried in vain for minutes. By ear a message that waits is told of once, however often it is tried (`FailedSaid`).
 - "Retry" and "Send now" are on only where there is a field, "Discard" always (`FailedAction.isOn`). A refused one is told
   only of a row that is still not sent.
 - The ring of a retry stays until a timeline is drawn that shows what became of it (`OutLine.hasRing`), or until the
@@ -1220,23 +1249,23 @@ line, a text or a handle. What is a thread's alone stands under "Threads".
   know what a room that is left still waits for. The place in the line is taken at the tap and given back when the row
   is known, so there is no gap before the first timeline that shows it. `SendCall` looks once more directly before the
   call. While the line is busy the button waits; a retry waits in it, in the order of the taps.
-- **No tap that waits in the line acts hours later.** When its turn comes more than `OutLine.longest` (95 s) after the last start
-  in the line, or after its own tap if that was later, no call is made. A retry is given up without a word: its row is as
-  before, with its buttons. A text comes back as "not sent". The clock decides at the moment of the turn. 95 s is what one
-  retry can take in the core and a little more: 2 s for the disk, 10 s each to ask for the message and for its
-  deletion, 60 s for the request, 10 s to look into a refusal.
+- **No tap that waits in the line acts hours later.** When its turn comes more than `OutLine.longest` (95 s) after the
+  last start in the line, or after its own tap if that was later, no call is made. The row of a retry is as
+  before, with its buttons, and a message says that it was not sent. A text comes back with that sentence. The clock decides at the moment of the
+  turn. 95 s is what one retry can take in the core and a little more: 2 s for the disk, 10 s each to ask for the
+  message and for its deletion, 60 s for the request, 10 s to look into a refusal.
 - Known: on a bad network "Send" stays off until the message before has settled, for up to 95 s, although the core could
   take the next one at once. A later step.
 - `Composers` holds a composer and a line for each `Chat` of an account: both outlive the page. `RoomExit` is the way
   out of one handle; a room that is left and opened again has two, in the same line.
 - **A room that is left** while its line is busy keeps its handle (`LeftRooms`, by `RoomModel.handOver`) until its
-  messages have settled, at most `OutLine.longest` after the last start: without the handle "Send" and at once Back would
-  send nothing. One message then names the room if something was not sent or may have been, also a retry that was given
-  up; none if the room is open again. That time runs out only while the app is in front and begins anew when it comes
-  back there: in the pocket the core sleeps and the clock does not. It makes no old tap young. Of a message that waits to
-  be sent by itself nothing is told, for the list says it of the room; the newest handle stays as long as it waits, so
-  that its text is kept until the server has it, and a refusal is told. A text that came back is told of without waiting for
-  that one, once nothing of the room is in the line (`LeftRooms.tellCameBack`).
+  messages have settled, at most `OutLine.longest` after the last start: without the handle "Send" and at once Back
+  would send nothing. One message then names the room if something was not sent or may have been, also a retry that
+  was given up; none if the room is open again. That time runs out only while the app is in front and begins anew when
+  it comes back there: in the pocket the core sleeps and the clock does not. It makes no old tap young. Of a message
+  that waits to be sent by itself nothing is told, for the list says it of the room; the newest handle stays as long
+  as it waits, so that its text is kept until the server has it, and a refusal is told. A text that came back is told
+  of without waiting for that one, once nothing of the room is in the line (`LeftRooms.tellCameBack`).
 - **A room under another page** keeps its page, but nobody sees its rows or its field: what fails or comes back there is
   told by the same message once nothing of the room is in the line (`RoomWriting.tellMissed`), also a text of an earlier
   handle or from before; and by ear by the row when the page is seen again. What happens in the background, or under a
@@ -1527,7 +1556,9 @@ In `RustketKit/People/`, opened through `AppModel+People.swift`. What the rules 
   of the message ends its edit, also one that waits, but only with the text of when the question was asked: whoever puts
   that question calls `MessageEdit.deletionIsAsked` first, else the text of the yes counts. One that was deleted by
   somebody else keeps the text.
-- Nothing plain leaves for a room that is encrypted: `ComposerLine.refusesPlainText` is asked directly before the call.
+- No edit leaves for a room that is encrypted: `ComposerLine.refusesPlainText` is asked directly before the call. Where the
+  room is encrypted under an edit "Save" is off, and over the field stands why (`ComposerNote.Kind.refused`), although
+  new messages can be written there.
 - An unchanged edit ends with the page. A changed one stays without a question, in the desk and in the file; `question` asks
   only before the person's own cancel, another edit or a quote, which is done after the yes, if
   it can be done still, or once a save that was under way is done.
@@ -1680,7 +1711,12 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
   the open room, whichever comes first, and the texts of the room and of its threads leave the file at once. When the
   write that takes them out fails, as on a full disk, the whole file is deleted and the write tried once more; if that
   fails too, the texts of the other rooms are in memory until the next try, and if the deletion fails it is made up for
-  as the others are. What was typed in the encrypted room stays in memory, and `ComposerModel.keptNote` says so. While
+  as the others are. What was typed in the encrypted room stays in memory. Over the field that is said only of a text that
+  stood there when the room became encrypted, not at every letter of one that was encrypted all along. **A text that was
+  typed under the lock stays off the disk also when the room is readable again**, after the person's yes too: the mark
+  (`KeptTexts.Secret`) is a draft's, an edit's and a message's, goes with the text wherever it is handed on, and ends
+  when the field was empty. Once such a text has been sent readable it is a message of a readable room, and the core
+  keeps it as any other. While
   it is not known whether the room is encrypted nothing new of it is written; what was in the file stays there when it
   changes hands, as a draft that is sent or a message that comes back (`WrittenTexts`). That a room is less secret than
   it was counts only by a header taken fresh with `snapshot()`: one that comes with a timeline may be older, and
@@ -1733,7 +1769,8 @@ process: `TextStore`, one for each account, keeps them in `<data>/composer/<serv
 - Known: when the disk refuses the deletion at a sign-out and the app ends before it is made up for, nobody tries again
   after the start. The same person who signs in again finds the drafts; for somebody else the file is deleted unseen.
 - Known: when the system kills the app with the field open, the last half second of typing may be gone.
-- Known: a text in a room that is encrypted lives only until the app is closed, as does one of more than 1 MiB.
+- Known: a text in a room that is encrypted, or that was typed while it was, lives only until the app is closed, as does
+  one of more than 1 MiB.
 - **What no field tells of** when the disk refuses, a message that failed or waits and a draft of a room that is not on
   top, has a short message over any page (`Composers.onUnsaved`), unless the core has the message on its disk: after a
   try that has failed, once, until the disk takes something again, which also takes the message back. A draft whose
@@ -1808,7 +1845,7 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   same one twice. `RUSTKET_TEST_SERVER=http://localhost:3000 dev/ios-kit.sh test` runs the live flow
   too: it signs in as `alice` and out again on this device only. `test --filter` with a name that
   matches nothing exits 0: look at the number of tests.
-- `walks.sh build | tests | pass <1..45> | all`. `build` generates the project and compiles it,
+- `walks.sh build | tests | pass <1..47> | all`. `build` generates the project and compiles it,
   `tests` runs `RustketKitTests` and `RustketTests`, `pass` one walk. It takes the simulator that
   `pick-simulator.sh` names (the first iPhone of the newest iOS that the selected Xcode's SDK
   supports) or `RUSTKET_SIMULATOR`, starts the mock server itself, and puts the simulator's
@@ -1833,7 +1870,8 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   and with `TEST_RUNNER_RUSTKET_ROW_PICTURES=<folder>` a picture of every kind of row; `RoomScreenTests`: the page
   around them over a core without a server; `RoomScreenPicturesTests`: its states, only with that folder;
   `LayoutRulesTests`: its heights; `KeptTextTests`: a room with a text from before, in its first frames, and the line
-  beside the text), the list of a room's threads (`ThreadListPageTests`, and with the folder
+  beside the text; `SecretComposerTests`: the field of an encrypted room, its lock, the keys that load under it, and what
+  is copied or dragged out of it), the list of a room's threads (`ThreadListPageTests`, and with the folder
   `ThreadListPicturesTests`), the questions before one leaves (`LeaveDialogsTests`, by the system's alerts),
   its dates (`RoomFormatsTests`), the touches (`TouchWatchTests`), and `CleanFirstStartTests` on the system's
   keychain. The last one deletes every secret of the app and is compiled for the simulator only.
@@ -1896,6 +1934,8 @@ last is `stuck-<test>`.
 | `43-password-light-en` | light, English: the password that this phone made: the banner, its page, the pictures that iOS keeps of the app for the switcher (`kept-<n>`: the box, and no letter in it), the same words after the home screen, a copy, "I saved my password" and its question; signed out and in again, what was copied opens the keys; both ways out with "Show password"; a screen that is recorded (`RUSTKET_UI_CAPTURED`), and a phone that cannot keep the keys |
 | `44-keys-gallery-largest-ru` | dark, Russian, the largest text: the banner, the page empty, with the words shown and after a wrong password, "My account", a locked room, the same one open, one that waits for its key, keys that could not be loaded; most also on a turned phone |
 | `45-password-largest-ru` | dark, Russian, the largest text: the page with the password that this phone made, to its last button, also on a turned phone, its question and the warning before signing out; that page in Thai too, and in English, where two taps on "I saved my password" are no yes; two taps on "Sign out", which sign nobody out |
+| `46-secret-light-en` | light, English: writing in an encrypted room: the lock, a message, an answer in a thread; one that is refused and goes by "Retry"; the encryption switched off while one message has failed and a text stands in the field, and on again under an edit; away and back with the keyboard up, also while the keys are not given, with letters typed meanwhile. Each test compares what the server got and whether it could open it, and ends with a look that nothing went readable into an encrypted room |
+| `47-secret-gallery-dark-ru` | dark, Russian: the lock without a text, with one line and with three, in a thread and while the keys load; the sentences in place of the field: the password, the room's key, keys that could not be loaded, a server without encryption; a message that waits for the key, and one that failed encrypted in a room that is readable by now. The lock, the held field and that message also in Thai at the largest text (`Walk.textSize`) |
 
 The passes of the notifications need what only the Mac can do. A walk writes a file into a folder of the run
 (`RUSTKET_PUSHES`), a loop of `walks.sh` does it, once, and answers with the exit code in another (`Pushes.swift`): it
@@ -2122,6 +2162,8 @@ instead. Nine more have a likely cause, not a proven one:
   | 43 | 9 |
   | 44 | 9 |
   | 45 | 9 |
+  | 46 | 20 |
+  | 47 | 32 |
 
   Text that ignores the text size has no limit in these passes, since the audit does not see it there: with the text of
   the messages held to one size on purpose, passes 12, 13 and 14 had 10, 15 and 2 such lines, no more than without that
@@ -2209,7 +2251,10 @@ finger has chosen nothing, "no text" has the pasteboard's error, "loaded" withou
 it there is another, once, with a line `lost tap`. Where a covered message of `testHidden` stays covered after a tap
 that came, the walk taps the same place once more, writes `second tap | answered` or `not answered`, and fails all the
 same. A field that is not empty 5 seconds after as many deletes as its text is long gets more of them for what is left,
-twice at most, each time with a line `lost key`: one now and then is the simulator's too.
+twice at most, each time with a line `lost key`: one now and then is the simulator's too. On iOS 27.3 the keys
+of a test that come right after the return to the app are all lost, in a room without encryption as well (12 of 12
+times at once, none of 12 a second later): pass 46 types them once more, with a line `lost keys`. Whether a finger on
+an iPhone with iOS 27 loses them too has not been tried.
 A walk's `tearDown` is not `async`: a tap or a typing that fails ends the test on the main thread, and an
 `async` end waits there for itself, for as long as the step has time.
 The line `return` in pass 8 says how often the walk looked before the strip was back: 0 means that the machine
@@ -2397,7 +2442,7 @@ the rules below that can be read there.
   is cut.
 - Without a connection a message waits and goes out by itself while the app is open; without a session it says "Not
   connected to the server: the message was not sent."
-- An encrypted room has no field, also where Android writes in it, and no button for files.
+- An encrypted room has no button for files, and no field where Android asks before readable text goes into it.
 - The messages and retries of a room go out one after the other, and a room that is left waits for its own and says when
   one was not sent.
 - An international host is compared in ASCII: where a server's own address is set in other letters, its links open in

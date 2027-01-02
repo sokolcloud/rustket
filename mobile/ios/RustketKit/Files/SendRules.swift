@@ -20,7 +20,8 @@ public enum AttachRules {
     /// keeps the file.
     public static func mayAttach(_ header: RoomHeader?, isEditing: Bool) -> Bool {
         guard let header, header.upload == .allowed, !isEditing else { return false }
-        return ComposerLine.of(header) == .field
+        // Files of an encrypted room are not sent yet.
+        return ComposerLine.of(header) == .field && !header.encryption.encrypted
     }
 
     /// In bytes.

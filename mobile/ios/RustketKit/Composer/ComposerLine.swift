@@ -6,6 +6,9 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
     /// Nothing is known of the room yet: nothing is said, and the line keeps its height.
     case unknown
     case field
+    /// The room's keys are on their way, as after each return to the app: the field stays as it is, with its text, its
+    /// cursor and the keyboard, and nothing is sent. It ends by itself.
+    case held
     /// The room was encrypted and is not any more: before anything goes out the person says that they know it. In
     /// place of the field, with `text(of:)` and one button, `L10n.e2e_ask_agree`.
     case question(UnencryptedReason)
@@ -17,14 +20,30 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
         switch header.send {
         // The person's rights come first, also in an encrypted room.
         case .notJoined, .archived, .muted, .readOnly, .youBlocked, .blockedByPartner: return closed(by: header.send)
-        case .encryptionRequired(.locked): return closed(by: header.send)
-        // Stricter than the facade, which would encrypt or, where the server allows it, send plain text.
-        case _ where header.encryption.encrypted: return .closed(L10n.mobile_room_no_encrypted_writing)
+        case .encryptionRequired(.keysLoading): return .held
         case .encryptionRequired: return closed(by: header.send)
-        case .askUnencrypted(.roomOff, _): return .question(.roomOff)
-        // Of a room that is encrypted.
+        case .askUnencrypted(.roomOff, _) where !header.encryption.encrypted: return .question(.roomOff)
+        // Readable text in an encrypted room: nothing here asks for it yet.
         case .askUnencrypted: return .closed(L10n.mobile_room_no_encrypted_writing)
+        case .allowed where header.encryption.sending == .notEncrypted:
+            return .closed(L10n.mobile_room_no_encrypted_writing)
         case .allowed: return .field
+        }
+    }
+
+    /// For what changes or quotes a message that is there: that is not done yet in an encrypted room.
+    static func ofRows(_ header: RoomHeader?) -> ComposerLine {
+        let line = of(header)
+        guard line == .field, header?.encryption.encrypted == true else { return line }
+        return .closed(L10n.mobile_room_no_encrypted_writing)
+    }
+
+    /// Nobody can write, and it is the encryption that says so: no right of the person's was taken away.
+    static func isClosedByKeys(_ header: RoomHeader) -> Bool {
+        guard case .closed = of(header) else { return false }
+        switch header.send {
+        case .allowed, .encryptionRequired, .askUnencrypted: return true
+        case .notJoined, .archived, .muted, .readOnly, .youBlocked, .blockedByPartner: return false
         }
     }
 
@@ -36,12 +55,17 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
         }
     }
 
+    /// Something can be written there, but no message changed that is there (`ofRows`).
+    static func refusesEdits(_ header: RoomHeader) -> Bool {
+        header.encryption.encrypted && [.field, .held].contains(of(header))
+    }
+
     private static func closed(by send: SendAvailability) -> ComposerLine { blocked(send).map(closed) ?? .unknown }
 
     /// Why nobody can write; nil: one can, or nothing is known yet.
     var why: LocalizedText? {
         switch self {
-        case .unknown, .field: return nil
+        case .unknown, .field, .held: return nil
         case .question(let why): return Self.text(of: why)
         case .closed(let why): return why
         }
@@ -56,9 +80,13 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
     }
 
     /// What stands in the empty field: that nothing is encrypted here, where the person agreed to that.
-    public static func placeholder(_ header: RoomHeader?) -> LocalizedText {
-        guard let header, header.encryption.sending == .agreed else { return L10n.room_composer_placeholder }
-        return L10n.room_composer_placeholder_room_readable(room: header.name)
+    public static func placeholder(_ header: RoomHeader?, isThread: Bool = false) -> LocalizedText {
+        guard let header, EncryptionRules.isReadable(header.encryption.sending) else {
+            return L10n.room_composer_placeholder
+        }
+        return isThread
+            ? L10n.room_composer_placeholder_thread_readable
+            : L10n.room_composer_placeholder_room_readable(room: header.name)
     }
 
     /// Why the facade takes no message; nil: it takes one.
@@ -93,6 +121,10 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
         case error
         /// A message waits for the older pages with what it quotes, and can be stopped.
         case loading
+        /// Nothing that is changed there can be saved.
+        case refused
+        /// Nothing can be sent before the keys are there, and that takes a while.
+        case keys
         /// The text goes with the app.
         case kept
         /// A message before it is on its way, or not confirmed.
@@ -103,31 +135,49 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
     public let text: LocalizedText
 
     /// Nil also while nothing is known of the room: the words go by it.
+    /// `isHeld`: the line as it is drawn, which closes later than the header says.
     @MainActor
-    static func of(_ composer: ComposerModel, header: RoomHeader?) -> ComposerNote? {
+    static func of(
+        _ composer: ComposerModel, header: RoomHeader?, waitsForKeys: Bool = false, isHeld: Bool = false
+    ) -> ComposerNote? {
         guard let header, ComposerLine.of(header) != .unknown else { return nil }
         if let error = composer.error { return ComposerNote(kind: .error, text: error) }
         if composer.state == .loading {
             return ComposerNote(kind: .loading, text: L10n.mobile_composer_quote_loading)
         }
-        if let kept = composer.keptNote {
-            // The room may not be encrypted any more, or not yet as far as its header tells.
-            let isEncrypted = header.encryption.encrypted
-            return ComposerNote(kind: .kept, text: isEncrypted ? kept : L10n.mobile_composer_kept_until_closed)
+        if waitsForKeys { return ComposerNote(kind: .keys, text: L10n.e2e_account_state_loading) }
+        if let kept = kept(composer.keptNote, isTypedInSecret: composer.isTypedInSecret, header, isHeld) {
+            return kept
         }
         return composer.note.map { ComposerNote(kind: .waiting, text: $0) }
     }
 
     /// The same of an edit that is open.
     @MainActor
-    static func of(_ edit: MessageEdit, header: RoomHeader?) -> ComposerNote? {
+    static func of(
+        _ edit: MessageEdit, header: RoomHeader?, waitsForKeys: Bool = false, isHeld: Bool = false
+    ) -> ComposerNote? {
         guard let header, ComposerLine.of(header) != .unknown else { return nil }
         if let error = edit.error { return ComposerNote(kind: .error, text: error) }
-        if let kept = edit.keptNote {
-            let isEncrypted = header.encryption.encrypted
-            return ComposerNote(kind: .kept, text: isEncrypted ? kept : L10n.mobile_composer_kept_until_closed)
+        // Before the keys: that they are there would change nothing. Also while the field waits to close.
+        if ComposerLine.refusesEdits(header) || isHeld && header.encryption.encrypted {
+            return ComposerNote(kind: .refused, text: L10n.mobile_refusal_encrypted)
         }
-        return nil
+        if waitsForKeys { return ComposerNote(kind: .keys, text: L10n.e2e_account_state_loading) }
+        return kept(edit.keptNote, isTypedInSecret: edit.isTypedInSecret, header, isHeld)
+    }
+
+    private static func kept(
+        _ note: LocalizedText?, isTypedInSecret: Bool, _ header: RoomHeader, _ isHeld: Bool
+    ) -> ComposerNote? {
+        guard let note else { return nil }
+        // The room may not be encrypted any more, or not yet as far as its header tells.
+        guard header.encryption.encrypted else {
+            return ComposerNote(kind: .kept, text: L10n.mobile_composer_kept_until_closed)
+        }
+        // Who writes in an encrypted room is not told of it at every letter.
+        if isTypedInSecret, isHeld || [.field, .held].contains(ComposerLine.of(header)) { return nil }
+        return ComposerNote(kind: .kept, text: note)
     }
 }
 
@@ -146,14 +196,16 @@ extension ComposerLine {
 
 extension RoomModel {
     public var composerNote: ComposerNote? {
-        writing.edit.isOpen
-            ? ComposerNote.of(writing.edit, header: header)
-            : ComposerNote.of(writing.composer, header: header)
+        let (waits, isHeld) = (writing.waitsForKeys, writing.line == .held)
+        return writing.edit.isOpen
+            ? ComposerNote.of(writing.edit, header: header, waitsForKeys: waits, isHeld: isHeld)
+            : ComposerNote.of(writing.composer, header: header, waitsForKeys: waits, isHeld: isHeld)
     }
 
     /// What stands behind why nobody can write. Nil also when it says the same: why a text came back may be that.
     public func note(behind reason: LocalizedText) -> LocalizedText? {
-        composerNote.flatMap { $0.text == reason ? nil : $0.text }
+        // That the keys load is said of a field.
+        composerNote.flatMap { $0.text == reason || $0.kind == .keys ? nil : $0.text }
     }
 }
 
@@ -183,7 +235,7 @@ public struct NoteEar: Unprinted {
             return
         }
         if wasLoading { untold = nil }
-        guard let note, note.kind == .kept || note.kind == .waiting else {
+        guard let note, [.refused, .keys, .kept, .waiting].contains(note.kind) else {
             // One that has gone untold comes as a new one.
             if !isBusy || untold != nil { last = nil }
             untold = nil

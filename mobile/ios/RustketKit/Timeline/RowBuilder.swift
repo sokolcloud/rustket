@@ -24,13 +24,14 @@ actor RowBuilder {
     private var generation = 0
     private(set) var rows: [String: RowValue] = [:]
 
-    /// `header`: as it is drawn (`HeldRoom`); `keys`: of the account, the last ones that were not loading.
+    /// `header`: as it is drawn (`HeldRoom`); `keys`: of the account, the last ones that were not loading; `sealed`: as of
+    /// `OutLine`.
     func build(
-        _ snapshot: TimelineSnapshot, header: RoomHeader? = nil, keys: Encryption = .off, divider: String?,
-        in setting: TimelineSetting
+        _ snapshot: TimelineSnapshot, header: RoomHeader? = nil, keys: Encryption = .off, sealed: Set<String> = [],
+        divider: String?, in setting: TimelineSetting
     ) -> TimelineLines {
         var context = setting.rows(header ?? snapshot.header)
-        context.keys = keys
+        (context.keys, context.sealed) = (keys, sealed)
         context.isInThread = snapshot.thread != nil
         let messages = snapshot.messages
         if context != self.context {

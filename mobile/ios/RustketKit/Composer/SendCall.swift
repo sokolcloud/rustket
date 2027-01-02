@@ -6,8 +6,9 @@ struct NotWritable: Error {}
 /// The room does not ask this question any more: no request was made. The line says what holds now.
 struct NotAsked: Error {}
 
-/// A message of ours is still on its way in the room as it is now: no request was made. The core would take a new message
-/// and send it after that one, but a retry it would send beside it (`OutLine`).
+/// A message of ours is still on its way in the room as it is now, or its keys load: no request was made. The core would
+/// take a new message and send it after that one, but a retry it would send beside it (`OutLine`); while the keys load it
+/// takes none.
 struct NotYet: Error, Unprinted {
     let room: TimelineSnapshot
 }
@@ -23,18 +24,19 @@ enum SendCall {
         let now = try ask(room)
         guard now.onItsWay.isEmpty else { throw NotYet(room: now) }
         let id = try await room.send(
-            message.text, quoting: message.quotes.map(\.id), alsoToRoom: message.alsoToRoom, id: newId)
+            message.text, quoting: message.quotes.map(\.id), alsoToRoom: message.alsoToRoom,
+            onlyEncrypted: message.onlyEncrypted, id: newId)
         return (id, room.snapshot())
     }
 
     /// The room before and after the call. Nil: the message is on its way already.
     static func retry(
-        _ id: String, on room: any RoomCalls
+        _ id: String, onlyEncrypted: Bool, on room: any RoomCalls
     ) async throws -> (before: TimelineSnapshot, after: TimelineSnapshot)? {
         let now = try ask(room)
         if now.onItsWay.contains(id) { return nil }
         guard now.onItsWay.isEmpty else { throw NotYet(room: now) }
-        try await room.retrySend(id)
+        try await room.retrySend(id, onlyEncrypted: onlyEncrypted)
         return (now, room.snapshot())
     }
 
@@ -47,8 +49,11 @@ enum SendCall {
 
     private static func ask(_ room: any RoomCalls) throws -> TimelineSnapshot {
         let now = room.snapshot()
-        guard ComposerLine.of(now.header) == .field else { throw NotWritable() }
-        return now
+        switch ComposerLine.of(now.header) {
+        case .field: return now
+        case .held: throw NotYet(room: now)
+        case .unknown, .question, .closed: throw NotWritable()
+        }
     }
 }
 

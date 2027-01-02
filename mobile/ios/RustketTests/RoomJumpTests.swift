@@ -402,7 +402,8 @@ final class RoomJumpTests: RoomReadingTestCase {
         stage = try await RoomStage()
         try stage.connect(.offline)
         room = try await stage.open(
-            Records.timeline(rows(0..<60), body: .waitingKeys, reading: .firstUnread, first: "3"))
+            Records.timeline(
+                rows(0..<60), body: .waitingKeys, reading: .firstUnread, first: "3", send: .readOnly))
         try await rest()
         beginFling()
         try await scroll(by: -80, frames: 10)

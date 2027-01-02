@@ -267,6 +267,9 @@ final class MockServer: Sendable {
         let tshow: Bool?
         /// It put the message into the room.
         let stored: Bool
+        /// It came sealed, and the room's key opens it; `text` is the opened one. Nil in a scene without keys.
+        let encrypted: Bool?
+        let opened: Bool?
     }
 
     private struct AllOutgoing: Decodable { let sent: [Outgoing] }

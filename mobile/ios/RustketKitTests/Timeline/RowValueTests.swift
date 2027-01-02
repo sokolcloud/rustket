@@ -202,9 +202,9 @@ final class RowValueTests: XCTestCase {
             (.server, .allowed, L10n.mobile_error_server_generic), (.network, .allowed, L10n.errors_send_network),
             (.messageTooLong(max: .max), .allowed, L10n.room_composer_too_long(count: Int64(UInt32.max))),
             (.notConnected, .allowed, L10n.mobile_composer_not_connected),
-            (.encryptionRequired, .allowed, L10n.e2e_composer_unavailable),
+            (.encryptionRequired, .allowed, L10n.mobile_e2e_only_encrypted),
             (.encryptionRequired, .encryptionRequired(block: .waitingKeys), L10n.e2e_composer_waiting),
-            (.encryptionRequired, .askUnencrypted(why: .roomOff, keyLocked: false), L10n.mobile_e2e_answer_first),
+            (.encryptionRequired, .askUnencrypted(why: .roomOff, keyLocked: false), L10n.mobile_e2e_only_encrypted),
             (.refused(refusal: .encryptionChanged), .allowed, L10n.mobile_refusal_encryption_changed),
             (.refused(refusal: .commandNotSent), .allowed, L10n.mobile_refusal_command_not_sent),
             (.refused(refusal: .roomNotWritable), .allowed, L10n.mobile_refusal_room_not_writable),
@@ -249,23 +249,24 @@ final class RowValueTests: XCTestCase {
             // No tap brings the keys, and one that goes out readable for want of them says so before the tap.
             (.encryption, L10n.cache_waiting_key, nil, false), (.roomKey, L10n.cache_waiting_key_plain, nil, true),
         ]
-        for (reason, text, why, isOn) in cases {
+        for (reason, text, why, isThere) in cases {
             let row = R.row(delivery: .waiting(reason: reason), maybeSent: true)
             for (send, mayWrite) in [(SendAvailability.allowed, true), (.readOnly, false)] {
-                let face = face(row, R.context(send: send))
+                let face = face(row, R.context(send: send, sending: mayWrite ? .agreed : .off))
                 let line = face.failed
                 XCTAssertEqual(line?.mark, .waits, "\(reason)")
                 // `testWhatWaitsForTheKeyPromisesNothingThatIsOff`
                 if reason == .roomKey, !mayWrite { continue }
                 XCTAssertEqual(line?.text, Texts.english.resolve(text), "\(reason)")
                 XCTAssertEqual(line?.reason, why.map(Texts.english.resolve), "\(reason)")
-                XCTAssertEqual(line?.actions.map(\.name), ["Send now", "Discard"], "\(reason)")
-                XCTAssertEqual(line?.actions.map(\.isOn), [isOn && mayWrite, true], "\(reason)")
+                let again = isThere ? ["Send now"] : []
+                XCTAssertEqual(line?.actions.map(\.name), again + ["Discard"], "\(reason)")
+                XCTAssertEqual(line?.actions.map(\.isOn), isThere ? [mayWrite, true] : [true], "\(reason)")
                 XCTAssertTrue(face.spoken.label.contains(Texts.english.resolve(text)), "\(reason)")
                 XCTAssertFalse(strings(in: face).contains { $0.lowercased().contains("not sent") }, "\(reason)")
                 XCTAssertEqual(
                     face.spoken.actions.map(\.name),
-                    (isOn && mayWrite ? ["Send now"] : []) + ["Discard", "Copy text", "Select text…", "Bob: User info"])
+                    (mayWrite ? again : []) + ["Discard", "Copy text", "Select text…", "Bob: User info"])
             }
         }
     }
@@ -287,7 +288,8 @@ final class RowValueTests: XCTestCase {
     func testWhatWaitsForTheKeyPromisesNothingThatIsOff() {
         let row = R.row(delivery: .waiting(reason: .roomKey))
         let cases: [(RowContext, LocalizedText?)] = [
-            (R.context(encrypted: true), L10n.mobile_room_no_encrypted_writing),
+            (R.context(encrypted: true), nil), (R.context(send: .encryptionRequired(block: .keysLoading)), nil),
+            (R.context(encrypted: true, sending: .notEncrypted), L10n.mobile_room_no_encrypted_writing),
             (R.context(send: .readOnly), L10n.room_composer_block_read_only),
             (R.context(send: .readOnly, encrypted: true), L10n.room_composer_block_read_only),
             (R.context(send: .askUnencrypted(why: .roomOff, keyLocked: false)), L10n.e2e_ask_room_off),
@@ -296,17 +298,37 @@ final class RowValueTests: XCTestCase {
             let face = face(row, context)
             XCTAssertEqual(face.failed?.text, Texts.english.resolve(L10n.cache_waiting_key), "case \(index)")
             XCTAssertEqual(face.failed?.reason, why.map(Texts.english.resolve), "case \(index)")
-            XCTAssertEqual(face.failed?.actions.map(\.isOn), [false, true], "case \(index)")
+            XCTAssertEqual(face.failed?.actions.map(\.kind), [.discard], "case \(index)")
             XCTAssertEqual(
                 face.spoken.actions.map(\.name), ["Discard", "Copy text", "Select text…", "Bob: User info"],
                 "case \(index)")
-            XCTAssertFalse(strings(in: face).contains { $0.contains("Send now") && $0 != "Send now" }, "case \(index)")
+            XCTAssertFalse(strings(in: face).contains { $0.contains("Send now") }, "case \(index)")
+        }
+        let agreed = face(row, R.context(sending: .agreed))
+        XCTAssertEqual(agreed.failed?.text, Texts.english.resolve(L10n.cache_waiting_key_plain))
+        XCTAssertEqual(agreed.failed?.actions.map(\.kind), [.retry, .discard])
+        XCTAssertEqual(agreed.failed?.actions.map(\.isOn), [true, true])
+        // Another way for a message to go out is another row.
+        XCTAssertNotEqual(R.context(), R.context(sending: .agreed))
+    }
+
+    /// Written to go out encrypted, in a room that is not encrypted any more.
+    func testAMessageThatNeverGoesOutReadableHasNoRetry() {
+        for (context, isSealed) in [
+            (R.context(sending: .agreed), true), (R.context(), true),
+            (R.context(send: .askUnencrypted(why: .roomOff, keyLocked: false)), true),
+            (R.context(encrypted: true), false), (R.context(send: .encryptionRequired(block: .keysLoading)), false),
+        ] {
+            let line = failed(.encryptionRequired, maybe: false, in: context)
+            XCTAssertEqual(line?.actions.map(\.kind), isSealed ? [.discard] : [.retry, .discard])
+            XCTAssertEqual(line?.reason == Texts.english.resolve(L10n.mobile_e2e_only_encrypted), isSealed)
         }
     }
 
     func testRetryIsOffWhereNobodyMayWrite() {
         let closed = [
-            R.context(encrypted: true), R.context(send: .readOnly), R.context(send: .notJoined),
+            R.context(send: .encryptionRequired(block: .keysLoading), encrypted: true),
+            R.context(send: .readOnly), R.context(send: .notJoined),
             R.context(send: .encryptionRequired(block: .roomUnknown)),
             R.context(send: .askUnencrypted(why: .roomOff, keyLocked: false)),
         ]

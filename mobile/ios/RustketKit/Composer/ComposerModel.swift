@@ -85,8 +85,10 @@ public final class ComposerModel {
     public private(set) var isDropped = false
     /// A message from before is not confirmed, and nobody could be asked for it yet. Set by `RoomTexts`, as is the next.
     var isUnconfirmed = false
-    /// The room is encrypted: what stands here is not on the disk.
+    /// The room is encrypted, or was when this was typed: what stands here is not on the disk.
     var isInMemoryOnly = false
+    /// The room was encrypted already as it was typed: nobody has to be told there (`KeptTexts.Secret`).
+    var isTypedInSecret = false
     /// The disk took or gave nothing when it was tried last (`TextStore.isRefused`).
     var isRefusedByDisk = false
     /// The file has the text as it stands here.
@@ -106,6 +108,8 @@ public final class ComposerModel {
         let out: any RoomOut
         /// What stood here at the tap.
         let message: Written
+        /// The pages are there, and the room's keys are not.
+        var isLoaded = false
     }
 
     /// The words of a message for its bar, of the newest page.
@@ -154,7 +158,8 @@ public final class ComposerModel {
     /// Beside a text that stands there without a field: it goes with the process.
     public var keptNote: LocalizedText? {
         guard isInMemoryOnly || isRefusedByDisk && !isOnDisk, !FieldRules.isBlank(text) else { return nil }
-        return isInMemoryOnly ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
+        return isInMemoryOnly && !isTypedInSecret
+            ? L10n.mobile_composer_kept_memory : L10n.mobile_composer_kept_until_closed
     }
 
     /// The note stands there: nothing that goes before it does (`ComposerNote`).
@@ -187,7 +192,13 @@ public final class ComposerModel {
 
     /// The room as it was published. Where nobody can write any more nothing waits to be sent.
     func saw(_ header: RoomHeader) {
-        if loading != nil, ComposerLine.of(header) != .field { stopLoading() }
+        guard let loading else { return }
+        switch ComposerLine.of(header) {
+        case .field: if loading.isLoaded { loaded(loading, .loaded) }
+        // It ends by itself, and the tap counts still.
+        case .held: break
+        case .unknown, .question, .closed: stopLoading()
+        }
     }
 
     // Of a thread
@@ -235,8 +246,8 @@ public final class ComposerModel {
 
     /// The tap on "Send". The field has given its text away and is empty. What may not go out now, or was not seen as a
     /// whole, is written into it again. `seen`: the ids of the quotes whose bars stand on the page, in their order; nil:
-    /// the tap does not count.
-    public func send(_ text: String, base: UInt64, seen: [String]?) {
+    /// the tap does not count. `onlyEncrypted`: it was made under the closed lock.
+    public func send(_ text: String, base: UInt64, seen: [String]?, onlyEncrypted: Bool) {
         guard !isDropped else { return }
         acted()
         defer { link?.tell() }
@@ -254,16 +265,19 @@ public final class ComposerModel {
                 stopLoading()
             }
             keeper?.changed()
-            if loads, let out { load(out) }
+            if loads, let out { load(out, onlyEncrypted) }
             return
         }
         guard let out, let room else { return }
-        goes(text, alsoSend.tap(), out, room, out.takePlace())
+        goes(text, (alsoSend.tap(), onlyEncrypted), out, room, out.takePlace())
     }
 
-    /// The field has given `text` away. `also`: the box at the tap.
-    private func goes(_ text: String, _ also: Bool, _ out: any RoomOut, _ room: TimelineSnapshot, _ place: Int) {
-        let message = Written(text: text, quotes: quotes, alsoToRoom: also)
+    /// The field has given `text` away. `tap`: the box and the lock as they were then.
+    private func goes(
+        _ text: String, _ tap: (also: Bool, onlyEncrypted: Bool), _ out: any RoomOut, _ room: TimelineSnapshot,
+        _ place: Int
+    ) {
+        let message = Written(text: text, quotes: quotes, alsoToRoom: tap.also, onlyEncrypted: tap.onlyEncrypted)
         forgetError()
         quotes = []
         inFlight = message
@@ -325,13 +339,14 @@ public final class ComposerModel {
     // The older pages
 
     /// Text and quotes stay where they are until all pages are there.
-    private func load(_ out: any RoomOut) {
+    private func load(_ out: any RoomOut, _ onlyEncrypted: Bool) {
         forgetError()
         number += 1
         let number = number
         loading = Loading(
             number: number, place: out.takePlace(), out: out,
-            message: Written(text: content.text, quotes: quotes, alsoToRoom: alsoSend.tap()))
+            message: Written(
+                text: content.text, quotes: quotes, alsoToRoom: alsoSend.tap(), onlyEncrypted: onlyEncrypted))
         Task {
             guard let loading, loading.number == number else { return }
             let end = await out.load(loading.message.quotes)
@@ -343,6 +358,10 @@ public final class ComposerModel {
     /// disturbs, and for the quotes, which the pages have just answered.
     private func loaded(_ loading: Loading, _ end: QuotePages.End) {
         let room = loading.out.snapshot()
+        if end == .loaded, ComposerLine.of(room.header) == .held {
+            self.loading?.isLoaded = true
+            return
+        }
         guard end == .loaded, out === loading.out, !content.isComposing, whole.isSame(as: loading.message),
             ComposerLine.of(room.header) == .field
         else {
@@ -355,7 +374,8 @@ public final class ComposerModel {
         guard content.sent(text, base: content.version, mayGo: true) == nil else {
             return loading.out.leave(loading.place, .cameBack(isCertain: true))
         }
-        goes(text, loading.message.alsoToRoom, loading.out, room, loading.place)
+        goes(
+            text, (loading.message.alsoToRoom, loading.message.onlyEncrypted), loading.out, room, loading.place)
     }
 
     /// "Cancel", and whatever else ends the waiting: nothing goes out, and nothing has to come back.
@@ -412,7 +432,9 @@ public final class ComposerModel {
         log("message not taken: \(ErrorName.of(error))")
         let isCertain = SendFailure.isCertain(error)
         let newId = kept.flatMap { keeper?.newId($0) }
-        if isCertain, Self.isSaidByLine(error, room.header) {
+        if let why = SendFailure.lessSecret(error, onlyEncrypted: message.onlyEncrypted) {
+            says(why)
+        } else if isCertain, Self.isSaidByLine(error, room.header) {
             forgetError()
         } else if isCertain {
             let (quoting, notLoaded) = (!message.quotes.isEmpty, QuoteRules.needPages(message.quotes, in: room))

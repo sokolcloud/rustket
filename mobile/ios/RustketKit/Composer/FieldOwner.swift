@@ -16,8 +16,9 @@ protocol FieldOwner: AnyObject {
     /// the word that is being composed; nil: there is none.
     func typed(_ text: String, base: UInt64, withWord: String?)
     /// The tap on the button. The field has given its text away and is empty. `seen`: the ids of the quotes whose bars
-    /// stand on the page; nil: the tap does not count, and the text only stands there again.
-    func send(_ text: String, base: UInt64, seen: [String]?)
+    /// stand on the page; nil: the tap does not count, and the text only stands there again. `onlyEncrypted`:
+    /// it was made under the closed lock.
+    func send(_ text: String, base: UInt64, seen: [String]?, onlyEncrypted: Bool)
 }
 
 extension ComposerModel: FieldOwner {}
@@ -31,6 +32,11 @@ public struct FieldTap: Equatable, Sendable, Unprinted {
     /// Of the message that is edited; nil: the button is the composer's.
     let message: String?
     let failures: Int
+    /// The closed lock stood beside the field: what is sent by it goes out encrypted or not at all.
+    var onlyEncrypted = false
+
+    /// Meant for the same text and sentence. By the lock the tap itself says what it is for.
+    public func isSame(as other: FieldTap) -> Bool { message == other.message && failures == other.failures }
 }
 
 /// The field on the page of a room, whoever owns its text. A change of owner is a new `FieldLink`, in the same turn.
@@ -44,6 +50,9 @@ public final class RoomField {
     private let replace: Write
     private let write: Write
     private var link: FieldLink?
+    /// What could be undone in the field would bring back a text that was typed in an encrypted room as one that was not:
+    /// it is to be forgotten.
+    public var forgetsUndo: @MainActor () -> Void = {}
     /// The person has typed for the composer here.
     private(set) var isTyped = false
 
@@ -67,6 +76,7 @@ public final class RoomField {
         link?.ends()
         connect()
         writing?.buttonRests()
+        writing?.looksAtLock()
     }
 
     private func connect() {
@@ -84,7 +94,9 @@ public final class RoomField {
     /// The tap on "Send", or on "Save" of an edit, whose text stands in the field again when this returns, as every text
     /// does whose tap does not count. `tap`: what the button was drawn for; nil: it was not drawn yet.
     public func sent(_ text: String, base: UInt64, seen: [String], for tap: FieldTap?) {
-        link?.sent(text, base: base, seen: writing?.takes(tap) == true ? seen : nil)
+        link?.sent(
+            text, base: base, seen: writing?.takes(tap) == true ? seen : nil,
+            onlyEncrypted: tap?.onlyEncrypted ?? true)
     }
 
     /// The field goes for good.

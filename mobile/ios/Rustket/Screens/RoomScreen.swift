@@ -234,7 +234,7 @@ struct RoomPage: View, Unprinted {
 
         @MainActor
         init(_ model: RoomModel) {
-            (line, note) = (ComposerLine.of(model.header), model.composerNote)
+            (line, note) = (model.writing.line, model.composerNote)
             isBusy = model.writing.composer.state != .ready
             isKeptNowhere = model.writing.composer.isKeptNowhere
         }

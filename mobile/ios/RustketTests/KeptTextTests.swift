@@ -332,16 +332,17 @@ final class KeptTextTests: XCTestCase {
         }
     }
 
-    /// Encrypted while somebody writes: one announcement with both sentences. The text stands under them.
+    /// Encrypted while somebody writes, who may not write any more: one announcement with both sentences.
+    /// The text stands under them.
     func testARoomThatIsEncryptedMeanwhile() async throws {
         for size in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge] {
             try await start(size: size)
             let told = listen()
             let room = try await stage.open(Records.timeline(rows()))
             field.insertText("so and so")
-            let encrypted = Records.header(encrypted: true)
+            let encrypted = Records.header(send: .muted, encrypted: true)
             try await stage.publish(Records.timeline(rows()).with(header: encrypted), in: room)
-            let (why, kept) = (label(L10n.mobile_room_no_encrypted_writing), label(Self.kept))
+            let (why, kept) = (label(L10n.room_composer_block_muted), label(Self.kept))
             try await waitUntil("told") { !told.all.isEmpty }
             XCTAssertEqual(told.all, ["\(why) \(kept)"])
             // At the largest text these are the list's last lines, below the newest message.
@@ -371,7 +372,7 @@ final class KeptTextTests: XCTestCase {
             field.insertText("so and so")
             // Drawn with the slow clock.
             try await Task.sleep(for: .seconds(lines + 0.5))
-            try room.publish(Records.timeline(rows()).with(header: Records.header(encrypted: true)))
+            try room.publish(Records.timeline(rows()).with(header: Records.header(send: .muted, encrypted: true)))
             try await waitUntil("the note") {
                 self.part("composer.line") != nil || self.stage.model?.header?.encryption.encrypted == true
             }
@@ -382,7 +383,7 @@ final class KeptTextTests: XCTestCase {
             // Longer than a note waits.
             try await Task.sleep(for: Self.moment)
             XCTAssertEqual(
-                told.all, ["\(label(L10n.mobile_room_no_encrypted_writing)) \(label(Self.kept))"],
+                told.all, ["\(label(L10n.room_composer_block_muted)) \(label(Self.kept))"],
                 "lines after \(lines) s")
             try await end()
         }
@@ -604,7 +605,9 @@ final class KeptTextTests: XCTestCase {
             page.sendButton.sendActions(for: .primaryActionTriggered)
             try await waitUntil("an error") { self.stage.model?.composerNote?.kind == .error }
         }
-        let header = kind == .kept ? Records.header(encrypted: true) : Records.header(send: .readOnly)
+        let header =
+            kind == .kept
+            ? Records.header(encrypted: true, sending: .notEncrypted) : Records.header(send: .readOnly)
         try await stage.publish(Records.timeline(rows(29), version: 20).with(header: header), in: room)
         if kind == .kept, note == nil { stage.model?.writing.composer.isInMemoryOnly = false }
         try await waitUntil("closed") { !self.field.isEditable && self.stage.model?.composerNote?.kind == note }

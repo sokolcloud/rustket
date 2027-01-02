@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// The field in which a message is written. It owns the text while somebody types; the app writes only through
 /// `write`.
-final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
+final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate, UITextDragDelegate {
     /// Told after each change by the person, with the version that the field was last written from. A word that is
     /// still being composed is not in `text`; `withWord` is all that stands in the field then, else nil.
     var typed: ((_ text: String, _ base: UInt64, _ withWord: String?) -> Void)?
@@ -29,6 +29,9 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
     var changed: (() -> Void)?
     /// Its text has other lines now.
     var widthChanged: (() -> Void)?
+
+    /// Asked when the person copies, cuts or drags: the text goes to none of their other devices, and into no other app.
+    var staysHere: () -> Bool = { false }
 
     /// Whether "Send" does something, the key for it too.
     var maySend = true
@@ -73,6 +76,7 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         accessibilityIdentifier = "composer.field"
         delegate = self
         pasteDelegate = self
+        textDragDelegate = self
     }
 
     @available(*, unavailable)
@@ -157,6 +161,16 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         undoManager?.removeAllActions()
         isPutting = false
         changed?()
+    }
+
+    /// Nothing that stood there until now comes back.
+    func forgetUndo() {
+        // The step that is being undone puts itself among those that can be done again.
+        if undoManager?.isUndoing == true || undoManager?.isRedoing == true {
+            Task { [weak self] in self?.forgetUndo() }
+        } else {
+            undoManager?.removeAllActions()
+        }
     }
 
     // The person writes
@@ -257,6 +271,30 @@ final class MessageField: UITextView, UITextViewDelegate, UITextPasteDelegate {
         guard markedTextRange == nil else { return }
         send()
     }
+
+    // What goes out by the field's own menu
+
+    override func copy(_ sender: Any?) {
+        guard staysHere() else { return super.copy(sender) }
+        copiesHere()
+    }
+
+    override func cut(_ sender: Any?) {
+        guard staysHere() else { return super.cut(sender) }
+        if copiesHere() { deleteBackward() }
+    }
+
+    /// False: nothing is selected.
+    @discardableResult
+    private func copiesHere() -> Bool {
+        guard let range = selectedTextRange, let part = self.text(in: range), !part.isEmpty else { return false }
+        Clipboard.put(part, staysHere: true)
+        return true
+    }
+
+    func textDraggableView(
+        _ textDraggableView: any UIView & UITextDraggable, itemsForDrag dragRequest: any UITextDragRequest
+    ) -> [UIDragItem] { staysHere() ? [] : dragRequest.suggestedItems }
 
     // Only plain text goes in
 

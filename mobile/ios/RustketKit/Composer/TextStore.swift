@@ -6,7 +6,8 @@ import RustketCore
 /// alone writes the file. Each belongs to a room or to one of its threads (`Chat`). A text changes hands within one
 /// call here, with what it quotes.
 ///
-/// Whose the texts are is in `TextOwners`; that of a room that is encrypted is in memory only (`RoomSecrecy`).
+/// Whose the texts are is in `TextOwners`; that of a room that is encrypted is in memory only (`RoomSecrecy`), and stays
+/// so when the room is not any more (`KeptTexts.Secret`).
 @MainActor
 final class TextStore {
     typealias Message = KeptTexts.Message
@@ -39,6 +40,8 @@ final class TextStore {
     private static let keepsMissing: Int64 = 30 * 24 * 3600 * 1000
 
     private var drafts: [Chat: KeptTexts.Draft] = [:]
+    /// Of the texts that stand in the composers: also before the file was read.
+    private var secrets: [Chat: KeptTexts.Secret] = [:]
     /// As `KeptTexts.edits`: the changed ones.
     private var edits: [Chat: [KeptTexts.Edit]] = [:]
     private var messages: [Message] = []
@@ -139,6 +142,7 @@ final class TextStore {
     /// The composer's text is another one, or what it quotes.
     func typed(_ chat: Chat, _ written: Written) {
         let old = drafts[chat]
+        marks(chat, written.text, .typed)
         guard owners.isOpen, setDraft(chat, written) else { return }
         let (text, ids) = (drafts[chat]?.text.isEmpty ?? true, Set((drafts[chat]?.quotes ?? []).map(\.id)))
         // A text that is gone altogether stays in no file, nor does a quote; a text that is another one is new.
@@ -167,8 +171,11 @@ final class TextStore {
         guard owners.isKnown else { return nil }
         numbers += 1
         messages.append(
-            Message(number: numbers, chat: chat, newId: newId(), text: message.text, quotes: message.kept, at: now))
+            Message(
+                number: numbers, chat: chat, newId: newId(), text: message.text, quotes: message.kept, at: now,
+                secret: secrets[chat] ?? (secrecy(chat.rid) == .secret ? .typed : nil)))
         states[numbers] = .going
+        marks(chat, rest.text, .typed)
         if owners.isOpen {
             move(.took(chat: chat, number: numbers))
             _ = setDraft(chat, rest)
@@ -195,6 +202,7 @@ final class TextStore {
 
     /// The message is in the composer again, which has `written` now.
     func returned(_ number: Int, _ chat: Chat, _ written: Written) {
+        hands(messages.first { $0.number == number }?.secret, to: chat)
         move(.returned(number: number, chat: chat))
         guard remove(number) else { return }
         if owners.isOpen { _ = setDraft(chat, written) }
@@ -292,7 +300,7 @@ final class TextStore {
         let replies = replies(thread)
         let isKept =
             files == nil || secrecy(thread.rid) == .secret
-            || replies.allSatisfy { isOnDisk($0) || $0.id.flatMap { named[$0] }?.isOnDisk == false }
+            || replies.allSatisfy { $0.secret != nil || isOnDisk($0) || $0.id.flatMap { named[$0] }?.isOnDisk == false }
         guard owners.isOpen, isKept else { return nil }
         moving.formUnion(replies.map(\.number))
         return Asked(replies: replies, ids: Set(named.filter { $1.waitsForPerson && $1.chat == thread }.keys))
@@ -314,6 +322,8 @@ final class TextStore {
         failed.subtract(numbers)
         for id in asked.ids { named[id]?.isFailed = false }
         move(.handedOn(thread: thread, back: back, draft: draft))
+        for message in messages where back.contains(message.number) { hands(message.secret, to: thread.room) }
+        if draft { hands(secrets.removeValue(forKey: thread), to: thread.room) }
         for number in back { _ = remove(number) }
         if owners.isOpen {
             if draft { drafts[thread] = nil }
@@ -554,11 +564,12 @@ final class TextStore {
     ) -> (drafts: Set<Chat>, messages: Set<Chat>) {
         guard isRefused else { return ([], []) }
         let texts = drafts.mapValues(\.text).merging(typed) { $1 }.filter { chat, text in
-            !FieldRules.isBlank(text) && secrecy(chat.rid) == .plain && !isOnDisk(chat, text)
+            !FieldRules.isBlank(text) && !isSecret(chat) && !isOnDisk(chat, text)
         }
         let waiting = atRisk(goingToo: goingToo).filter { goingToo || !isToBeAsked($0) }
         let changed = edits.merging(edited) { $1 }.filter { chat, all in
-            secrecy(chat.rid) == .plain && all.contains { !FieldRules.isBlank($0.text) && !isOnDisk(chat, $0) }
+            secrecy(chat.rid) == .plain
+                && all.contains { $0.secret == nil && !FieldRules.isBlank($0.text) && !isOnDisk(chat, $0) }
         }
         return (Set(texts.keys).union(changed.keys), Set(waiting.map(\.chat)))
     }
@@ -572,7 +583,8 @@ final class TextStore {
 
     private func atRisk(goingToo: Bool = false) -> [Message] {
         messages.filter {
-            (goingToo || states[$0.number] != .going) && secrecy($0.chat.rid) == .plain && !isOnDisk($0)
+            (goingToo || states[$0.number] != .going) && secrecy($0.chat.rid) == .plain && $0.secret == nil
+                && !isOnDisk($0)
                 && $0.id.flatMap { named[$0] }?.isOnDisk != true
         }
     }
@@ -607,6 +619,40 @@ final class TextStore {
 
     func secrecy(_ rid: String) -> RoomSecrecy.Level { secrecy[rid]?.level ?? .plain }
 
+    /// Of the text of the page's composer.
+    func secret(_ chat: Chat) -> KeptTexts.Secret? { secrets[chat] }
+
+    /// It goes neither to the disk nor to the core's draft.
+    func isSecret(_ chat: Chat) -> Bool { secrecy(chat.rid) != .plain || secrets[chat] != nil }
+
+    /// The same of a message that the server does not have, of the room or of a thread of it.
+    func isSecret(_ rid: String, unsent id: String) -> Bool {
+        secrecy(rid) != .plain
+            || messages.contains { $0.chat.rid == rid && ($0.id == id || $0.newId == id) && $0.secret != nil }
+    }
+
+    /// The composer of the page has this text now. `as`: what it is when the room is encrypted and it was not one yet.
+    func marks(_ chat: Chat, _ text: String, _ secret: KeptTexts.Secret) {
+        if FieldRules.isBlank(text) {
+            secrets[chat] = nil
+        } else if secrecy(chat.rid) == .secret {
+            hands(secret, to: chat)
+        }
+    }
+
+    private func hands(_ secret: KeptTexts.Secret?, to chat: Chat) {
+        if let secret, secrets[chat] == nil { secrets[chat] = secret }
+    }
+
+    /// The room is encrypted: what is here of it is a secret from now on.
+    private func marksAll(_ rid: String) {
+        for (chat, draft) in drafts where chat.rid == rid { marks(chat, draft.text, .turned) }
+        for index in messages.indices where messages[index].chat.rid == rid && messages[index].secret == nil {
+            messages[index].secret = .turned
+        }
+        for (chat, all) in edits where chat.rid == rid { edits[chat] = all.map { $0.hidden(.turned) } }
+    }
+
     /// True: only a fresh header may say so (`RoomSecrecy`).
     func saw(_ rid: String, _ header: RoomHeader, isFresh: Bool) -> Bool {
         var isDoubted = false
@@ -625,6 +671,7 @@ final class TextStore {
         secrecy[rid] = room
         guard room.level != before else { return }
         if room.level == .secret {
+            marksAll(rid)
             move(.banned(rid: rid, numbers: Set(messages.filter { $0.chat.rid == rid }.map(\.number))))
         }
         change(isBan: room.level != .plain)
@@ -760,6 +807,7 @@ final class TextStore {
 
     private func setDraft(_ chat: Chat, _ written: Written) -> Bool {
         let text = FieldRules.isBlank(written.text) ? "" : written.text
+        marks(chat, text, .typed)
         let next = KeptTexts.Draft(text: text, quotes: written.kept, at: now)
         guard next.text != drafts[chat]?.text ?? "" || next.quotes != drafts[chat]?.quotes ?? [] else { return false }
         drafts[chat] = next.isEmpty ? nil : next
@@ -774,6 +822,9 @@ final class TextStore {
             if let same = old.first(where: { $0.isSame(as: edit) }) { return same }
             var new = edit
             new.at = now
+            new.secret =
+                edit.secret ?? old.first { $0.message == edit.message }?.secret
+                ?? (secrecy(chat.rid) == .secret ? .typed : nil)
             return new
         }
         edits[chat] = all.isEmpty ? nil : all
@@ -801,6 +852,7 @@ final class TextStore {
 
     private func forget() {
         (drafts, messages, states, edits, onDisk) = ([:], [], [:], [:], nil)
+        secrets = [:]
         (failed, goneThreads, refusedThreads, moving) = ([], [], [], [])
         forgetCore()
         move(.forgotten)
@@ -824,7 +876,7 @@ final class TextStore {
         var texts = KeptTexts(user: user)
         for (chat, draft) in drafts {
             switch secrecy(chat.rid) {
-            case .plain: texts.drafts[chat] = draft
+            case .plain: if secrets[chat] == nil { texts.drafts[chat] = draft }
             // Nothing new.
             case .unsure: texts.drafts[chat] = stays.drafts[chat]
             case .secret: break
@@ -832,7 +884,9 @@ final class TextStore {
         }
         for (chat, all) in edits {
             switch secrecy(chat.rid) {
-            case .plain: texts.edits[chat] = all
+            case .plain:
+                let plain = all.filter { $0.secret == nil }
+                if !plain.isEmpty { texts.edits[chat] = plain }
             case .unsure: texts.edits[chat] = stays.edits[chat]
             case .secret: break
             }
@@ -843,7 +897,7 @@ final class TextStore {
                 goneThreads.contains(message.chat) && !failed.contains(message.number) && !waitsForDraft(message)
             let message = isOfRoom ? message.ofRoom : message
             switch secrecy(message.chat.rid) {
-            case .plain: return message
+            case .plain: return message.secret == nil ? message : nil
             case .unsure:
                 var kept = stays.messages[message.number]
                 kept?.id = message.id
@@ -925,9 +979,16 @@ final class TextStore {
     /// removal that fails writes again.
     private var holdsSecret: Bool {
         guard let onDisk, owners.writes != nil else { return false }
-        return onDisk.drafts.keys.contains { secrecy($0.rid) == .secret }
-            || onDisk.messages.contains { secrecy($0.chat.rid) == .secret }
-            || onDisk.edits.keys.contains { secrecy($0.rid) == .secret }
+        let numbers = Set(messages.lazy.filter { $0.secret != nil }.map(\.number))
+        return onDisk.drafts.keys.contains { secrecy($0.rid) == .secret || secrets[$0] != nil }
+            || onDisk.messages.contains { secrecy($0.chat.rid) == .secret || numbers.contains($0.number) }
+            || onDisk.edits.contains { chat, all in
+                secrecy(chat.rid) == .secret || all.contains { isSecret($0.message, in: chat) }
+            }
+    }
+
+    private func isSecret(_ edit: String, in chat: Chat) -> Bool {
+        edits[chat]?.contains { $0.message == edit && $0.secret != nil } == true
     }
 
     private func notWritten() {
@@ -1055,6 +1116,7 @@ final class TextStore {
             let read = KeptTexts(user: texts.user, drafts: texts.drafts, messages: before, edits: texts.edits)
             onDisk = read
             stays.hold(read)
+            for (rid, room) in secrecy where room.level == .secret { marksAll(rid) }
         } else if texts != nil {
             delete()
         }

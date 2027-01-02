@@ -229,10 +229,12 @@ final class TinyCore: RoomCalls, @unchecked Sendable {
     func threadIsGone(_ thread: String) async throws -> Bool { false }
     func reveal(_ messageId: String, atMs: Int64) async throws -> Reveal { .gone }
     func quoteTarget(_ messageId: String, quoted: String) async throws -> LinkTarget? { nil }
-    func send(_ text: String, quoting: [String], alsoToRoom: Bool, id: String?) async throws -> String {
+    func send(
+        _ text: String, quoting: [String], alsoToRoom: Bool, onlyEncrypted: Bool, id: String?
+    ) async throws -> String {
         throw FfiError.UnknownRoom
     }
-    func retrySend(_ id: String) async throws {}
+    func retrySend(_ id: String, onlyEncrypted: Bool) async throws {}
     func writeUnencrypted(_ why: UnencryptedReason) async throws {}
     func discard(_ id: String) {}
     func setDraft(_ text: String) {}

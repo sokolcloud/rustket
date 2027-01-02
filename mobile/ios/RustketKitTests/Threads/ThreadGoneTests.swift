@@ -329,6 +329,61 @@ final class ThreadGoneTests: ThreadTestCase {
         XCTAssertTrue(room.room.drafts.allSatisfy(\.isEmpty))
     }
 
+    /// It was typed while the room was encrypted, which it is not any more: no disk has it, neither ours nor the core's.
+    func testWhatWasTypedInSecretStaysOffTheDisk() async throws {
+        let room = try await enterRoom()
+        try encrypted(10)
+        try await waitUntil("known") { room.composer.isInMemoryOnly }
+        let thread = try await enterThread(from: room)
+        let id = try await fails("Almonds", in: thread)
+        type("Walnuts", thread.composer)
+        try encrypted(11, "general", false)
+        try room.room.publish(Records.changed(room.room.snapshot(), header: Records.header()))
+        try await waitUntil("plain") { !room.composer.isInMemoryOnly }
+        XCTAssertTrue(thread.composer.isInMemoryOnly)
+        type("Zucchini", room.composer)
+        try await written()
+        has("Zucchini")
+        try await isGone(thread)
+        try await waitUntil("moved") { room.composer.text == "Almonds\nWalnuts\nZucchini" }
+        XCTAssertEqual(a.outbox.recovered, [id])
+        XCTAssertEqual(room.room.recoveries, [""], "the core is not told of the draft")
+        try await pause()
+        for text in ["Almonds", "Walnuts", "Zucchini"] { has(text, false) }
+        XCTAssertFalse(room.room.drafts.contains { $0.contains("Walnuts") })
+        XCTAssertEqual(room.room.drafts.last, "", "what the core wrote itself")
+        XCTAssertTrue(room.composer.isInMemoryOnly)
+        _ = messages()
+        _ = log.taken()
+    }
+
+    func testASecretReplyAloneTakesItsMarkAlong() async throws { try await movesInSecret(isDraft: false) }
+
+    func testASecretDraftAloneTakesItsMarkAlong() async throws { try await movesInSecret(isDraft: true) }
+
+    private func movesInSecret(isDraft: Bool) async throws {
+        let room = try await enterRoom()
+        try encrypted(10)
+        try await waitUntil("known") { room.composer.isInMemoryOnly }
+        let thread = try await enterThread(from: room)
+        if isDraft {
+            type("Walnuts", thread.composer)
+        } else {
+            _ = try await fails("Almonds", in: thread)
+        }
+        try encrypted(11, "general", false)
+        try room.room.publish(Records.changed(room.room.snapshot(), header: Records.header()))
+        try await waitUntil("plain") { !room.composer.isInMemoryOnly }
+        try await isGone(thread)
+        try await waitUntil("moved") { room.composer.text == (isDraft ? "Walnuts" : "Almonds") }
+        try await pause()
+        for text in ["Almonds", "Walnuts"] { has(text, false) }
+        XCTAssertEqual(room.room.drafts.last, "", "what the core wrote itself")
+        XCTAssertTrue(room.composer.isInMemoryOnly)
+        _ = messages()
+        _ = log.taken()
+    }
+
     /// Where nobody can write it stands beside the reason, as every text there.
     func testARoomThatTakesNoTextKeepsItAsItsDraft() async throws {
         let room = try await enterRoom()

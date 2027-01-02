@@ -30,9 +30,9 @@ final class FieldLink {
     }
 
     /// The tap on "Send": the field has given its text away and is empty. `seen`: the ids of the quotes whose bars
-    /// stand on the page, in their order; nil: the tap does not count.
-    func sent(_ text: String, base: UInt64, seen: [String]?) {
-        if isNewest { model.send(text, base: base, seen: seen) }
+    /// stand on the page, in their order; nil: the tap does not count. `onlyEncrypted`: as of `FieldTap`.
+    func sent(_ text: String, base: UInt64, seen: [String]?, onlyEncrypted: Bool) {
+        if isNewest { model.send(text, base: base, seen: seen, onlyEncrypted: onlyEncrypted) }
     }
 
     /// The field goes for good.

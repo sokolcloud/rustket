@@ -7,7 +7,7 @@ public struct MessageText: Equatable, Sendable, Unprinted {
     /// As the row shows it; empty when nobody is named.
     public let author: String
     public let words: String
-    /// The message came encrypted: a copy goes to none of the person's other devices.
+    /// The message came encrypted, or is to go out so and is not sent: a copy goes to none of the person's other devices.
     public let staysHere: Bool
     /// Its end is not in it.
     public let isCut: Bool
@@ -48,7 +48,9 @@ extension RoomModel {
     /// False: it cannot be quoted, and the page or a message says why.
     func mayQuote(_ id: String, atMs: Int64?) -> Bool {
         let row = drawnRow(id)
-        guard ComposerLine.of(newest?.header) == .field, !saysGone(id, atMs: row?.atMs ?? atMs) else { return false }
+        guard ComposerLine.ofRows(newest?.header) == .field, !saysGone(id, atMs: row?.atMs ?? atMs) else {
+            return false
+        }
         // As it was drawn, and as it is now. One that is not loaded any more is quoted like one from the file.
         guard row?.face(startsGroup: true, showsAnyway: shownAnyway.contains(id)).choices.quote ?? true,
             newest?.row(id).map({ QuoteRules.canQuote($0, .field) }) ?? true
@@ -89,9 +91,10 @@ extension RoomModel {
         guard newest != nil, !saysGone(id, atMs: row?.atMs ?? atMs), let row, let face = drawnFace(id),
             face.choices.copy
         else { return nil }
+        // The core marks only what the server has given back.
         return MessageText(
-            id: id, atMs: row.atMs, author: face.author ?? "", words: face.words, staysHere: row.isDecrypted,
-            isCut: row.isTextCut)
+            id: id, atMs: row.atMs, author: face.author ?? "", words: face.words,
+            staysHere: row.isDecrypted || !row.isSent && writing.staysHere(unsent: id), isCut: row.isTextCut)
     }
 
     /// "Select text…": the page of the message, in place of another one.

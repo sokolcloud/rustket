@@ -73,8 +73,7 @@ final class KeysWalk: WalkCase {
         XCTAssertEqual(after.top, tapped.top, accuracy: 1, "the message that was tapped has moved")
         XCTAssertFalse(walk.button("timeline.unlock").exists, "the button over the messages stays")
         try await walk.shoot("room-03-open")
-        // Reading only, so far.
-        try await walk.needClosed("mobile.room.no_encrypted_writing", keeps: nil)
+        try await walk.needLock(true)
         try await walk.goBack()
 
         // The key of this one is with somebody else.

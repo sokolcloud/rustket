@@ -5,8 +5,8 @@ import XCTest
 
 /// The rules for files that are sent, which Android has too. `sheet` is in `SendSheetTests`.
 final class SendRulesTests: XCTestCase {
-    /// Stricter than the table: a button that only waits for the keys stands in an encrypted room, which has no field
-    /// on the iPhone yet, and so no button.
+    /// Stricter than the table: a button that only waits for the keys stands in an encrypted room, which has none on the
+    /// iPhone yet.
     func testTheButtonBesideTheField() throws {
         let cases = try FilesTable.read().button
         for one in cases {
@@ -18,8 +18,8 @@ final class SendRulesTests: XCTestCase {
         XCTAssertEqual(Set(cases.map(\.upload)), Set(FilesTable.Upload.allCases))
     }
 
-    /// Stricter than the table, as the field is: the iPhone writes nothing into an encrypted room yet.
-    func testNoButtonWithoutAField() {
+    /// Stricter than the table: the iPhone sends no files into an encrypted room yet, which has its field.
+    func testNoButtonWithoutAFieldNorInAnEncryptedRoom() {
         XCTAssertFalse(AttachRules.mayAttach(nil, isEditing: false))
         XCTAssertFalse(
             AttachRules.mayAttach(

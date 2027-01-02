@@ -58,8 +58,9 @@ final class RowBuilderTests: XCTestCase {
         let row = Records.message(
             "a", body: RowRecords.plain("words"), mine: true, delivery: .waiting(reason: .roomKey))
         var said: [String?] = []
-        for encrypted in [false, true, false] {
-            let made = await builder.build(Records.timeline([row], encrypted: encrypted), divider: nil, in: setting)
+        for sending in [SendEncryption.agreed, .encrypted, .agreed] {
+            let header = Records.header(encrypted: sending == .encrypted, sending: sending)
+            let made = await builder.build(Records.timeline([row], header: header), divider: nil, in: setting)
             guard case .message(let row)? = made.items["m:a"] else { return XCTFail("no row") }
             said.append(row.face(startsGroup: true).failed?.text)
         }

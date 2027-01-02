@@ -32,7 +32,8 @@ final class LeftRoomsEndTests: WritingAppTestCase {
     /// The line does not take it any more, and nobody is there to see it.
     func testARetryThatTheLineRefusesInALeftRoomIsTold() async throws {
         for header in [
-            Records.header(encrypted: true), Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)),
+            Records.header(send: .encryptionRequired(block: .waitingKeys), encrypted: true),
+            Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false)),
         ] {
             let (_, room) = try await three()
             leave()

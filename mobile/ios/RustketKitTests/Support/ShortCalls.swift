@@ -24,6 +24,6 @@ extension RoomCalls {
 
     /// Into the room or the thread alone.
     func send(_ text: String, quoting: [String], id: String?) async throws -> String {
-        try await send(text, quoting: quoting, alsoToRoom: false, id: id)
+        try await send(text, quoting: quoting, alsoToRoom: false, onlyEncrypted: false, id: id)
     }
 }

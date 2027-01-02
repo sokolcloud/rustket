@@ -169,7 +169,8 @@ final class RoomReadingRandomTests: RoomReadingTestCase {
             func timeline() -> TimelineSnapshot {
                 version += 1
                 return Records.timeline(
-                    all, more: oldest > 0, body: body, reading: reading, first: first, version: version)
+                    all, more: oldest > 0, body: body, reading: reading, first: first, version: version,
+                    send: body == nil ? .allowed : .readOnly)
             }
             room = try await stage.open(timeline())
             try await rest()

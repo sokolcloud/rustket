@@ -291,7 +291,9 @@ final class QuotedMessageTests: XCTestCase {
         let gate = Gate()
         let (model, field, out) = try await loading(gate, pages: [])
         out.room.set(
-            Records.timeline(["z", "a", "b"].map(Self.rich), more: true, version: 30, encrypted: true))
+            Records.timeline(
+                ["z", "a", "b"].map(Self.rich), more: true, version: 30,
+                send: .encryptionRequired(block: .waitingKeys), encrypted: true))
         gate.open()
         try await waitUntil("it ends") { model.state != .loading }
         try await quietWindow(0.05)

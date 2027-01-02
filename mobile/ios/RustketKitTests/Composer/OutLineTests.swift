@@ -191,7 +191,8 @@ final class OutLineTests: XCTestCase {
     }
 
     func testARetryThatWaitsAsksTheLineWhenItsTurnComes() async throws {
-        for header in [Records.header(encrypted: true), Records.header(send: .readOnly)] {
+        let waits = Records.header(send: .encryptionRequired(block: .waitingKeys), encrypted: true)
+        for header in [waits, Records.header(send: .readOnly)] {
             try await setUp()
             let handle = handle(failed("a"), failed("b"))
             handle.exit.retry("a")

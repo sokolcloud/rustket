@@ -12,6 +12,9 @@ extension Mock {
         /// Of a reply: its thread, and whether the room shows it too.
         let tmid: String?
         let tshow: Bool?
+        /// It came sealed, and the key of its room opens it: `text` is what was inside.
+        let encrypted: Bool?
+        let opened: Bool?
     }
 
     /// When the sockets hear of a message the user sent.

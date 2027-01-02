@@ -12,6 +12,7 @@ final class TextOrderTests: XCTestCase {
         let chat: Chat
         let words: [String]
         var id: String?
+        var isSecret = false
     }
 
     /// Each about 5 ms.
@@ -21,9 +22,11 @@ final class TextOrderTests: XCTestCase {
     private let chats = [Chat(rid: "r1"), Chat(rid: "r1", thread: "t"), Chat(rid: "r2")]
     private var drafts: [Chat: [String]] = [:]
     private var messages: [Sent] = []
+    /// The drafts of which a part was typed in an encrypted room, or stood there as the room became one.
+    private var secrets: Set<Chat> = []
     /// By room.
     private var level: [String: RoomSecrecy.Level] = [:]
-    /// Words that were in a room while it was plain.
+    /// Words that were in a room while it was plain, and no secret.
     private var may: Set<String> = []
     /// Words that the file had when all was quiet last.
     private var must: Set<String> = []
@@ -40,7 +43,7 @@ final class TextOrderTests: XCTestCase {
     private func play(withPeople: Bool) async {
         for seed in Self.seeds {
             (drafts, messages, level, may, must) = ([:], [], [:], [], [])
-            (words, removed, trail, user) = (0, [:], [], "u")
+            (words, removed, trail, user, secrets) = (0, [:], [], "u", [])
             guard await game(seed, withPeople: withPeople) else { return }
         }
     }
@@ -121,6 +124,21 @@ final class TextOrderTests: XCTestCase {
     /// Of the room and its thread.
     private func memory(ofRoom rid: String) -> [String] { chats.filter { $0.rid == rid }.flatMap(memory) }
 
+    /// What of it the file of a plain room has.
+    private func open(_ chat: Chat) -> [String] {
+        (secrets.contains(chat) ? [] : drafts[chat] ?? [])
+            + messages.filter { $0.chat == chat && !$0.isSecret }.flatMap(\.words)
+    }
+
+    /// The draft is another one. It is a secret for as long as it has a text.
+    private func marks(_ chat: Chat) {
+        if drafts[chat]?.contains(where: { $0.hasPrefix("w") }) != true {
+            secrets.remove(chat)
+        } else if level[chat.rid] == .secret {
+            secrets.insert(chat)
+        }
+    }
+
     private func name(_ chat: Chat) -> String { chat.rid + (chat.thread.map { "/\($0)" } ?? "") }
 
     /// The words of the text, "w1", and behind them the quoted messages, "q2".
@@ -153,7 +171,8 @@ final class TextOrderTests: XCTestCase {
                 trail.append("again \(old)")
             }
             drafts[chat] = sorted((drafts[chat] ?? []) + [word])
-            if level[chat.rid] ?? .plain == .plain { may.insert(word) }
+            marks(chat)
+            if level[chat.rid] ?? .plain == .plain, !secrets.contains(chat) { may.insert(word) }
             store.typed(chat, typed[chat]!)
         case 3:
             // The text, the quotes, both, or one of several quotes.
@@ -167,16 +186,22 @@ final class TextOrderTests: XCTestCase {
             }
             must.subtract(goes)
             drafts[chat]?.removeAll(where: goes.contains)
+            marks(chat)
+            if level[chat.rid] ?? .plain == .plain { may.formUnion(open(chat)) }
             store.typed(chat, typed[chat] ?? .none)
         case 4, 5:
             guard let message = typed[chat], !message.text.isEmpty,
                 let number = store.took(chat, message, rest: .none)
             else { return }
-            messages.append(Sent(number: number, chat: chat, words: drafts.removeValue(forKey: chat) ?? []))
+            let goes = drafts.removeValue(forKey: chat) ?? []
+            messages.append(Sent(number: number, chat: chat, words: goes, isSecret: secrets.remove(chat) != nil))
         case 6, 7:
             guard let index = messages.indices.randomElement(using: &dice) else { return }
             let one = messages.remove(at: index)
             drafts[one.chat] = sorted(one.words + (drafts[one.chat] ?? []))
+            // The one takes the other with it: the file may have that still, and need not.
+            if one.isSecret { secrets.insert(one.chat) }
+            if secrets.contains(one.chat) { must.subtract(drafts[one.chat] ?? []) }
             store.returned(one.number, one.chat, typed[one.chat]!)
         case 8:
             guard let index = messages.indices.randomElement(using: &dice) else { return }
@@ -195,14 +220,14 @@ final class TextOrderTests: XCTestCase {
             store.signedIn(user)
         case 13, 14:
             store.signedOut()
-            (drafts, messages, must) = ([:], [], [])
+            (drafts, messages, must, secrets) = ([:], [], [], [])
             if Bool.random(using: &dice) { user = user == "u" ? "v" : "u" }
             if Bool.random(using: &dice) { store.readAgain() }
             store.entered()
             store.signedIn(user)
         case 15:
             store.sessionEnded(typed)
-            (drafts, messages, must) = ([:], [], [])
+            (drafts, messages, must, secrets) = ([:], [], [], [])
             user = user == "u" ? "v" : "u"
             store.signedIn(user)
         default: store.readAgain()
@@ -219,8 +244,10 @@ final class TextOrderTests: XCTestCase {
         _ = store.saw(rid, header, isFresh: true)
         let new = next == .unsure ? max(level[rid] ?? .plain, .unsure) : next
         level[rid] = new
-        if new == .plain { may.formUnion(memory(ofRoom: rid)) }
+        if new == .plain { for chat in chats where chat.rid == rid { may.formUnion(open(chat)) } }
         if new == .secret {
+            for chat in chats where chat.rid == rid { marks(chat) }
+            for index in messages.indices where messages[index].chat.rid == rid { messages[index].isSecret = true }
             may.subtract(memory(ofRoom: rid))
             must.subtract(memory(ofRoom: rid))
         }
@@ -247,7 +274,9 @@ final class TextOrderTests: XCTestCase {
             seen += all
             let here = memory(chat)
             switch level[chat.rid] ?? .plain {
-            case .plain: if Set(all) != Set(here) { faults.append("\(name(chat)) plain: \(all) for \(here)") }
+            case .plain:
+                let open = open(chat)
+                if Set(all) != Set(open) { faults.append("\(name(chat)) plain: \(all) for \(open)") }
             case .unsure:
                 if !may.isSuperset(of: all) { faults.append("\(name(chat)) unsure: something new") }
                 if !must.intersection(here).isSubset(of: all) { faults.append("\(name(chat)) unsure: something lost") }
@@ -261,7 +290,7 @@ final class TextOrderTests: XCTestCase {
 
     /// Another process has read the file.
     private func read(_ file: KeptTexts?, _ store: TextStore, _ seed: UInt64) {
-        level = [:]
+        (level, secrets) = ([:], [])
         drafts = (file?.drafts ?? [:]).mapValues { split($0.text, $0.quotes) }
         messages = []
         for chat in chats {
