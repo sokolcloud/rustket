@@ -17,6 +17,7 @@
 //! | `find` | `people` with people and rooms more that Maya's account does not hold, below, and the permissions to look for rooms, join and make them, and for `@all` and `@here` |
 //! | `files` | `people` with pictures and files to look at, open and send in four rooms more, below, and the server's settings for uploads |
 //! | `details` | `files` with rooms more, below, for what a room says of itself and what the user does to it, and the permissions to leave a room, find a channel, look at it and join it again |
+//! | `search` | `details` with rooms more, below, for searching messages and for the lists of a room, and the permissions to see all rooms of a team |
 //! | `keys` | `files` with encryption on and four encrypted rooms more, below; the user's keys are on the server, their password is `interop pass phrase words here` |
 //! | `keys-new` | the same, but the user has no keys: the server keeps the pair that the app makes, and the rooms' keys are offered to it, but that of `demo-gifts` |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
@@ -37,8 +38,8 @@
 //! captured ones and do name others (`example.com`, `rocket.chat`,
 //! `localhost:3000`): a test must not open a link of theirs. The messages of
 //! `demo-blocks` in `reading` name `example.com` and `example.org`, and so do
-//! the topic, announcement and description of `demo-mill` in `details`: the
-//! same.
+//! the topic, announcement and description of `demo-mill` in `details` and
+//! `search`: the same.
 //!
 //! The rows of `rooms` (`rows.rs`). An id is `demo-` and the name, or what
 //! stands here in brackets; times are UTC, of December 2026 unless said:
@@ -74,7 +75,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes`, `threads`, `people`, `find`, `files`, `details`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads`, `people`, `find`, `files`, `details`, `search`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -289,6 +290,51 @@
 //! left it; `demo-notices` is read-only, `demo-dm-priya` a direct message with
 //! a card.
 //!
+//! The rooms that `search` has on top of `details` (`searched.rs`), all read.
+//! The ids of the messages are `<rid>-h001` and up or `<rid>-<word>`:
+//!
+//! | Id, name | What it is |
+//! |---|---|
+//! | `demo-boathouse`, "boathouse" | channel, 400 messages, one an hour from the 4th 08:00 on, and the reply `h382-r1` of `h382` |
+//! | `demo-noticeboard`, "noticeboard" | channel, 40 messages, half an hour apart from the 18th 08:00 on; 32 are pinned (`h001` to `h030`), 32 starred (`h011` to `h040`), 32 mention Maya (all but every fourth). Each time two of them are `reply`, an answer to `h001`, and `file`, "notice.jpg" |
+//! | `demo-storehouse`, "storehouse" | private, 27 files of each kind, `crate-01` to `crate-27` (pictures), `wheel-…` (videos), `bell-…` (sounds), `list-…` (texts) and `plan-…` (PDF), ten minutes apart. The last ones are named oddly: the crate by nothing, the list by two blanks, the plan by characters that nobody sees, the bell by 300 characters |
+//! | `demo-dm-ines`, "Inês Duarte" | direct: `ines`, `oar` ("oar.jpg"), `own` |
+//! | `demo-attic`, "attic" | private, encrypted since `h001`; `h002` and `h003` have a key nobody has |
+//! | `demo-forum`, "forum" | channel with 30 discussions, `demo-forum-01` to `demo-forum-30` (the lines `d01` to `d30`), "Who takes the oars, number 1?" and the same of sails and ropes; Maya is in 01, 07, 13, 19 and 25 |
+//! | `demo-guild`, "Guild" | public team, `teamId` `demo-guild-team`, where Maya has no role, with the channels `demo-guild-kiln-01`, `-forge-02`, `-press-03`, `-bench-04`, `-loom-05`, `-kiln-06` … `-loom-30`. 15 is private and hers; she is in 21. 31 and 32 are private, and the server tells her nothing of them |
+//! | `demo-lookout`, "lookout" | a channel Maya is not in, 3 messages |
+//! | `demo-strongroom`, "strongroom" | a private team Maya is not in (`demo-strongroom-team`) |
+//!
+//! No other message of the scene has these words:
+//!
+//! | Text | Found |
+//! |---|---|
+//! | `marrowick` | 66 messages of the boathouse: `h006`, `h012`, … `h396` |
+//! | `copperwick` | 49 messages of 14 rooms: 30 of the boathouse (`h013`, `h026`, … `h390`), 6 of the noticeboard, 2 of `demo-dm-ines`, 1 each of the storehouse, `demo-forum-01`, `demo-guild` and its rooms 01 to 08 |
+//! | `tindleby`, `quorley` | `h395` and `h140` of the boathouse: on the newest page of 50 and five pages before it |
+//! | `fennimore` | `h382-r1`, which the room does not show |
+//! | `pellowe`, `grindlow`, `larkspire` | `h386`, edited; `h391`, Maya's; `h388`, with emoji and Hebrew |
+//! | `thrumble` | `h370`, at the end of a text of over 1,000 characters |
+//! | `file-desc:sedgeling`, `file-title:ormolute` | `h376` "bow.pdf" and `h379` "ormolute.pdf", both without a text. The word alone finds neither, as on the server |
+//! | `dunmallow` | `demo-guild-forge-12`, the only room |
+//! | `wexcombe` | `demo-attic-h001`. The app asks no server about an encrypted room |
+//! | `hazelwort` | `h001` and `h003` of the lookout; not in a search of every room |
+//! | `ironquill`, `zorrowby` | the first in the strongroom alone, for nobody here; the second nowhere |
+//!
+//! Without the server-wide search the app asks the rooms one by one, 1.1
+//! seconds apart: 62 of them, more than a minute. `in:<room>` in the text
+//! keeps that short (`copperwick in:boathouse in:noticeboard`).
+//!
+//! Searching and the lists, in every scene with rows of its own:
+//!
+//! | Request | |
+//! |---|---|
+//! | `chat.search` | words, operators and patterns as the server reads them (`world/query.rs`, `world/searching.rs`). A pattern that `world/searching.rs` names as left out is a 400 of the mock's own |
+//! | `rocketchatSearch.getProvider`, `rocketchatSearch.search` | the default provider, one room after the other unless `/__mock/setting` says otherwise. A room that the user may not read and a pattern that the database cannot run are never answered |
+//! | `chat.getPinnedMessages`, `chat.getStarredMessages`, `chat.getMentionedMessages` | what the messages say now (`world/lists.rs`). The pinned ones come oldest first. A removed message with replies stays among the starred ones |
+//! | `channels.files`, `groups.files`, `im.files` | the files of the scene and the sent ones, as long as their message is there and not removed; an unconfirmed one only without `onlyConfirmed`. `name` is a pattern with the limits of `chat.search` |
+//! | `chat.getDiscussions`, `teams.listRooms` | by the title and the name. Only `search` has the permissions `view-all-teams` and `view-all-team-channels` |
+//!
 //! The rooms that `keys` and `keys-new` have on top of `files` (`keys.rs`,
 //! `world/keys.rs`), all read. `E2E_Enable` and `E2E_Enable_Encrypt_Files` are
 //! on, `E2E_Allow_Unencrypted_Messages` is off. The encrypted rooms of the
@@ -334,7 +380,7 @@
 //!
 //! | Request | |
 //! |---|---|
-//! | `rooms.favorite`, `rooms.leave`, `rooms.saveNotification` | by the server's rules, in its words (`world/details.rs`). Leaving needs `leave-c` or `leave-p`, which only `details` has; the sockets hear of the room, the line, in a discussion of its message in the parent, and then that the subscription went; a room left is no longer in `rooms.get`, and its subscription stands in `remove` of `subscriptions.get`. `Favorite_Rooms` refuses nothing, as on the server |
+//! | `rooms.favorite`, `rooms.leave`, `rooms.saveNotification` | by the server's rules, in its words (`world/details.rs`). Leaving needs `leave-c` or `leave-p`, which only `details` and `search` have; the sockets hear of the room, the line, in a discussion of its message in the parent, and then that the subscription went; a room left is no longer in `rooms.get`, and its subscription stands in `remove` of `subscriptions.get`. `Favorite_Rooms` refuses nothing, as on the server |
 //! | `users.setStatus` | the status, its text (120 UTF-16 units, longer ones are cut) and its end (neither for `online` without a text), which `/api/v1/me`, a login, `users.info` and `users.presence` have from then on (`world/own.rs`). The end is compared with the machine's clock, and nothing happens when it comes. The server's limit of five a minute is not kept |
 //! | `custom-user-status.list` | "At the market" (`demo-status-market`, away) and "Minding the oven, please knock only when something is burning" (`demo-status-oven`, busy) |
 //!
@@ -478,6 +524,7 @@ use crate::login::{self, Factor, Guard, OldMail};
 use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
 use crate::rows::{self, INES, LEO, MAYA, NILS, PRIYA, Row, SAM, TOMAS, User};
+use crate::searched;
 use crate::services;
 use crate::threaded;
 use crate::world::{OWN_EMOJI, Start, Status, World};
@@ -485,7 +532,7 @@ use crate::world::{OWN_EMOJI, Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 26] = [
+const SCENES: [(&str, Setup); 27] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -527,7 +574,8 @@ const SCENES: [(&str, Setup); 26] = [
     ("people", |m| Some(people(m, vec![], vec![]))),
     ("find", |m| Some(find(m))),
     ("files", |m| Some(files(m, vec![]))),
-    ("details", |m| Some(details(m))),
+    ("details", |m| Some(details(m, vec![]))),
+    ("search", |m| Some(search(m))),
     ("keys", |m| keys(m, Some(first_pair()))),
     ("keys-new", |m| keys(m, None)),
     ("many-messages", |m| {
@@ -796,14 +844,31 @@ fn files(mock: &MockRc, rooms: Vec<Row>) -> World {
     world
 }
 
-/// `files` with the rooms of `detailed.rs`, and the permissions of the server's
-/// roles to leave a room, look at it and join it again.
-fn details(mock: &MockRc) -> World {
-    let world = files(mock, detailed::rooms());
+/// `files` with the rooms of `detailed.rs` and `rooms` more, and the
+/// permissions of the server's roles to leave a room, look at it and join it
+/// again.
+fn details(mock: &MockRc, rooms: Vec<Row>) -> World {
+    let mut rows = detailed::rooms();
+    rows.extend(rooms);
+    let world = files(mock, rows);
     may_look(&world);
     // The defaults of 8.9.1.
     let users: &[&str] = &["admin", "user", "bot", "anonymous", "app"];
     world.allow(&[("leave-c", users), ("leave-p", users)]);
+    world
+}
+
+/// `details` with the rooms of `searched.rs`, and the permissions of the
+/// server's roles to see the rooms of a team.
+fn search(mock: &MockRc) -> World {
+    let (rooms, held) = searched::rooms();
+    let world = details(mock, rooms);
+    world.hold(held);
+    // The defaults of 8.9.1.
+    world.allow(&[
+        ("view-all-teams", &["admin"]),
+        ("view-all-team-channels", &["admin", "owner"]),
+    ]);
     world
 }
 

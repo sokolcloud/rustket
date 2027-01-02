@@ -8,7 +8,8 @@
 //! what is done to them and reports: `people`; threads:
 //! `threads`; files: `files`; encryption: `keys`; what a phone is told of: `pushing`;
 //! people and rooms found: `finding`; rooms joined and made: `joining`; what the
-//! user does to a room of theirs: `details`; the user's own status: `own`.
+//! user does to a room of theirs: `details`; the user's own status: `own`; messages
+//! searched for: `searching`; the lists behind a room's page: `lists`.
 
 mod changes;
 mod details;
@@ -16,10 +17,13 @@ mod files;
 mod finding;
 mod joining;
 mod keys;
+mod lists;
 mod messages;
 mod own;
 mod people;
 mod pushing;
+mod query;
+mod searching;
 mod sending;
 mod threads;
 
@@ -33,6 +37,7 @@ use serde_json::{Value, json};
 use url::form_urlencoded;
 
 pub use self::changes::OWN_EMOJI;
+pub use self::searching::searched_room;
 use self::sending::Echo;
 use self::threads::Said;
 use crate::avatars::{self, Look};
@@ -122,6 +127,9 @@ struct State {
     made_rooms: Vec<(Instant, Value)>,
     /// The answer of [`World::writes`], the same.
     writes: Vec<(Instant, Value)>,
+    /// The answer of [`World::searches`], the same.
+    searches: Vec<(Instant, Value)>,
+    search: searching::Settings,
     /// The files that have an address.
     files: Vec<File>,
     /// The answer of [`World::uploads`], each with its `rooms.media`'s arrival.
@@ -216,6 +224,8 @@ impl World {
             joins: vec![],
             made_rooms: vec![],
             writes: vec![],
+            searches: vec![],
+            search: searching::Settings::default(),
             files: vec![],
             uploads: vec![],
             most_sent: files::KEPT,
@@ -266,6 +276,8 @@ impl World {
         world.route_joining(mock);
         world.route_details(mock);
         world.route_own(mock);
+        world.route_searching(mock);
+        world.route_lists(mock);
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world

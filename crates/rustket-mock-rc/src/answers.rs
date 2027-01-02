@@ -1,8 +1,8 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
 //! of the room list, of an open room, of threads, of a send, of the changes of
 //! a message, of people, of reports, of the pictures, of files, of keys, of a
-//! search, of new rooms, of what the user does to a room and of the user's
-//! status from now on.
+//! search, of new rooms, of what the user does to a room, of the user's status,
+//! of messages searched for and of the lists of a room from now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::login;
 use crate::mock_rc::{Gate, MockRc, Reply, Request, Take};
-use crate::world::World;
+use crate::world::{World, searched_room};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum On {
@@ -102,6 +102,22 @@ pub enum On {
     Status,
     /// `custom-user-status.list`.
     Statuses,
+    /// `chat.search` and the provider's search.
+    Search,
+    /// `rocketchatSearch.getProvider`.
+    Provider,
+    /// `chat.getPinnedMessages`.
+    Pinned,
+    /// `chat.getStarredMessages`.
+    Starred,
+    /// `chat.getMentionedMessages`.
+    Mentioned,
+    /// `channels.files`, `groups.files` and `im.files`.
+    RoomFiles,
+    /// `chat.getDiscussions`.
+    Discussions,
+    /// `teams.listRooms`.
+    TeamRooms,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -131,13 +147,16 @@ struct Kind {
     gate: Gate,
 }
 
+/// The requests of a kind, or those of the kind about one room.
+type Which = (On, Option<String>);
+
 #[derive(Clone, Default)]
-pub struct Answers(Arc<Mutex<HashMap<On, Kind>>>);
+pub struct Answers(Arc<Mutex<HashMap<Which, Kind>>>);
 
 impl Answers {
     /// `world` lists every send, change, act on a person, report, request for
-    /// or of a file, join, new room and [`World::writes`], also one that its
-    /// route never sees.
+    /// or of a file, join, new room, search and [`World::writes`], also one that
+    /// its route never sees.
     pub fn install(mock: &MockRc, world: Option<World>) -> Self {
         let answers = Self::default();
         let all = answers.clone();
@@ -156,9 +175,10 @@ impl Answers {
                 Some(world) if on == On::Join => world.join_came(r),
                 Some(world) if on == On::NewRoom => world.new_room_came(r),
                 Some(world) if on.is_own() => world.write_came(r),
+                Some(world) if on == On::Search => world.search_came(r),
                 _ => {}
             }
-            all.take(on)
+            all.take(on, on.room(r))
         });
         answers
     }
@@ -168,7 +188,14 @@ impl Answers {
     /// older method for the page instead; no server that the app knows is
     /// without the others. For the two steps of an upload the client has no
     /// other way, so a 404 is a failure like another.
-    pub fn set(&self, on: On, how: How) -> Result<(), &'static str> {
+    ///
+    /// `rid`: only the requests about this room.
+    pub fn set(&self, on: On, rid: Option<String>, how: How) -> Result<(), &'static str> {
+        if rid.is_some() && !on.is_of_room() {
+            return Err(
+                "rid is for search, pinned, starred, mentioned, room-files and discussions only",
+            );
+        }
         let step = matches!(on, On::Media | On::Confirm);
         let keys = matches!(on, On::SaveKeys | On::ResetKeys | On::RoomKeys);
         let single = matches!(on, On::Send | On::Report | On::Join | On::NewRoom) || on.is_own();
@@ -181,7 +208,7 @@ impl Answers {
             return Err("how must be lost or refused for a write, people or roles only");
         }
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let kind = all.entry(on).or_default();
+        let kind = all.entry((on, rid)).or_default();
         kind.how = how;
         match how {
             How::Ok => std::mem::take(&mut kind.gate).open(),
@@ -194,13 +221,16 @@ impl Answers {
         Ok(())
     }
 
-    fn take(&self, on: On) -> Take {
+    fn take(&self, on: On, rid: Option<String>) -> Take {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        // What is said of one change goes before what is said of all; the same
-        // for people.
-        let own = all.get(&on).is_some_and(|kind| kind.how != How::Ok);
-        let on = if own { on } else { on.all() };
-        let Some(kind) = all.get_mut(&on) else {
+        // What is said of one room goes before what is said of the kind, and
+        // what is said of one change before what is said of all; the same for
+        // people.
+        let says = |which: &Which| all.get(which).is_some_and(|kind| kind.how != How::Ok);
+        let whichs = [(on, rid), (on, None)];
+        let which = whichs.into_iter().find(|which| says(which));
+        let which = which.unwrap_or((on.all(), None));
+        let Some(kind) = all.get_mut(&which) else {
             return Take::Route;
         };
         Take::Instead(match kind.how {
@@ -248,6 +278,27 @@ impl On {
             self,
             Self::Favorite | Self::Leave | Self::Notify | Self::Status
         )
+    }
+
+    /// What can be said of one room alone.
+    fn is_of_room(self) -> bool {
+        matches!(
+            self,
+            Self::Search
+                | Self::Pinned
+                | Self::Starred
+                | Self::Mentioned
+                | Self::RoomFiles
+                | Self::Discussions
+        )
+    }
+
+    /// The room that a request of such a kind is about.
+    fn room(self, r: &Request) -> Option<String> {
+        if !self.is_of_room() {
+            return None;
+        }
+        r.query_param("roomId").or_else(|| searched_room(r))
     }
 
     fn is_change(self) -> bool {
@@ -318,6 +369,14 @@ impl On {
             "notify" => Self::Notify,
             "status" => Self::Status,
             "statuses" => Self::Statuses,
+            "search" => Self::Search,
+            "provider" => Self::Provider,
+            "pinned" => Self::Pinned,
+            "starred" => Self::Starred,
+            "mentioned" => Self::Mentioned,
+            "room-files" => Self::RoomFiles,
+            "discussions" => Self::Discussions,
+            "team-rooms" => Self::TeamRooms,
             _ => return None,
         })
     }
@@ -358,12 +417,31 @@ impl On {
             ("POST", "/api/v1/e2e.setUserPublicAndPrivateKeys") => Self::SaveKeys,
             ("POST", "/api/v1/users.resetE2EKey") => Self::ResetKeys,
             (_, path) if path.starts_with("/api/v1/e2e.") => Self::RoomKeys,
-            (method, path) => return Self::of_people(method, path.strip_prefix("/api/v1/")?),
+            (method, path) => {
+                let name = path.strip_prefix("/api/v1/")?;
+                return Self::of_list(method, name).or_else(|| Self::of_people(method, name));
+            }
         })
     }
 }
 
 impl On {
+    fn of_list(method: &str, name: &str) -> Option<Self> {
+        Some(match (method, name) {
+            ("GET", "chat.search") | ("POST", "method.call/rocketchatSearch.search") => {
+                Self::Search
+            }
+            ("POST", "method.call/rocketchatSearch.getProvider") => Self::Provider,
+            ("GET", "chat.getPinnedMessages") => Self::Pinned,
+            ("GET", "chat.getStarredMessages") => Self::Starred,
+            ("GET", "chat.getMentionedMessages") => Self::Mentioned,
+            ("GET", "channels.files" | "groups.files" | "im.files") => Self::RoomFiles,
+            ("GET", "chat.getDiscussions") => Self::Discussions,
+            ("GET", "teams.listRooms") => Self::TeamRooms,
+            _ => return None,
+        })
+    }
+
     fn of_people(method: &str, name: &str) -> Option<Self> {
         Some(match (method, name) {
             ("GET", "users.info" | "rooms.membersOrderedByRole" | "im.members") => Self::People,

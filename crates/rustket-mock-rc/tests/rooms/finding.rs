@@ -14,22 +14,22 @@ use super::*;
 
 const LONG: &str = "Barnaby Octavian Featherstone-Applewhite of Lower Willowbrook";
 
-fn encoded(text: &str) -> String {
+pub fn encoded(text: &str) -> String {
     url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
 }
 
 /// The values of `key`, `none` where there is none.
-fn all(rows: &[Value], key: &str) -> Vec<String> {
+pub fn all(rows: &[Value], key: &str) -> Vec<String> {
     let text = |v: &Value| v[key].as_str().unwrap_or("none").to_owned();
     rows.iter().map(text).collect()
 }
 
 /// What a schema says of a query.
-fn unfit(what: &str) -> [Value; 3] {
+pub fn unfit(what: &str) -> [Value; 3] {
     [json!(what), json!("error-invalid-params"), Value::Null]
 }
 
-fn missing(name: &str) -> [Value; 3] {
+pub fn missing(name: &str) -> [Value; 3] {
     unfit(&format!("must have required property '{name}'"))
 }
 
@@ -72,7 +72,7 @@ impl Raw {
         self.ok(&format!("directory?{query}"))
     }
 
-    fn not_read(&self, path: &str) -> [Value; 3] {
+    pub fn not_read(&self, path: &str) -> [Value; 3] {
         let (status, answer) = self.get(path);
         assert_eq!((status, &answer["success"]), (400, &json!(false)), "{path}");
         ["error", "errorType", "details"].map(|key| answer[key].clone())

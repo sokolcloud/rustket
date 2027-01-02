@@ -7296,9 +7296,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
   of theirs. The same goes for the messages of `demo-blocks` in `reading`,
-  `changes`, `threads`, `people`, `files`, `details`, `keys` and `keys-new`
-  (`example.com`, `example.org`), and for what `demo-mill` in `details` says of
-  itself.
+  `changes`, `threads`, `people`, `files`, `details`, `search`, `keys` and
+  `keys-new` (`example.com`, `example.org`), and for what `demo-mill` in
+  `details` and `search` says of itself.
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7309,8 +7309,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   messages, `changes` is `reading` with six rooms more, `threads` is
   `changes` with another room of threads, `people` is `threads` with four
   rooms more, `files` is `people` with four more, `details` is `files` with six
-  more, and `keys` and `keys-new` are
-  `files` with four encrypted ones (all below). The nine have a clock that shows 21 December 2026 12:00 UTC when the
+  more, `search` is `details` with rooms to search and to list, and `keys` and
+  `keys-new` are
+  `files` with four encrypted ones (all below). The ten have a clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
   `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
@@ -7348,7 +7349,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm|fetch-keys|save-keys|reset-keys|room-keys|favorite|leave|notify|status|statuses`
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm|fetch-keys|save-keys|reset-keys|room-keys|favorite|leave|notify|status|statuses|search|provider|pinned|starred|mentioned|room-files|discussions|team-rooms`
   with `&how=ok|hold|cut|not-found|error|limit` (for the writes, `people` and
   `roles` also `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
@@ -7516,10 +7517,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
     counts who joins and leaves but no message written later), `demo-dm-leo-priya` a group direct message, `demo-rota`
     has notification settings of its own, `demo-night-shift` has them off and
     `demo-recipes` is a favourite. `demo-alone` has the user for its last owner.
-  - The lists behind a room's page have no answer but for the members: pinned,
-    starred and mentioning messages, files, discussions and a team's rooms are
-    a 404, also where the page offers them (`discussions` of `demo-mill`,
-    `team_channels` of `demo-crew`). A walk does not open them.
+  - The lists behind a room's page are short here (one discussion in
+    `demo-mill`, no room of the team `demo-crew`); the scene `search`, below,
+    has long ones.
   - A channel that was left is previewed and joined again; a private group is
     gone. The subscription stands in `remove` of `subscriptions.get`, the room
     is only missing in `rooms.get`. The sockets hear of the room with its new
@@ -7542,6 +7542,70 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
     when it comes: another client's change is
     `presence?user=maya&status=online`, which takes text and end away. The
     server's limit of five `users.setStatus` a minute is not kept.
+- **Searching and the lists against the mock** (`world/searching.rs`,
+  `world/query.rs`, `world/lists.rs`, `searched.rs`). In every scene with rows
+  `chat.search`, the methods `rocketchatSearch.getProvider` and
+  `rocketchatSearch.search`, `chat.getPinnedMessages`,
+  `chat.getStarredMessages`, `chat.getMentionedMessages`, `chat.getDiscussions`,
+  `channels.files`, `groups.files`, `im.files` and `teams.listRooms` answer and
+  refuse as Rocket.Chat 8.9 does, over what the rooms hold at that moment: a
+  pin, a star, a sent file and a removed message change them.
+  - The scene `search` stands on `details`; its rooms stand at the head of
+    `scenes.rs`. `demo-noticeboard` has 32 pinned, starred and mentioning
+    messages each, `demo-recipes` none of any; `demo-storehouse` 27 files of each
+    kind, four of them named oddly; `demo-forum` 30 discussions, five of them
+    joined; the team `demo-guild` 30 rooms, nine of them not joined and one
+    private.
+  - The words of the scene, which no other message has:
+
+    | Text | Found |
+    |---|---|
+    | `marrowick` | 66 messages of `demo-boathouse` |
+    | `copperwick` | 49 messages of 14 rooms: 30 of `demo-boathouse`, 6 of `demo-noticeboard`, 2 of the direct message `demo-dm-ines`, 1 each of the private `demo-storehouse`, the discussion `demo-forum-01`, the team `demo-guild` and eight of its rooms |
+    | `tindleby`, `quorley` | `demo-boathouse-h395` on the newest page, `demo-boathouse-h140` five pages back |
+    | `fennimore` | the reply `demo-boathouse-h382-r1` in the thread of `demo-boathouse-h382` |
+    | `pellowe`, `grindlow`, `larkspire`, `thrumble` | `demo-boathouse-h386` (edited), `-h391` (the user's), `-h388` (emoji and Hebrew), `-h370` (the end of over 1,000 characters) |
+    | `file-desc:sedgeling`, `file-title:ormolute` | `demo-boathouse-h376` and `-h379`: a file without a text |
+    | `dunmallow` | one room alone, `demo-guild-forge-12` |
+    | `wexcombe` | `demo-attic-h001`, in an encrypted room: the app asks nothing |
+    | `hazelwort` | two messages of `demo-lookout`, a channel the user only looks at; no search of every room has them |
+    | `ironquill` | `demo-strongroom`, which the user may not read |
+    | `zorrowby` | nowhere |
+
+  - The server finds no file by plain words, only by `file-title:` and
+    `file-desc:`, and knows neither `has:file` nor `in:` (the core reads `in:`
+    itself). Its pinned messages come oldest first. The provider's search of a
+    room that the user may not read, or with a pattern that the database cannot
+    run, is never answered. All this is so here too. The mock does not find a
+    word by its stem ("lantern" for "lanterns"), and of the patterns it runs only
+    letters, the dot and `[ab]`, each also with `?`, `*` or `+`, brackets `(…)`
+    around some of them, and the flags `i` and `s`; another one is a 400 that says
+    so. `/(?<=a+)b/` is one that the database cannot run (`InvalidArgument`),
+    `/[/` one that JavaScript cannot read (an empty page).
+  - What is typed over a room's files (`FilesQuery.text`) is such a pattern for
+    the database too, with the same limits: "photo (1)" finds `photo 1.jpg` and
+    not `photo (1).jpg`, "c++" every name with a `c`, and "(1" is refused
+    (`Other`), as on the server. "^a" and "[a-c]" the mock alone refuses.
+  - A removed message with replies stays as a row. It is in the starred list
+    still, with the type `rm` and no text, and in no other list; its file is in
+    none.
+  - A search of every room asks the 62 readable rooms of the scene one by one,
+    for more than a minute; `copperwick in:boathouse in:noticeboard` is short.
+    With `setting?key=Search.defaultProvider.GlobalSearchEnabled&value=true`,
+    set before the sign-in, one request answers for all. With
+    `key=Search.Provider&value=chatpalProvider`, as an older server may have it,
+    or while `answer?on=provider` fails, the app asks `chat.search`.
+    `key=Message_AlwaysSearchRegExp` makes every text a pattern.
+  - `answer?on=search` is about `chat.search` and the provider's search,
+    `provider` about its look-up; all eight are reads. `&rid=<rid>` with `search`,
+    `pinned`, `starred`, `mentioned`, `room-files` or `discussions` is about that
+    room alone and goes first: with `not-found` a room fails at once in a search
+    of every room, with `error` after its tries; `limit` makes the run wait
+    (`Waiting`) and go on by itself.
+  - `searches` lists every search that came in whole: `what` (`chat.search` or
+    `provider`), `rid` (`null` for one of every room), `offset`, `length` in
+    Unicode code points, `done` and `atMs`. The text stands in no list, and
+    `requests` leaves `searchText` out.
 - **Encryption against the mock** (`keys.rs`, `world/keys.rs`; the scenes `keys`
   and `keys-new`, their tables at the head of `scenes.rs`). In `keys` the server
   holds the user's pair and its backup, with the password

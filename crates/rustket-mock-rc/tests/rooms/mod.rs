@@ -16,9 +16,11 @@ mod details;
 mod files;
 mod finding;
 mod joining;
+mod lists;
 mod own;
 mod people;
 mod reading;
+mod searching;
 mod sending;
 mod threads;
 

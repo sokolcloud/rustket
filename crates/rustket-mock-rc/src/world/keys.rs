@@ -1145,7 +1145,7 @@ fn unsealed(parts: &[Raw]) -> String {
 }
 
 /// The sealed `content` beside the file of a `rooms.media`.
-fn content_of(parts: &[Raw]) -> Option<Value> {
+pub(super) fn content_of(parts: &[Raw]) -> Option<Value> {
     let part = parts.iter().find(|part| part.field == "content")?;
     let content: Value = serde_json::from_slice(part.bytes).ok()?;
     let sealed = content["ciphertext"].is_string() && content["algorithm"].is_string();

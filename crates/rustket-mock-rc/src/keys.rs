@@ -197,13 +197,14 @@ impl Scene {
         let file_key = FileKey::from_parts([n; 32], [n; 16]);
         let mut sealed = bytes.to_vec();
         file_key.apply(&mut sealed);
-        let file = File {
+        let mut file = File {
             name: sha256_hex(id.as_bytes()),
             id,
             rid: self.rid.into(),
             mime: "application/octet-stream".into(),
             content: Content::Sealed(Arc::new(sealed)),
             picture: None,
+            about: None,
         };
         merge(&mut m, &file.fields(None, None));
 
@@ -232,8 +233,13 @@ impl Scene {
         }
         let about = json!({"_id": file.id, "name": name, "type": mime, "size": size,
                            "format": format});
+        let [key, hashes] = ["encryption", "hashes"].map(|name| a[name].clone());
         let payload = json!({"msg": caption, "attachments": [a], "files": [about], "file": about});
         seal(&mut m, &self.key, &payload)?;
+        // `FileMetadata` of the client.
+        let about = json!({"type": mime, "typeGroup": group, "name": name,
+                           "encryption": key, "hashes": hashes});
+        file.about = Some(self.key.encrypt_json(&about)?.to_json());
         self.messages.push(m);
         self.files.push(file);
         Ok(())

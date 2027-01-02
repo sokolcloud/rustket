@@ -69,6 +69,8 @@ pub struct File {
     pub content: Content,
     /// What the server read in a picture: its format and sides.
     pub picture: Option<(&'static str, (u32, u32))>,
+    /// The sealed name and type of an encrypted one.
+    pub about: Option<Value>,
 }
 
 /// The picture shown in place of a larger one.
@@ -79,6 +81,22 @@ pub struct Thumb {
 }
 
 impl File {
+    /// The format and sides of a picture are those of its bytes.
+    pub fn new(id: &str, rid: &str, name: &str, mime: &str, content: Content) -> Self {
+        Self {
+            id: id.into(),
+            rid: rid.into(),
+            name: name.into(),
+            mime: mime.into(),
+            picture: match &content {
+                Content::Whole(bytes) | Content::Padded(bytes, _) => picture(bytes),
+                _ => None,
+            },
+            content,
+            about: None,
+        }
+    }
+
     /// The thumbnail that the server makes for a picture (`createImageThumbnail`
     /// of `FileUpload.ts`), with the bytes `content`.
     pub fn thumb(&self, content: Content) -> Option<Thumb> {
@@ -246,6 +264,18 @@ macro_rules! asset {
     };
 }
 
+/// A file of each kind, for the rooms of another scene: the extension, the type
+/// and the bytes. The picture is too small for a thumbnail.
+pub fn samples() -> [(&'static str, &'static str, Content); 5] {
+    [
+        ("jpg", "image/jpeg", asset!("cup-blue.jpg")),
+        ("mp4", "video/mp4", asset!("ball.mp4")),
+        ("mp3", "audio/mpeg", asset!("bell.mp3")),
+        ("txt", "text/plain", asset!("notes.txt")),
+        ("pdf", "application/pdf", asset!("plan.pdf")),
+    ]
+}
+
 /// The rooms and the files in them.
 struct Scene {
     files: Vec<File>,
@@ -289,17 +319,8 @@ impl Scene {
     /// The fields of the message `word` with this file, which the server has
     /// from now on.
     fn file(&mut self, word: &str, name: &str, mime: &str, content: Content, odd: Odd) -> Value {
-        let mut file = File {
-            id: format!("{}-{word}", self.rid),
-            rid: self.rid.into(),
-            name: name.into(),
-            mime: mime.into(),
-            picture: match &content {
-                Content::Whole(bytes) | Content::Padded(bytes, _) => picture(bytes),
-                _ => None,
-            },
-            content,
-        };
+        let id = format!("{}-{word}", self.rid);
+        let mut file = File::new(&id, self.rid, name, mime, content);
         if let Some(sides) = odd.sides {
             let format = file.picture.map_or("", |(format, _)| format);
             file.picture = sides.map(|sides| (format, sides));
@@ -590,7 +611,7 @@ impl Scene {
 }
 
 /// 300 characters, with a separator and one that turns the text around.
-fn long_name() -> String {
+pub fn long_name() -> String {
     let words = "the long shelf by the window ".repeat(11);
     let start = "plans/\u{202e}";
     let room = 300 - start.chars().count() - ".pdf".len();

@@ -471,6 +471,9 @@ fn a_file_sent_arrives_once_with_its_picture() {
     assert_eq!(reply.tmid.as_deref(), Some(tmid));
     // The room shows the first file still once, and not the reply.
     arrived(&room, &before, 1);
+    // The smaller picture that the server made is not in the list of its files.
+    let listed = Raw::new(&url).ok(&format!("channels.files?roomId={INBOX}&name=home"));
+    assert_eq!(listed["total"], 1);
 
     let all = p.uploads(id);
     assert_eq!(all.len(), 2);
@@ -526,7 +529,7 @@ fn a_file_sent_arrives_once_with_its_picture() {
 }
 
 /// The body of a form with one file.
-fn form(name: &str, mime: &str, text: &str) -> String {
+pub fn form(name: &str, mime: &str, text: &str) -> String {
     format!(
         "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
          Content-Type: {mime}\r\n\r\n{text}\r\n--b--\r\n"
@@ -534,7 +537,7 @@ fn form(name: &str, mime: &str, text: &str) -> String {
 }
 
 impl Raw {
-    fn media(&self, rid: &str, body: &str) -> (u16, Value) {
+    pub fn media(&self, rid: &str, body: &str) -> (u16, Value) {
         self.try_media(rid, body).unwrap()
     }
 

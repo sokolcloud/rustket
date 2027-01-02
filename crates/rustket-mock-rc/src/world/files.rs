@@ -466,6 +466,7 @@ impl State {
             picture: picture.filter(|_| kinds.contains(&mime.as_str())),
             mime,
             content: Content::Sent(Arc::new(part.bytes.to_vec())),
+            about: keys::content_of(&all).filter(|_| sealed),
         };
         let answer = json!({"file": {"_id": file.id, "url": file.address()}, "success": true});
         let mut entries = self.uploads.iter_mut();

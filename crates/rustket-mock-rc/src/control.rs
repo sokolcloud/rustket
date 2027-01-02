@@ -66,7 +66,7 @@ pub fn start() -> MockRc {
         let requests = s.mock.requests();
         let rows = requests
             .iter()
-            .map(|r| json!({"method": r.method, "path": r.path, "query": r.query}));
+            .map(|r| json!({"method": r.method, "path": r.path, "query": without_text(r)}));
         Ok(rows.collect())
     });
     on_server(&control, &servers, "GET", "sockets", |s, _| {
@@ -107,13 +107,15 @@ pub fn start() -> MockRc {
              unread, follow, people, roles, member, role, mute, remove, ignore, block, \
              create, hide, report, file, media, confirm, fetch-keys, save-keys, reset-keys, \
              room-keys, suggest, find, directory, name, join, new-room, favorite, leave, \
-             notify, status or statuses",
+             notify, status, statuses, search, provider, pinned, starred, mentioned, \
+             room-files, discussions or team-rooms",
         )?;
         let how = How::named(&param("how")).ok_or(
             "how must be ok, hold, cut, not-found, error or limit, for a write, people and roles \
              lost or refused too",
         )?;
-        s.answers.set(on, how)?;
+        let rid = r.query_param("rid").filter(|rid| !rid.is_empty());
+        s.answers.set(on, rid, how)?;
         Ok(json!({}))
     });
     on_server(&control, &servers, "POST", "port", |s, r| {
@@ -171,6 +173,21 @@ pub fn start() -> MockRc {
                 // No public setting: the app hears nothing.
                 return Ok(json!({}));
             }
+            "Search.Provider" => {
+                if !matches!(value.as_str(), "defaultProvider" | "chatpalProvider") {
+                    return Err("value must be defaultProvider or chatpalProvider");
+                }
+                json!(value)
+            }
+            "Search.defaultProvider.GlobalSearchEnabled" | "Message_AlwaysSearchRegExp" => {
+                let on = value.parse::<bool>();
+                let on = on.map_err(|_| "value must be true or false")?;
+                let world = s.world.as_ref();
+                let world = world.ok_or("this scene has no rows of its own")?;
+                world.set_search(&key, on);
+                // No public settings either.
+                return Ok(json!({}));
+            }
             _ => return Err("key must be a setting that --help names"),
         };
         s.mock.set_setting(&key, value.clone());
@@ -185,7 +202,7 @@ pub fn start() -> MockRc {
     on_server(&control, &servers, "POST", "pushServer", |s, r| {
         s.push.set_server(r)
     });
-    let lists: [(&str, List); 11] = [
+    let lists: [(&str, List); 12] = [
         ("reads", World::reads),
         ("sent", World::sent),
         ("changes", World::changes),
@@ -197,6 +214,7 @@ pub fn start() -> MockRc {
         ("joins", World::joins),
         ("made", World::made_rooms),
         ("writes", World::writes),
+        ("searches", World::searches),
     ];
     for (name, list) in lists {
         on_server(&control, &servers, "GET", name, move |s, _| {
@@ -251,4 +269,14 @@ fn on_server(
             Err(error) => Reply::json(400, json!({"error": error})),
         }
     });
+}
+
+/// The query of a request as it came, but for the text of a search.
+fn without_text(r: &Request) -> String {
+    if r.path != "/api/v1/chat.search" {
+        return r.query.clone();
+    }
+    let all = r.query.split('&');
+    let all = all.filter(|pair| !pair.starts_with("searchText="));
+    all.collect::<Vec<_>>().join("&")
 }

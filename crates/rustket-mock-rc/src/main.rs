@@ -23,6 +23,7 @@ mod push;
 mod reading;
 mod rows;
 mod scenes;
+mod searched;
 mod services;
 mod threaded;
 mod world;
@@ -117,6 +118,18 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              notify     rooms.saveNotification
              status     users.setStatus
              statuses   custom-user-status.list, the workspace's own statuses
+             search     chat.search, and rocketchatSearch.search of the provider, which the
+                        app asks when it searches every room
+             provider   rocketchatSearch.getProvider; while it fails the app asks
+                        chat.search
+             pinned     chat.getPinnedMessages
+             starred    chat.getStarredMessages
+             mentioned  chat.getMentionedMessages
+             room-files channels.files, groups.files and im.files
+             discussions chat.getDiscussions
+             team-rooms teams.listRooms
+                        &rid=<rid> with one of these but provider and team-rooms: only the
+                        requests about this room, before what is set for all
         how  ok         as the scene does; also lets go what is held. For the writes (send,
                         the changes, member and its five, create, hide, report, media,
                         confirm, save-keys, reset-keys, room-keys, join, new-room,
@@ -226,6 +239,15 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        when it was not said, and length the UTF-16 units of
                                        the text, never the text. rid: null for a status.
                                        done: false for one cut, failed, limited or refused
+    GET  /__mock/searches?id=1         every chat.search and rocketchatSearch.search that
+                                       came in whole, in order: {\"searches\":[{\"what\",
+                                       \"rid\",\"offset\",\"length\",\"done\",\"atMs\"}]}. what:
+                                       chat.search or provider; rid: null for a search of
+                                       every room at once; offset: 0 for the provider's;
+                                       length: the Unicode code points of the text, which
+                                       stands nowhere, not in requests either. done: false
+                                       for one cut, failed, limited or refused, and for one
+                                       that the server never answers
     GET  /__mock/uploads?id=1          every rooms.media that came in whole with a file, in
                                        order, and what its confirm said: {\"uploads\":[{
                                        \"rid\",\"file\",\"size\",\"sha256\",
@@ -302,6 +324,19 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
               E2E_Allow_Unencrypted_Messages               true: a readable text is taken in
                                                            an encrypted room
               E2E_Enable_Encrypt_Files                     false: a sealed file is refused
+              Search.defaultProvider.GlobalSearchEnabled   true: the provider searches every
+                                                           room with one request; false, as
+                                                           from the start: room by room. The
+                                                           app hears nothing of it and asks
+                                                           once a session: set it before
+                                                           the sign-in
+              Message_AlwaysSearchRegExp                   true: every text is a pattern. The
+                                                           app hears nothing of it
+              Search.Provider                              defaultProvider or
+                                                           chatpalProvider, as older servers
+                                                           have it: the app then asks
+                                                           chat.search. Before the sign-in,
+                                                           too
     GET  /__mock/pushTokens?id=1       the devices' push tokens the server holds, the oldest
                                        registration first: {\"tokens\":[{\"user\",\"app\",
                                        \"kind\",\"token\"}]}. kind: apn or gcm; token: its first
@@ -321,7 +356,7 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
 
 The next controls, rooms to factor, change what the server holds and tell the live
 sockets. They, reads, sent, changes, members, reports, uploads, downloads, plain, joins, made,
-writes and echo work in the scenes with rows of their own: all but \"fixtures\" and
+writes, searches and echo work in the scenes with rows of their own: all but \"fixtures\" and
 \"wrong-password\"; keys, roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
@@ -335,8 +370,8 @@ writes and echo work in the scenes with rows of their own: all but \"fixtures\" 
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
                                        (refused in \"reading\", \"changes\", \"threads\",
-                                       \"people\", \"find\", \"files\", \"details\", \"keys\",
-                                       \"keys-new\" and \"many-messages\", which have a clock of their own)
+                                       \"people\", \"find\", \"files\", \"details\", \"search\",
+                                       \"keys\", \"keys-new\" and \"many-messages\", which have a clock of their own)
                                        In a room whose key the mock has, message, reply and
                                        edit seal the text; &plain=1 sends it readable
     POST /__mock/rooms?id=1&do=reply&rid=<rid>&tmid=<message id>&from=<username>&text=<text>
@@ -465,6 +500,21 @@ writes and echo work in the scenes with rows of their own: all but \"fixtures\" 
 The password of the encryption keys in \"keys\" is: interop pass phrase words here
 The join code of the channel \"greenhouse\" in \"find\" is: tulip-42
 
+The words to search for in \"search\" (src/scenes.rs has the rooms):
+    marrowick     66 messages of demo-boathouse
+    copperwick    49 messages of 14 rooms: 30 of demo-boathouse, 6 of demo-noticeboard, 2 of
+                  demo-dm-ines, 1 each of demo-storehouse, demo-forum-01, demo-guild and the
+                  team's rooms 01 to 08
+    tindleby      demo-boathouse-h395, on the newest page; quorley: h140, five pages back
+    fennimore     the reply h382-r1 in the thread of h382
+    pellowe       h386, edited; grindlow: h391, Maya's own; larkspire: h388, with emoji and
+                  Hebrew; thrumble: h370, at the end of a text of over 1,000 characters
+    file-desc:sedgeling, file-title:ormolute    h376 and h379, each a file without a text
+    dunmallow     one room alone, demo-guild-forge-12
+    wexcombe      demo-attic-h001, the readable message of an encrypted room
+    hazelwort     2 messages of demo-lookout, a channel that Maya only looks at
+    ironquill     demo-strongroom, which she may not read; zorrowby: nowhere
+
 Scenes: src/scenes.rs says what each one holds; a start with an unknown name lists them.
 Those whose name starts with \"services\" have login services, and the server has web pages
 to sign in on: the web app at /home?loginClient=desktop and a page for each service. They
@@ -472,7 +522,8 @@ are plain HTML that a real browser can run; the texts of their links are in src/
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
 messages of \"reading\", \"changes\", \"threads\", \"people\", \"find\", \"files\", \"details\",
-\"keys\" and \"keys-new\" (example.com and example.org), and the rooms of \"details\".
+\"search\", \"keys\" and \"keys-new\" (example.com and example.org), and the rooms of \"details\"
+and \"search\".
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

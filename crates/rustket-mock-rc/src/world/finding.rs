@@ -85,7 +85,7 @@ fn called(room: &Value, part: &str) -> bool {
 
 /// The order of a field: nothing first, as in the database. Names go by their
 /// bytes: capitals before small letters.
-fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
+pub(super) fn order(a: &Value, b: &Value) -> std::cmp::Ordering {
     let text = a.as_str().cmp(&b.as_str());
     text.then(a.as_u64().cmp(&b.as_u64()))
 }
@@ -505,7 +505,7 @@ impl State {
     }
 
     /// The main room of a team.
-    fn team(&self, id: &Value) -> Option<&Row> {
+    pub(super) fn team(&self, id: &Value) -> Option<&Row> {
         let mut all = self.rows.iter();
         all.find(|row| row.room["teamId"] == *id && row.room["teamMain"] == true)
     }
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(found()["lastMessage"]["msg"], "Hello");
     }
 
-    /// No scene has a private team that Maya is not in.
+    /// Only `search` has a private team that Maya is not in, without rooms.
     #[test]
     fn the_directory_hides_a_private_team_and_its_channels() {
         let directory = |team: Row| {

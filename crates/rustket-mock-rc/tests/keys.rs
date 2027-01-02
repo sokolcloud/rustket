@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use rocketchat::e2e::{FileKey, RoomKey, RoomKeyAlg};
 use rustket_ffi::{
     AccountPhase, Asset, AttachmentContent, CredentialFactor, Delivery, DownloadedFile,
-    EncryptedBody, EncryptedMark, EncryptedReason, Encryption, FfiError, FileOptions, FileToSend,
-    MessageBody, MessageRow, Refusal, RichText, Room, RoomClosedReason, RoomKeyState, RoomObserver,
-    RoomTarget, SendOptions, SignedOutReason, TimelineSnapshot, UploadRow,
+    EncryptedBody, EncryptedMark, EncryptedReason, Encryption, FfiError, FileKind, FileOptions,
+    FileToSend, FilesQuery, MessageBody, MessageRow, Refusal, RichText, Room, RoomClosedReason,
+    RoomKeyState, RoomObserver, RoomTarget, SendOptions, SignedOutReason, TimelineSnapshot,
+    UploadRow,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -527,6 +528,32 @@ fn form(name: &str, mime: &str, text: &str) -> String {
         "--xy\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
          Content-Type: {mime}\r\n\r\n{text}\r\n--xy--\r\n"
     )
+}
+
+/// The names stand in the sealed `content` of each file alone.
+#[test]
+fn the_files_of_an_encrypted_room_are_listed_with_their_names() {
+    let s = Set::unlocked();
+    let party = s.app.open(PARTY);
+    let raw = s.get(&format!("groups.files?roomId={PARTY}"));
+    let raw = raw["files"].as_array().unwrap();
+    assert!(raw.iter().all(|f| f["content"]["ciphertext"].is_string()));
+    assert!(raw.iter().all(|f| f["type"] == "application/octet-stream"));
+    let query = FilesQuery {
+        kind: FileKind::All,
+        text: String::new(),
+        offset: 0,
+    };
+    let rows = on_app(async move { party.files(query).await })
+        .unwrap()
+        .rows;
+    assert_eq!(rows.len(), raw.len());
+    let cup = rows.iter().find(|f| f.name == "blue cup.jpg").unwrap();
+    let bytes = s.app.asset(cup.url.clone()).unwrap().bytes;
+    assert_eq!(bytes, CUP);
+    // A sealed text is found by nothing.
+    let found = s.get(&format!("chat.search?roomId={PARTY}&searchText=cake"));
+    assert_eq!(found["messages"], json!([]));
 }
 
 #[test]
