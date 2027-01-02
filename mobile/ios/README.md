@@ -145,9 +145,9 @@ Rules:
 - `LeaveGuard` stands before every sign-out and removal. Both delete an encryption password that was
   not saved yet, so the core is asked first (5 s at most); a yes, an error and no answer give the
   warning. A question about a workspace that is no longer on screen goes away. Files that were not sent are named beside
-  messages and drafts, also those that only stand in a sheet. A yes within the first 0.8 s closes the question and nobody
-  leaves (`LeaveDialogs`): at the largest text it can lie where the button is that has asked, and the second of two quick
-  taps would delete all this unread.
+  messages and drafts, also those that only stand in a sheet. A yes within the first 0.8 s that the question is in sight closes it
+  and nobody leaves (`LeaveDialogs`): at the largest text it can lie where the button is that has asked, and the second of
+  two quick taps would delete all this unread.
 - A link to a room of a workspace whose sign-out is under way waits: what is typed there would go with it. It is dropped
   when the workspace is signed out, and opens its room when it is not. A tap on a row opens the room all the same.
 - A removal runs to its end whatever the screen does and has a screen of its own meanwhile; then the

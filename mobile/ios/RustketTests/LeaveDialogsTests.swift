@@ -41,12 +41,15 @@ final class LeaveDialogsTests: XCTestCase {
         func stop() { link?.invalidate() }
 
         var last: Words? { alerts.last?.words.last }
+        /// Told of the alert at each frame.
+        var sees: (UIAlertController) -> Void = { _ in }
 
         private(set) var frames = 0
 
         @objc private func look() {
             frames += 1
             guard let alert = shown else { return }
+            sees(alert)
             let words = Words(title: alert.title ?? "", message: alert.message ?? "")
             if alerts.last?.alert !== alert { alerts.append((alert, [])) }
             if alerts[alerts.count - 1].words.last != words { alerts[alerts.count - 1].words.append(words) }
@@ -220,6 +223,44 @@ final class LeaveDialogsTests: XCTestCase {
             XCTAssertEqual(app.accounts.count, 1, what)
             try await end()
         }
+    }
+
+    /// The rest begins when the question can be seen, which on a slow phone is later than it was asked. After it the yes
+    /// is one.
+    func testTheRestBeginsInSight() async throws {
+        let clock = stopRests()
+        try await start([], waits: true, early: QuestionGate.delay)
+        var isComing = false
+        watch.sees = { alert in
+            guard alert.isBeingPresented, !isComing else { return }
+            isComing = true
+            clock.advance(by: .seconds(10))
+        }
+        /// Whether the yes was one.
+        func answer(_ number: Int, after rest: Duration) async throws -> Bool {
+            app.leave.ask(.signOut, serverId: "a")
+            try await waitUntil("alert \(number)") {
+                self.watch.alerts.count == number && self.watch.shown?.isBeingPresented == false
+            }
+            try await frames("alert \(number) at rest")
+            clock.advance(by: rest)
+            try tap(L10n.e2e_sign_out_anyway)
+            try await waitUntil("alert \(number) goes") { self.app.leave.ask == nil && self.watch.shown == nil }
+            // The sign-out begins a moment after the yes.
+            try await frames("what follows alert \(number)")
+            return app.accounts[0].signingOut || account.calls.contains("logout")
+        }
+        func frames(_ what: String) async throws {
+            let frames = watch.frames
+            try await waitUntil(what) { self.watch.frames > frames + 30 }
+        }
+        let wasTooEarly = try await !answer(1, after: .zero)
+        XCTAssertTrue(isComing, "nobody saw it come")
+        XCTAssertTrue(wasTooEarly, "the time before it was in sight counts")
+        // The app may have seen it only after the clock went on: then it is asked once more.
+        var hasLeft = !wasTooEarly
+        for number in 2...5 where !hasLeft { hasLeft = try await answer(number, after: QuestionGate.delay) }
+        try await waitUntil("signed out") { self.account.calls.contains("logout") }
     }
 
     /// A password that the person can be shown has a button of its own, which signs nobody out.

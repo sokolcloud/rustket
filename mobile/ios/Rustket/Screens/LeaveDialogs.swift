@@ -1,11 +1,12 @@
 import RustketCore
 import RustketKit
 import SwiftUI
+import UIKit
 
 /// The questions of `LeaveGuard` over every screen, before a sign-out or a removal.
 struct LeaveDialogs: ViewModifier {
     let app: AppModel
-    /// So long after a question has come its yes is a tap that was meant for what has asked it.
+    /// So long after a question has come in sight its yes is a tap that was meant for what has asked it.
     var early = QuestionGate.delay
 
     @Environment(\.texts) private var texts
@@ -85,12 +86,14 @@ private struct LeaveAlert: ViewModifier {
 
     @Environment(\.texts) private var texts
     @State private var last: LeaveQuestion?
-    @State private var cameAt: ContinuousClock.Instant?
+    /// Nil: it cannot be seen yet.
+    @State private var seenAt: ContinuousClock.Instant?
 
     /// The yes deletes what nobody can bring back, and it can lie where the button is that has asked: nobody leaves by
     /// the second of two quick taps. The alert goes with it, as with every tap on one of its buttons.
     private func agreed() {
-        if let cameAt, cameAt.duration(to: .now) < early { stay() } else { go() }
+        let seen = seenAt?.duration(to: RestClock.now()) ?? .zero
+        if seen < early { stay() } else { go() }
     }
 
     func body(content: Content) -> some View {
@@ -113,7 +116,34 @@ private struct LeaveAlert: ViewModifier {
                 Text(verbatim: $0.message)
             }
             .onChange(of: question, initial: true) { _, new in
-                if let new { (last, cameAt) = (new, .now) }
+                if let new { (last, seenAt) = (new, nil) }
+            }
+            .task(id: question) {
+                guard let question else { return }
+                await Self.sight(of: question.title)
+                if !Task.isCancelled { seenAt = RestClock.now() }
+            }
+    }
+
+    /// Until the alert with this title has come to rest. On a slow phone that is long after it was asked for. Should a
+    /// system show it in another way, the rest begins after 3 s all the same, and then the yes works.
+    private static func sight(of title: String) async {
+        let end = ContinuousClock.now + .seconds(3)
+        while !isInSight(title), ContinuousClock.now < end {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        }
+    }
+
+    private static func isInSight(_ title: String) -> Bool {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .compactMap(\.rootViewController)
+            .flatMap(\.presentedOver)
+            .contains { page in
+                guard let alert = page as? UIAlertController, alert.title == title else { return false }
+                return alert.viewIfLoaded?.window != nil && !alert.isBeingPresented && !alert.isBeingDismissed
             }
     }
 }

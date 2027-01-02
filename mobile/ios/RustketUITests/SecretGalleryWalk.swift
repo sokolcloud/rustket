@@ -54,11 +54,26 @@ final class SecretGalleryWalk: WalkCase {
         try await walk.shootWriting("\(name)lock-04-lines", holds: said.lines)
         try await walk.leaveApp(server)
         try await walk.mock.fetchKeys(server, how: .hold)
+        let sent = Date()
         walk.app.activate()
         try await walk.needHeld(said.lines)
-        try await walk.shootWriting("\(name)lock-05-held", holds: said.lines)
+        let isHeld = { walk.field.exists && walk.element("composer.line").exists }
+        if try await walk.isUnderWay("\(name)lock-05-held", since: sent, isHeld) {
+            // The app gives the keys up after 60 s, and an audit can take as long on a slow machine.
+            let isLate = Date().timeIntervalSince(sent) > 15
+            if isLate { try walk.note("\(name)lock-05-held", "too slow", "no audit while the keys are held") }
+            try await walk.shootWriting("\(name)lock-05-held", holds: said.lines, audited: isLate)
+        }
         try await walk.mock.fetchKeys(server, how: .ok)
         try await walk.need("that the keys load is still said") { !walk.element("composer.line").exists }
+        // With the sentence in place of the field the keyboard goes.
+        if walk.keyboard == nil {
+            guard Date().timeIntervalSince(sent) > 50 else {
+                throw walk.stuck("the keyboard went while the keys loaded")
+            }
+            try walk.note("\(name)lock-05-held", "too slow", "the app gave the keys up, and the keyboard with them")
+            try await walk.openField()
+        }
         try await walk.emptyField()
         try await walk.closeKeyboardByButton()
         if walk.isLargest {
