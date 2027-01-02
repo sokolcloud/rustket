@@ -87,8 +87,26 @@ final class ComposerLineTests: XCTestCase {
     func testARoomWhoseEncryptionIsOffAsks() async {
         for isLocked in [false, true] {
             XCTAssertEqual(line(.askUnencrypted(why: .roomOff, keyLocked: isLocked)), .question(.roomOff))
-            for why in [UnencryptedReason.serverOff, .noKey] {
-                XCTAssertEqual(line(.askUnencrypted(why: why, keyLocked: isLocked)), Self.notYet)
+            XCTAssertEqual(line(.askUnencrypted(why: .serverOff, keyLocked: isLocked)), Self.notYet)
+        }
+    }
+
+    /// Also where the server would take readable text one can write there, with the key: the line says how it comes.
+    func testARoomWithoutItsKeySaysWhatItWaitsFor() async {
+        let asks = Encryption.passphraseNeeded(lastWrong: false)
+        for encrypted in [false, true] {
+            let cases: [(Bool, LocalizedText, EncryptionPage?)] = [
+                (true, L10n.e2e_composer_locked, .unlock), (false, L10n.e2e_composer_waiting, nil),
+            ]
+            for (isLocked, why, opens) in cases {
+                let header = Records.header(
+                    send: .askUnencrypted(why: .noKey, keyLocked: isLocked), encrypted: encrypted,
+                    sending: .notEncrypted)
+                XCTAssertEqual(ComposerLine.of(header), .closed(why))
+                XCTAssertEqual(ComposerLine.ofRows(header), .closed(why))
+                XCTAssertTrue(ComposerLine.isClosedByKeys(header) && ComposerLine.refusesPlainText(header))
+                XCTAssertEqual(ComposerLine.opens(header, asks), opens)
+                XCTAssertNil(ComposerLine.opens(header, .ready))
             }
         }
     }

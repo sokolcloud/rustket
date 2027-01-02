@@ -183,11 +183,15 @@ final class KeysFlowTests: WritingFlowTestCase {
         try await unlock()
     }
 
-    /// Such a room has neither strip nor panel, and no key beside its name.
+    /// Such a room has neither strip nor panel, and no key beside its name. The line in place of the field leads to the
+    /// password, also while the keys load.
     func testAReturnWhereTheServerAllowsReadableText() async throws {
         try await enterParty(allowsReadable: true)
         try await waitUntil("no key beside the name", timeout: 30) { look?.marks.isEmpty == true }
         XCTAssertNil(room.header?.encryption.body)
+        XCTAssertEqual(room.newest?.header.send, .askUnencrypted(why: .noKey, keyLocked: true))
+        XCTAssertEqual(look?.line, .closed(L10n.e2e_composer_locked))
+        XCTAssertEqual(look?.opens, .unlock)
         try await heldReturn { XCTAssertEqual(self.placeholder("last")?.unlock, Self.button, $0) }
         try await waitUntil("taken", timeout: 30) { room.newest?.header.encryption.key == .locked }
         XCTAssertEqual(look?.marks, [])

@@ -58,13 +58,12 @@ final class DrawnLine {
         } else if line == .field || line == .held, ComposerLine.isClosedByKeys(header) {
             if line == .field, isHeldOpen != (old.1 != .encrypted) { isHeldOpen.toggle() }
             closing = (next, closing?.at ?? clock.now() + Self.patience)
-            staysClosed = header.send != .encryptionRequired(block: .locked)
+            staysClosed = header.send.keyBlock != .locked
             shows(.held)
         } else {
             (closing, heldSince) = (nil, nil)
             if isHeldOpen { isHeldOpen = false }
-            staysClosed =
-                ComposerLine.isClosedByKeys(header) && header.send != .encryptionRequired(block: .locked)
+            staysClosed = ComposerLine.isClosedByKeys(header) && header.send.keyBlock != .locked
             shows(next)
         }
         look()

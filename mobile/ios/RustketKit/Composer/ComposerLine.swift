@@ -23,6 +23,8 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
         case .encryptionRequired(.keysLoading): return .held
         case .encryptionRequired: return closed(by: header.send)
         case .askUnencrypted(.roomOff, _) where !header.encryption.encrypted: return .question(.roomOff)
+        case .askUnencrypted(.noKey, _):
+            return header.send.keyBlock.map { closed(by: .encryptionRequired(block: $0)) } ?? .unknown
         // Readable text in an encrypted room: nothing here asks for it yet.
         case .askUnencrypted: return .closed(L10n.mobile_room_no_encrypted_writing)
         case .allowed where header.encryption.sending == .notEncrypted:
@@ -113,6 +115,18 @@ public enum ComposerLine: Equatable, Sendable, Unprinted {
     }
 }
 
+extension SendAvailability {
+    /// What the encryption waits for before anybody can write. Also where the server would take readable text in place
+    /// of the key that is missing: nothing here asks for that yet, and with the key one can write.
+    var keyBlock: EncryptionBlock? {
+        switch self {
+        case .encryptionRequired(let block): block
+        case .askUnencrypted(.noKey, let keyLocked): keyLocked ? .locked : .waitingKeys
+        default: nil
+        }
+    }
+}
+
 /// The one sentence beside what was typed: over the field, or with a text that stands there without one.
 public struct ComposerNote: Equatable, Sendable, Unprinted {
     /// The first one that applies stands: what somebody has to act on goes before what only informs.
@@ -184,8 +198,7 @@ public struct ComposerNote: Equatable, Sendable, Unprinted {
 extension ComposerLine {
     /// What a tap on the line opens, `state` being that of the account's keys. Nil: nothing.
     public static func opens(_ header: RoomHeader?, _ state: Encryption) -> EncryptionPage? {
-        guard let header, case .encryptionRequired(let block) = header.send else { return nil }
-        return EncryptionRules.opens(block, in: state)
+        header?.send.keyBlock.flatMap { EncryptionRules.opens($0, in: state) }
     }
 
     @MainActor
