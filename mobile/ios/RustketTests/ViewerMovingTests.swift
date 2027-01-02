@@ -47,7 +47,7 @@ final class ViewerMovingTests: ViewerTestCase {
     // The player
 
     func testItPlaysInOrderAndGoesOnWhereItStood() async throws {
-        let player = try player(Self.gif(5))
+        let player = try player(Self.gif(5, seconds: 0.06))
         var seen: [Int?] = []
         var times: [CFTimeInterval] = []
         player.show = {
@@ -67,8 +67,9 @@ final class ViewerMovingTests: ViewerTestCase {
         XCTAssertEqual(seen, (0..<seen.count).map { $0 % 5 })
         XCTAssertLessThanOrEqual(player.mostReady, MovingPlayer.ahead)
         XCTAssertGreaterThan(player.mostReady, 0)
-        // Not faster than the file says.
-        XCTAssertGreaterThan(times[10] - times[0], 0.25)
+        // Not faster than the file says: 0.6 s, of which the player may catch up 0.05 and a slow machine may tell the
+        // first frame late. One frame at each refresh of the screen would take 0.17.
+        XCTAssertGreaterThan(times[10] - times[0], 0.4)
     }
 
     func testItRunsAsOftenAsItsFileSays() async throws {
