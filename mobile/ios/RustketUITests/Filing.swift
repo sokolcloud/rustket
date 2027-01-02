@@ -41,12 +41,10 @@ extension Walk {
         }
     }
 
-    /// The system's page for documents: its first button.
+    /// By the button of the system's page for documents, looked for anew each time.
     func closeDocument() async throws {
-        let close = documentClose
-        try await need(close, "the button that closes a document")
-        try await restingFrame(of: close, "the button that closes a document")
         for round in 1...3 {
+            let close = try await documentClose()
             if close.exists { close.tap() }
             if try await wait(10, { !filePage.exists }) {
                 try await needPageRest()
@@ -57,9 +55,17 @@ extension Walk {
         try await needNoFilePage("after its button")
     }
 
-    private var documentClose: XCUIElement {
+    /// The bar also has the document's name, a button that opens a menu, and on a slow machine it is there first.
+    private func documentClose() async throws -> XCUIElement {
         let known = app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].firstMatch
-        return known.exists ? known : filePage.navigationBars.buttons.firstMatch
+        let others = filePage.navigationBars.buttons.matching(NSPredicate(format: "NOT label ENDSWITH 'Actions Menu'"))
+        let isKnown = try await wait(20) { known.exists || !filePage.exists }
+        let close = isKnown ? known : others.firstMatch
+        guard filePage.exists else { return close }
+        if !isKnown { try note("a document", "no known button", "the first one of its bar is taken") }
+        try await need("no button that closes a document") { close.exists || !filePage.exists }
+        if close.exists { try await restingFrame(of: close, "the button that closes a document") }
+        return close
     }
 
     /// The player's buttons go by themselves: a tap brings them back.

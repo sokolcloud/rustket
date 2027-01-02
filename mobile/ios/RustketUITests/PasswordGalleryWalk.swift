@@ -109,15 +109,33 @@ final class PasswordGalleryWalk: WalkCase {
         XCTAssertGreaterThanOrEqual(both.height, 40, "the yes is not where the button is")
         let place = walk.app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: both.midX, dy: both.midY))
+        // One event: the second is as quick as a person's. It comes before the question, or is no answer to it.
+        place.doubleTap()
+        try await closeQuestion(walk)
+        XCTAssertTrue(button.exists, "signed out by the second of two quick taps")
+        // Each waits for the app to rest: the second lies on the question.
+        let began = Date()
         place.tap()
         place.tap()
-        try await Task.sleep(for: .seconds(2))
-        XCTAssertFalse(walk.app.alerts.firstMatch.exists, "the second tap came too late to answer")
-        XCTAssertTrue(walk.button("home.signOut").exists, "signed out by the second tap")
+        let apart = Date().timeIntervalSince(began)
+        try await closeQuestion(walk)
+        if !button.exists {
+            // At most so far apart. Whoever waits for that long has seen the question.
+            guard apart > 0.8 else { throw walk.stuck("signed out by the second tap") }
+            return try walk.note("home.signOut", "too slow", "the second tap came up to \(Int(apart * 1000)) ms later")
+        }
         try await walk.shoot("save-10-not-signed-out")
         try await walk.goBack()
         try await walk.need(walk.button("rooms.keys.act"), "the password is gone")
         try await walk.expectNothingPlain(server)
+    }
+
+    /// The question may have come and gone, or still come.
+    @MainActor
+    private func closeQuestion(_ walk: Walk) async throws {
+        guard try await walk.wait(5, { walk.app.alerts.firstMatch.exists }) else { return }
+        try await walk.answer("app.cancel")
+        try await walk.needNoAlert()
     }
 
     /// Thai has the tallest lines.
