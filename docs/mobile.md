@@ -9426,6 +9426,7 @@ rule changes, change the table and both rules.
 | `find.json` | The room list's search and the bar of a room not joined, in Kotlin (`FindRules`, `SearchLines`, `JoinRules`) | `FindTableTest`; written for the iPhone's Kit tests as well |
 | `room-page.json` | A room's page: its entries, actions, marks and the addresses in its texts, in Kotlin (`DetailsRules`) | `RoomPageTableTest`; written for the iPhone's Kit tests as well |
 | `writes.json` | Whether a write that failed may have happened, in Kotlin (`DetailsRules`, `NotifyRules`, `SettingsRules`, `WriteRules`, `StatusRules`, `ProfileRules`) | `WritesTableTest`; written for the iPhone's Kit tests as well |
+| `message-search.json` | The search of a room's messages, its lists and the search of every room, in Kotlin (`MessageSearchRules`, `MessageListRules`, `SearchAllRules`) | `MessageSearchTableTest`; written for the iPhone's Kit tests as well |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member
@@ -10148,6 +10149,99 @@ call, that is not settled; it concerns only these:
   others. The guide does not name it for a room's actions; of a room's settings it
   says that only `NotConnected`, a refusal and the argument errors mean that
   nothing was done.
+
+`message-search.json` has four lists: a room's search, its message lists (pinned,
+starred, mentions) and its files, which are all paged lists, and the search of
+every room. A `key` is a text's key. A number is a whole one, 0 or more.
+
+- `footer`, what stands under the rows of a paged list
+  (`MessageSearchRules.footer`). `fixed`: the list is asked also without a text
+  (the message lists, the files), false for a room's search; `asked`: the trimmed
+  text the rows are of, `""` for none; `rows`: how many are shown; `more`: there is
+  a next page (`next_offset`); `loaded`: the first page of this text has answered;
+  `loading`: a page is asked, or waits for the typing to pause; `failed`: the last
+  page asked failed. `shows`, the first that applies:
+  - `"hint"`: not `fixed`, and `asked` is not `askable` (`find.json`).
+  - With `failed`: `"error"` (a line under the rows) when `loaded`, else
+    `"failed"` (the sentence in the rows' place).
+  - With `loading`: `"more"` (progress under the rows) when `loaded`, else
+    `"loading"`.
+  - `"nothing"`: `loaded`, no row and no next page. `"none"`: everything else. An
+    empty page with a next one is `"none"`: the next is asked at once.
+  - The sentence of `"hint"` is `room_panel.search_hint`; that of `"nothing"` is
+    `room_panel.no_results` for the search, and `room_panel.no_pinned`,
+    `no_starred`, `no_mentions` and `no_files` for the lists. They are not in the
+    table, nor is when the end of a list counts as reached.
+- `failure`, why a page failed (`MessageSearchRules.failure`,
+  `MessageListRules.failure`). `kind` and `refusal` as in `failure` of
+  `composer.json`, with the same lack of detail (only `server` has a reason, which
+  is not shown); `waitMs`: the wait of `"rateLimited"`, null when the server named
+  none and for every other kind. `search`: for a room's search; `list`: for a
+  message list and the files. Each has the sentence's `key`, its one argument
+  `count` (null: it has none) and `retry`, whether "Retry" is offered.
+  - Without `retry`: `"invalidArgument"`, and the refusals `"encrypted"`,
+    `"maybeEncrypted"` and `"notAllowed"`. The two differ only for the last.
+  - A wait is said in seconds, rounded up and at least 1, below 120 of them, else
+    in minutes, rounded up. "Retry" stands there from the start and takes a tap
+    once the wait is over; nothing is asked by itself. That is not in the table.
+  - Every kind of error stands in it. Of the refusals it has the four about
+    reading and searching a room; `"other"` stands for all the rest, each with its
+    usual sentence and `retry`.
+  - For `"unauthorized"` the iPhone says `mobile.refusal.other` in a room
+    (`Sentences.inRoom`): its reader names that difference.
+- `row`, what the row of a hit says: `author` and `username` (null: none) of its
+  `author`, `text`, `files`, `edited` and `thread` (its `thread_id`, or null).
+  `shows`:
+  - `author`: the shown name as it is, the user name when it is `""`, and `""`
+    without either.
+  - `body`: the text as it is, null when it is empty or only white space (no case
+    has U+0085 or U+001C to U+001F; U+200B is none).
+  - `files`: the `count` of `mobile.search.files`, null for none; `edited`:
+    `room_render.edited`; `inThread`: `room_timeline.in_thread`, also for an empty
+    text. They stand under the text in this order. The time is not in the table.
+- `all`, the search of every room (`SearchAllRules.status`, `ended`, `items`,
+  `body`) for a text that is not blank, over the newest `MessageSearchSnapshot`:
+  - `phase`: `"idle"`, `"searching"`, `"waiting"`, `"done"` or `{"stopped": why}`,
+    `why` being `"rejected"`, `"tooLarge"`, `"tooMany"` or `"notConnected"`.
+    `done`, `total`, `failed`, `encrypted` and `skipped`: its `rooms_…`; `hits`:
+    `hits_total`; `groupsMore`.
+  - `groups`, in the facade's order: `rid`, `hits` (the ids of the newest, at most
+    five), `count` and `cut`; `all`: null while the group is folded, else the ids
+    that `room_hits` answered after "Show all", `[]` before an answer and for an
+    empty one.
+  - `replaced`: `on_closed(Replaced)` ended the search at this snapshot;
+    `connection`: the key of the account's connection line, null while it is
+    online.
+  - `shows`: `searching`: a progress indicator is there; `over`: the sentences
+    over the groups, in order, each with its `key` and its `args`, an object of
+    numbers by name (`{}` for none); `again`: the button "Search again"; `body`:
+    `"list"` when there is a line, else `"nothing"` (`search.no_results` and
+    `search.no_results_body`) for a search that is done or stopped and has no
+    group, else `"none"`; `lines`: the lines of the list.
+  - `over` while it runs (`"searching"`, `"waiting"`, not `replaced`): one
+    sentence, `mobile.search_all.waiting`, or `search.progress` with `done` and
+    `total`, or `mobile.search_all.searching` while `total` is 0; then
+    `connection`. No count of hits, no counter.
+  - `over` once it ended, each only when its number is not 0, with the argument
+    `count`: `mobile.search_all.found`; the sentence of the stop, without an
+    argument (`mobile.search.invalid`, `mobile.search_all.too_large`, `too_many`,
+    `interrupted`); `mobile.search_all.failed`; `not_searched` with `total` less
+    `done`, only after a stop or when `replaced`; `encrypted`; `skipped`. `again`:
+    for the stop `"notConnected"` and when `replaced` while it ran.
+  - `lines`, each a word or an object with one member: `{"group": rid}`, a room's
+    header; `{"hit": id}` for each of `hits`, or of `all` when that holds any;
+    `{"showAll": count}` when `count` is over five, `"showLess"` in its place when
+    `all` is not null; `"moreInRoom"` when `cut`; behind the last group
+    `{"moreRooms": groupsMore}` when that is not 0. A room that comes a second time
+    is left out with its hits, and so is a hit that comes twice in one room.
+  - Not in the table: how often the numbers are spoken; what the app says of its
+    own state, a new text that waits for its first snapshot, an older search's
+    lines that stay meanwhile, a search that was refused or could not be opened.
+
+Why a text is not searched (`RoomEncryption.search`) is in no table: "Words to
+search for" above has the sentences. Over them, where the search is a page of its
+own, stands the title `e2e.search_hint` for `Encrypted` and `e2e.search_not_yet`
+for the other three (`SearchBlockRules`).
 
 `encryption.json` has eight lists, each with every case there is
 (`EncryptionTableTest` demands them). A member of words is a text's key,
