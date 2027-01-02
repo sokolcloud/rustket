@@ -314,6 +314,17 @@ final class MenuTests: WritingAppTestCase {
         XCTAssertEqual(chips(model), before)
     }
 
+    /// Its head shows the picture of the chip.
+    func testAnOwnEmojiHasItsPictureAmongWhoReacted() async throws {
+        for (url, address) in [("/e/tea", "/e/tea"), ("", nil), (nil, nil)] as [(String?, String?)] {
+            let users = ReactionUsers(
+                key: ":tea:", emoji: ":tea:", imageUrl: url, count: 1, mine: false, users: [], moreUsers: 1)
+            let chip = ReactedGroup(users).chip
+            XCTAssertEqual(chip.picture?.address, address)
+            XCTAssertEqual(chip.emoji, ":tea:")
+        }
+    }
+
     func testTheQuickRowMarksWhatWasGivenAndItsTapRemovesIt() async throws {
         let stubs = [
             R.reaction("👍\u{FE0F}", mine: true, key: ":+1:"), R.reaction("😀", key: ":grinning:"),

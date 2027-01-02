@@ -233,6 +233,14 @@ public enum AttachmentRules {
         }
     }
 
+    /// The emoji that are drawn as pictures.
+    static func emoji(_ nodes: [AttachmentNode]) -> Set<EmojiLook> {
+        nodes.reduce(into: []) { all, node in
+            if let look = node.look { all.formUnion(RichRules.emoji(text(of: look))) }
+            all.formUnion(emoji(node.children))
+        }
+    }
+
     // MARK: Spoilers
 
     static func hasSpoiler(_ nodes: [AttachmentNode]) -> Bool {

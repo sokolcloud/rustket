@@ -475,7 +475,8 @@ final class RoomOver {
         _ closed: @escaping () -> Void
     ) -> HostedPage {
         HostedPage(
-            view.environment(\.texts, drawing.texts).environment(\.avatars, drawing.avatars), id: id,
+            view.environment(\.texts, drawing.texts).environment(\.avatars, drawing.avatars)
+                .environment(\.emoji, drawing.emoji), id: id,
             isWanted: isWanted, closed: closed)
     }
 

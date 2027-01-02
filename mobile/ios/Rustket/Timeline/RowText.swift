@@ -71,7 +71,8 @@ private struct BlockView: View, Unprinted {
         case .paragraph:
             words
         case .heading(let level):
-            words.font(Self.heading(level).bold())
+            let (style, font) = Self.heading(level)
+            words(style).font(font.bold())
         case .code(let language):
             VStack(alignment: .leading, spacing: 4) {
                 if let language {
@@ -99,7 +100,7 @@ private struct BlockView: View, Unprinted {
                 words.whole()
             }
         case .bigEmoji:
-            words.font(.largeTitle)
+            words(.largeTitle).font(.largeTitle)
         case .rule:
             Rectangle()
                 .fill(Color(.secondaryText).opacity(0.5))
@@ -109,16 +110,28 @@ private struct BlockView: View, Unprinted {
     }
 
     /// None of it can be selected: that would take the taps on its links, and the long press that opens the menu.
-    private var words: some View {
-        Text(RunDrawing.text(block.runs)).multilineTextAlignment(.leading).comesAtOnce()
+    private var words: some View { words(.body) }
+
+    /// `style`: of the font that is around them.
+    private func words(_ style: UIFont.TextStyle) -> some View {
+        Group {
+            // iOS 17 does not say where a letter stands: there they are words.
+            if #available(iOS 18, *), block.runs.contains(where: { $0.emoji != nil }) {
+                EmojiWords(block: block, style: style)
+            } else {
+                Text(RunDrawing.text(block.runs))
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .comesAtOnce()
     }
 
-    private static func heading(_ level: Int) -> Font {
+    private static func heading(_ level: Int) -> (UIFont.TextStyle, Font) {
         switch level {
-        case 1: return .title2
-        case 2: return .title3
-        case 3: return .headline
-        default: return .subheadline
+        case 1: return (.title2, .title2)
+        case 2: return (.title3, .title3)
+        case 3: return (.headline, .headline)
+        default: return (.subheadline, .subheadline)
         }
     }
 }
@@ -132,6 +145,23 @@ enum RunDrawing {
         var text = AttributedString()
         for run in runs { text.append(AttributedString(run.drawn, attributes: attributes(run))) }
         return text
+    }
+
+    /// What nobody sees in the place of a picture: as wide as an emoji, no higher than the line, a part of its link.
+    static func place(of run: RichRun) -> AttributedString {
+        var attributes = AttributeContainer()
+        attributes[Look.ForegroundColorAttribute.self] = .clear
+        if let link = run.tap {
+            attributes[Meaning.LinkAttribute.self] = link
+            attributes[Look.UnderlineStyleAttribute.self] = Text.LineStyle(color: .accentColor)
+        }
+        return AttributedString("\u{1F600}", attributes: attributes)
+    }
+
+    /// The colour of the line through it; nil: there is none. Of a picture it is drawn by hand.
+    static func strike(of run: RichRun) -> Color? {
+        guard run.style.contains(.strike) else { return nil }
+        return colours(run).0 ?? (run.tap == nil ? .primary : .accentColor)
     }
 
     static func link(_ words: String, to link: URL) -> AttributedString {

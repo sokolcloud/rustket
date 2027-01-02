@@ -19,7 +19,8 @@ public struct ReactedGroup: Equatable, Sendable, Unprinted {
     init(_ users: ReactionUsers) {
         chip = ReactionChip(
             key: users.key, emoji: users.emoji, isCustom: users.imageUrl != nil, count: String(users.count),
-            isMine: users.mine)
+            isMine: users.mine,
+            picture: users.imageUrl.flatMap { $0.isEmpty ? nil : EmojiLook(address: $0) })
         count = Int(users.count)
         people = users.users.map { Person(name: $0.name, username: $0.username, avatarUrl: $0.avatarUrl) }
         morePeople = Int(users.moreUsers)

@@ -82,6 +82,17 @@ enum RowRecords {
             mention: mention, emoji: nil, timestampMs: timestampMs, namesHost: namesHost)
     }
 
+    /// One of the server's own emoji.
+    static func own(
+        _ code: String = "tea", url: String? = nil, bold: Bool = false, strike: Bool = false,
+        code isCode: Bool = false, spoiler: Bool = false, link: String? = nil
+    ) -> TextSpan {
+        TextSpan(
+            text: ":\(code):", bold: bold, italic: false, strike: strike, code: isCode, spoiler: spoiler, link: link,
+            mention: nil, emoji: EmojiRef(shortcode: code, unicode: nil, imageUrl: url ?? "/e/\(code)"),
+            timestampMs: nil, namesHost: false)
+    }
+
     /// "docs (example.org)", as the facade marks where a link leads.
     static func host(_ text: String, spoiler: Bool = false) -> TextSpan {
         span(text, spoiler: spoiler, namesHost: true)

@@ -78,7 +78,8 @@ final class ChangeWalk: WalkCase {
         // Drawn 32 points high in the middle of the 44 that take the finger; the system reaches one or two points beyond
         // them (measured: up to 23 from the middle on iOS 26.5, up to 24 on 27.3, never 26).
         let place = chip.frame
-        let under = CGPoint(x: place.midX, y: place.midY + 26)
+        // Beside the name of the next message, whose own 44 points begin here.
+        let under = CGPoint(x: place.maxX - 4, y: place.midY + 26)
         for (point, what) in [
             (under, "under it"), (CGPoint(x: place.maxX + 60, y: place.midY), "beside the last one"),
         ] {
@@ -100,6 +101,24 @@ final class ChangeWalk: WalkCase {
         let room = Walk.Place.workshop
         let (walk, server) = try await Walk.inTalk(self, room)
         let leo = room.id("leo")
+        // The server's own emoji in words and as a reaction.
+        let words = { (text: String) in ["type": "PLAIN_TEXT", "value": text] }
+        let own: [String: Any] = ["type": "EMOJI", "value": words("tea_time"), "shortCode": "tea_time"]
+        let line: [Any] = [words("Come for "), own, words(" and bring cups")]
+        let text = "Come for :tea_time: and bring cups"
+        try await walk.mock.post(
+            server, ["rid": room.rid, "msg": text, "md": [["type": "PARAGRAPH", "value": line]]])
+        func fetched() async throws -> Int {
+            try await walk.mock.requests(server).filter { $0 == "/emoji-custom/tea_time.png" }.count
+        }
+        let end = Date().addingTimeInterval(20)
+        while try await fetched() == 0, Date() < end { try await Task.sleep(nanoseconds: 200_000_000) }
+        try await walk.need("the message is not there") { walk.row("Come for").exists }
+        try await walk.needPageRest()
+        // Before the first picture: its audit looks at the largest text, which has them larger.
+        let count = try await fetched()
+        XCTAssertEqual(count, 1, "one for both places")
+        try await walk.shoot("who-00-tea")
         try await walk.openWho(room.line("leo"))
         try await walk.shoot("who-01-two")
         let label = try walk.words("mobile.room.reaction", ["emoji": ":tea_time:", "count": "2"])
