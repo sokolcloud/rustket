@@ -781,15 +781,11 @@ fn the_app_is_told_why_a_search_is_refused() {
     let moderated = app.open("demo-moderated");
     p.room(id, "do=leave&rid=demo-moderated");
     let gone = search(&moderated, "a", 0).err().unwrap();
-    assert!(
-        matches!(
-            gone,
-            FfiError::Refused {
-                refusal: Refusal::NotAllowed
-            }
-        ),
-        "{gone:?}"
-    );
+    // The server refuses, unless the socket told the app of the end before.
+    let refused = FfiError::Refused {
+        refusal: Refusal::NotAllowed,
+    };
+    assert!(gone == refused || gone == FfiError::UnknownRoom, "{gone:?}");
 }
 
 #[derive(Default)]
