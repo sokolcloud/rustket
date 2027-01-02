@@ -360,6 +360,12 @@ pub(crate) enum RoomCmd {
         handle: u64,
         job: room_actions::Job,
     },
+    /// The same of room `rid`, without a handle (`Account.hide_room` and its
+    /// like).
+    ActionIn {
+        rid: String,
+        job: room_actions::Job,
+    },
     /// The facade's tests: how long a room action waits for its change
     /// (`room_actions`).
     TestActionWait {
@@ -1113,6 +1119,7 @@ pub(super) fn handle(actor: &mut Actor, cmd: RoomCmd) {
         } => targets::join(actor, handle, code, reply),
         RoomCmd::TestWait { wait } => targets::set_wait(actor, wait),
         RoomCmd::Action { handle, job } => room_actions::start(actor, handle, job),
+        RoomCmd::ActionIn { rid, job } => room_actions::start_in(actor, rid, job),
         RoomCmd::TestActionWait { wait } => room_actions::set_wait(actor, wait),
         RoomCmd::ResetEncryptionKey { handle, reply } => {
             super::e2e::keys::reset_room_key(actor, handle, reply);

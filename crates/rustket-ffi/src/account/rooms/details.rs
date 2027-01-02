@@ -38,6 +38,11 @@ pub(crate) enum DetailsCmd {
         handle: u64,
         reply: Reply<RoomDetails>,
     },
+    /// `Account.room_details`.
+    DetailsOf {
+        rid: String,
+        reply: Reply<RoomDetails>,
+    },
     /// `Room.settings`.
     Settings {
         handle: u64,
@@ -126,12 +131,18 @@ enum End {
 pub(super) fn handle(actor: &mut Actor, cmd: DetailsCmd) {
     match cmd {
         DetailsCmd::Details { handle, reply } => {
-            let answer = handle_of(actor, handle).map(|(rid, _)| {
-                let pref = real_names(actor);
-                let names = actor.ws.use_real_names(pref);
-                dto_details::details(&actor.ws, &actor.url, &rid, names)
-            });
+            let answer = handle_of(actor, handle).map(|(rid, _)| of_room(actor, &rid));
             // Through the room replies, after the batch is published.
+            super::answer(actor, reply, answer);
+        }
+        DetailsCmd::DetailsOf { rid, reply } => {
+            let answer = if !actor.is_signed_in() {
+                Err(FfiError::NotSignedIn)
+            } else if actor.ws.room(&rid).is_none() {
+                Err(FfiError::UnknownRoom)
+            } else {
+                Ok(of_room(actor, &rid))
+            };
             super::answer(actor, reply, answer);
         }
         DetailsCmd::Settings { handle, reply } => {
@@ -262,6 +273,22 @@ pub(super) fn handle(actor: &mut Actor, cmd: DetailsCmd) {
         },
         DetailsCmd::Card { who, rid, reply } => card(actor, who, rid, reply),
     }
+}
+
+fn of_room(actor: &mut Actor, rid: &str) -> RoomDetails {
+    let pref = real_names(actor);
+    let names = actor.ws.use_real_names(pref);
+    dto_details::details(&actor.ws, &actor.url, rid, names)
+}
+
+/// Refuses an id that is no room's, before anything reads it.
+pub(super) fn check_rid(rid: &str) -> Result<(), FfiError> {
+    if rid.is_empty() || rid.len() > crate::dto::text::MAX_ID_LEN {
+        return Err(FfiError::invalid_argument(
+            "the room id is empty or longer than 255 bytes",
+        ));
+    }
+    Ok(())
 }
 
 /// The refusals of a list on handle `handle`, and the handle's room (a
@@ -606,12 +633,22 @@ impl Account {
             }
             _ => {}
         }
-        if rid.as_deref().is_some_and(bad) {
-            return Err(FfiError::invalid_argument(
-                "the room id is empty or longer than 255 bytes",
-            ));
+        if let Some(rid) = &rid {
+            check_rid(rid)?;
         }
         self.ask(|reply| Cmd::Room(RoomCmd::Details(DetailsCmd::Card { who, rid, reply })))
+            .await
+    }
+
+    /// What the room `rid` is, as `Room.details` answers, without opening
+    /// it: for the menu of a row of the room list, which offers what
+    /// `actions` and `notifications` allow. From what the account holds, no
+    /// request, also offline. Refused: `InvalidArgument` for an id that is
+    /// empty or longer than 255 bytes; `NotSignedIn`; `UnknownRoom` for a
+    /// room that the account does not have.
+    pub async fn room_details(&self, rid: String) -> Result<RoomDetails, FfiError> {
+        check_rid(&rid)?;
+        self.ask(|reply| Cmd::Room(RoomCmd::Details(DetailsCmd::DetailsOf { rid, reply })))
             .await
     }
 }

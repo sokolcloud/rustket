@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use rustket_ffi::{Account, FfiError, Refusal, Room, RoomClosedReason};
+use rustket_ffi::{Account, FfiError, Refusal, Room, RoomClosedReason, RoomNotificationsChanges};
 use serde_json::{Value, json};
 use support::account::*;
 use support::details::*;
@@ -651,4 +651,141 @@ fn a_room_gone_meanwhile_is_unknown() {
     wait_until("the room left", || !is_listed(&s.account, QUIET));
     gate.open();
     assert_eq!(join_within(favourite), Err(FfiError::UnknownRoom));
+}
+
+/// The calls of the account for a room that is not open: what the room's
+/// own calls do, in the same queue, with no request but the action's.
+#[test]
+fn the_room_list_acts_without_opening_a_room() {
+    let (s, routes) = setup_actions("ra-by-id", &[], |_| {});
+    let a = s.account.clone();
+    let details_of = |rid: &str| {
+        let (a, rid) = (a.clone(), rid.to_owned());
+        call("room_details", async move { a.room_details(rid).await })
+    };
+    let before = s.mock.requests().len();
+
+    // What the room's own handle says, asked of nobody.
+    let of_list = details_of(MAIN).unwrap();
+    assert!(!of_list.favorite && of_list.actions.favorite && of_list.actions.leave);
+    assert!(!details_of(DM_JONAS).unwrap().actions.leave);
+    let notifications = of_list.notifications.as_ref().unwrap();
+    assert!(notifications.on);
+
+    // Answered once the row shows it; a second room waits for nothing.
+    let gate = Gate::new();
+    routes.favorite.push(ok().held(&gate));
+    let pending = {
+        let a = a.clone();
+        std::thread::spawn(move || {
+            call("set_room_favorite", async move {
+                let done = a.set_room_favorite(MAIN.into(), true).await;
+                let row = favorite_of(&a, MAIN);
+                (
+                    done,
+                    row,
+                    a.room_details(MAIN.into()).await.unwrap().favorite,
+                )
+            })
+        })
+    };
+    s.mock.wait_request(|r| r.is("POST", FAVORITE_PATH));
+    routes.hide.push(ok());
+    let hidden = {
+        let a = a.clone();
+        std::thread::spawn(move || {
+            call("hide_room", async move {
+                (a.hide_room(QUIET.into()).await, is_listed(&a, QUIET))
+            })
+        })
+    };
+    s.mock.wait_request(|r| r.is("POST", HIDE_PATH));
+    sub_changed(&s, QUIET, |e| e["open"] = json!(false));
+    assert_eq!(join_within(hidden), (Ok(()), false));
+    assert!(!pending.is_finished());
+    gate.open();
+    sub_changed(&s, MAIN, |e| e["f"] = json!(true));
+    assert_eq!(join_within(pending), (Ok(()), Some(true), true));
+    let asked = &s.mock.requests()[before..];
+    let paths: Vec<_> = asked.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, [FAVORITE_PATH, HIDE_PATH]);
+
+    // With an open handle: one queue, and a leave ends the handle.
+    let obs = RoomRec::new();
+    let room = open(&a, OTHER, &obs).unwrap();
+    assert_eq!(details(&room), details_of(OTHER));
+    let gate = Gate::new();
+    routes.favorite.push(ok().held(&gate));
+    let first = favourite_in_thread(&s, &room, true);
+    wait_until("the request", || posted(&s.mock, FAVORITE_PATH) == 2);
+    routes.leave.push(ok());
+    let left = {
+        let a = a.clone();
+        std::thread::spawn(move || {
+            call("leave_room", async move {
+                (a.leave_room(OTHER.into()).await, is_listed(&a, OTHER))
+            })
+        })
+    };
+    std::thread::sleep(QUIET_WINDOW);
+    assert_eq!(posted(&s.mock, LEAVE_PATH), 0);
+    gate.open();
+    sub_changed(&s, OTHER, |e| e["f"] = json!(true));
+    assert_eq!(join_within(first).0, Ok(()));
+    s.mock.wait_request(|r| r.is("POST", LEAVE_PATH));
+    sub_removed(&s, OTHER);
+    assert_eq!(join_within(left), (Ok(()), false));
+    wait_until("the handle ended", || {
+        obs.closed() == vec![RoomClosedReason::Gone]
+    });
+    assert_eq!(details_of(OTHER), Err(FfiError::UnknownRoom));
+}
+
+/// The refusals of these calls, each with nothing asked.
+#[test]
+fn a_room_that_is_not_there_is_refused_by_its_id() {
+    let (s, _routes) = setup_actions("ra-by-id-refused", &["leave-c"], |_| {});
+    let a = s.account.clone();
+    let muted = RoomNotificationsChanges {
+        on: Some(false),
+        ..RoomNotificationsChanges::default()
+    };
+    let all = |rid: &str| {
+        let (a, rid, muted) = (a.clone(), rid.to_owned(), muted);
+        call("by id", async move {
+            [
+                a.room_details(rid.clone()).await.map(|_| ()),
+                a.set_room_favorite(rid.clone(), true).await,
+                a.hide_room(rid.clone()).await,
+                a.leave_room(rid.clone()).await,
+                a.save_room_notifications(rid, muted).await,
+            ]
+        })
+    };
+    let before = s.mock.requests().len();
+    for rid in [String::new(), "r".repeat(256)] {
+        for answer in all(&rid) {
+            assert!(
+                matches!(answer, Err(FfiError::InvalidArgument { .. })),
+                "{answer:?}"
+            );
+        }
+    }
+    assert_eq!(
+        all("no-such-room"),
+        [(); 5].map(|()| Err(FfiError::UnknownRoom))
+    );
+    let rid = MAIN.to_owned();
+    let b = a.clone();
+    assert_eq!(
+        call("leave_room", async move { b.leave_room(rid).await }),
+        Err(refused(Refusal::NotAllowed))
+    );
+    assert_eq!(s.mock.requests().len(), before);
+
+    let b = a.clone();
+    call("logout", async move { b.logout(false).await }).unwrap();
+    let before = s.mock.requests().len();
+    assert_eq!(all(MAIN), [(); 5].map(|()| Err(FfiError::NotSignedIn)));
+    assert_eq!(s.mock.requests().len(), before);
 }

@@ -1,7 +1,9 @@
 //! The room actions of a room's handle: `Room.set_favorite`, `Room.hide` and
 //! `Room.leave` (the core's `RoomAction::run`: `rooms.favorite`,
 //! `rooms.hide`, `rooms.leave`), offered by the desktop's rule
-//! (`room_action_allowed`).
+//! (`room_action_allowed`). `Account.set_room_favorite`, `hide_room`,
+//! `leave_room` and `save_room_notifications` are the same calls for a room
+//! that is not open, in the same queue.
 //!
 //! They are writes, so they are actor commands that run to their end
 //! whatever the caller does: the actor checks the call, the request runs in
@@ -64,6 +66,7 @@ use super::settings::{self, Before, Sent};
 use super::{RoomCmd, RoomDone, answer, handle_of, people};
 use crate::FfiError;
 use crate::dto::people::member_action_offered;
+use crate::dto::room_notify::RoomNotificationsChanges;
 use crate::dto::settings::{self as dto, Prepared, RoomSettingsChanges};
 use crate::error::Refusal;
 use rustket_core::room_admin::{self as admin, UserAction};
@@ -265,8 +268,9 @@ pub(in crate::account) struct Actions {
 
 /// A call waiting for its turn.
 struct Asked {
-    /// The handle it was made on: checked again at its turn. `None` for a
-    /// step of `Account.block_person` (`person_block`), which names the room.
+    /// The handle it was made on: checked again at its turn. `None` for a call
+    /// that names the room: a step of `Account.block_person` (`person_block`),
+    /// `Account.hide_room` and its like.
     handle: Option<u64>,
     job: Job,
 }
@@ -581,9 +585,13 @@ pub(super) fn start(actor: &mut Actor, handle: u64, job: Job) {
     enqueue(actor, rid, Some(handle), job);
 }
 
-/// Runs `job` (an ignore, a block or a hiding) in the queue of room `rid` without a
-/// handle: a step of `Account.block_person` (`person_block`).
+/// Runs `job` in the queue of room `rid` without a handle: a call of the
+/// account for a room that is not open (`RoomCmd::ActionIn`), or a step of
+/// `Account.block_person` (an ignore, a block or a hiding, `person_block`).
 pub(super) fn start_in(actor: &mut Actor, rid: String, job: Job) {
+    if !actor.is_signed_in() {
+        return refuse(actor, job, FfiError::NotSignedIn);
+    }
     enqueue(actor, rid, None, job);
 }
 
@@ -1147,7 +1155,71 @@ pub(super) fn set_wait(actor: &mut Actor, wait: Duration) {
 // --- the exported calls -----------------------------------------------------
 
 /// For the facade's own tests (Rust only, not exported to the apps).
+/// What the menu of a row of the room list does, without opening the room:
+/// each as the call of `Room` named with it, in the same queue of the room,
+/// with the same answer, wait and refusals (`UnknownRoom` for a room that the
+/// account does not have). Refused before anything: `InvalidArgument` for an
+/// id that is empty or longer than 255 bytes.
+#[uniffi::export]
 impl Account {
+    /// `Room.set_favorite` of room `rid`.
+    pub async fn set_room_favorite(&self, rid: String, on: bool) -> Result<(), FfiError> {
+        self.act_in(rid, |reply| Job::Room {
+            action: RoomAction::Favorite(on),
+            reply,
+        })
+        .await
+    }
+
+    /// `Room.hide` of room `rid`. Ask the user to confirm first.
+    pub async fn hide_room(&self, rid: String) -> Result<(), FfiError> {
+        self.act_in(rid, |reply| Job::Room {
+            action: RoomAction::Hide,
+            reply,
+        })
+        .await
+    }
+
+    /// `Room.leave` of room `rid`: every open handle of it ends. Ask the
+    /// user to confirm first.
+    pub async fn leave_room(&self, rid: String) -> Result<(), FfiError> {
+        self.act_in(rid, |reply| Job::Room {
+            action: RoomAction::Leave,
+            reply,
+        })
+        .await
+    }
+
+    /// `Room.save_notifications` of room `rid`.
+    pub async fn save_room_notifications(
+        &self,
+        rid: String,
+        changes: RoomNotificationsChanges,
+    ) -> Result<(), FfiError> {
+        self.act_in(rid, |reply| Job::Notify {
+            changes: changes.into(),
+            reply,
+        })
+        .await
+    }
+}
+
+impl Account {
+    async fn act_in(
+        &self,
+        rid: String,
+        job: impl FnOnce(Reply<()>) -> Job,
+    ) -> Result<(), FfiError> {
+        super::details::check_rid(&rid)?;
+        self.ask(|reply| {
+            Cmd::Room(RoomCmd::ActionIn {
+                rid,
+                job: job(reply),
+            })
+        })
+        .await
+    }
+
     /// Sets how long a room action the server carried out waits for its
     /// subscription change before the facade applies it (five seconds by
     /// default).

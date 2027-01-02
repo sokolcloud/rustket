@@ -386,3 +386,24 @@ fn a_suspension_meanwhile() {
     assert!(!shown(&room).on);
     s.rk.resume();
 }
+
+/// The same of a room that is not open (`Account.save_room_notifications`).
+#[test]
+fn a_room_of_the_list_is_muted_without_opening_it() {
+    let (s, _route) = setup_notify("notify-by-id");
+    let before = s.mock.requests().len();
+    let a = s.account.clone();
+    let pending = std::thread::spawn(move || {
+        call("save_room_notifications", async move {
+            let done = a.save_room_notifications(MAIN.into(), on(false)).await;
+            let now = a.room_details(MAIN.into()).await.unwrap().notifications;
+            (done, now.map(|n| n.on))
+        })
+    });
+    s.mock.wait_request(|r| r.is("POST", PATH));
+    sub_changed(&s, MAIN, |e| e["disableNotifications"] = json!(true));
+    assert_eq!(join_within(pending), (Ok(()), Some(false)));
+    assert_eq!(muted(&s, MAIN), Some(true));
+    assert_eq!(sent(&s), [json!({"disableNotifications": "1"})]);
+    assert_eq!(s.mock.requests().len(), before + 1);
+}
