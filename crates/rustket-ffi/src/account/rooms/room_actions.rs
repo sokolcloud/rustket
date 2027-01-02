@@ -1154,7 +1154,6 @@ pub(super) fn set_wait(actor: &mut Actor, wait: Duration) {
 
 // --- the exported calls -----------------------------------------------------
 
-/// For the facade's own tests (Rust only, not exported to the apps).
 /// What the menu of a row of the room list does, without opening the room:
 /// each as the call of `Room` named with it, in the same queue of the room,
 /// with the same answer, wait and refusals (`UnknownRoom` for a room that the
@@ -1204,6 +1203,8 @@ impl Account {
     }
 }
 
+/// Not exported: what the calls above share, and a wait for the facade's own
+/// tests.
 impl Account {
     async fn act_in(
         &self,
