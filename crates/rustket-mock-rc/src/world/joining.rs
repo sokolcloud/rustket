@@ -14,8 +14,8 @@
 //! servers, which the facade does not ask for; `rooms.createDiscussion`.
 
 use super::changes::{News, Noted, Outcome, unfit};
-use super::messages::{refused, thrown};
-use super::people::{NOT_ALLOWED, done, no_room, says};
+use super::messages::thrown;
+use super::people::{NOT_ALLOWED, done, says};
 use super::sending::{came, whole};
 use super::*;
 use crate::answers::failure;
@@ -138,7 +138,7 @@ impl World {
 /// The writes, each with the server's checks in the server's order.
 impl State {
     /// The room that `roomId` or `roomName` names.
-    fn named_room(&self, sent: &Value) -> Option<usize> {
+    pub(super) fn named_room(&self, sent: &Value) -> Option<usize> {
         let (key, value) = match &sent["roomId"] {
             Value::Null => ("name", &sent["roomName"]),
             rid => ("_id", rid),
@@ -158,13 +158,8 @@ impl State {
         if !known || !one || !(by("roomId") || by("roomName")) || !code_fits {
             return Err(invalid("must match exactly one schema in oneOf"));
         }
-        let row = self.named_room(sent).ok_or_else(|| no_room(false))?;
+        let row = self.open_room(sent)?;
         let Row { room, sub, .. } = &self.rows[row];
-        if room["archived"] == true {
-            let name = room["name"].as_str().unwrap_or_default();
-            let text = format!("The channel, {name}, is archived");
-            return Err(refused("error-room-archived", &text).into());
-        }
         let open = room["t"] == "c" && self.may_as("view-c-room", &self.record);
         let seen = sub.is_some() || open;
         if room["t"] == "d" || !seen {
@@ -204,12 +199,10 @@ impl State {
         self.gone.retain(|(gone, _)| *gone != id);
         self.touch_room(row, &json!({"usersCount": members}));
         let line = self.line(row, line, &me, &json!({}));
+        let mut news = vec![News::Joined, line, News::Room];
+        news.extend(self.discussed(row).map(News::Parent));
         let room = &self.rows[row].room;
-        done(
-            json!({"room": room}),
-            &rid,
-            vec![News::Joined, line, News::Room],
-        )
+        done(json!({"room": room}), &rid, news)
     }
 
     fn make(&mut self, sent: &Value, group: bool) -> Outcome {

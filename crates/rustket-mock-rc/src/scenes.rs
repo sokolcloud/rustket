@@ -16,6 +16,7 @@
 //! | `people` | `threads` with four rooms more, below, the permissions of the server's roles over members and direct messages, and Nils |
 //! | `find` | `people` with people and rooms more that Maya's account does not hold, below, and the permissions to look for rooms, join and make them, and for `@all` and `@here` |
 //! | `files` | `people` with pictures and files to look at, open and send in four rooms more, below, and the server's settings for uploads |
+//! | `details` | `files` with rooms more, below, for what a room says of itself and what the user does to it, and the permissions to leave a room, find a channel, look at it and join it again |
 //! | `keys` | `files` with encryption on and four encrypted rooms more, below; the user's keys are on the server, their password is `interop pass phrase words here` |
 //! | `keys-new` | the same, but the user has no keys: the server keeps the pair that the app makes, and the rooms' keys are offered to it, but that of `demo-gifts` |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
@@ -35,7 +36,9 @@
 //! that do not exist. The messages, rooms and profile of these three are
 //! captured ones and do name others (`example.com`, `rocket.chat`,
 //! `localhost:3000`): a test must not open a link of theirs. The messages of
-//! `demo-blocks` in `reading` name `example.com` and `example.org`: the same.
+//! `demo-blocks` in `reading` name `example.com` and `example.org`, and so do
+//! the topic, announcement and description of `demo-mill` in `details`: the
+//! same.
 //!
 //! The rows of `rooms` (`rows.rs`). An id is `demo-` and the name, or what
 //! stands here in brackets; times are UTC, of December 2026 unless said:
@@ -71,7 +74,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes`, `threads`, `people`, `find`, `files`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads`, `people`, `find`, `files`, `details`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -266,6 +269,26 @@
 //! the type, it says `application/octet-stream`, the server makes
 //! `x-msdos-program` of that and the name, and it is the server that refuses.
 //!
+//! The rooms that `details` has on top of `files` (`detailed.rs`), all read.
+//! Maya has no role in them, so she can leave each but the group direct
+//! message. The messages are of the 21st from 04:00 and 05:00, `<rid>-<user
+//! name>`; `demo-mill-discussion` of 04:58 is the line about `demo-ovens`:
+//!
+//! | Id, name | What it is |
+//! |---|---|
+//! | `demo-mill`, "mill" | a channel with a topic in one line, an announcement in three and a description of about 1,500 characters, each with a link; the announcement's is `https://flour@example.org/orders` |
+//! | `demo-ovens`, "Which oven first?" | a discussion in mill |
+//! | `demo-dm-leo-priya`, "Leo Fischer, Priya Raman" | a group direct message |
+//! | `demo-rota`, "rota" | a channel: phones for mentions only, `@all` and `@here` muted, the mark of a mention hidden |
+//! | `demo-night-shift`, "night-shift" | a channel with its notifications off |
+//! | `demo-recipes`, "recipes" | a channel, a favourite |
+//!
+//! Of the scenes below it: `demo-alone` has Maya for its last owner and cannot
+//! be left, `demo-people` has Priya beside her; `demo-crew` is a team, which
+//! she owns alone; `demo-moderated` is a private group that is gone once she
+//! left it; `demo-notices` is read-only, `demo-dm-priya` a direct message with
+//! a card.
+//!
 //! The rooms that `keys` and `keys-new` have on top of `files` (`keys.rs`,
 //! `world/keys.rs`), all read. `E2E_Enable` and `E2E_Enable_Encrypt_Files` are
 //! on, `E2E_Allow_Unencrypted_Messages` is off. The encrypted rooms of the
@@ -305,6 +328,15 @@
 //! | a key that the app makes | is known to the mock when it is wrapped for the user's pair and the mock has the private key: the fixture's, or the one of `/__mock/keys?do=pair`. In `keys-new` it is not known, and `opened` is `null` |
 //! | `chat.sendMessage`, `chat.update`, `rooms.media`, `rooms.mediaConfirm` | are opened and checked (`/__mock/sent`, `/__mock/changes`, `/__mock/uploads`, `/__mock/plain`) |
 //! | `users.resetE2EKey` | asks for the factor of `/__mock/factor`; then the keys of the user are gone, those of the rooms too, every token is revoked and the sockets are closed, all before the answer |
+//!
+//! What the user does to a room and the own status, in every scene with rows of
+//! its own:
+//!
+//! | Request | |
+//! |---|---|
+//! | `rooms.favorite`, `rooms.leave`, `rooms.saveNotification` | by the server's rules, in its words (`world/details.rs`). Leaving needs `leave-c` or `leave-p`, which only `details` has; the sockets hear of the room, the line, in a discussion of its message in the parent, and then that the subscription went; a room left is no longer in `rooms.get`, and its subscription stands in `remove` of `subscriptions.get`. `Favorite_Rooms` refuses nothing, as on the server |
+//! | `users.setStatus` | the status, its text (120 UTF-16 units, longer ones are cut) and its end (neither for `online` without a text), which `/api/v1/me`, a login, `users.info` and `users.presence` have from then on (`world/own.rs`). The end is compared with the machine's clock, and nothing happens when it comes. The server's limit of five a minute is not kept |
+//! | `custom-user-status.list` | "At the market" (`demo-status-market`, away) and "Minding the oven, please knock only when something is burning" (`demo-status-oven`, busy) |
 //!
 //! What the people say of themselves, in every scene with rows of its own:
 //!
@@ -438,6 +470,7 @@ use serde_json::{Value, json};
 use crate::avatars::{self, Look};
 use crate::changeable;
 use crate::crew;
+use crate::detailed;
 use crate::files;
 use crate::found;
 use crate::keys::{self, Pair, first_pair};
@@ -452,7 +485,7 @@ use crate::world::{OWN_EMOJI, Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 25] = [
+const SCENES: [(&str, Setup); 26] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -494,6 +527,7 @@ const SCENES: [(&str, Setup); 25] = [
     ("people", |m| Some(people(m, vec![], vec![]))),
     ("find", |m| Some(find(m))),
     ("files", |m| Some(files(m, vec![]))),
+    ("details", |m| Some(details(m))),
     ("keys", |m| keys(m, Some(first_pair()))),
     ("keys-new", |m| keys(m, None)),
     ("many-messages", |m| {
@@ -720,6 +754,15 @@ fn find(mock: &MockRc) -> World {
         ("create-p", users),
         ("mention-all", &["admin", "owner", "moderator", "user"]),
         ("mention-here", &["admin", "owner", "moderator", "user"]),
+    ]);
+    may_look(&world);
+    world
+}
+
+/// The permissions of the server's roles to see a channel one is not in, find
+/// it and join it.
+fn may_look(world: &World) {
+    world.allow(&[
         ("view-c-room", &["admin", "user", "bot", "app", "anonymous"]),
         (
             "view-outside-room",
@@ -729,7 +772,6 @@ fn find(mock: &MockRc) -> World {
         ("view-joined-room", &["guest", "bot", "app", "anonymous"]),
         ("join-without-join-code", &["admin", "bot", "app"]),
     ]);
-    world
 }
 
 /// `people` with the rooms of `files.rs` and `rooms` more, what the server
@@ -751,6 +793,17 @@ fn files(mock: &MockRc, rooms: Vec<Row>) -> World {
     ] {
         mock.set_setting(id, value);
     }
+    world
+}
+
+/// `files` with the rooms of `detailed.rs`, and the permissions of the server's
+/// roles to leave a room, look at it and join it again.
+fn details(mock: &MockRc) -> World {
+    let world = files(mock, detailed::rooms());
+    may_look(&world);
+    // The defaults of 8.9.1.
+    let users: &[&str] = &["admin", "user", "bot", "anonymous", "app"];
+    world.allow(&[("leave-c", users), ("leave-p", users)]);
     world
 }
 

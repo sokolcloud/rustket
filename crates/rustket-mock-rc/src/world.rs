@@ -7,14 +7,17 @@
 //! what the user sends: `sending`; what the user changes: `changes`; people,
 //! what is done to them and reports: `people`; threads:
 //! `threads`; files: `files`; encryption: `keys`; what a phone is told of: `pushing`;
-//! people and rooms found: `finding`; rooms joined and made: `joining`.
+//! people and rooms found: `finding`; rooms joined and made: `joining`; what the
+//! user does to a room of theirs: `details`; the user's own status: `own`.
 
 mod changes;
+mod details;
 mod files;
 mod finding;
 mod joining;
 mod keys;
 mod messages;
+mod own;
 mod people;
 mod pushing;
 mod sending;
@@ -117,6 +120,8 @@ struct State {
     joins: Vec<(Instant, Value)>,
     /// The answer of [`World::made_rooms`], the same.
     made_rooms: Vec<(Instant, Value)>,
+    /// The answer of [`World::writes`], the same.
+    writes: Vec<(Instant, Value)>,
     /// The files that have an address.
     files: Vec<File>,
     /// The answer of [`World::uploads`], each with its `rooms.media`'s arrival.
@@ -210,6 +215,7 @@ impl World {
             reports: vec![],
             joins: vec![],
             made_rooms: vec![],
+            writes: vec![],
             files: vec![],
             uploads: vec![],
             most_sent: files::KEPT,
@@ -258,6 +264,8 @@ impl World {
         world.route_files(mock);
         world.route_finding(mock);
         world.route_joining(mock);
+        world.route_details(mock);
+        world.route_own(mock);
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world
@@ -290,12 +298,12 @@ impl World {
             }
             Some(
                 "message" | "reply" | "edit" | "delete" | "typing" | "read" | "unread" | "state"
-                | "remove" | "rename" | "react",
+                | "remove" | "rename" | "react" | "favorite" | "leave" | "notify",
             ) => {}
             _ => {
                 return Err(
                     "do must be message, reply, edit, delete, react, typing, read, unread, state, remove, \
-                     add or rename",
+                     add, rename, favorite, leave or notify",
                 );
             }
         }
@@ -348,6 +356,21 @@ impl World {
             Some("state") => state.set(row, r)?,
             Some("remove") => state.remove(row)?,
             Some("rename") => state.rename(row, &name()?)?,
+            Some("favorite") => {
+                let news = state.set_favorite(row, on()?);
+                state.tell_news(&rid, &news);
+            }
+            Some("leave") => {
+                if state.rows[row].room["t"] == "d" {
+                    return Err("nobody can leave a direct message");
+                }
+                let news = state.go(row).ok_or("the user is the room's last owner")?;
+                state.tell_news(&rid, &news);
+            }
+            Some("notify") => {
+                let news = state.notify(row, r)?;
+                state.tell_news(&rid, &news);
+            }
             _ => {
                 let from = state.author(row, param("from"))?;
                 let text = text()?;
@@ -384,40 +407,6 @@ impl World {
                 return Ok(json!({"id": id}));
             }
         }
-        Ok(json!({}))
-    }
-
-    /// `POST /__mock/presence`.
-    pub fn change_presence(&self, r: &Request) -> Result<Value, Refused> {
-        let mut state = self.lock();
-        let person = state.named(r)?;
-        let status = r.query_param("status").and_then(|s| Status::named(&s));
-        let status = status.ok_or("status must be online, away, busy or offline")?;
-        let now = state.now();
-        let mine = person == 0;
-        let p = &mut state.people[person];
-        p.status = status;
-        p.changed = Some(now);
-        let u = p.user.clone();
-        let text = Some(u.about().status).filter(|text| !text.is_empty());
-        if mine {
-            let change = json!({"type": "updated", "id": u.id, "diff": {"status": status.name()},
-                                "unset": {"statusText": 1, "statusSource": 1, "statusExpiresAt": 1}});
-            state.tell("userData", json!([change]));
-        }
-        let args = json!([[
-            u.id,
-            u.username,
-            status as u8,
-            text,
-            Some(&u.name).filter(|name| !name.is_empty()),
-            ["user"],
-            null,
-            null
-        ]]);
-        state
-            .mock
-            .stream("stream-notify-logged", "user-status", args);
         Ok(json!({}))
     }
 
@@ -516,9 +505,16 @@ impl State {
                 if let Some(etag) = &p.etag {
                     user["avatarETag"] = json!(etag);
                 }
-                let text = p.user.about().status;
+                let text = self.status_text(p);
                 if !text.is_empty() {
                     user["statusText"] = json!(text);
+                }
+                if p.user.id == self.people[0].user.id {
+                    for key in ["statusSource", "statusExpiresAt"] {
+                        if let Some(v) = self.record.get(key) {
+                            user[key] = v.clone();
+                        }
+                    }
                 }
                 user
             })
@@ -632,8 +628,12 @@ impl State {
     }
 
     fn tell_message(&self, row: usize, m: &Value) {
-        let Row { room, sub, .. } = &self.rows[row];
-        let there = sub.is_some();
+        self.tell_message_to(row, m, self.rows[row].sub.is_some());
+    }
+
+    /// `there`: as to somebody who is in the room.
+    fn tell_message_to(&self, row: usize, m: &Value, there: bool) {
+        let room = &self.rows[row].room;
         let about = json!({"roomParticipant": there, "roomType": room["t"],
                            "roomName": room["name"]});
         let args = json!([in_event(m), about]);
@@ -752,17 +752,22 @@ impl State {
         if self.rows[row].room["t"] == "d" {
             return Err("nobody can be removed from a direct message");
         }
-        let now = self.now();
-        let r = &mut self.rows[row];
-        let Some(sub) = r.sub.take() else {
-            return Ok(());
-        };
-        let members = r.room["usersCount"].as_u64().unwrap_or(1);
-        r.room["usersCount"] = json!(members.saturating_sub(1));
-        r.room["_updatedAt"] = json!(iso(now));
-        self.gone.push((sub["_id"].clone(), now));
-        self.tell_sub("removed", &sub);
+        if let Some(sub) = self.take_sub(row) {
+            self.tell_sub("removed", &sub);
+        }
         Ok(())
+    }
+
+    /// The user is in the room no more. Returns the subscription that went.
+    fn take_sub(&mut self, row: usize) -> Option<Value> {
+        let sub = self.rows[row].sub.take()?;
+        let now = self.now();
+        let room = &mut self.rows[row].room;
+        let members = room["usersCount"].as_u64().unwrap_or(1);
+        room["usersCount"] = json!(members.saturating_sub(1));
+        room["_updatedAt"] = json!(iso(now));
+        self.gone.push((sub["_id"].clone(), now));
+        Some(sub)
     }
 
     /// A channel that Tomás made with the user in it, and his message.
@@ -897,7 +902,14 @@ fn in_event(record: &Value) -> Value {
             let field = |(k, v): (&String, &Value)| {
                 let date = matches!(
                     k.as_str(),
-                    "ts" | "ls" | "lm" | "lr" | "tlm" | "editedAt" | "pinnedAt" | "_updatedAt"
+                    "ts" | "ls"
+                        | "lm"
+                        | "lr"
+                        | "tlm"
+                        | "dlm"
+                        | "editedAt"
+                        | "pinnedAt"
+                        | "_updatedAt"
                 );
                 let at = v.as_str().filter(|_| date).and_then(time);
                 let v = at.map(|at| json!({"$date": at.timestamp_millis()}));

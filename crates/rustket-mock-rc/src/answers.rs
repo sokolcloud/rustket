@@ -1,7 +1,8 @@
 //! `POST /__mock/answer`: how a server answers the requests of the sign-in,
 //! of the room list, of an open room, of threads, of a send, of the changes of
 //! a message, of people, of reports, of the pictures, of files, of keys, of a
-//! search and of new rooms from now on.
+//! search, of new rooms, of what the user does to a room and of the user's
+//! status from now on.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -91,6 +92,16 @@ pub enum On {
     Join,
     /// `channels.create` and `groups.create`.
     NewRoom,
+    /// `rooms.favorite`.
+    Favorite,
+    /// `rooms.leave`.
+    Leave,
+    /// `rooms.saveNotification`.
+    Notify,
+    /// `users.setStatus`.
+    Status,
+    /// `custom-user-status.list`.
+    Statuses,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -125,7 +136,8 @@ pub struct Answers(Arc<Mutex<HashMap<On, Kind>>>);
 
 impl Answers {
     /// `world` lists every send, change, act on a person, report, request for
-    /// or of a file, join and new room, also one that its route never sees.
+    /// or of a file, join, new room and [`World::writes`], also one that its
+    /// route never sees.
     pub fn install(mock: &MockRc, world: Option<World>) -> Self {
         let answers = Self::default();
         let all = answers.clone();
@@ -143,6 +155,7 @@ impl Answers {
                 Some(world) if on == On::Confirm => world.confirm_came(r),
                 Some(world) if on == On::Join => world.join_came(r),
                 Some(world) if on == On::NewRoom => world.new_room_came(r),
+                Some(world) if on.is_own() => world.write_came(r),
                 _ => {}
             }
             all.take(on)
@@ -158,7 +171,7 @@ impl Answers {
     pub fn set(&self, on: On, how: How) -> Result<(), &'static str> {
         let step = matches!(on, On::Media | On::Confirm);
         let keys = matches!(on, On::SaveKeys | On::ResetKeys | On::RoomKeys);
-        let single = matches!(on, On::Send | On::Report | On::Join | On::NewRoom);
+        let single = matches!(on, On::Send | On::Report | On::Join | On::NewRoom) || on.is_own();
         let writes = step || keys || single || on.is_change() || on.is_act();
         let of_people = matches!(on, On::People | On::Roles);
         if ((writes && !step) || on == On::History) && how == How::NotFound {
@@ -229,6 +242,14 @@ impl On {
         self.all() == Self::Member || matches!(self, Self::Create | Self::Hide)
     }
 
+    /// What `writes` lists.
+    fn is_own(self) -> bool {
+        matches!(
+            self,
+            Self::Favorite | Self::Leave | Self::Notify | Self::Status
+        )
+    }
+
     fn is_change(self) -> bool {
         matches!(
             self,
@@ -292,6 +313,11 @@ impl On {
             "name" => Self::Name,
             "join" => Self::Join,
             "new-room" => Self::NewRoom,
+            "favorite" => Self::Favorite,
+            "leave" => Self::Leave,
+            "notify" => Self::Notify,
+            "status" => Self::Status,
+            "statuses" => Self::Statuses,
             _ => return None,
         })
     }
@@ -357,6 +383,11 @@ impl On {
             ("GET", "rooms.nameExists") => Self::Name,
             ("POST", "rooms.join") => Self::Join,
             ("POST", "channels.create" | "groups.create") => Self::NewRoom,
+            ("POST", "rooms.favorite") => Self::Favorite,
+            ("POST", "rooms.leave") => Self::Leave,
+            ("POST", "rooms.saveNotification") => Self::Notify,
+            ("POST", "users.setStatus") => Self::Status,
+            ("GET", "custom-user-status.list") => Self::Statuses,
             ("POST", name) => {
                 let name = name
                     .strip_prefix("channels.")

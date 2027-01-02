@@ -7290,8 +7290,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
   of theirs. The same goes for the messages of `demo-blocks` in `reading`,
-  `changes`, `threads`, `people`, `files`, `keys` and `keys-new` (`example.com`,
-  `example.org`).
+  `changes`, `threads`, `people`, `files`, `details`, `keys` and `keys-new`
+  (`example.com`, `example.org`), and for what `demo-mill` in `details` says of
+  itself.
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7301,8 +7302,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   preview and a private room that refuses. `many-messages` has a room of 3,000
   messages, `changes` is `reading` with six rooms more, `threads` is
   `changes` with another room of threads, `people` is `threads` with four
-  rooms more, `files` is `people` with four more, and `keys` and `keys-new` are
-  `files` with four encrypted ones (all below). The eight have a clock that shows 21 December 2026 12:00 UTC when the
+  rooms more, `files` is `people` with four more, `details` is `files` with six
+  more, and `keys` and `keys-new` are
+  `files` with four encrypted ones (all below). The nine have a clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
   `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
@@ -7340,7 +7342,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm|fetch-keys|save-keys|reset-keys|room-keys`
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm|fetch-keys|save-keys|reset-keys|room-keys|favorite|leave|notify|status|statuses`
   with `&how=ok|hold|cut|not-found|error|limit` (for the writes, `people` and
   `roles` also `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
@@ -7495,6 +7497,45 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   - `version?value=8.5.0` changes only what `/api/info` says: before 8.6 the core
     blocks by the methods `blockUser` and `unblockUser`. Set it before the app
     signs in.
+- **Room details and the own status against the mock** (`world/details.rs`,
+  `world/own.rs`, `detailed.rs`). In every scene with rows `rooms.favorite`,
+  `rooms.leave`, `rooms.saveNotification`, `users.setStatus` and
+  `custom-user-status.list` answer, refuse and tell the sockets as Rocket.Chat
+  8.9.1 does, but for what the two modules name under "Left out" and what stands
+  here.
+  - The scene `details` stands on `files` and has the permissions to leave a
+    room and to find a channel, look at it and join it again. `demo-mill` has a
+    long topic, announcement and description with links, `demo-ovens` is a
+    discussion in it (`demo-mill-discussion` is its message in the mill, which
+    counts who joins and leaves but no message written later), `demo-dm-leo-priya` a group direct message, `demo-rota`
+    has notification settings of its own, `demo-night-shift` has them off and
+    `demo-recipes` is a favourite. `demo-alone` has the user for its last owner.
+  - The lists behind a room's page have no answer but for the members: pinned,
+    starred and mentioning messages, files, discussions and a team's rooms are
+    a 404, also where the page offers them (`discussions` of `demo-mill`,
+    `team_channels` of `demo-crew`). A walk does not open them.
+  - A channel that was left is previewed and joined again; a private group is
+    gone. The subscription stands in `remove` of `subscriptions.get`, the room
+    is only missing in `rooms.get`. The sockets hear of the room with its new
+    line, of the line, and then that the subscription went.
+  - The sockets hear of each setting of a `rooms.saveNotification` by itself: an
+    app that sends several sees half-saved sets on the way, as on a server. The
+    server's order is not certain; here it is that of their names.
+  - `online` without a text, or with an empty one, keeps neither text nor end,
+    also an end sent with it: `set_status(Online, After)` leaves no end, and
+    `keep_status` while online takes the text away.
+  - `answer?on=favorite`, `leave`, `notify` and `status` are writes: `hold` and
+    `lost` do what is asked, `cut`, `error`, `limit` and `refused` do not.
+    `statuses` is the list of the workspace's own statuses, a read.
+  - `writes` lists the four writes with `value` and `done`; of a status text
+    only its length. `setting?key=…` takes `Favorite_Rooms` (the app alone goes
+    by it: the server takes a favourite all the same),
+    `Accounts_AllowInvisibleStatusOption` and
+    `Accounts_AllowUserStatusMessageChange`.
+  - The end of a status is compared with the machine's clock. Nothing happens
+    when it comes: another client's change is
+    `presence?user=maya&status=online`, which takes text and end away. The
+    server's limit of five `users.setStatus` a minute is not kept.
 - **Encryption against the mock** (`keys.rs`, `world/keys.rs`; the scenes `keys`
   and `keys-new`, their tables at the head of `scenes.rs`). In `keys` the server
   holds the user's pair and its backup, with the password
@@ -7553,8 +7594,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   the live sockets (`rooms-changed`, `subscriptions-changed`,
   `__my_messages__`, `deleteMessage`, `user-activity`, `user-status`,
   `updateAvatar`):
-  `rooms?do=message|reply|edit|delete|react|typing|read|unread|state|remove|add|rename`,
-  `presence?user=…&status=…`,
+  `rooms?do=message|reply|edit|delete|react|typing|read|unread|state|remove|add|rename|favorite|leave|notify`,
+  `presence?user=…&status=…` (for the user also `&text=…&expires=…`),
   `avatar?user=…&how=letter|png|not-found`. A change made while the app is
   suspended reaches it only by its catch-up. Unread numbers follow the server's
   defaults: a direct message counts, in a channel only a mention does

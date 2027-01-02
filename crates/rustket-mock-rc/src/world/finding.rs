@@ -216,7 +216,7 @@ impl State {
             &mut user,
             &json!({"status": p.status.name(), "type": "user", "active": p.active}),
         );
-        for (key, text) in [("statusText", about.status), ("bio", about.bio)] {
+        for (key, text) in [("statusText", self.status_text(p)), ("bio", about.bio)] {
             if !text.is_empty() {
                 user[key] = json!(text);
             }

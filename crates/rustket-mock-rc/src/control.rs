@@ -106,7 +106,8 @@ pub fn start() -> MockRc {
              info, message, thread, threads, send, change, react, edit, delete, pin, star, \
              unread, follow, people, roles, member, role, mute, remove, ignore, block, \
              create, hide, report, file, media, confirm, fetch-keys, save-keys, reset-keys, \
-             room-keys, suggest, find, directory, name, join or new-room",
+             room-keys, suggest, find, directory, name, join, new-room, favorite, leave, \
+             notify, status or statuses",
         )?;
         let how = How::named(&param("how")).ok_or(
             "how must be ok, hold, cut, not-found, error or limit, for a write, people and roles \
@@ -142,6 +143,9 @@ pub fn start() -> MockRc {
             | "Message_AllowStarring"
             | "Message_ShowDeletedStatus"
             | "Threads_enabled"
+            | "Favorite_Rooms"
+            | "Accounts_AllowInvisibleStatusOption"
+            | "Accounts_AllowUserStatusMessageChange"
             | "FileUpload_Enabled"
             | "FileUpload_Enabled_Direct"
             | "E2E_Enable"
@@ -181,7 +185,7 @@ pub fn start() -> MockRc {
     on_server(&control, &servers, "POST", "pushServer", |s, r| {
         s.push.set_server(r)
     });
-    let lists: [(&str, List); 10] = [
+    let lists: [(&str, List); 11] = [
         ("reads", World::reads),
         ("sent", World::sent),
         ("changes", World::changes),
@@ -192,6 +196,7 @@ pub fn start() -> MockRc {
         ("plain", World::plain),
         ("joins", World::joins),
         ("made", World::made_rooms),
+        ("writes", World::writes),
     ];
     for (name, list) in lists {
         on_server(&control, &servers, "GET", name, move |s, _| {
