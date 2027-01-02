@@ -127,6 +127,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Its button takes a tap only after the question has been there for a moment.
 - Android app: when the phone's secure storage cannot be used, the page with your new
   encryption password says that the password is kept only until the app is closed.
+- Desktop and Android apps: keeping a status that was to clear itself no longer takes
+  its text away while you are online. The server clears the text of an online status
+  that is set again without it.
 
 ## [0.7.0] - 2026-12-30
 
