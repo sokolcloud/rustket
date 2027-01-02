@@ -9500,6 +9500,8 @@ rule changes, change the table and both rules.
 | `room-page.json` | A room's page: its entries, actions, marks and the addresses in its texts, in Kotlin (`DetailsRules`) | `RoomPageTableTest`; written for the iPhone's Kit tests as well |
 | `writes.json` | Whether a write that failed may have happened, in Kotlin (`DetailsRules`, `NotifyRules`, `SettingsRules`, `WriteRules`, `StatusRules`, `ProfileRules`) | `WritesTableTest`; written for the iPhone's Kit tests as well |
 | `message-search.json` | The search of a room's messages, its lists and the search of every room, in Kotlin (`MessageSearchRules`, `MessageListRules`, `SearchAllRules`) | `MessageSearchTableTest`; written for the iPhone's Kit tests as well |
+| `room-people.json` | A room's members, adding people, the invite link and the room's settings, in Kotlin (`MembersRules`, `Members`, `PickerLines`, `PeoplePicker`, `InviteRules`, `AddPeopleModel`, `InviteLinkRules`, `SettingsRules`, `RoomSettingsForm`) | `RoomPeopleTableTest`; written for the iPhone's Kit tests as well |
+| `own-account.json` | The own profile, password, e-mail address, the reset of the keys and the account's deletion, in Kotlin (`ProfileRules`, `ProfileModel`, `CredentialRules`, `CredentialModel`, `DeleteRules`, `DeleteModel`, `ConfirmGate`) | `OwnAccountTableTest`; written for the iPhone's Kit tests as well |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member
@@ -10196,7 +10198,7 @@ happened all the same. Each `write` stands once:
   `keep_status` (`StatusRules.errorText`); `"profile"`: `save_profile`,
   `set_avatar` and `reset_avatar` (`ProfileRules.errorText`). The password, the
   e-mail address, the reset of the keys and the account's deletion have rules of
-  their own and are not in the table.
+  their own: `changeEnd` and `deleteEnd` of `own-account.json`.
 
 `maybe` and `no` are lists of kinds of errors. `maybe`: the write may have
 happened; the app says so and never sends it again by itself. `no`: this write
@@ -10315,6 +10317,343 @@ Why a text is not searched (`RoomEncryption.search`) is in no table: "Words to
 search for" above has the sentences. Over them, where the search is a page of its
 own, stands the title `e2e.search_hint` for `Encrypted` and `e2e.search_not_yet`
 for the other three (`SearchBlockRules`).
+
+`room-people.json` and `own-account.json` write sentences and errors in one way:
+
+- A sentence (the members `says`, `why`, `title`, `nothing` and every other one
+  called a sentence below) is the key of a text that has no argument
+  (`"errors.network"`), an object with that key and its arguments by name when it
+  has some (`{"mobile.invite.wait": {"count": 3}}`), or null: nothing is said. An argument
+  is a number (a count), a text, or another sentence, always written as an object
+  (`{"errors.network": {}}` without arguments). Every argument stands there.
+- `errors` are the facade's, as in `memberEnd` of `people.json`, and
+  `{"unauthorized": "twoFactorAttemptsExceeded"}`. A word alone is the kind
+  without further detail: `"unauthorized"` with `Other`, `"storage"` with `Other`,
+  `"certificate"` without a host; `"server"` has a reason, `"notConnected"` none
+  to tell. One end for each of them, the same for all; in `saveEnd` and `kept` an
+  empty list: it was done.
+- In each list of ends (`stopped`, `noOutcome`, `linkFailure`, `profileEnd`,
+  `readFailure`, `changeEnd`, `codeError`, `deleteEnd`, and `saveEnd` with and
+  without a name) every `ErrorKind` stands, and `"rateLimited"` with a wait and
+  without one, for each write, change or confirmation it names. A refusal that is
+  not named does what `"other"` does, with its own usual sentence in the place of
+  `mobile.refusal.other`; a reader checks that too. Only for the change of the
+  e-mail address, where `"other"` has a sentence of its own, `"notSent"` stands for
+  those not named. An error that is not the facade's is in no list: of a write
+  that was sent the app says what it says for `"internal"`.
+- `{"rateLimited": 0}` counts as no wait where a case names it. Seconds are
+  rounded up; the usual sentence of a wait is in `failure` of `message-search.json`.
+- The usual sentence of `"unauthorized"` is Android's; see the iPhone's in `failure`
+  of `message-search.json`.
+
+`room-people.json` has eighteen lists. What one person may do with a member stands
+in `people.json`, the entries of the room's page in `room-page.json`, which write
+may have happened in `writes.json`.
+
+- `members`, the words of the members' list (`MembersRules.title`, `nothing`):
+  `total` of the newest `MembersPage`, null before one; `asked`: the trimmed text
+  the rows are of; `online`: only those online. `title`: the sentence over the
+  list; `nothing`: what stands in its place when it is loaded and empty. What the
+  list's area shows otherwise is `footer` of `message-search.json`, with `fixed`.
+  - Not in the table: while the field is empty, "Add users" and "Invite link" stand
+    above the members for a person who may do so. A row says the name, or the user
+    name without one, and the roles as in `roles` of `people.json`.
+- `asks`, which pages are asked for (`Members`). `steps`, from the opened list on,
+  each page answered at once (60 people, 25 to a page, offsets 0, 25 and 50):
+  `{"type": text}`: the field now holds this text, and the pause after typing has
+  passed; `{"online": bool}`: the switch; `"end"`: the end of the rows is reached;
+  `"refresh"`: the list is asked for again (somebody was added, or "Retry").
+  `asks`: every `MembersQuery` in order, the one of the opening first: `text`,
+  `online` (`online_only`) and `offset`.
+  - Every change of the trimmed text or of the switch drops the rows and the total
+    and starts at 0; another white space around the text asks nothing. The switch
+    asks at once, without the pause.
+- `membersFailure` (`MembersRules.failure`): `says`; `retry`: "Retry" is offered.
+  Only `"notAllowed"` differs from `search` of `failure` in `message-search.json`;
+  the others stand here as a reminder, and not every kind does.
+- `people`, whom the picker offers (`PickerLines.of`, `people`): `typed`: the
+  field; `me`: the own user name, null while it is not known; `chosen`: the user
+  names chosen; `find`: the newest state of the search (`find.json` asks it with
+  the trimmed text, one leading `@` taken off, behind a new `@`): `text`, what it
+  was asked; `answer`: null, or its `people` (`username`, `name` or null) and
+  `rooms` (`kind`, `roomName`, which is the partner's user name for a direct
+  message, `title`); `asking`, `partial` and `canRetry` as `find.json` has them.
+  `shows`, in order:
+  - `{"person": {"username", "title", "chosen"}}`: first the people, then the
+    partners of direct messages of two, each user name once (compared exactly).
+    Without a user name, or oneself (whatever the letter case): not offered.
+    `title`: the name, or the user name for a blank one. `chosen`: marked, and a
+    tap takes the person back. Whoever is in the room already is offered too: the
+    picker does not know who is.
+  - Behind them one of: `"asking"`: the server is being asked; `{"partial": bool}`:
+    its part is missing (true: "Retry" is offered); `"nothing"`: nobody was found,
+    and only when there is no other line. An empty text, or an `@` alone: no line.
+  - `find` of another text than the field's shows none of its people: `"asking"`
+    while the text is one that is asked (`askable` in `find.json`), else
+    `"nothing"`.
+- `pick`, the limit (`PeoplePicker`, `InviteRules.MAX_INVITES`): `before`: how many
+  are chosen, called `u1`, `u2` and so on; `taps`: the rows tapped, in order, each
+  a user name; `chosen`: how many are chosen then, `last`: the last two of them,
+  `full`: the limit of 50 is reached. Full, a row that is not chosen takes no tap
+  and the line `mobile.new.full` stands there; a chosen one can still go.
+- `outcome`, what an `InviteOutcome` shows (`InviteRules.report`, `summary`,
+  `changedMembers`): `chosen`: the people sent, each with its `username` and the
+  `title` it was chosen under; `answer`: the facade's `added`, `failed`
+  (`username`, `refusal`) and `stopped`, null or its `error`, `unsure` and
+  `notTried`. Each person chosen stands in exactly one of the three lists or in
+  `unsure`. `shows`:
+  - `says`: the sentence over the lists, and the notice of a screen that was left;
+    `added`, `failed` (`title`, and the sentence `why`), `unsure` and `notTried`:
+    the titles, a name that was not chosen with an `@`. A refusal not named in the
+    table says `mobile.invite.refused`, not its usual sentence.
+  - `stopped`: why it stopped, the `why` of `mobile.invite.stopped`; `waitMs`: how
+    long neither "Add" nor "Try again" takes a tap; `membersAgain`: the members are
+    read again (somebody was added, or may have been).
+  - Not in the table: the lists stand under `mobile.invite.added`, `failed`,
+    `unsure` (with `unsure_help`) and `not_tried`; `mobile.invite.try_again` is
+    offered only when `notTried` is not empty. A name in `unsure` is never sent
+    again by the app.
+- `stopped`, why an outcome stopped (`InviteRules.why`, `waitMs`): the sentence
+  `why` and `waitMs`, null without one.
+- `noOutcome`, a call that answered an error in place of an outcome
+  (`InviteRules.error`, `unsureError`): `says`, and `membersAgain`, true exactly
+  when people may have been added. The people stay chosen.
+- `tries`, "Add" and "Try again" one after the other (`AddPeopleModel`). Each of
+  the `steps` has a `step` and what stands after it. A `step`:
+  `{"choose": [user names]}`; `"add"` and `"tryAgain"`, taps; `{"answers":
+  outcome}`, written as `answer` above, and `{"fails": error}`, which end the call
+  under way; `{"passes": milliseconds}`: the wait goes on by as much.
+  - `sends`: the names a call took with it at this step, null: none went out;
+    `chosen`: who is chosen; `notTried`: who is not added yet and waits for
+    "Try again"; `waitLine`: the sentence under the button, null when nothing
+    is waited for.
+  - One call at a time. An outcome takes everybody sent out of the chosen; an
+    error takes nobody and leaves the last outcome standing. "Try again" sends at
+    most 50 of `notTried`, the first ones, and never a name that is only chosen.
+    Whom an earlier call did not try and this one did not send stays, behind this
+    one's. Nothing goes out by itself once a wait is over.
+- `link`, the line under the invite link (`InviteLinkRules.caption`): `expires`:
+  the moment as the app writes it, null: never; `usesLeft`, null: any number. The
+  form of the time is not in the table. The link itself is in no case, and the app
+  never writes it into a log, a saved state or an error.
+- `linkFailure` (`InviteLinkRules.failure`): `says`. "Retry" is always offered.
+- `form`, the settings' form (`SettingsRules.apply`, `edits`, `changes`). A set of
+  all the fields has `name`, `topic`, `announcement`, `description`, `private`,
+  `readOnly`, `reactWhenReadOnly` and `hideSystemMessages`; the other sets hold
+  only the fields concerned, `{}` for none.
+  - `room`: what `settings` answered, `locked`: the fields its `locks` lock;
+    `restored`: changes of an earlier form, kept over a rotation; `typed`: what the
+    person then changed, in the fields' order, a locked field taking no change.
+  - `shows`: every field of the form; `sends`: the fields `save_settings` gets, the
+    ones that differ from `room`, compared exactly; `reactShown`:
+    `reactWhenReadOnly` stands in the form, only while it shows `readOnly`; `save`:
+    "Save" takes a tap.
+  - Not in the table: the fields stand in the order above, a locked one with
+    `mobile.settings.locked`; a name or a text that is not taken is not said before
+    the save, the facade says it.
+- `limit`, the texts' `max` in characters, for each `field`: what goes over it is
+  cut as in `fit` of `people.json`.
+- `save`, when "Save" is offered (`SettingsRules.offersSave`, `canSave`):
+  `differs`: something would be sent; `busy`: a save runs; `saved`: it has ended
+  well and the form closes; `asking`: the question on screen, null, `"makePrivate"`,
+  `"makePublic"` or `"discard"`. `on`: drawn as a button that is on; `takesTap`.
+- `question`, what is asked before a save (`SettingsRules.ask`): `private`: the
+  room's type now; `typed` as in `form`; `asks`: `"makePrivate"`, `"makePublic"` or
+  null; `sends`: what one save sends, after "yes" when there is a question. Before
+  the answer, and after "no", nothing goes out, and the form stays as it is. The
+  sentences are `mobile.settings.make_private` and `make_public`, each with
+  `_body` and `_button`.
+- `leave`, leaving the form (`RoomSettingsForm.holdLeave`): `state`: `"reading"`
+  (the room is not read yet; `differs` then means restored changes), `"open"`,
+  `"saving"` or `"saved"`; `then`: `"closes"`, `"stays"`, or `"asks"`
+  (`mobile.settings.unsaved`).
+- `saveEnd`, how a save ended (`SettingsRules.outcome`): `sends`, as in `form`;
+  `end`: `"saved"`, `"notSaved"` or `"unknown"`; `says`; `atName`: the sentence
+  stands under the name, which it does only when a name was sent. Above "Save"
+  stands that sentence or the form's own, never both; typing in the name takes it
+  away.
+- `kept`, what the form keeps after a save (`SettingsRules.rebuild`,
+  `partlySaved`): `room` as read before, `typed`, the one of `errors` the save
+  ended with, and `now`, the room read again after it, null when that failed.
+  `shows` and `sends` as in `form`; `partly`: `mobile.settings.partly_saved` stands
+  there, only after a refusal and when a field that was sent is no longer to be
+  sent; `closes`: the form closes.
+  - A field the person changed keeps that value over `now`; every other takes the
+    room's. With `now` null the form stays as it was. Nothing is sent again by
+    itself.
+
+`own-account.json` has thirty-three lists. **No case holds a real secret**: what is
+typed into a field of a password, a code, a user name or an address (`typed`,
+`sends`, `left`, `text`, `own`, `address`, `email`, `who`, `{"type": …}`) is an
+invented word such as `willow`, a made-up number, or an address of `example.com`.
+A new case keeps to that, and a failing reader may therefore write out a case,
+which the app never does with these values.
+
+- `field`, a field of the profile (`ProfileRules.shown`, `max`, `counted`):
+  `field`: `"name"`, `"nickname"` or `"bio"`; `state`, `value` and `limit` of its
+  `ProfileField` (`"editable"`, `"locked"`, `"cut"`; `max_chars`); `typed`: what the
+  person typed, null: nothing. `shows`: the field's text, which is the stored one
+  unless the field is editable; `max`: the most UTF-16 units it takes, 300 without
+  a `limit`; `counter`: `mobile.status.counter` stands there, only for an editable
+  field with a `limit`; `under`: the key under a field that takes no text. Every
+  field stands in every state.
+- `allLocked`: the `states` of the three and the sentence over them, when all are
+  `"locked"`.
+- `fieldError` (`ProfileRules.errorKey`): `error` of `check_profile`
+  (`"required"`, `"nameChars"`, `"locked"`, `{"tooLong": max}`) and what it `says`
+  under the field.
+- `fit`, a field after an edit (`ProfileRules.fit`), here in UTF-16 units: `old`,
+  `new`, `max` and the `text` that stays. What the edit put in is cut, never the
+  rest, and never half an emoji; an edit that does not make the text longer passes
+  whole, also over the limit.
+- `save`, when "Save" takes a tap (`ProfileRules.edits`, `canSave`,
+  `ProfileModel.takesATap`): `stored`: the profile's three texts; `typed`: the
+  fields the person touched; `canSend`; `connected`: the account is online;
+  `busy`: the write that runs, a word of `writes`, or null; `check`: what the
+  facade's check of `sends` answered, its three errors and `changes`, null before
+  it did. `sends`: the touched fields that differ from `stored`, compared exactly;
+  `takesTap`. A question on screen takes the tap too; that is not in the table.
+- `leave` (`ProfileModel.holdLeave`): `saving`: the save of these fields runs;
+  `asks`: whether their loss is asked about first.
+- `picture`, a picked picture (`ProfileRules.pickRefused`): `profile`: null while
+  it is not read, else `change` (`avatar.change`) and `canSend`; `connected`,
+  `busy`; `says`: why it is not taken, null when it is.
+- `writes`: for each `write` what is said while it is `running` and when it is
+  `done`: `"save"`, `"avatar"`, `"reset"` (the picture taken off), `"password"`,
+  `"email"`, `"keys"` (the reset of the encryption keys) and `"delete"`.
+- `profileEnd`, a failed `save_profile`, `set_avatar` or `reset_avatar`
+  (`ProfileRules.errorText`, `notice`): `writes`: the same end for each; `says`;
+  `unsure`: it may have happened (`writes.json`), and is not sent again by itself;
+  `later`: what is said when the screen was closed meanwhile.
+- `readFailure` (`ProfileRules.readFailure`): what the screen `says` when the
+  profile cannot be read.
+- `rule`, a `rule` of the server's password policy (`CredentialRules.ruleText`):
+  `{"minLength": n}`, `{"maxLength": n}`, `{"maxRepeating": n}`, `"lowercase"`,
+  `"uppercase"`, `"number"` or `"special"`, and its sentence.
+- `rules`, the lines under the new password (`CredentialRules.rules`): `policy`:
+  its rules, null while it is not read; `known` and `unmet` of the check; `met`:
+  for each rule of `policy`, in its order, whether it is met; null: the line
+  `mobile.profile.policy_unknown` in their place; `[]`: nothing at all.
+- `passwordError`, what stands at the two fields (`CredentialRules.error`):
+  `check`: the facade's `PasswordCheck` (`known`, `unmet`, `mismatch`, `empty`,
+  `tooLong`), null before it answered; `typed`: the fields the person has typed in,
+  `"newPassword"` or `"confirm"`; `confirmFilled`: the repetition is not empty.
+  `newPassword` and `confirm`: the sentences at each, or null. A rule that is not
+  met is none of them: its line says it. Only the keyboard's "Done" on a password
+  that misses one puts `account.err_password_policy` at the new password.
+- `address`, a new e-mail address: `own`, the account's, or null; `typed`; `says`
+  at the field; `takesTap`, with nothing else in the way. Compared without the white
+  space around them, their letter case counted. Whether it is an address at all is
+  the facade's word.
+- `entry`, what a field is (`CredentialRules.input`, `secure`, `maxLength`):
+  `field`: `"newPassword"`, `"confirm"`, `"address"` or `"proof"`; `factor` of
+  `CredentialFactor`: `"none"`, `"password"`, `"totp"` or `"email"`; `secret`: its
+  text is never drawn; `max` in UTF-16 units, cut as in `fit`, null: never cut.
+- `factor`, what the second factor asks (`CredentialRules.proofHelp`, `codeButton`,
+  `proofLabel`, `showsProof`, `codeFirst`): `code`: whether a code was mailed,
+  `"notSent"`, `"sending"` or `"sent"`; `username`, null when not known. `help`:
+  the sentence; `button`: the label of the one that asks for a mail; `field`: the
+  label of the proof's field, null: there is none yet; `first`: for a new password
+  the factor stands before it, since the mail takes its time. Nothing is mailed
+  before the person taps the button.
+- `proof` (`CredentialRules.proof`): what goes out for what was typed, null for no
+  factor: a password as it was typed, a code without the white space around it.
+- `offered`, the buttons of the profile (`CredentialRules.offered`, `lockedText`):
+  `change`: `"password"`, `"email"` or `"encryptionReset"`; `state`: its `locked`
+  or `editable` in `OwnProfile.credentials`; `confirm`: what confirms the account's
+  deletion (`"password"`, `"username"`), which tells whether the account has a
+  password at all; `button`: it is offered; `says`: what stands in its place. Where
+  the reset is offered is said in "End-to-end encryption".
+- `change`, when the change takes a tap (`CredentialRules.canSubmit`): `factor`,
+  null while the profile is not read; `state` as above; `typed`: the fields that
+  are not empty; `check` as in `passwordError`; `code` as in `factor`; `loading`:
+  the profile is being read, `unread`: that failed; `sending`: the change runs;
+  `slotFree`: no other write of the profile runs, the account is online and may
+  send. `takesTap`.
+- `held`, why it takes none although all is typed (`CredentialRules.heldBack`,
+  `retries`): `failed`: the error the sheet's own read of the profile ended with,
+  or null; `sending`; `screen`: what the profile's screen knows: `profile`
+  (`"sends"`, `"cannotSend"` or null: gone), `loading`, `failed`, `connected`,
+  `busy`. `says`: the sentence at the button; `retry`: "Retry" stands there.
+- `changeEnd`, a failed `change_password`, `change_email` or `reset_keys`
+  (`CredentialRules.outcome`, `maybeLine`, `notice`): `change` and `errors`;
+  `factors`: for which factors, `[]`: whatever it was; `proofTooLong`: the proof
+  was over 1,024 bytes of UTF-8 (false for every other case, also where it makes no
+  difference).
+  - `at`: the field the sentence `says` stands at, null: the sheet's own line;
+    `maybe`: a second sentence under it, that it may have happened, when `says`
+    does not say so itself; `unsure`: it may have happened; `later`: what is said
+    when the sheet was closed meanwhile.
+  - `clearsProof`: the proof's field is emptied; `newCode`: a mailed code no longer
+    counts, and a new one is to be asked for; `readsProfile`: the profile is read
+    again, whose factor may be another; `readsPolicy`: the policy likewise.
+  - The sheet stays open after every one of them. What is not named keeps its
+    text: the new password and the address always do.
+- `codeError`, why no code was mailed (`CredentialRules.codeError`): what it
+  `says` at the button. After `"invalidArgument"` the app does not show its
+  sentence: the factor is another one by now, and the profile is read again.
+- `background`, the app's screens go out of sight while the sheet is open
+  (`CredentialModel.background`): `change`, `typed` and what is `left`: the
+  passwords and the proof are emptied, an address stays; `saysSo`:
+  `mobile.profile.cleared` stands there until the next letter.
+- `confirm`, the one field of the deletion (`DeleteRules.fieldLabel`, `secure`,
+  `fit`): for `"password"` and `"username"` (`AccountDeletion.confirm`) its
+  `label`, `secret` and `max` as in `entry`.
+- `deleteSends` (`DeleteRules.confirmation`): `own`: the account's user name, null
+  when not known; `sends`: what `delete_account` gets.
+- `deleteTap`, when "Delete account" takes a tap (`DeleteRules.canSubmit`):
+  `typed`, `sending`, `slotFree` as in `change`; `warned`: the last owner's warning
+  is shown, whose "Delete anyway" goes by the same rule and by `anyway`.
+- `deleteHeld` (`DeleteRules.heldBack`, `switchedOff`): `sending`, `screen` and
+  `says` as in `held`; `allowed`: `AccountDeletion.allowed` now; `onlyRefused`: the
+  server has switched deletion off since the sheet opened: only
+  `legal.delete_not_allowed` and "Cancel" stand there then, no field and no other
+  button; not while the deletion runs.
+- `anyway`, the rest of "Delete anyway" (`ConfirmGate`): `steps`, each at `atMs`:
+  `"shown"`: the warning is drawn; `"touched"`: a finger comes down where the
+  warning's buttons are; `"hidden"`: the app goes out of sight; `"tap"`: nothing but the
+  question, whether a tap counts now. `takesTap`: the same question after the step.
+  It counts a second after the warning came, a touch before that starts the second
+  again. It is a button of its own, never "Delete account" with another label.
+- `deleteEnd`, a failed deletion (`DeleteRules.end`, `notice`): `confirms`: for
+  which confirmations; `end`: `"notDeleted"`, `"unknown"` (it may have been
+  deleted) or `"closes"`; `says`; `atField`: at the field, else the sheet's own
+  line; `empties`: the field is emptied; `readsProfile`; `later` as above.
+- `rooms`, the last owner's warning (`DeleteRules.ownerLines`): `newOwner`,
+  `moreNewOwner`, `removed` and `moreRemoved` of `DeletionOutcome::LastOwner`;
+  `lines`: its sentences in order. Rooms' names are joined with a comma and a
+  space, in every language.
+- `deleteSheet`, the sheet step by step (`DeleteModel`): `confirm`: what it asks
+  for at first. Each of the `steps` has a `step`, `sends` (what goes out at it: the
+  `text`, and `anyway`, `relinquish_ownership`; null: nothing) and the `sheet`
+  after it, null: closed. A `step`: `{"type": text}`: the field is changed to it;
+  `"delete"`, `"deleteAnyway"` (its rest is over) and `"cancel"`, taps, also where
+  the button is not shown, and then nothing happens; `{"answers": …}`: the call
+  under way ends, with `"deleted"`, `"lastOwner"` or an error; `"background"`: the
+  app goes out of sight; `{"confirm": …}`: the profile says that this confirms now.
+  - `sheet`: `confirm`; `text` of the field; `warning`: the last owner's warning
+    stands in the field's place; `error`: the sentence at the field; `says`: the
+    sheet's own; `cleared` as `saysSo` in `background`.
+- `doubt` (`DeleteRules.unsure`): whether the account may be gone for all the app
+  knows, `before` and `after` a deletion's `end` (as in `answers`).
+- `signedOut`, the login screen's line for an account (`DeleteRules.signedOutLine`),
+  the first that applies: `deleted`; `running`: a deletion still runs; `unsure`:
+  `doubt` with a `reason`, unless `keysReset`; `keysReset`: this account's own reset
+  of the keys signed it out; `reason`: `"sessionExpired"`, `"forceLogout"`,
+  `"rejected"` or null. `says` null: no line.
+
+What Android does and the guide says otherwise; neither is settled by the tables:
+
+- "Own password and e-mail" empties the password's and the code's fields after
+  every answer. The app keeps the new password and its repetition, and the proof
+  where `clearsProof` is false, until the sheet closes or goes out of sight. After
+  too many wrong codes the guide closes the prompt; the app keeps the sheet.
+- The guide has a code mailed when the prompt opens; the app waits for a tap.
+- "Deleting the own account" empties the field after every answer but the last
+  owner's. The app keeps it where `empties` is false.
+- `notSignedIn` is a sure `"notSaved"` in `saveEnd`, and both it and
+  `accountStopped` are so in `profileEnd`, as in `writes.json`. In `changeEnd` both
+  are `unsure`.
 
 `encryption.json` has eight lists, each with every case there is
 (`EncryptionTableTest` demands them). A member of words is a text's key,
