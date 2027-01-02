@@ -418,7 +418,8 @@ impl RestClient {
     }
 
     /// `channels.files` / `groups.files` / `im.files`: confirmed uploads of
-    /// `rid`, newest first, optionally of one `typeGroup` and matching `name`.
+    /// `rid`, newest first, optionally of one `typeGroup` and with the text
+    /// `name` in their names, in letters of any size.
     pub async fn room_files(
         &self,
         room_type: RoomType,
@@ -438,7 +439,7 @@ impl RestClient {
             .push("offset", offset)
             .push("count", count)
             .push("sort", r#"{"uploadedAt":-1}"#)
-            .opt("name", name)
+            .opt("name", name.map(plain_pattern))
             .opt("typeGroup", type_group)
             .push("onlyConfirmed", true);
         self.get_list(&format!("{prefix}.files"), &q, "files").await
@@ -570,9 +571,38 @@ fn create_discussion_body(
     body
 }
 
+/// A pattern for the server's database that finds `text` itself: the lists of
+/// files take `name` as a pattern and escape nothing. A dot is left as it is:
+/// it finds itself too, and so "report.pdf" is also found by a server that
+/// escapes the name on its own.
+fn plain_pattern(text: &str) -> String {
+    let mut all = String::with_capacity(text.len());
+    for c in text.chars() {
+        if r"\*+?()[]{}^$|".contains(c) {
+            all.push('\\');
+        }
+        all.push(c);
+    }
+    all
+}
+
 #[cfg(test)]
 mod discussion_tests {
     use super::*;
+
+    #[test]
+    fn a_files_name_is_asked_for_as_it_was_typed() {
+        for (text, pattern) in [
+            ("photo (1)", r"photo \(1\)"),
+            ("c++", r"c\+\+"),
+            (r"a*b?[2]{3}^$|\", r"a\*b\?\[2\]\{3\}\^\$\|\\"),
+            ("report-2.pdf", "report-2.pdf"),
+            ("отчёт 🎉", "отчёт 🎉"),
+            ("", ""),
+        ] {
+            assert_eq!(plain_pattern(text), pattern);
+        }
+    }
 
     #[test]
     fn discussion_body_carries_the_parent_message() {

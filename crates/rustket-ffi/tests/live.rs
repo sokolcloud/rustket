@@ -3301,11 +3301,11 @@ fn live_room_details() {
     .unwrap();
     assert!(list.hits.iter().any(|h| h.message_id == pinned), "{list:?}");
 
-    let notes = std::path::PathBuf::from(&device.dirs.data_dir).join("f8-notes.txt");
+    let notes = std::path::PathBuf::from(&device.dirs.data_dir).join("f8-notes (1).txt");
     std::fs::write(&notes, "f8 notes\n").unwrap();
     let file = rustket_ffi::FileToSend {
         path: notes.to_string_lossy().into_owned(),
-        name: "f8-notes.txt".into(),
+        name: "f8-notes (1).txt".into(),
         mime: Some("text/plain".into()),
         width: None,
         height: None,
@@ -3319,7 +3319,7 @@ fn live_room_details() {
         t.rows.iter().any(|r| {
             r.attachments.iter().any(|a| {
                 matches!(&a.content, rustket_ffi::AttachmentContent::File { name, .. }
-                    if name.as_deref() == Some("f8-notes.txt"))
+                    if name.as_deref() == Some("f8-notes (1).txt"))
             })
         })
     });
@@ -3329,11 +3329,15 @@ fn live_room_details() {
         let r = alice_room.clone();
         let query = FilesQuery {
             kind: FileKind::Texts,
-            text: "f8-notes".into(),
+            // The server takes it as a pattern.
+            text: "NOTES (1).t".into(),
             offset: 0,
         };
         let files = call("files", async move { r.files(query).await }).unwrap();
-        row = files.rows.into_iter().find(|f| f.name == "f8-notes.txt");
+        row = files
+            .rows
+            .into_iter()
+            .find(|f| f.name == "f8-notes (1).txt");
         row.is_some()
     });
     let row = row.unwrap();

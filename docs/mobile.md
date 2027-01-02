@@ -3495,7 +3495,8 @@ its discussions and a team's rooms are Discussions and a team's rooms.
 - `Room.message_list(kind, offset) -> SearchPage`: `MessageListKind
   { Pinned, Starred, Mentions }`, one page of `chat.getPinnedMessages`,
   `chat.getStarredMessages` (the user's own stars in this room) or
-  `chat.getMentionedMessages`, 25 a page, newest first. The answer is the
+  `chat.getMentionedMessages`, 25 a page, newest first, but the pinned ones in
+  the order in which they were written, as the server gives them. The answer is the
   same `SearchPage` of `SearchHit`s as `Room.search`, built by the same
   function, with the same bounds and left-out messages: list them and show
   one with `reveal` exactly as a search hit (Searching a room and showing a
@@ -3509,7 +3510,9 @@ its discussions and a team's rooms are Discussions and a team's rooms.
   `im.files`, newest first, 25 a page; `kind` (`FileKind { All, Images,
   Videos, Audio, Texts, Other }`) is the desktop's type groups (`Other` is
   the server's `application` group: documents, archives); `text` filters by
-  name (at most 256 characters). A row (`FileRow`): `file_id`, `name` (one
+  name (at most 256 characters): a file is found by any part of its name as it
+  was typed, in letters of any size (the server takes a pattern, so the core
+  escapes its signs). A row (`FileRow`): `file_id`, `name` (one
   line of at most 300 characters), `mime` (when a plain type), `size`,
   `url`, `uploaded_ms`, `uploader` (an `Author` as the timeline names
   people), `shape` (`FileShape { Image, Audio, Video, Other }`, by the file's
@@ -7582,10 +7585,11 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
     around some of them, and the flags `i` and `s`; another one is a 400 that says
     so. `/(?<=a+)b/` is one that the database cannot run (`InvalidArgument`),
     `/[/` one that JavaScript cannot read (an empty page).
-  - What is typed over a room's files (`FilesQuery.text`) is such a pattern for
-    the database too, with the same limits: "photo (1)" finds `photo 1.jpg` and
-    not `photo (1).jpg`, "c++" every name with a `c`, and "(1" is refused
-    (`Other`), as on the server. "^a" and "[a-c]" the mock alone refuses.
+  - The `name` of `channels.files`, `groups.files` and `im.files` is such a
+    pattern for the database too, with the same limits: "photo (1)" finds
+    `photo 1.jpg` and not `photo (1).jpg`, and "(1" is refused, as on the server.
+    What is typed over a room's files (`FilesQuery.text`) goes out escaped and
+    finds itself.
   - A removed message with replies stays as a row. It is in the starred list
     still, with the type `rm` and no text, and in no other list; its file is in
     none.

@@ -309,7 +309,8 @@ fn a_sent_file_is_listed_with_its_message() {
     assert_eq!(raw.found(rid, "file-desc:plums"), 1);
 }
 
-/// What the name of a file finds is a pattern for the database alone.
+/// What the name of a file finds is a pattern for the database alone; what is
+/// typed in the app finds itself.
 #[test]
 fn files_are_found_by_names_with_signs() {
     let p = Program::start();
@@ -328,8 +329,14 @@ fn files_are_found_by_names_with_signs() {
         let file = media["file"]["_id"].as_str().unwrap();
         raw.done(&format!("rooms.mediaConfirm/{rid}/{file}"), &json!({}));
     }
-    let (app, _) = App::listed(&url);
-    let room = app.open(rid);
+    let found = |all: Vec<String>| {
+        let mut all: Vec<_> = all
+            .iter()
+            .filter_map(|name| names.iter().position(|one| one == name))
+            .collect();
+        all.sort_unstable();
+        all
+    };
     for (name, expected) in [
         ("photo (1)", &[2][..]),
         ("photo \\(1\\)", &[0]),
@@ -349,16 +356,25 @@ fn files_are_found_by_names_with_signs() {
         ("a{2", &[4]),
         ("()", &[0, 1, 2, 3, 4]),
     ] {
-        let found = |all: Vec<String>| {
-            let mut all: Vec<_> = all
-                .iter()
-                .filter_map(|name| names.iter().position(|one| one == name))
-                .collect();
-            all.sort_unstable();
-            all
-        };
         let (rows, _) = raw.files("channels", rid, &format!("&name={}", encoded(name)));
         assert_eq!(found(all(&rows, "name")), expected, "{name}");
+    }
+    let (app, _) = App::listed(&url);
+    let room = app.open(rid);
+    for (name, expected) in [
+        ("photo (1)", &[0][..]),
+        ("PHOTO (", &[0]),
+        ("o 1.t", &[2]),
+        ("(1", &[0]),
+        ("c++", &[1]),
+        ("[2]", &[4]),
+        ("a{2", &[4]),
+        (".txt", &[0, 1, 2, 3, 4]),
+        ("phot*", &[]),
+        ("^c", &[]),
+        ("\\(", &[]),
+        ("$|", &[]),
+    ] {
         let rows = files(&room, FileKind::All, name, 0).rows;
         let names = rows.into_iter().map(|row| row.name).collect();
         assert_eq!(found(names), expected, "{name}");

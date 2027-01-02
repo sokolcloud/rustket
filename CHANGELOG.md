@@ -130,6 +130,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop and Android apps: keeping a status that was to clear itself no longer takes
   its text away while you are online. The server clears the text of an online status
   that is set again without it.
+- Desktop and Android apps: a name with brackets, a plus or a like sign finds its file
+  in the list of a room's files. "photo (1)" did not find "photo (1).jpg" before, and
+  "(1" was an error.
 
 ## [0.7.0] - 2026-12-30
 
