@@ -11,6 +11,7 @@ mod avatars;
 mod changeable;
 mod control;
 mod crew;
+mod detailed;
 mod files;
 mod found;
 mod keys;
@@ -111,9 +112,15 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              name       rooms.nameExists
              join       rooms.join
              new-room   channels.create and groups.create
+             favorite   rooms.favorite
+             leave      rooms.leave
+             notify     rooms.saveNotification
+             status     users.setStatus
+             statuses   custom-user-status.list, the workspace's own statuses
         how  ok         as the scene does; also lets go what is held. For the writes (send,
                         the changes, member and its five, create, hide, report, media,
-                        confirm, save-keys, reset-keys, room-keys, join and new-room),
+                        confirm, save-keys, reset-keys, room-keys, join, new-room,
+                        favorite, leave, notify and status),
                         cut and lost end what is held under the same name too: its
                         connection breaks off, and what it did stays
              hold       the answer waits for ok (the request is listed at once, and has
@@ -208,6 +215,17 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        \"done\",\"atMs\"}]}. what: channel or group; rid: null
                                        unless it was made; name and members (user names) as
                                        they were sent; topicLength: in Unicode code points
+    GET  /__mock/writes?id=1           every rooms.favorite, rooms.leave,
+                                       rooms.saveNotification and users.setStatus that came
+                                       in whole, in order: {\"writes\":[{\"what\",\"rid\",
+                                       \"value\",\"done\",\"atMs\"}]}. what: favorite, leave,
+                                       saveNotification or setStatus. value: true or false;
+                                       null for leave; the settings as they were sent, one that
+                                       no server knows too; of a
+                                       status {\"status\",\"length\",\"expiresAtMs\"}, each null
+                                       when it was not said, and length the UTF-16 units of
+                                       the text, never the text. rid: null for a status.
+                                       done: false for one cut, failed, limited or refused
     GET  /__mock/uploads?id=1          every rooms.media that came in whole with a file, in
                                        order, and what its confirm said: {\"uploads\":[{
                                        \"rid\",\"file\",\"size\",\"sha256\",
@@ -275,6 +293,11 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                                            default: files come without their
                                                            length, since it compresses them.
                                                            The app hears nothing of it
+              Favorite_Rooms                               false: the app offers no
+                                                           favourites; the server takes them
+                                                           all the same
+              Accounts_AllowInvisibleStatusOption          false: nobody can set offline
+              Accounts_AllowUserStatusMessageChange        false: a status has no text
               E2E_Enable                                   true or false: encryption at all
               E2E_Allow_Unencrypted_Messages               true: a readable text is taken in
                                                            an encrypted room
@@ -297,8 +320,8 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                    Registered or OfficialGateway stays so in a new session.
 
 The next controls, rooms to factor, change what the server holds and tell the live
-sockets. They, reads, sent, changes, members, reports, uploads, downloads, plain, joins, made
-and echo work in the scenes with rows of their own: all but \"fixtures\" and
+sockets. They, reads, sent, changes, members, reports, uploads, downloads, plain, joins, made,
+writes and echo work in the scenes with rows of their own: all but \"fixtures\" and
 \"wrong-password\"; keys, roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
@@ -312,7 +335,7 @@ and echo work in the scenes with rows of their own: all but \"fixtures\" and
                                        real server
                                        &at=2026-12-21T11:59:00Z: the time it shows
                                        (refused in \"reading\", \"changes\", \"threads\",
-                                       \"people\", \"find\", \"files\", \"keys\",
+                                       \"people\", \"find\", \"files\", \"details\", \"keys\",
                                        \"keys-new\" and \"many-messages\", which have a clock of their own)
                                        In a room whose key the mock has, message, reply and
                                        edit seal the text; &plain=1 sends it readable
@@ -362,7 +385,32 @@ and echo work in the scenes with rows of their own: all but \"fixtures\" and
     POST /__mock/rooms?id=1&do=rename&rid=<rid>&name=<name>
                                        another name, which marks the room unread too
                                        (but for a discussion)
+    POST /__mock/rooms?id=1&do=favorite&rid=<rid>&on=1|0
+                                       the user's other client marks the room or not
+    POST /__mock/rooms?id=1&do=leave&rid=<rid>
+                                       the user leaves the room in another client. Refused
+                                       for a direct message and for the room's last owner,
+                                       but not for a permission
+    POST /__mock/rooms?id=1&do=notify&rid=<rid>&<setting>=<value>
+                                       the user's notification settings of the room, one or
+                                       more: desktopNotifications, mobilePushNotifications,
+                                       emailNotifications (all, mentions, nothing or
+                                       default); disableNotifications, muteGroupMentions,
+                                       hideUnreadStatus, hideMentionStatus (1 or 0);
+                                       unreadAlert, audioNotificationValue (any text). The
+                                       sockets hear of each by itself. Any other name or
+                                       value is refused, and nothing is changed then
     POST /__mock/presence?id=1&user=<username>&status=online|away|busy|offline
+                                       somebody's status. The signed-in user's status text
+                                       and its end go with it, unless &text=<text> or
+                                       &expires=<time, as 2026-12-21T12:30:00Z> is there: then
+                                       it is as if another client of theirs had set all. An
+                                       empty text= clears the text, without one the old text
+                                       stays; without expires= the status has no end. As on
+                                       the server, online without a text or with an empty one
+                                       keeps neither text nor end. The end
+                                       has to be ahead by the machine's clock, and nothing
+                                       happens when it comes
     POST /__mock/avatar?id=1&user=<username>&how=letter|png|not-found
     POST /__mock/push?id=1&kind=<kind>&room=<rid>&from=<username>&text=<text>
                                        something happens in the room, and the answer is the
@@ -423,8 +471,8 @@ to sign in on: the web app at /home?loginClient=desktop and a page for each serv
 are plain HTML that a real browser can run; the texts of their links are in src/scenes.rs.
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
-messages of \"reading\", \"changes\", \"threads\", \"people\", \"find\", \"files\", \"keys\" and
-\"keys-new\" (example.com and example.org).
+messages of \"reading\", \"changes\", \"threads\", \"people\", \"find\", \"files\", \"details\",
+\"keys\" and \"keys-new\" (example.com and example.org), and the rooms of \"details\".
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

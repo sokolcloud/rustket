@@ -69,7 +69,7 @@ fn some<'a>(sent: &'a Value, name: &str) -> Result<&'a str, Box<Reply>> {
 }
 
 /// The rank of a member in the list of a room (`ROOM_ROLE_PRIORITY_MAP`).
-fn rank(roles: &Value) -> u32 {
+pub(super) fn rank(roles: &Value) -> u32 {
     let has = |role: &str| {
         let all = roles.as_array();
         all.is_some_and(|all| all.iter().any(|one| one == role))
@@ -355,7 +355,7 @@ impl State {
     }
 
     /// How many owners the room has.
-    fn owners(&self, row: usize) -> usize {
+    pub(super) fn owners(&self, row: usize) -> usize {
         let all = self.users();
         let of = all.iter().filter_map(|user| self.roles(row, &user.id));
         of.filter(|roles| rank(roles) == 0).count()
@@ -444,6 +444,8 @@ impl State {
         if i == 0 {
             for key in [
                 "statusText",
+                "statusSource",
+                "statusExpiresAt",
                 "utcOffset",
                 "bio",
                 "nickname",
@@ -551,7 +553,7 @@ impl State {
             let sub = json!({"_id": self.sub_id(row, &p.user), "ts": self.rows[row].room["ts"]});
             merge(
                 &mut member,
-                &json!({"status": p.status.name(), "statusText": about.status,
+                &json!({"status": p.status.name(), "statusText": self.status_text(p),
                         "subscription": sub}),
             );
             if let Some(offset) = about.offset {

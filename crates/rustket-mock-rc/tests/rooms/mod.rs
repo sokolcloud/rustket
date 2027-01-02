@@ -12,9 +12,11 @@ use rustket_ffi::{
 use super::*;
 
 mod changes;
+mod details;
 mod files;
 mod finding;
 mod joining;
+mod own;
 mod people;
 mod reading;
 mod sending;
@@ -1033,8 +1035,29 @@ fn a_change_that_cannot_be_is_refused_and_changes_nothing() {
         ("rooms", "do=rename&rid=demo-design"),
         ("rooms", "do=rename&rid=demo-design&name=releases"),
         ("rooms", "do=rename&rid=demo-dm-leo&name=x"),
+        ("rooms", "do=favorite&rid=demo-design"),
+        ("rooms", "do=leave&rid=demo-dm-leo"),
+        ("rooms", "do=notify&rid=demo-design"),
+        (
+            "rooms",
+            "do=notify&rid=demo-design&mobilePushNotifications=some",
+        ),
+        ("rooms", "do=notify&rid=demo-design&muteGroupMentions=true"),
+        ("rooms", "do=notify&rid=demo-design&disableNotifications=on"),
+        ("rooms", "do=notify&rid=demo-design&hideUnreadStatus=yes"),
+        ("rooms", "do=notify&rid=demo-design&hideMentionStatus="),
+        (
+            "rooms",
+            "do=notify&rid=demo-design&mobilePushNotification=all&muteGroupMentions=1",
+        ),
         ("presence", "user=leo"),
         ("presence", "user=leo&status=gone"),
+        ("presence", "user=leo&status=busy&text=x"),
+        ("presence", "user=maya&status=busy&expires=soon"),
+        (
+            "presence",
+            "user=maya&status=busy&expires=2026-01-01T00:00:00Z",
+        ),
         ("presence", "user=nobody&status=online"),
         ("avatar", "user=leo&how=ok"),
         ("avatar", "how=png"),

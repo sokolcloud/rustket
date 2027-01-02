@@ -841,8 +841,10 @@ test cannot trigger without changing global server state).
   `editedAt`/`editedBy`.
 - `{uid}/subscriptions-changed`: `[action, ISubscription]`, action `inserted|updated|removed`.
   On 8.9 `removed` carried the full subscription (leaving a channel, deleting a DM partner);
-  `streams.ts` allows `{_id, u?, rid?, t?}` only, which also decodes. Leaving a channel sent no
-  `rooms-changed`.
+  `streams.ts` allows `{_id, u?, rid?, t?}` only, which also decodes. Leaving a room sends, in
+  this order, `rooms-changed` `updated` (the line counted in `msgs`, `usersCount` still the old
+  one), the line (`ul`, `ult` in a team), for a discussion the parent's `discussion-created`
+  message with its new `dcount`, and `subscriptions-changed` `removed`; no `rooms-changed` after it.
 - `{uid}/rooms-changed`: `[action, IRoom]`. A new DM carries `uids`, `usernames` and
   `_USERNAMES`. Every new message also sends `updated` with `lastMessage`.
 - `{uid}/notification`: `[{title, text, payload: {_id, rid, sender, type, name, message: {msg}}}]`
@@ -859,7 +861,11 @@ test cannot trigger without changing global server state).
   and the login `data.me`. `statusExpiresAt` in the body is refused ("must NOT have additional
   properties"), so is a past `expiresAt` (`error-invalid-date`). Every `users.setStatus`
   without `expiresAt` drops the expiry, also a status-only or text-only one (the text stays
-  when `message` is absent). When it expires the server resets a manual status to online
+  when `message` is absent, unless the status is online). Online with `message` absent or `""`
+  clears everything: text, `statusSource` and expiry, also an `expiresAt` of the same request
+  (seen on 8.9.1; a message of blanks alone keeps the expiry and `statusSource` `manual`). The
+  text is cut at 120 UTF-16 units; half a character at the cut becomes U+FFFD. `userData` names an
+  empty text in `unset`, never in `diff`. When it expires the server resets a manual status to online
   without text and broadcasts it (`user-status`, `{uid}/userData` with
   `unset.statusExpiresAt`).
 - `updateAvatar`: `[{username}]` after `users.resetAvatar` (no `etag`), or `{rid, etag}` for rooms.

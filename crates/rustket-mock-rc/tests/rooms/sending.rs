@@ -90,6 +90,13 @@ impl<'a> Socket<'a> {
         Self { p, id, ws }
     }
 
+    /// Hears of this too.
+    pub fn also(&mut self, stream: &str, event: &str) {
+        let frame = json!({"msg": "sub", "id": event, "name": format!("stream-{stream}"),
+                           "params": [event, false]});
+        assert_eq!(ask(&mut self.ws, &frame)["msg"], "ready");
+    }
+
     fn next(&mut self) -> Value {
         let frame = self.ws.read().unwrap();
         let frame: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();

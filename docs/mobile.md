@@ -7290,8 +7290,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   OAuth flow on. Their captured messages, rooms and profile do name others
   (`example.com`, `rocket.chat`, `localhost:3000`): a test must not open a link
   of theirs. The same goes for the messages of `demo-blocks` in `reading`,
-  `changes`, `threads`, `people`, `files`, `keys` and `keys-new` (`example.com`,
-  `example.org`).
+  `changes`, `threads`, `people`, `files`, `details`, `keys` and `keys-new`
+  (`example.com`, `example.org`), and for what `demo-mill` in `details` says of
+  itself.
 - **The mock's scenes with a history** (`reading.rs`, `blocks.json`; every room
   and message stands at the head of `scenes.rs`): `reading` has a room for each
   way a room can be unread (more than a page, less than a screen, a number, no
@@ -7301,8 +7302,9 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   preview and a private room that refuses. `many-messages` has a room of 3,000
   messages, `changes` is `reading` with six rooms more, `threads` is
   `changes` with another room of threads, `people` is `threads` with four
-  rooms more, `files` is `people` with four more, and `keys` and `keys-new` are
-  `files` with four encrypted ones (all below). The eight have a clock that shows 21 December 2026 12:00 UTC when the
+  rooms more, `files` is `people` with four more, `details` is `files` with six
+  more, and `keys` and `keys-new` are
+  `files` with four encrypted ones (all below). The nine have a clock that shows 21 December 2026 12:00 UTC when the
   server starts and runs on: every date of a change is of it, and the
   presence goes by it too, since the `from` the app sends is the newest
   `_updatedAt` of its last sync, less 30 seconds. The trees of `blocks.json`
@@ -7340,7 +7342,7 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   again; `revoke` ends every token,
   `force-logout` does so and tells the live sessions
   (`<uid>/force_logout` on `stream-notify-user`: wait until the app is online,
-  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm|fetch-keys|save-keys|reset-keys|room-keys`
+  an event before is lost); `answer?on=options|login|code|mail|me|rooms|avatars|history|read|sync|info|message|thread|threads|send|change|react|edit|delete|pin|star|unread|follow|people|roles|member|role|mute|remove|ignore|block|create|hide|report|file|media|confirm|fetch-keys|save-keys|reset-keys|room-keys|favorite|leave|notify|status|statuses`
   with `&how=ok|hold|cut|not-found|error|limit` (for the writes, `people` and
   `roles` also `lost` and `refused`) sets how these requests are
   answered from then on. A held request is in `requests` at once and gets its
@@ -7495,6 +7497,45 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   - `version?value=8.5.0` changes only what `/api/info` says: before 8.6 the core
     blocks by the methods `blockUser` and `unblockUser`. Set it before the app
     signs in.
+- **Room details and the own status against the mock** (`world/details.rs`,
+  `world/own.rs`, `detailed.rs`). In every scene with rows `rooms.favorite`,
+  `rooms.leave`, `rooms.saveNotification`, `users.setStatus` and
+  `custom-user-status.list` answer, refuse and tell the sockets as Rocket.Chat
+  8.9.1 does, but for what the two modules name under "Left out" and what stands
+  here.
+  - The scene `details` stands on `files` and has the permissions to leave a
+    room and to find a channel, look at it and join it again. `demo-mill` has a
+    long topic, announcement and description with links, `demo-ovens` is a
+    discussion in it (`demo-mill-discussion` is its message in the mill, which
+    counts who joins and leaves but no message written later), `demo-dm-leo-priya` a group direct message, `demo-rota`
+    has notification settings of its own, `demo-night-shift` has them off and
+    `demo-recipes` is a favourite. `demo-alone` has the user for its last owner.
+  - The lists behind a room's page have no answer but for the members: pinned,
+    starred and mentioning messages, files, discussions and a team's rooms are
+    a 404, also where the page offers them (`discussions` of `demo-mill`,
+    `team_channels` of `demo-crew`). A walk does not open them.
+  - A channel that was left is previewed and joined again; a private group is
+    gone. The subscription stands in `remove` of `subscriptions.get`, the room
+    is only missing in `rooms.get`. The sockets hear of the room with its new
+    line, of the line, and then that the subscription went.
+  - The sockets hear of each setting of a `rooms.saveNotification` by itself: an
+    app that sends several sees half-saved sets on the way, as on a server. The
+    server's order is not certain; here it is that of their names.
+  - `online` without a text, or with an empty one, keeps neither text nor end,
+    also an end sent with it: `set_status(Online, After)` leaves no end, and
+    `keep_status` while online takes the text away.
+  - `answer?on=favorite`, `leave`, `notify` and `status` are writes: `hold` and
+    `lost` do what is asked, `cut`, `error`, `limit` and `refused` do not.
+    `statuses` is the list of the workspace's own statuses, a read.
+  - `writes` lists the four writes with `value` and `done`; of a status text
+    only its length. `setting?key=…` takes `Favorite_Rooms` (the app alone goes
+    by it: the server takes a favourite all the same),
+    `Accounts_AllowInvisibleStatusOption` and
+    `Accounts_AllowUserStatusMessageChange`.
+  - The end of a status is compared with the machine's clock. Nothing happens
+    when it comes: another client's change is
+    `presence?user=maya&status=online`, which takes text and end away. The
+    server's limit of five `users.setStatus` a minute is not kept.
 - **Encryption against the mock** (`keys.rs`, `world/keys.rs`; the scenes `keys`
   and `keys-new`, their tables at the head of `scenes.rs`). In `keys` the server
   holds the user's pair and its backup, with the password
@@ -7553,8 +7594,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
   the live sockets (`rooms-changed`, `subscriptions-changed`,
   `__my_messages__`, `deleteMessage`, `user-activity`, `user-status`,
   `updateAvatar`):
-  `rooms?do=message|reply|edit|delete|react|typing|read|unread|state|remove|add|rename`,
-  `presence?user=…&status=…`,
+  `rooms?do=message|reply|edit|delete|react|typing|read|unread|state|remove|add|rename|favorite|leave|notify`,
+  `presence?user=…&status=…` (for the user also `&text=…&expires=…`),
   `avatar?user=…&how=letter|png|not-found`. A change made while the app is
   suspended reaches it only by its catch-up. Unread numbers follow the server's
   defaults: a direct message counts, in a channel only a mention does
@@ -9313,6 +9354,8 @@ rule changes, change the table and both rules.
 | `row-texts.json` | How much of a message's texts a row draws, in Kotlin and in Swift (`TextBudget`) | `RowTextsTest`, `RowTextsTests` |
 | `files.json` | Pictures and files, looked at and sent, in Kotlin (`ImageBox`, `TapRules`, `Staging`, `AttachRules`, `FileRoute`, `SendSheet`, `UploadStrip`, `UploadTexts`) and in Swift (`PicturePlace`, `PictureLook`, `PictureTap`; only `place` and `picture` so far) | `FilesTableTest`, `FilesTableTests` |
 | `find.json` | The room list's search and the bar of a room not joined, in Kotlin (`FindRules`, `SearchLines`, `JoinRules`) | `FindTableTest`; written for the iPhone's Kit tests as well |
+| `room-page.json` | A room's page: its entries, actions, marks and the addresses in its texts, in Kotlin (`DetailsRules`) | `RoomPageTableTest`; written for the iPhone's Kit tests as well |
+| `writes.json` | Whether a write that failed may have happened, in Kotlin (`DetailsRules`, `NotifyRules`, `SettingsRules`, `WriteRules`, `StatusRules`, `ProfileRules`) | `WritesTableTest`; written for the iPhone's Kit tests as well |
 
 A file is UTF-8 JSON, one object with exactly the members below, each a
 list of cases. A case has a `name`, unique in its list, and every member
@@ -9924,6 +9967,117 @@ otherwise. U+200B is none.
   page, since the server lets no one read who is not a member):
   `mobile.join.to_read` with an offer, `mobile.join.cannot_read` without; else
   null.
+
+`room-page.json`, a room's page: its entries, its actions, its marks and the
+addresses in its texts; "the record" is `RoomDetails`. Android has every entry
+and every action of the table. **A reader of an app that lacks one takes its
+word out of `shows`, `sheet` and `page` before it compares, by a list of its own
+that names each word. It checks that list in both directions: no word of it is
+one the app has, and every word of the table that the app lacks stands in it.**
+In `action` it leaves out the cases of those words.
+
+- `entries`, the page's list, in order (`DetailsRules.entries`): `kind`, as in
+  `link` of `room-list.json`; `partner`: `dm_username`, null for none, and `""`
+  is none too; `call`: `RoomHeader.video_call`, `"available"`, `"unavailable"`
+  or null; `threads` and `search`: whether this app gives the room a list of
+  threads and a search inside it (an app without them has the word on its list,
+  not false here); `discussions` and `teamChannels` (`team_channels`) of the
+  record; `notifications`: whether the record has settings to show. `shows`, a
+  word for each entry:
+  - `"call"`, for both offers: one that is not available now is shown, and takes
+    no tap; `"members"`, without a `partner` only (with one the page shows their
+    card in its place, whatever the `kind`); `"pinned"` and `"starred"`, always;
+    `"mentions"`, not in the kinds `"direct"` and `"groupDirect"`; `"files"`,
+    always; `"threads"`; `"discussions"`; `"channels"` (by `teamChannels`, not by
+    the kind); `"search"`; `"notifications"`.
+  - A preview has no rule of its own: it differs only in what its record says.
+- `actions`, what can be done with the room (`DetailsRules.actions`,
+  `encryptionActions`): `favorite`: the room is one now; `offers`, five of
+  `RoomActions`, each true or false but `archive` (`"notOffered"`, `"archive"` or
+  `"unarchive"`); the other three, `invite`, `invite_link` and `edit`, are no
+  actions of this list; `encryption`: null without a header, else `encrypted`,
+  `canToggle` and `canResetKey` of `RoomHeader.encryption`. `sheet`: the actions,
+  in order, in the sheet of a row of the room list; `page`: those on the room's
+  page.
+  - Both: `"unfavorite"` or `"favorite"` by `favorite`, where `offers` has the
+    favourite; `"hide"`; `"leave"`. The page alone, behind them: `"archive"` or
+    `"unarchive"`; `"delete"`; `"disableEncryption"` or `"enableEncryption"` by
+    `encrypted`, where `canToggle`; `"resetRoomKey"` where `canResetKey`.
+- `action`, each of those ten words once (`DetailsRules.confirms`,
+  `destructive`, `rowKey`): `asks`: a question comes first; `destructive`: drawn
+  in the colour of errors; `row`: the word of the row it stands in. An action and
+  its opposite have one row, so that it stays, with the focus on it, when one
+  takes the other's place.
+- `marks`, the room's marks (`DetailsRules.marks`): `readOnly`, `archived`,
+  `encrypted` and `broadcast` of the record; `keys`: the keys of their words, in
+  order.
+- `kind`, what the room is called (`DetailsRules.kind`): `kind` as above, each
+  once; `key` of its word. A team is called the same, public or private.
+- `links`, the addresses in the topic, the announcement and the description
+  (`DetailsRules.links`, `hostBehindUser`): `text`; `links`, in order, each with
+  `start` and `end` in UTF-16 units (`end` is the first unit behind it), `url`,
+  exactly the text between them and what a tap opens, and `host`.
+  - An address begins with `http://`, `https://` or `mailto:`, in any letter
+    case, also in the middle of a word, and goes up to the next white space; at
+    least one character follows. The search goes on behind that place, also when
+    nothing of it became a link.
+  - Then these signs are taken off its end, as many as stand there:
+    `.` `,` `;` `:` `!` `?` `)` `]` `}` `'` `"` `»` `”` `’` `>`. A bracket goes
+    also where its opening one is in the address.
+  - What is left is a link when it opens (`LinkRules.opens`): something stands
+    behind the scheme, and there is no control character in it.
+  - `host`, shown behind the address (`https://a@b (b)`) where user info stands
+    before the host, which the reader would take for the host. Else null, and
+    always null for `mailto:`. It is read from what stands behind the first `:`,
+    without the slashes and backslashes it begins with, up to the next `/`, `\`,
+    `?` or `#`: the part behind its last `@`, in small letters, a port included;
+    null when that is empty or there is no `@`. `%40` is no `@`.
+  - White space in the cases is a space, a tab, a CR or an LF. **No case has
+    another one (U+00A0, U+3000):** the pattern of the JVM that runs Android's
+    tests takes them for a part of the address, which is then no link at all; the
+    one of a phone ends the address there.
+
+`writes.json` has one member, `outcomes`: whether a write that failed may have
+happened all the same. Each `write` stands once:
+
+- `"roomAction"`: the ten words of `action` in `room-page.json`
+  (`DetailsRules.unknownOutcome`); `"notifications"`: `save_notifications`
+  (`NotifyRules.failure`); `"settings"`: `save_settings`
+  (`SettingsRules.outcome`).
+- `"message"`: the changes of a message, following a thread and `mark_unread`;
+  `"member"`: `member_action`; `"block"`: `block_person`, of the error of the
+  call; `"report"`: the three reports. All four go by
+  `FfiError.may_have_happened` (`WriteRules`).
+- `"status"`: `set_status`, `set_custom_status`, `set_status_text` and
+  `keep_status` (`StatusRules.errorText`); `"profile"`: `save_profile`,
+  `set_avatar` and `reset_avatar` (`ProfileRules.errorText`). The password, the
+  e-mail address, the reset of the keys and the account's deletion have rules of
+  their own and are not in the table.
+
+`maybe` and `no` are lists of kinds of errors. `maybe`: the write may have
+happened; the app says so and never sends it again by itself. `no`: this write
+changed nothing, and the app says why (a refused save of several settings may
+have saved some of them: "A room's settings"). Together they hold every
+`ErrorKind` exactly once, by its name with a small first letter (`"timeout"`,
+`"rateLimited"`), without what it carries: the answer is the same for every
+refusal, every wait and every other value. A reader makes an error of each kind
+and fails for a kind that a case does not name, for one named twice and for a word
+that is no kind. An error that is not the facade's stands in no list: it is
+`maybe` for every write.
+
+The lists are what Android says today. Where the guide says something else of a
+call, that is not settled; it concerns only these:
+
+- `rateLimited` is `no` for `"notifications"`; for the errors of
+  `save_notifications` the guide points to "A room's settings", where the write
+  may have happened.
+- `notSignedIn` and `accountStopped` are `no` for `"roomAction"`, `"status"` and
+  `"profile"`; the guide says that a request already sent still reaches the server
+  after a sign-out.
+- `tls` is `no` for `"roomAction"` and `"notifications"` and `maybe` for the
+  others. The guide does not name it for a room's actions; of a room's settings it
+  says that only `NotConnected`, a refusal and the argument errors mean that
+  nothing was done.
 
 `encryption.json` has eight lists, each with every case there is
 (`EncryptionTableTest` demands them). A member of words is a text's key,

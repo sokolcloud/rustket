@@ -57,6 +57,10 @@ pub(super) enum News {
     Message(Value),
     Deleted(Value),
     Subscription,
+    /// The user's subscription as it was after one change of several.
+    Saved(Value),
+    /// The message in another room that stands for this discussion.
+    Parent(Value),
     Room,
     /// The user's subscription to a room that is new, or new to them, then
     /// the room: a socket listens to a room from its subscription on.
@@ -65,6 +69,18 @@ pub(super) enum News {
     Joined,
     /// The arguments of a `roles-change`.
     Role(Value),
+    Left(Box<Left>),
+}
+
+/// The user left; told in this order, the first two still as to a member.
+pub(super) struct Left {
+    /// With the line counted and the user too.
+    pub(super) room: Value,
+    pub(super) line: Value,
+    /// As of [`News::Parent`].
+    pub(super) parent: Option<Value>,
+    /// The subscription that went.
+    pub(super) sub: Value,
 }
 
 /// A request that the server took.
@@ -855,10 +871,21 @@ impl State {
 
     /// Tells `news` of the room with the records as they are now.
     pub(super) fn tell_news(&self, rid: &str, news: &[News]) {
-        let row = self.rows.iter().position(|row| row.rid() == rid);
-        let Some(row) = row.filter(|row| readable(&self.rows[*row])) else {
+        let Some(row) = self.rows.iter().position(|row| row.rid() == rid) else {
             return;
         };
+        if let [News::Left(went)] = news {
+            self.tell_room("updated", &went.room);
+            self.tell_message_to(row, &went.line, true);
+            if let Some(m) = &went.parent {
+                self.tell_parent(m);
+            }
+            self.tell_sub("removed", &went.sub);
+            return;
+        }
+        if !readable(&self.rows[row]) {
+            return;
+        }
         let Row {
             room,
             sub,
@@ -883,8 +910,10 @@ impl State {
                         self.tell_sub("updated", sub);
                     }
                 }
+                News::Saved(sub) => self.tell_sub("updated", sub),
+                News::Parent(m) => self.tell_parent(m),
                 News::Room if sub.is_some() => self.tell_room("updated", room),
-                News::Room => {}
+                News::Room | News::Left(_) => {}
                 News::Made | News::Joined => {
                     if let Some(sub) = sub {
                         self.tell_sub("inserted", sub);
@@ -897,6 +926,14 @@ impl State {
                         .stream("stream-notify-logged", "roles-change", args);
                 }
             }
+        }
+    }
+
+    /// Tells of `m` in the room that it stands in.
+    fn tell_parent(&self, m: &Value) {
+        let row = self.rows.iter().position(|row| m["rid"] == row.rid());
+        if let Some(row) = row.filter(|row| readable(&self.rows[*row])) {
+            self.tell_message(row, m);
         }
     }
 }

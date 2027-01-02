@@ -23,7 +23,7 @@ fn inserted(rid: &str) -> [String; 2] {
 }
 
 /// What a schema says of a body.
-fn unfit(what: &str) -> [Value; 3] {
+pub fn unfit(what: &str) -> [Value; 3] {
     [json!(what), json!("invalid-params"), Value::Null]
 }
 
@@ -474,8 +474,7 @@ impl App {
     }
 }
 
-/// What the app asked for that the mock does not have. Its session asks for the
-/// workspace's own statuses too, in every scene. A POST is asked again with an
+/// What the app asked for that the mock does not have. A POST is asked again with an
 /// empty body, so this comes last in a test; a sign-out is left out.
 pub fn unknown(p: &Program, id: u64, url: &str) -> Vec<String> {
     let (_, who) = sign_in(url);
@@ -494,7 +493,6 @@ pub fn unknown(p: &Program, id: u64, url: &str) -> Vec<String> {
     let headers = [(who[0].0, who[0].1.as_str()), (who[1].0, who[1].1.as_str())];
     let missing = |(method, path): &(String, String)| {
         path.starts_with("/api/")
-            && !path.contains("custom-user-status.list")
             && !path.starts_with("/api/v1/logout")
             && http(url, method, path, &headers, "{}").unwrap().0 == 404
     };
