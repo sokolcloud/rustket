@@ -591,6 +591,55 @@ fn keep_status_drops_the_expiry() {
     assert_eq!(s.sent().len(), 1);
 }
 
+/// The server gives online without a text no expiry and clears the text of
+/// one that is set without it: no time is sent, and the text goes along.
+#[test]
+fn online_has_an_expiry_only_with_a_text() {
+    let at = now_ms() + 3_600_000;
+    let Some(s) = setup("own-online", json!({"statusExpiresAt": iso(at)}), |_| {}) else {
+        return;
+    };
+    let clear = StatusClear::At { at_ms: at };
+    assert_eq!(s.me().status_expires_at_ms, Some(at));
+    assert_eq!(s.keep(), Ok(()));
+    let shown = || {
+        let me = s.me();
+        (me.status_text, me.status_expires_at_ms)
+    };
+    assert_eq!(shown(), (Some("Lunch".to_owned()), None));
+    assert_eq!(s.text("Out", clear), Ok(()));
+    assert_eq!(shown(), (Some("Out".to_owned()), Some(at)));
+    assert_eq!(s.text("", clear), Ok(()));
+    assert_eq!(shown(), (None, None));
+    assert_eq!(s.set(PresenceStatus::Online, clear), Ok(()));
+    assert_eq!(shown(), (None, None));
+    let past = StatusClear::At { at_ms: 1 };
+    let refused = s.set(PresenceStatus::Online, past);
+    assert!(matches!(refused, Err(FfiError::InvalidArgument { .. })));
+    assert_eq!(
+        s.sent(),
+        [
+            json!({"status": "online", "message": "Lunch"}),
+            json!({"message": "Out", "expiresAt": iso(at)}),
+            json!({"message": ""}),
+            json!({"status": "online", "message": ""}),
+        ]
+    );
+}
+
+/// The text would be lost, and it cannot be sent: nothing is.
+#[test]
+fn an_online_status_whose_text_cannot_be_sent_is_not_kept() {
+    let at = now_ms() + 3_600_000;
+    let extra = json!({"statusText": "s".repeat(600), "statusExpiresAt": iso(at)});
+    let Some(s) = setup("own-online-cut", extra, |_| {}) else {
+        return;
+    };
+    assert!(matches!(s.keep(), Err(FfiError::Unsupported { .. })));
+    assert_eq!(s.sent().len(), 0);
+    assert_eq!(s.me().status_expires_at_ms, Some(at));
+}
+
 /// When a write answers `Ok`, the state the caller reads already shows it.
 #[test]
 fn the_state_is_published_before_the_answer() {

@@ -65,16 +65,29 @@ pub fn text_cut(ws: &Workspace) -> bool {
         .is_some_and(|m| crate::permissions::own_profile_locks(m).status_text)
 }
 
+/// Whether the server clears the text and the expiry of a status set so:
+/// online without a text, or with an empty one. An `expiresAt` that came with
+/// it goes too.
+pub fn is_cleared(status: Option<UserStatus>, text: Option<&str>) -> bool {
+    status == Some(UserStatus::Online) && text.is_none_or(str::is_empty)
+}
+
 /// `users.setStatus` arguments (status, text; `None`: kept) that set the
 /// current status again, which drops its server expiry: the chosen status
 /// alone, so the text stays without the text permission
 /// (`Accounts_AllowUserStatusMessageChange` refuses any non-empty text);
-/// the text alone when the chosen status is not known (the server keeps
-/// `statusDefault`).
-pub fn keep_status_args(ws: &Workspace) -> (Option<UserStatus>, Option<String>) {
+/// online with its text, which the server would clear ([`is_cleared`]); the
+/// text alone when the chosen status is not known (the server keeps
+/// `statusDefault`). `None`: the text would have to go along and cannot.
+pub fn keep_status_args(ws: &Workspace) -> Option<(Option<UserStatus>, Option<String>)> {
+    let text = my_text(ws);
     match ws.my_chosen_status() {
-        Some(st) => (Some(st), None),
-        None => (None, Some(my_text(ws))),
+        Some(UserStatus::Online) if !text.is_empty() => {
+            let may = text_allowed(ws) && !text_cut(ws);
+            may.then_some((Some(UserStatus::Online), Some(text)))
+        }
+        Some(st) => Some((Some(st), None)),
+        None => (!text_cut(ws)).then_some((None, Some(text))),
     }
 }
 
@@ -201,7 +214,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        assert_eq!(keep_status_args(&ws), (Some(UserStatus::Busy), None));
+        assert_eq!(keep_status_args(&ws), Some((Some(UserStatus::Busy), None)));
     }
 
     #[test]
@@ -213,7 +226,31 @@ mod tests {
             }))
             .unwrap(),
         );
-        assert_eq!(keep_status_args(&ws), (None, Some("Vacation".to_owned())));
+        let text = Some("Vacation".to_owned());
+        assert_eq!(keep_status_args(&ws), Some((None, text)));
+    }
+
+    /// The server clears the text of an online status that is set without one.
+    #[test]
+    fn keep_status_args_sends_the_text_of_an_online_status() {
+        let online = |text: &str| {
+            let mut ws = ws();
+            let me = json!({"_id": "me", "username": "me", "status": "online",
+                            "statusDefault": "online", "statusText": text});
+            ws.apply_me(serde_json::from_value(me).unwrap());
+            ws
+        };
+        let online_with = |text: Option<&str>| (Some(UserStatus::Online), text.map(str::to_owned));
+        let mut ws = online("At the desk");
+        assert_eq!(
+            keep_status_args(&ws),
+            Some(online_with(Some("At the desk")))
+        );
+        assert_eq!(keep_status_args(&online("")), Some(online_with(None)));
+        // Nothing else would keep the text: cut, or not allowed.
+        assert_eq!(keep_status_args(&online(&"s".repeat(600))), None);
+        set(&mut ws, "Accounts_AllowUserStatusMessageChange", false);
+        assert_eq!(keep_status_args(&ws), None);
     }
 
     #[test]

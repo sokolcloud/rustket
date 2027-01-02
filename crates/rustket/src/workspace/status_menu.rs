@@ -596,13 +596,11 @@ impl StatusMenu {
                     return Action::effect(Effect::Quiet(crate::quiet::Request::Expiry(None)));
                 }
                 // The server's: the chosen status again, without
-                // `expiresAt` (the text stays).
-                let (status, text) = keep_status_args(ctx.workspace);
-                if status.is_none() && text_cut(ctx.workspace) {
-                    // Only the text would keep the status, and it was cut:
-                    // the server's expiry stays.
+                // `expiresAt` (the text stays). Where that would take the
+                // text, the server's expiry stays.
+                let Some((status, text)) = keep_status_args(ctx.workspace) else {
                     return Action::none();
-                }
+                };
                 self.pending_expiry = Some(None);
                 self.pending_server_expiry = Some(None);
                 self.busy = true;
@@ -610,7 +608,7 @@ impl StatusMenu {
                 Action::task(ctx.rest_task(
                     move |rest| async move {
                         match status {
-                            Some(st) => rest.users_set_status(st, None, None).await,
+                            Some(st) => rest.users_set_status(st, t2.as_deref(), None).await,
                             None => {
                                 rest.users_set_status_message(t2.as_deref().unwrap_or(""), None)
                                     .await
@@ -1805,10 +1803,23 @@ mod tests {
             }))
             .unwrap(),
         );
-        let (st, text) = keep_status_args(&fx.ws);
+        let (st, text) = keep_status_args(&fx.ws).unwrap();
         assert_eq!(
             set_status_body(st, text.as_deref(), None),
             json!({"status": "busy"})
+        );
+        // The server clears the text of online set without one.
+        fx.ws.apply_me(
+            serde_json::from_value(json!({
+                "_id": "me", "username": "me", "status": "online",
+                "statusDefault": "online", "statusText": "Vacation"
+            }))
+            .unwrap(),
+        );
+        let (st, text) = keep_status_args(&fx.ws).unwrap();
+        assert_eq!(
+            set_status_body(st, text.as_deref(), None),
+            json!({"status": "online", "message": "Vacation"})
         );
         // The chosen status not known (offline without statusDefault): the
         // text, which keeps statusDefault on the server.
@@ -1818,7 +1829,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let (st, text) = keep_status_args(&fx.ws);
+        let (st, text) = keep_status_args(&fx.ws).unwrap();
         assert_eq!(
             set_status_body(st, text.as_deref(), None),
             json!({"message": "Vacation"})

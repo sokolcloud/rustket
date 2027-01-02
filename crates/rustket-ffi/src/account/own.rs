@@ -382,12 +382,15 @@ fn step(actor: &Actor, write: StatusWrite) -> Result<Option<(RestClient, Sent)>,
             if !own_status::offered(ws).contains(&status) {
                 return Err(not_allowed());
             }
+            let expires = expiry(ws, clear, now)?;
             // A preset clears the text, as the web client does; without
             // the text permission none is sent.
+            let text = own_status::text_allowed(ws).then(String::new);
+            let cleared = own_status::is_cleared(Some(status), text.as_deref());
             Sent {
                 status: Some(status),
-                text: own_status::text_allowed(ws).then(String::new),
-                expires: expiry(ws, clear, now)?,
+                text,
+                expires: expires.filter(|_| !cleared),
                 chosen: true,
                 remember: None,
             }
@@ -429,10 +432,12 @@ fn step(actor: &Actor, write: StatusWrite) -> Result<Option<(RestClient, Sent)>,
             if text.encode_utf16().count() > own_status::MAX_TEXT {
                 return Err(too_long_text());
             }
+            let expires = expiry(ws, clear, now)?;
+            let cleared = own_status::is_cleared(ws.my_chosen_status(), Some(text));
             Sent {
                 status: None,
                 text: Some(text.to_owned()),
-                expires: expiry(ws, clear, now)?,
+                expires: expires.filter(|_| !cleared),
                 chosen: false,
                 remember: Some(text.to_owned()),
             }
@@ -441,15 +446,14 @@ fn step(actor: &Actor, write: StatusWrite) -> Result<Option<(RestClient, Sent)>,
             if ws.my_status_expiry(now.timestamp_millis()).is_none() {
                 return Ok(None);
             }
-            // The chosen status again, without `expiresAt`; the text alone
-            // when the chosen status is not known.
-            let (status, text) = own_status::keep_status_args(ws);
-            if status.is_none() && own_status::text_cut(ws) {
+            // The chosen status again, without `expiresAt`; its text with it
+            // where the server would clear it, the text alone when the
+            // chosen status is not known.
+            let Some((status, text)) = own_status::keep_status_args(ws) else {
                 return Err(FfiError::Unsupported {
-                    reason: "the status cannot be kept: its text is too long to send back"
-                        .to_owned(),
+                    reason: "the status cannot be kept: its text cannot be sent back".to_owned(),
                 });
-            }
+            };
             Sent {
                 status,
                 text,
@@ -647,7 +651,9 @@ impl Account {
     /// `Refused { NotAllowed }` for a status not in `offered`;
     /// `Unsupported` for a `clear` with a time where `clear_after` is
     /// false; `InvalidArgument` for a time not in the future or a UTC
-    /// offset beyond ±18 hours. A write: see `set_status_text`.
+    /// offset beyond ±18 hours. The server gives `Online` without a text no
+    /// expiry: none is sent and `Me` shows none, whatever `clear` says. A
+    /// write: see `set_status_text`.
     pub async fn set_status(
         &self,
         status: PresenceStatus,
@@ -691,8 +697,9 @@ impl Account {
     /// "Keep this status": the current status no longer clears itself (the
     /// chosen status is sent again without an expiry; the text stays).
     /// Answers `Ok` with nothing sent when the status has no expiry;
-    /// `Unsupported` in the rare case that only the text could keep the
-    /// status and it is cut (`Me.status_text_cut`). A write: see
+    /// `Unsupported` in the rare case that the text would have to be sent
+    /// again and cannot: it is cut (`Me.status_text_cut`), or the status is
+    /// online and the server takes no texts now. A write: see
     /// `set_status_text`.
     pub async fn keep_status(&self) -> Result<(), FfiError> {
         self.write(StatusWrite::Keep).await

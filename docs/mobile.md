@@ -4374,7 +4374,11 @@ rules are the core's `rustket_core::own_status` (`offered`,
 - `Account.set_status(status, clear)`: a preset; sends the status with an
   empty text, which clears the text as the web client does (no text where
   texts are not allowed), and records it as the chosen status. A status
-  not in `offered` is `Refused { NotAllowed }` with nothing sent.
+  not in `offered` is `Refused { NotAllowed }` with nothing sent. The server
+  gives online without a text no expiry, whatever was sent
+  (`own_status::is_cleared`): for `Online` `clear` is checked, but no time is
+  sent and `Me` shows none. The same goes for an empty `set_status_text` while
+  online is the chosen status.
 - `Account.set_custom_status(id, clear)`: the custom status's status with
   its name as the text; the name is remembered among the recent texts. An
   id not offered now is `Refused { NotAllowed }`.
@@ -4387,9 +4391,11 @@ rules are the core's `rustket_core::own_status` (`offered`,
   for a text change that keeps the current expiry: `Never` drops it.
 - `Account.keep_status()`: "Keep this status" while `status_expires_at_ms`
   is set: the chosen status is sent again without an expiry (the text
-  stays) and the expiry goes. Without an expiry it answers `Ok` and sends
-  nothing; `Unsupported` in the rare case that only the text could keep the
-  status (no chosen status known) and the text is cut.
+  stays; with online it is sent along, since the server would clear it) and
+  the expiry goes. Without an expiry it answers `Ok` and sends nothing;
+  `Unsupported` in the rare case that the text would have to be sent (online,
+  or no chosen status known) and cannot: it is cut, or texts are not allowed
+  and the status is online.
 - How every write behaves: an actor command that runs to its end when the
   caller stops waiting (a Kotlin cancellation stops only the wait). The
   account's own writes go through one queue: one is on the server at a
@@ -7522,8 +7528,8 @@ dev/ios-kit.sh ios                # compiles the package for iOS 17 (macOS with 
     app that sends several sees half-saved sets on the way, as on a server. The
     server's order is not certain; here it is that of their names.
   - `online` without a text, or with an empty one, keeps neither text nor end,
-    also an end sent with it: `set_status(Online, After)` leaves no end, and
-    `keep_status` while online takes the text away.
+    also an end sent with it (the facade sends none then, and `keep_status`
+    while online sends the text along).
   - `answer?on=favorite`, `leave`, `notify` and `status` are writes: `hold` and
     `lost` do what is asked, `cut`, `error`, `limit` and `refused` do not.
     `statuses` is the list of the workspace's own statuses, a read.

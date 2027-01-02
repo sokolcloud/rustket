@@ -495,11 +495,12 @@ fn the_app_sets_a_status() {
 }
 
 #[test]
-fn an_online_status_of_the_app_has_no_end_and_no_text_to_keep() {
+fn an_online_status_of_the_app_has_no_end_and_keeps_its_text() {
     let p = Program::start();
     let (id, url) = p.server("details");
     let raw = Raw::new(&url);
-    p.echo(id, "after");
+    // No event puts right what the app shows after the answer.
+    p.echo(id, "never");
     let (app, _) = App::listed(&url);
     let none = Value::Null;
     let on = json!("online");
@@ -508,13 +509,13 @@ fn an_online_status_of_the_app_has_no_end_and_no_text_to_keep() {
         after: ClearAfter::Min30,
         utc_offset_min: 0,
     };
+    let shown = || {
+        let me = app.me();
+        (me.status_text, me.status_expires_at_ms)
+    };
     assert_eq!(app.pick(PresenceStatus::Online, soon), Ok(()));
     assert_eq!(raw.status(), bare);
-    let sent = p.listed(id, "writes").pop().unwrap()["value"].clone();
-    assert!(
-        sent["expiresAtMs"].is_i64() && sent["length"] == 0,
-        "{sent}"
-    );
+    assert_eq!(shown(), (None, None));
 
     let at_ms = now_ms() + HOUR;
     assert_eq!(app.say("z", StatusClear::At { at_ms }), Ok(()));
@@ -527,12 +528,15 @@ fn an_online_status_of_the_app_has_no_end_and_no_text_to_keep() {
     ];
     assert_eq!(raw.status(), kept);
     assert_eq!(app.keep(), Ok(()));
+    let [status, default, text, source, _] = kept;
+    assert_eq!(raw.status(), [status, default, text, source, Value::Null]);
+    assert_eq!(shown(), (Some("z".to_owned()), None));
+
+    // Without the text nothing is left that could end.
+    assert_eq!(app.say("z", StatusClear::At { at_ms }), Ok(()));
+    assert_eq!(app.say("", StatusClear::At { at_ms }), Ok(()));
     assert_eq!(raw.status(), bare);
-    // The event, which comes after the answer here, brings the app to it.
-    wait("neither text nor end", || {
-        let me = app.me();
-        me.status_text.is_none() && me.status_expires_at_ms.is_none()
-    });
+    assert_eq!(shown(), (None, None));
 }
 
 #[test]
