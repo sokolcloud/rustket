@@ -906,7 +906,6 @@ final class RoomEditTests: RoomReadingTestCase {
 
             if edit.isOpen {
                 try await drag(out + [280, 340], text)
-                try await waitUntil("the page has gone") { self.stage.page == nil }
                 room = try await stage.open(Records.timeline(rows(0..<30)))
                 try await waitUntil("the text") { self.field.text == (isChanged ? text : "a draft") }
                 XCTAssertEqual(value.edit != nil, isChanged)

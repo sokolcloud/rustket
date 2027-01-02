@@ -127,6 +127,10 @@ final class RoomStage {
     /// Opens the page; its room answers with what the test publishes.
     @discardableResult
     func open(_ timeline: TimelineSnapshot? = nil, rid: String = RoomStage.rid) async throws -> FakeRoom {
+        // Before that the app takes no tap on them. A page that a finger takes back is not in `page` from the first move.
+        try await waitUntil("the rooms are in front") {
+            if case .home(let id) = self.app.screen { self.app.showsRooms(of: id) } else { false }
+        }
         app.open(.room(rid: rid))
         try await waitUntil("the room is open") { self.model?.phase == .open && self.page != nil }
         let room = try XCTUnwrap(account.opened.last)
