@@ -14,6 +14,7 @@ final class PictureStage {
     let server = FakePictures()
     let clock = ManualClock()
     let loader: PictureLoader<UIImage>
+    let emoji: PictureLoader<UIImage>
     let acts = TimelineActs()
     let window: UIWindow
     private(set) var controller: TimelineController!
@@ -34,8 +35,11 @@ final class PictureStage {
     ) throws {
         loader = PictureLoader(clock: clock.model, .messages(size: Pictures.bytes, decode: decode))
         loader.connect { [server] in try await server.fetch($0, $1) }
+        emoji = PictureLoader(clock: clock.model, .emoji(size: Pictures.bytes, decode: Pictures.emoji))
+        emoji.connect { [server] in try await server.fetch($0, $1) }
         drawing = .made(language, acts: acts)
         drawing.pictures = PictureSource(loader: loader, server: "a")
+        drawing.emoji = PictureSource(loader: emoji, server: "a")
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         window = UIWindow(windowScene: try XCTUnwrap(scene))
         window.overrideUserInterfaceStyle = style
@@ -46,6 +50,7 @@ final class PictureStage {
     func close() {
         server.openAll()
         loader.close()
+        emoji.close()
         window.leave()
     }
 

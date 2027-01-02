@@ -53,8 +53,11 @@ final class RestUser {
 
     func delete(_ rid: String) async throws { let _: Nothing = try await ask("groups.delete", ["roomId": rid]) }
 
-    func send(_ text: String, in rid: String) async throws -> String {
-        let sent: Sent = try await ask("chat.sendMessage", ["message": ["rid": rid, "msg": text]])
+    /// `parts`: of the text, as the server's parser makes them; the mock has none.
+    func send(_ text: String, in rid: String, parts: [[String: Any]]? = nil) async throws -> String {
+        var message: [String: Any] = ["rid": rid, "msg": text]
+        if let parts { message["md"] = parts }
+        let sent: Sent = try await ask("chat.sendMessage", ["message": message])
         return sent.message._id
     }
 

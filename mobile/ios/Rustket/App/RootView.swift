@@ -78,6 +78,7 @@ struct ScreenView: View {
                     .id(account.id)
                     .environment(\.avatars, PictureSource(loader: pictures.avatars, server: account.id))
                     .environment(\.pictures, PictureSource(loader: pictures.messages, server: account.id))
+                    .environment(\.emoji, PictureSource(loader: pictures.emoji, server: account.id))
                 }
             }
         }

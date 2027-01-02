@@ -84,8 +84,9 @@ final class RoomStage {
         }
         core = FakeCore(hasOther ? [account, other] : [account])
         app = AppModel(
-            core: core, pictures: pictures?.avatars, messagePictures: pictures?.messages, clock: clock, texts: texts,
-            disk: disk, outgoing: outgoing, cleaner: cleaner, sound: sound, push: push, pushName: "app",
+            core: core, pictures: pictures?.avatars, messagePictures: pictures?.messages,
+            emojiPictures: pictures?.emoji, clock: clock, texts: texts, disk: disk, outgoing: outgoing,
+            cleaner: cleaner, sound: sound, push: push, pushName: "app",
             log: { _ in })
         shown = Shown(language)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

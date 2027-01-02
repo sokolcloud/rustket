@@ -100,8 +100,25 @@ public final class RowPictures<Picture: Sendable> {
 
     private var source: Source?
     private var viewers: [Int: PictureViewer<Picture>] = [:]
+    /// Nil: nobody has asked for one.
+    private var ownEmoji: RowEmoji<Picture>?
 
     public init() {}
+
+    var hasAskedForEmoji: Bool { ownEmoji != nil }
+
+    /// The server's own emoji in its words and reactions. Made for the first that asks: most rows have none.
+    public var emoji: RowEmoji<Picture> {
+        if let ownEmoji { return ownEmoji }
+        let emoji = RowEmoji<Picture>()
+        ownEmoji = emoji
+        return emoji
+    }
+
+    /// The row that is drawn has only these from now on.
+    public func keep(_ emoji: Set<EmojiLook>, inLargestText: Bool) {
+        ownEmoji?.keep(emoji, inLargestText: inLargestText)
+    }
 
     /// What stands in the places of these, the only ones of the row from now on. Whoever asks is drawn anew when one
     /// of them fails or is asked for again, but not when one comes. Without a `loader` they stay empty.
@@ -137,10 +154,16 @@ public final class RowPictures<Picture: Sendable> {
     /// For all that failed.
     public func again() { for viewer in viewers.values { viewer.again() } }
 
-    public func comesBack() { for viewer in viewers.values { viewer.comesBack() } }
+    public func comesBack() {
+        for viewer in viewers.values { viewer.comesBack() }
+        ownEmoji?.comesBack()
+    }
 
     /// The row has left the screen.
-    public func leave() { for viewer in viewers.values { viewer.leave() } }
+    public func leave() {
+        for viewer in viewers.values { viewer.leave() }
+        ownEmoji?.leave()
+    }
 }
 
 extension PictureViewer: CustomReflectable {

@@ -228,7 +228,7 @@ struct ReactedSheet: View, Unprinted {
         let chip = group.chip
         let isBusy = state?.isUnderWay(chip) == true
         let words = HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(verbatim: chip.emoji.name(40)).font(.title2).whole()
+            ReactionEmoji(chip: chip, style: .title2).font(.title2).showsEmoji()
             Text(verbatim: chip.count).font(.headline.monospacedDigit())
         }
         Group {

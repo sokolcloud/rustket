@@ -19,6 +19,8 @@ final class Phone {
     private(set) var pictures: PictureLoader<Data>!
     /// And the pictures of its messages, as whole files.
     private(set) var messagePictures: PictureLoader<Data>!
+    /// And the servers' own emoji, as their bytes.
+    private(set) var emojiPictures: PictureLoader<Data>!
     /// Of every app that ran here.
     let sendingTime = FakeTime()
     /// Of the pauses between tries for a picture, and of nothing else.
@@ -58,11 +60,13 @@ final class Phone {
         messagePictures = PictureLoader(
             clock: pictureClock.model,
             .messages(size: \.count) { asset, _ in PictureFile(asset.bytes) == nil ? nil : asset.bytes })
+        emojiPictures = PictureLoader(clock: pictureClock.model, .emoji(size: \.count) { asset, _ in asset.bytes })
         texts = HeldFiles(dirs.texts)
         preparesTexts(texts)
         app = AppModel(
-            core: core, window: window, pictures: pictures, messagePictures: messagePictures, sendingTime: sendingTime,
-            texts: texts, disk: SharedFolder(shared), outgoing: OutgoingFolder(outgoing), push: push,
+            core: core, window: window, pictures: pictures, messagePictures: messagePictures,
+            emojiPictures: emojiPictures, sendingTime: sendingTime, texts: texts,
+            disk: SharedFolder(shared), outgoing: OutgoingFolder(outgoing), push: push,
             pushName: PushEnvironment.name(bundle: "io.github.sokolcloud.rustket", word: "development"),
             log: { [log] in log.write($0) })
         app.launch()
@@ -86,6 +90,7 @@ final class Phone {
         window = nil
         pictures = nil
         messagePictures = nil
+        emojiPictures = nil
         try await waitUntil("the core gone") { rustket == nil }
         try await waitUntil("the user in the config") { dirs.configText().contains("user_id") }
         // The thread that writes it outlives the core: the next one would read what is there by then.
@@ -114,6 +119,7 @@ final class Phone {
             window = nil
             pictures = nil
             messagePictures = nil
+            emojiPictures = nil
             dirs.remove()
         }
         guard let app else { return }

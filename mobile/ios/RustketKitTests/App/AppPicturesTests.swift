@@ -12,6 +12,7 @@ final class AppPicturesTests: XCTestCase {
     private var app: AppModel!
     private var pictures: PictureLoader<String>!
     private var ofMessages: PictureLoader<String>!
+    private var emoji: PictureLoader<String>!
     private var revision: UInt64 = 10
     private let viewer = UUID()
 
@@ -25,8 +26,12 @@ final class AppPicturesTests: XCTestCase {
         ofMessages = PictureLoader(
             clock: clock.model,
             .messages(size: \.utf8.count) { asset, _ in String(decoding: asset.bytes, as: UTF8.self) })
+        emoji = PictureLoader(
+            clock: clock.model,
+            .emoji(size: \.utf8.count) { asset, _ in String(decoding: asset.bytes, as: UTF8.self) })
         app = AppModel(
-            core: core, pictures: pictures, messagePictures: ofMessages, clock: clock.model, log: { _ in })
+            core: core, pictures: pictures, messagePictures: ofMessages, emojiPictures: emoji, clock: clock.model,
+            log: { _ in })
         app.launch()
         app.scene(.active)
         try await waitUntil("started") { app.screen == .home(id: "a") }
@@ -37,6 +42,7 @@ final class AppPicturesTests: XCTestCase {
         app = nil
         pictures = nil
         ofMessages = nil
+        emoji = nil
     }
 
     private func ask(_ address: String, of id: String = "a", for viewer: UUID? = nil) -> String? {
@@ -194,6 +200,34 @@ final class AppPicturesTests: XCTestCase {
         try await quietWindow(0.05)
         XCTAssertLessThanOrEqual(a.assets.count, count + 1)
         XCTAssertFalse(a.assets.contains("/last"))
+    }
+
+    /// The servers' own emoji hear of the accounts as the others do.
+    func testTheEmojiFollowTheAccounts() async throws {
+        let row = RowPictures<String>()
+        func shown(_ address: String) -> PictureShown {
+            row.emoji.look(EmojiLook(address: address), inLargestText: false, from: emoji, server: "a").shown
+        }
+        try await waitUntil("the picture") { shown("/tea") == .bitmap }
+        try await publish(a, .signedIn, .connecting, user: "alice")
+        a.onAsset { _ in throw FfiError.Network(reason: "down") }
+        try await waitUntil("the failure") { shown("/cup") == .failed }
+        a.onAsset { Records.asset($0) }
+        try await publish(a, .signedIn, .online, user: "alice")
+        try await waitUntil("asked again") { shown("/cup") == .bitmap }
+        app.scene(.background)
+        XCTAssertEqual(emoji.bytes, 0)
+        app.scene(.active)
+        try await waitUntil("asked in front") { shown("/pot") == .bitmap }
+        a.onAsset { _ in throw FfiError.NotSignedIn }
+        try await publish(a, .signedOut(reason: .forceLogout))
+        XCTAssertNotEqual(shown("/pot"), .bitmap)
+        XCTAssertEqual(emoji.bytes, 0)
+        let count = a.assets.count
+        try await closeInTime(app)
+        XCTAssertEqual(shown("/last"), .loading)
+        try await quietWindow(0.05)
+        XCTAssertLessThanOrEqual(a.assets.count, count + 1)
     }
 
     /// Swift cannot stop a download; nothing new begins after it.

@@ -48,6 +48,7 @@ final class TimelineCell: UICollectionViewCell {
                 .environment(\.texts, drawing.texts)
                 .environment(\.avatars, drawing.avatars)
                 .environment(\.pictures, drawing.pictures)
+                .environment(\.emoji, drawing.emoji)
         }
         .margins(.all, 0)
         // Else a line of one row of text can be higher than its text.
