@@ -253,18 +253,21 @@ final class SecretWritingTests: SecretTestCase {
         XCTAssertNil(app.messages.current)
     }
 
-    /// The phone was in the pocket for so long that nobody thinks of the tap any more: both say that they did not go.
-    func testWhatWaitedTooLongForTheKeysSaysSo() async throws {
+    /// As without a network: both say after a while that they did not go, while the keys still load.
+    func testWhatWaitsTooLongForTheKeysSaysSo() async throws {
         try await enterSecret()
         try await become(Self.secret, [row("a", Self.failure), row("x", .sending)])
         writing.retry("a")
         try await become(Self.loading, [row("a", Self.failure), row("x", .sent)])
-        try await pass(96_000)
-        try await become(Self.secret)
-        try await waitUntil("over") { !writing.isRetrying("a") }
+        try await pass(94_000)
+        XCTAssertTrue(writing.isRetrying("a"))
+        later(1000)
+        try await waitUntil("the change") { !writing.isRetrying("a") }
+        XCTAssertEqual(writing.line, .held)
         XCTAssertEqual(app.messages.current?.text, L10n.room_timeline_not_sent)
         _ = told()
 
+        try await become(Self.secret)
         field.type("one")
         field.send()
         versions += 1
@@ -272,11 +275,12 @@ final class SecretWritingTests: SecretTestCase {
             Records.timeline([row("a", Self.failure), row("y", .sending)], version: versions, header: Self.secret))
         try await waitUntil("in the line") { room.snapshot().onItsWay == ["y"] && composer.state != .ready }
         try await become(Self.loading, [row("a", Self.failure), row("y", .sent)])
-        try await pass(96_000)
-        try await become(Self.secret)
-        try await waitUntil("back") { composer.state == .ready }
+        later(96_000)
+        try await waitUntil("the change") { composer.state == .ready }
         shows("one", edit: false)
         XCTAssertEqual(composer.error, L10n.room_timeline_not_sent)
+        try await become(Self.secret)
+        try await quietWindow(0.05)
         XCTAssertEqual([room.count("send"), room.count("retry a")], [0, 0])
     }
 
@@ -293,7 +297,8 @@ final class SecretWritingTests: SecretTestCase {
         try await waitUntil("back") { composer.state == .ready }
         shows("one", edit: false)
         XCTAssertEqual(room.count("send"), 0)
-        try await pass(1000)
+        later(1000)
+        try await waitUntil("the change") { writing.line != .held }
         XCTAssertEqual(writing.line, .closed(L10n.e2e_composer_waiting))
     }
 
@@ -431,7 +436,8 @@ final class SecretWritingTests: SecretTestCase {
         field.type("one")
         try await become(Self.loading)
         XCTAssertNotEqual(model.composerNote?.kind, .keys)
-        try await pass(1000)
+        later(1000)
+        try await waitUntil("the change") { model.composerNote?.kind == .keys }
         XCTAssertEqual(model.composerNote, ComposerNote(kind: .keys, text: L10n.e2e_account_state_loading))
         XCTAssertNil(model.note(behind: L10n.e2e_composer_waiting), "it is the field's")
         var ear = NoteEar()
@@ -443,21 +449,24 @@ final class SecretWritingTests: SecretTestCase {
         XCTAssertNotEqual(model.composerNote?.kind, .keys)
     }
 
+    private func connection(_ now: Connection, _ revision: UInt64) async throws {
+        a.set(Records.state(revision, id: a.id, phase: .signedIn, connection: now, user: "alice"))
+        try a.publish()
+        try await waitUntil("the account has heard") { app.account(a.id)?.state.connection == now }
+    }
+
     /// The account of the page tells of the connection.
     func testOfflineTheConnectionSpeaks() async throws {
         try await enterSecret()
-        a.set(Records.state(900, id: a.id, phase: .signedIn, connection: .connecting, user: "alice"))
-        try a.publish()
+        try await connection(.connecting, 900)
         try await become(Self.loading)
         try await pass(3000)
         XCTAssertNil(model.composerNote)
-        a.set(Records.state(901, id: a.id, phase: .signedIn, connection: .online, user: "alice"))
-        try a.publish()
-        try await quietWindow(0.05)
+        try await connection(.online, 901)
         try await pass(999)
         XCTAssertNil(model.composerNote)
-        try await pass(1)
-        XCTAssertEqual(model.composerNote?.kind, .keys)
+        later(1)
+        try await waitUntil("the change") { model.composerNote?.kind == .keys }
     }
 
     /// The wish for the keyboard stays with a field that is back in time.
@@ -474,7 +483,8 @@ final class SecretWritingTests: SecretTestCase {
         XCTAssertEqual(writing.line, .field)
         XCTAssertTrue(writing.wantsField)
         try await become(Self.waiting)
-        try await pass(1200)
+        later(1200)
+        try await waitUntil("the change") { writing.line != .held }
         XCTAssertEqual(writing.line, .closed(L10n.e2e_composer_waiting))
         XCTAssertEqual(model.composerNote?.kind, .kept)
         XCTAssertFalse(writing.wantsField)

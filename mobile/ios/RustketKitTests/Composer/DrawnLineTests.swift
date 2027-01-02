@@ -14,6 +14,11 @@ final class DrawnLineTests: XCTestCase {
     private static let waiting = Records.header(send: .encryptionRequired(block: .waitingKeys), encrypted: true)
     private static let locked = Records.header(send: .encryptionRequired(block: .locked), encrypted: true)
     private static let asks = Records.header(send: .askUnencrypted(why: .roomOff, keyLocked: false))
+    /// The server would take readable text there.
+    private static func without(keyLocked: Bool) -> RoomHeader {
+        Records.header(
+            send: .askUnencrypted(why: .noKey, keyLocked: keyLocked), encrypted: true, sending: .notEncrypted)
+    }
     private static let waits = ComposerLine.closed(L10n.e2e_composer_waiting)
 
     private func line(_ headers: RoomHeader..., isOnline: Bool = true) -> DrawnLine {
@@ -23,12 +28,14 @@ final class DrawnLineTests: XCTestCase {
         return line
     }
 
+    /// A window in which nothing may change.
     private func pass(_ ms: Int) async throws {
-        // Whoever waits has to be there.
-        try await quietWindow(0.02)
-        clock.advance(by: .milliseconds(ms))
+        later(ms)
         try await quietWindow(0.02)
     }
+
+    /// The test waits for what changes then.
+    private func later(_ ms: Int) { clock.advance(by: .milliseconds(ms)) }
 
     func testAFieldStaysWhileTheKeysLoad() async throws {
         let line = line(Self.allowed)
@@ -37,8 +44,8 @@ final class DrawnLineTests: XCTestCase {
         XCTAssertEqual(line.line, .held)
         try await pass(999)
         XCTAssertFalse(line.isLong)
-        try await pass(1)
-        XCTAssertTrue(line.isLong)
+        later(1)
+        try await waitUntil("the change") { line.isLong }
         XCTAssertEqual(line.line, .held)
         line.follow(Self.allowed)
         XCTAssertEqual(line.line, .field)
@@ -58,15 +65,15 @@ final class DrawnLineTests: XCTestCase {
         try await pass(999)
         XCTAssertFalse(line.isLong)
         line.follow(Self.loading)
-        try await pass(1)
-        XCTAssertTrue(line.isLong)
+        later(1)
+        try await waitUntil("the change") { line.isLong }
         line.online(false)
         XCTAssertFalse(line.isLong)
         try await pass(5000)
         XCTAssertFalse(line.isLong)
         line.online(true)
-        try await pass(1000)
-        XCTAssertTrue(line.isLong)
+        later(1000)
+        try await waitUntil("the change") { line.isLong }
     }
 
     func testAFieldThatIsBackInTimeNeverClosed() async throws {
@@ -89,7 +96,8 @@ final class DrawnLineTests: XCTestCase {
         line.follow(Self.locked)
         try await pass(399)
         XCTAssertEqual(line.line, .held)
-        try await pass(1)
+        later(1)
+        try await waitUntil("the change") { line.line != .held }
         XCTAssertEqual(line.line, .closed(L10n.e2e_composer_locked))
         XCTAssertEqual(changes, 2)
         try await pass(200)
@@ -100,11 +108,13 @@ final class DrawnLineTests: XCTestCase {
     /// Of a field that is held already, too.
     func testAHeldFieldWaitsBeforeItCloses() async throws {
         let line = line(Self.allowed, Self.loading)
-        try await pass(1000)
+        later(1000)
+        try await waitUntil("the change") { line.isLong }
         line.follow(Self.waiting)
         XCTAssertEqual(line.line, .held)
         XCTAssertTrue(line.isLong, "its sentence stays as long")
-        try await pass(1000)
+        later(1000)
+        try await waitUntil("the change") { line.line != .held }
         XCTAssertEqual(line.line, Self.waits)
         XCTAssertFalse(line.isLong)
     }
@@ -123,14 +133,23 @@ final class DrawnLineTests: XCTestCase {
 
     /// A room that was closed when the app went away is so when it is back.
     func testKeysThatLoadOpenNothing() async throws {
-        for (first, stays) in [(Self.waiting, true), (Self.asks, false), (Self.locked, false)] {
+        let (withoutKey, withoutPassword) = (Self.without(keyLocked: false), Self.without(keyLocked: true))
+        for (first, stays) in [
+            (Self.waiting, true), (Self.asks, false), (Self.locked, false), (withoutKey, true),
+            (withoutPassword, false),
+        ] {
             let line = line(first)
             let before = line.line
             XCTAssertEqual(before, ComposerLine.of(first), "at once")
             line.follow(Self.loading)
             XCTAssertEqual(line.line, stays ? before : .held)
-            try await pass(2000)
-            XCTAssertEqual(line.isLong, !stays)
+            if stays {
+                try await pass(2000)
+                XCTAssertFalse(line.isLong)
+            } else {
+                later(2000)
+                try await waitUntil("the change") { line.isLong }
+            }
             line.follow(Self.allowed)
             XCTAssertEqual(line.line, .field)
         }

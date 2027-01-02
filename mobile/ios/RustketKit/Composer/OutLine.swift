@@ -196,11 +196,14 @@ final class OutLine {
     }
 
     private func next() {
-        guard !isDropped, sending.isEmpty, !keysLoad, let go = turns.first?.go else { return }
-        turns[0].go = nil
+        guard !isDropped, sending.isEmpty, let go = turns.first?.go else { return }
         // Asked now, of the clock: a timer may fire later, and nothing goes out hours after its tap.
         let (now, tapped) = (clock.now(), turns[0].tapped)
-        guard now <= max(started ?? tapped, tapped) + Self.longest else { return go.resume(throwing: TooLate()) }
+        let end = max(started ?? tapped, tapped) + Self.longest
+        // Keys that stay away let nothing go, but what waits for them has its time, too.
+        if keysLoad, now < end { return }
+        turns[0].go = nil
+        guard !keysLoad, now <= end else { return go.resume(throwing: TooLate()) }
         started = now
         startTime()
         startLimit()
@@ -240,6 +243,7 @@ final class OutLine {
         guard isBusy else { return }
         startTime()
         startLimit()
+        next()
     }
 
     private func startLimit() {
@@ -249,6 +253,7 @@ final class OutLine {
             line.endTime()
             guard line.isInFront else { return }
             for exit in line.exits.compactMap(\.exit) { exit.onChange(true) }
+            line.next()
         }
     }
 

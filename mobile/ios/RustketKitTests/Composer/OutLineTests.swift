@@ -390,6 +390,44 @@ final class OutLineTests: XCTestCase {
         try await waitUntil("sent") { slow.made == ["send"] }
     }
 
+    /// Two taps whose turn comes while the keys load.
+    private func twoWithoutKeys() async throws -> Handle {
+        let handle = handle(failed("a"), failed("b"), sending("x"))
+        for id in ["a", "b"] { handle.exit.retry(id) }
+        let header = Records.header(send: .encryptionRequired(block: .keysLoading), encrypted: true)
+        try handle.room.publish(
+            Records.timeline([failed("a"), failed("b"), Records.message("x", mine: true)], version: 50, header: header))
+        try await waitUntil("the keys load") { line.onItsWay.isEmpty }
+        return handle
+    }
+
+    /// Nobody has to come back with the keys for that, and nothing goes out when they do.
+    func testKeysThatStayAwayGiveTheTapsBack() async throws {
+        let handle = try await twoWithoutKeys()
+        clock.advance(by: OutLine.longest - .milliseconds(1))
+        try await quietWindow(0.05)
+        XCTAssertTrue(line.isRetrying("a") && line.isRetrying("b"))
+        clock.advance(by: .milliseconds(1))
+        try await waitUntil("given back") { !line.isBusy }
+        XCTAssertFalse(time.isRunning)
+        try handle.room.publish(
+            Records.timeline([failed("a"), failed("b")], version: 51, header: Records.header(encrypted: true)))
+        try await quietWindow(0.05)
+        XCTAssertEqual(handle.made, [])
+    }
+
+    /// At the return, not a while after it.
+    func testKeysThatAreAwayAfterThePocketGiveTheTapsBackAtOnce() async throws {
+        let handle = try await twoWithoutKeys()
+        line.scene(inFront: false)
+        clock.advance(by: .seconds(3 * 3600))
+        try await quietWindow(0.05)
+        XCTAssertTrue(line.isRetrying("a"), "in the pocket nobody stops waiting")
+        line.scene(inFront: true)
+        try await waitUntil("given back") { !line.isBusy }
+        XCTAssertEqual(handle.made, [])
+    }
+
     private func three() async throws -> Handle {
         let handle = handle(failed("a"), failed("b"), failed("c"))
         for id in ["a", "b", "c"] { handle.exit.retry(id) }

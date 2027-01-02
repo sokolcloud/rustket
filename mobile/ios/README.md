@@ -1173,8 +1173,9 @@ its mark in the list and how long its texts are kept. Below, "room" stands for t
 line, a text or a handle. What is a thread's alone stands under "Threads".
 
 - **Whether one may write** is decided by `ComposerLine.of` alone, with the newest header, in this order: the person's
-  rights (no member, archived, muted, read-only, blocked) with their sentence; what the encryption waits for; the
-  question; an encrypted room that would take readable text, which has no field yet; else the field. A message that is
+  rights (no member, archived, muted, read-only, blocked) with their sentence; what the encryption waits for, the
+  room's key also where the server would take readable text without it (`SendAvailability.keyBlock`); the question; an
+  encrypted room where nothing is encrypted any more, which has no field yet; else the field. A message that is
   there can be quoted and edited only in a room that is not encrypted (`ComposerLine.ofRows`). `SendCall` alone calls
   `send`, `retrySend` and `writeUnencrypted`, and asks the line once more directly before.
 - **The question.** A room whose encryption was switched off asks before anything readable goes out
@@ -1191,8 +1192,8 @@ line, a text or a handle. What is a thread's alone stands under "Threads".
   and a closed line is not opened by keys that only load. Each tap and each call asks the newest header all the same.
   The question, which is of a room that is not encrypted, gives way to the held field once the header says encrypted.
   A text or a "Retry" that had its tap before the keys went waits in the line (`OutLine.keysLoad`) and goes out once they
-  are there, encrypted or not at all. After `OutLine.longest`, or when the keys do not come, it does not go: the text is
-  back in the field, and both say so.
+  are there, encrypted or not at all. After `OutLine.longest`, also when they load still, as without a network, or when
+  the line closes for them, it does not go: the text is back in the field, and both say so.
 - **The lock** in the field (`EncryptionRules.mark`) says that what is typed goes out encrypted. It is no element of its
   own: its words end the field's name. It stands before the text; where the buttons stand under the field it is among
   them, and the text has the whole width. Known: on a turned phone at the largest text it takes some 25 points of a wide
