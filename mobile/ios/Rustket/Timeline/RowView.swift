@@ -29,6 +29,7 @@ struct RowView: View, Unprinted {
         #if DEBUG
             let _ = Self.heard?(row.id)
         #endif
+        let _ = pictures.keep(face.emoji, inLargestText: textSize.isAccessibilitySize)
         let shown = pictures.shown(
             face.pictures, from: source?.loader, server: source?.server ?? "", scale: scale)
         let spoken = face.spoken(isRetrying: isRetrying).with(

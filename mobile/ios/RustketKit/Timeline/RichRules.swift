@@ -39,13 +39,16 @@ public struct RichRun: Equatable, Sendable, Unprinted {
     public let person: String?
     /// It is covered until the spoilers of the row are shown.
     let isSpoiler: Bool
+    /// The picture of one of the server's own emoji, drawn in place of `text`, which says it to everything but the
+    /// eye. Nil: the words are drawn.
+    public internal(set) var emoji: String?
 
     /// What a tap opens: `link`, or the card of `person` by `PersonLink`.
     public var tap: URL? { link ?? person.flatMap(PersonLink.to) }
 
     init(
         _ text: String, style: RunStyle = [], role: RunRole = .plain, link: URL? = nil, person: String? = nil,
-        isSpoiler: Bool = false
+        isSpoiler: Bool = false, emoji: String? = nil
     ) {
         self.text = text
         self.style = style
@@ -53,6 +56,7 @@ public struct RichRun: Equatable, Sendable, Unprinted {
         self.link = link
         self.person = person
         self.isSpoiler = isSpoiler
+        self.emoji = emoji
     }
 
     /// What is drawn. Between letters that go from right to left a host that begins with a number, or ends in a
@@ -67,10 +71,14 @@ public struct RichRun: Equatable, Sendable, Unprinted {
     var leads: Bool { role == .linkHost && RichRules.leads(text) }
 
     /// The words alone.
-    fileprivate var withoutLink: RichRun { RichRun(text, style: style, isSpoiler: isSpoiler) }
+    fileprivate var withoutLink: RichRun {
+        RichRun(text, style: style, isSpoiler: isSpoiler, emoji: emoji)
+    }
 
+    /// Two pictures never become one, nor one and the words beside it.
     fileprivate func looksLike(_ other: RichRun) -> Bool {
-        style == other.style && role == other.role && isSpoiler == other.isSpoiler && link == other.link
+        emoji == nil && other.emoji == nil && style == other.style && role == other.role && isSpoiler == other.isSpoiler
+            && link == other.link
             && person == other.person
     }
 }
@@ -100,6 +108,11 @@ public struct RichBlock: Equatable, Sendable, Unprinted {
         self.kind = kind
         self.quoteDepth = quoteDepth
         self.runs = runs
+    }
+
+    /// The picture of one of its runs; nil: its words are drawn.
+    public func emoji(_ run: RichRun) -> EmojiLook? {
+        run.emoji.map { EmojiLook(address: $0, isBig: kind == .bigEmoji) }
     }
 }
 
@@ -202,6 +215,8 @@ struct TextBudget {
     private(set) var isCut = false
     /// Something before the end is not shown.
     private(set) var hasGap = false
+    /// Costs nothing of the texts.
+    var emoji = EmojiBudget()
 
     init(_ size: Int) { left = size }
 
@@ -334,6 +349,13 @@ public enum RichRules {
         blocks.contains { $0.runs.contains(where: \.isSpoiler) }
     }
 
+    /// Those that are drawn as pictures.
+    static func emoji(_ blocks: [RichBlock]) -> Set<EmojiLook> {
+        var all: Set<EmojiLook> = []
+        for block in blocks { for run in block.runs { if let look = block.emoji(run) { all.insert(look) } } }
+        return all
+    }
+
     /// The line, or the lines, of a block in a copied text. Android's the same.
     static func copied(_ block: RichBlock) -> String {
         let words = block.runs.map(\.text).joined()
@@ -404,6 +426,12 @@ public enum RichRules {
             run.text = withoutTurns(run.text)
             if !run.text.isEmpty {
                 label?.isShown = true
+                // Nothing of one that is cut, and code is read as it was written.
+                if !budget.isCut, !run.style.contains(.code), let address = span.emoji?.imageUrl,
+                    budget.emoji.take(address)
+                {
+                    run.emoji = address
+                }
                 if let last = runs.last, last.looksLike(run) {
                     runs[runs.count - 1].text += run.text
                 } else {

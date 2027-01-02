@@ -46,6 +46,28 @@ final class KeysRoomTests: KeysPageTestCase {
         XCTAssertFalse(there("row.19")?.actions.contains { $0.name == words(action) } ?? false)
     }
 
+    /// Where the server would take readable text there is neither strip nor panel: this line alone leads to the password.
+    func testTheLineWhereTheServerAllowsReadableText() async throws {
+        func header(_ isLocked: Bool) -> RoomHeader {
+            Records.header(
+                send: .askUnencrypted(why: .noKey, keyLocked: isLocked), encrypted: true, sending: .notEncrypted)
+        }
+        try await start()
+        try await openLocked([], header(true))
+        try await waitUntil("the line") { self.there("room.unlock") != nil }
+        XCTAssertEqual(there("room.bottom")?.label, words(L10n.e2e_composer_locked))
+        XCTAssertNil(there("timeline.unlock"))
+        let frame = try await tap("room.unlock")
+        XCTAssertGreaterThanOrEqual(frame.height, 44)
+        try await closes("the line in place of the field")
+        core(says: .ready)
+        try await stage.publish(Records.timeline([], version: 5).with(header: header(false)), in: room)
+        try await waitUntil("it waits for the key") {
+            self.there("room.bottom")?.label == self.words(L10n.e2e_composer_waiting)
+        }
+        XCTAssertNil(there("room.unlock"))
+    }
+
     func testARoomWithoutMessages() async throws {
         for size in [UIContentSizeCategory.large, largest] {
             try await start(size, .ru)

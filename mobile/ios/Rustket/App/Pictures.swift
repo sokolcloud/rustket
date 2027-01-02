@@ -8,16 +8,18 @@ import os
 
 typealias AvatarLoader = PictureLoader<UIImage>
 
-/// One for the avatars and one for the pictures of messages.
+/// One for the avatars, one for the pictures of messages and one for the servers' own emoji.
 @MainActor
 struct PictureLoaders {
     let avatars = Pictures.loader()
     let messages = PictureLoader<UIImage>(.messages(size: Pictures.bytes, decode: Pictures.whole))
+    let emoji = PictureLoader<UIImage>(.emoji(size: Pictures.bytes, decode: Pictures.emoji))
 
     /// When the system wants memory.
     func empty() {
         avatars.emptyCache()
         messages.emptyCache()
+        emoji.emptyCache()
     }
 }
 
@@ -41,6 +43,13 @@ enum Pictures {
     @Sendable
     static func whole(_ asset: Asset, pixels: Int) async -> UIImage? {
         await made(.row) { DecodableFile(asset.bytes).flatMap { whole($0, pixels: pixels) } }
+    }
+
+    /// A square with the whole picture in its middle, no side longer than `pixels` or than in the file. What it leaves
+    /// free is clear.
+    @Sendable
+    static func emoji(_ asset: Asset, pixels: Int) async -> UIImage? {
+        await made(.row) { DecodableFile(asset.bytes).flatMap { inSquare($0, pixels: pixels) } }
     }
 
     /// The same of a file on the disk, for the viewer: before the ones of the rows that wait.
@@ -124,6 +133,11 @@ enum Pictures {
         return drawn(image, width: image.width, height: image.height)
     }
 
+    private static func inSquare(_ file: DecodableFile, pixels: Int) -> UIImage? {
+        let side = min(pixels, max(file.width, file.height))
+        return file.made(longer: side).map { drawn($0, width: side, height: side) }
+    }
+
     /// Anew, with its middle in that of the new one: a file with 16 bits a colour would give one of twice the size.
     static func drawn(_ image: CGImage, width: Int, height: Int) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
@@ -191,6 +205,12 @@ extension EnvironmentValues {
         set { self[AvatarsKey.self] = newValue }
     }
 
+    /// The servers' own emoji. Nil: their words are drawn.
+    var emoji: PictureSource? {
+        get { self[EmojiKey.self] }
+        set { self[EmojiKey.self] = newValue }
+    }
+
     /// Of messages. Nil: their places stay empty.
     var pictures: PictureSource? {
         get { self[PicturesKey.self] }
@@ -199,6 +219,10 @@ extension EnvironmentValues {
 }
 
 private struct AvatarsKey: EnvironmentKey {
+    static let defaultValue: PictureSource? = nil
+}
+
+private struct EmojiKey: EnvironmentKey {
     static let defaultValue: PictureSource? = nil
 }
 

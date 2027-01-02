@@ -73,7 +73,7 @@ public final class AppModel {
     @ObservationIgnored private let network: NetworkLink
     /// The avatars.
     @ObservationIgnored private let avatars: (any AccountPictures)?
-    /// These and the pictures of messages.
+    /// These, the pictures of messages and the servers' own emoji.
     @ObservationIgnored let pictures: [any AccountPictures]
     @ObservationIgnored let clock: ModelClock
     @ObservationIgnored private let sendingTime: (any SendingTime)?
@@ -110,23 +110,24 @@ public final class AppModel {
         weak var app: AppModel?
     }
 
-    /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it. `pictures`,
-    /// the avatars, and `messagePictures` are the caller's, for its views; this model tells them of the accounts and
-    /// closes them. `texts`: a folder for what was typed and not sent, which only this model writes to; without one
-    /// it goes with the process. `push` and `pushName` (`PushEnvironment`): without one of them there are no
-    /// notifications. `shared`: a folder for the copies of files that are given to other apps, `shared` in the caches
-    /// unless it is named; what is in it goes at each start. `outgoing`: the same for the files that are to be sent,
-    /// `outgoing` in the caches; what is older than a day goes at a start. `cleaner`: takes the place out of pictures and
-    /// films, but for those from "Files". `sound`: without one nothing is played.
+    /// The core that `makeCore` gives ends with this model: the caller keeps no reference to it. `pictures`, the
+    /// avatars, `messagePictures` and `emojiPictures` are the caller's, for its views; this model tells them of the
+    /// accounts and closes them. `texts`: a folder for what was typed and not sent, which only this model writes to;
+    /// without one it goes with the process. `push` and `pushName` (`PushEnvironment`): without one of them there are
+    /// no notifications. `shared`: a folder for the copies of files that are given to other apps, `shared` in the
+    /// caches unless it is named; what is in it goes at each start. `outgoing`: the same for the files that are to be
+    /// sent, `outgoing` in the caches; what is older than a day goes at a start. `cleaner`: takes the place out of
+    /// pictures and films, but for those from "Files". `sound`: without one nothing is played.
     public convenience init<Picture>(
         log: @escaping @Sendable (String) -> Void, window: any BrowserWindow, pictures: PictureLoader<Picture>,
-        messagePictures: PictureLoader<Picture>, sendingTime: (any SendingTime)? = nil, texts: URL? = nil,
-        shared: URL? = nil, outgoing: URL? = nil, cleaner: @escaping FileCleaner, sound: (any SoundDriver)? = nil,
+        messagePictures: PictureLoader<Picture>, emojiPictures: PictureLoader<Picture>,
+        sendingTime: (any SendingTime)? = nil, texts: URL? = nil, shared: URL? = nil, outgoing: URL? = nil,
+        cleaner: @escaping FileCleaner, sound: (any SoundDriver)? = nil,
         push: (any PushPlatform)? = nil, pushName: String? = nil, makeCore: () throws -> Rustket
     ) throws {
         self.init(
             core: FacadeCore(try makeCore()), window: window, pictures: pictures, messagePictures: messagePictures,
-            sendingTime: sendingTime, texts: texts.map { TextFolder($0) },
+            emojiPictures: emojiPictures, sendingTime: sendingTime, texts: texts.map { TextFolder($0) },
             disk: (shared ?? Self.caches("shared")).map { SharedFolder($0) } ?? NoDisk(),
             outgoing: (outgoing ?? Self.caches("outgoing")).map { OutgoingFolder($0) } ?? NoOutgoing(),
             cleaner: cleaner, sound: sound, push: push, pushName: pushName, log: log)
@@ -145,10 +146,11 @@ public final class AppModel {
     /// Without a window a browser sign-in cannot open. `pictures`: the avatars.
     init(
         core: any CoreCalls, window: (any BrowserWindow)? = nil, pictures: (any AccountPictures)? = nil,
-        messagePictures: (any AccountPictures)? = nil, clock: ModelClock = .system,
-        sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil, disk: any FileDisk = NoDisk(),
-        outgoing: any OutgoingDisk = NoOutgoing(), cleaner: FileCleaner? = nil, sound: (any SoundDriver)? = nil,
-        push: (any PushPlatform)? = nil, pushName: String? = nil, log: @escaping @Sendable (String) -> Void
+        messagePictures: (any AccountPictures)? = nil, emojiPictures: (any AccountPictures)? = nil,
+        clock: ModelClock = .system, sendingTime: (any SendingTime)? = nil, texts: (any TextFiles)? = nil,
+        disk: any FileDisk = NoDisk(), outgoing: any OutgoingDisk = NoOutgoing(), cleaner: FileCleaner? = nil,
+        sound: (any SoundDriver)? = nil, push: (any PushPlatform)? = nil, pushName: String? = nil,
+        log: @escaping @Sendable (String) -> Void
     ) {
         let owner = Owner()
         let tracker = CallTracker()
@@ -162,7 +164,7 @@ public final class AppModel {
         (self.outgoing, self.cleaner) = (outgoing, cleaner)
         self.log = log
         avatars = pictures
-        self.pictures = [pictures, messagePictures].compactMap { $0 }
+        self.pictures = [pictures, messagePictures, emojiPictures].compactMap { $0 }
         network = NetworkLink(core)
         roomPrefs = RoomPrefsModel(calls: core, tracker: tracker)
         readRule = ReadRuleModel(calls: core, tracker: tracker)

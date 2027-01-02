@@ -30,11 +30,14 @@ class SecretTestCase: EditTestCase {
         try await waitUntil("drawn") { (model.newest?.version ?? 0) >= versions && model.header == header }
     }
 
+    /// A window in which nothing may change.
     func pass(_ ms: Int) async throws {
-        try await quietWindow(0.02)
-        clock.advance(by: .milliseconds(ms))
+        later(ms)
         try await quietWindow(0.02)
     }
+
+    /// The test waits for what changes then.
+    func later(_ ms: Int) { clock.advance(by: .milliseconds(ms)) }
 
     /// The server has the message that is on its way.
     func settles() async throws {

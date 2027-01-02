@@ -190,7 +190,7 @@ struct HeldRoom: Sendable, Unprinted {
     init?(_ header: RoomHeader, _ keys: KeysNow) {
         guard !Self.isLoading(header, keys) else { return nil }
         (body, key, isMarked) = (header.encryption.body, header.encryption.key, header.encryption.marked)
-        isLocked = header.send == .encryptionRequired(block: .locked)
+        isLocked = header.send.keyBlock == .locked
     }
 
     private static func isLoading(_ header: RoomHeader, _ keys: KeysNow) -> Bool {

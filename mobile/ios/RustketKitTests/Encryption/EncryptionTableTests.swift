@@ -118,12 +118,14 @@ final class EncryptionTableTests: XCTestCase {
         for one in table.question {
             let line = ComposerLine.of(
                 Records.header(send: .askUnencrypted(why: one.why.value, keyLocked: one.keyLocked)))
-            // The others are asked nothing yet.
-            guard one.why == .roomOff else {
-                XCTAssertEqual(line, .closed(L10n.mobile_room_no_encrypted_writing), one.name)
-                continue
+            // Only the first of them is asked yet.
+            switch one.why {
+            case .roomOff: XCTAssertEqual(line.why?.key, one.words, one.name)
+            case .serverOff: XCTAssertEqual(line, .closed(L10n.mobile_room_no_encrypted_writing), one.name)
+            case .noKey:
+                let why = one.keyLocked ? L10n.e2e_composer_locked : L10n.e2e_composer_waiting
+                XCTAssertEqual(line, .closed(why), one.name)
             }
-            XCTAssertEqual(line.why?.key, one.words, one.name)
         }
     }
 

@@ -30,6 +30,40 @@ final class ChangesFlowTests: TimelineFlowTestCase {
         try await waitUntil("answered", timeout: 60) { account.changes.count == 0 }
     }
 
+    /// The mock has the emoji `:tea_time:`, a reaction of this row and a word of another.
+    func testAnOwnEmojiIsFetchedOnceForAllThatShowIt() async throws {
+        let room = try await enterChanges()
+        let own: [String: Any] = [
+            "type": "EMOJI", "value": ["type": "PLAIN_TEXT", "value": "tea_time"], "shortCode": "tea_time",
+        ]
+        let other = try await RestUser(mock.url, "maya", "2718281")
+        let sent = try await other.send(
+            "Time for :tea_time:", in: "demo-owner",
+            parts: [["type": "PARAGRAPH", "value": [["type": "PLAIN_TEXT", "value": "Time for "], own]]])
+        try await waitUntil("the message", timeout: 30) { room.view.item("m:\(sent)") != nil }
+        func emoji(_ id: String) -> Set<EmojiLook> {
+            guard case .message(let value)? = room.view.item("m:\(id)") else { return [] }
+            return value.face(startsGroup: true).emoji
+        }
+        let (text, reactions) = (emoji(sent), emoji("demo-owner-leo"))
+        XCTAssertEqual(text.count, 1)
+        XCTAssertEqual(text == reactions, true)
+        let look = try XCTUnwrap(text.first)
+        let rows = [RowEmoji<Data>(), RowEmoji<Data>()]
+        func shown(_ row: RowEmoji<Data>) -> PictureShown {
+            row.look(look, inLargestText: false, from: phone.emojiPictures, server: account.id).shown
+        }
+        try await waitUntil("the picture", timeout: 30) {
+            rows.map(shown) == [.bitmap, .bitmap]
+        }
+        try await mock.heard(1, "GET", "/emoji-custom/tea_time.png")
+        // What it keeps goes with the others.
+        phone.emojiPictures.emptyCache()
+        XCTAssertEqual(phone.emojiPictures.wanted, 2)
+        for row in rows { row.leave() }
+        XCTAssertEqual(phone.emojiPictures.wanted, 0)
+    }
+
     /// Each shows at its row only once it is so, and is asked for once.
     func testEachChangeIsMadeOnce() async throws {
         let room = try await enterChanges()

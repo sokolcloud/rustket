@@ -191,6 +191,8 @@ public struct ReactionChip: Equatable, Identifiable, Sendable, Unprinted {
     public let count: String
     /// The reader is among them: marked by a border.
     public let isMine: Bool
+    /// Drawn in place of `emoji`, for the eye alone. Nil: `emoji` is drawn.
+    public var picture: EmojiLook?
 
     public var id: String { key }
 
@@ -211,6 +213,16 @@ public struct RowReactions: Equatable, Sendable, Unprinted {
     public let more: String?
     /// A tap on a chip sets or takes back the reader's own; else it shows who reacted.
     public let canReact: Bool
+
+    /// With these in place of the same ones.
+    fileprivate func alike(_ big: Set<EmojiLook>) -> RowReactions {
+        let chips = chips.map { chip in
+            var chip = chip
+            if let look = big.first(where: { $0.address == chip.picture?.address }) { chip.picture = look }
+            return chip
+        }
+        return RowReactions(chips: chips, more: more, canReact: canReact)
+    }
 }
 
 public struct ThreadDot: Equatable, Sendable, Unprinted {
@@ -319,6 +331,40 @@ public struct RowFace: Equatable, Sendable, Unprinted {
     public let parts: [RowPart]
     public let spoken: RowSpoken
     public let choices: RowChoices
+    /// The server's own emoji whose pictures `parts` show.
+    public let emoji: Set<EmojiLook>
+
+    fileprivate init(parts: [RowPart], spoken: RowSpoken, choices: RowChoices, emoji: Set<EmojiLook>? = nil) {
+        self.parts = emoji == nil ? Self.alike(parts) : parts
+        self.spoken = spoken
+        self.choices = choices
+        self.emoji = emoji ?? Self.emoji(self.parts)
+    }
+
+    /// The same emoji alone in its message and as a reaction to it is fetched once.
+    private static func alike(_ parts: [RowPart]) -> [RowPart] {
+        guard let place = parts.firstIndex(where: { if case .reactions = $0 { true } else { false } }),
+            case .reactions(let reactions) = parts[place]
+        else { return parts }
+        let big = emoji(parts).filter(\.isBig)
+        guard !big.isEmpty else { return parts }
+        var parts = parts
+        parts[place] = .reactions(reactions.alike(big))
+        return parts
+    }
+
+    private static func emoji(_ parts: [RowPart]) -> Set<EmojiLook> {
+        var all: Set<EmojiLook> = []
+        for part in parts {
+            switch part {
+            case .text(let text): all.formUnion(RichRules.emoji(text.blocks))
+            case .attachments(let nodes): all.formUnion(AttachmentRules.emoji(nodes))
+            case .reactions(let reactions): all.formUnion(reactions.chips.compactMap(\.picture))
+            default: break
+            }
+        }
+        return all
+    }
 
     /// The text of the message as it is copied: the blocks as they are shown, one on a line. Nothing of attachments.
     /// The app gets it as a `MessageText`, which says where a copy may go.
@@ -371,7 +417,7 @@ public struct RowFace: Equatable, Sendable, Unprinted {
             marked = line.marked(mark)
             parts.append(.thread(marked))
         }
-        return RowFace(parts: parts, spoken: spoken.threaded(marked), choices: choices)
+        return RowFace(parts: parts, spoken: spoken.threaded(marked), choices: choices, emoji: emoji)
     }
 
     /// What is heard. `isRetrying`: a ring stands in place of the buttons, and they are no actions either.
@@ -580,11 +626,13 @@ private struct RowBuilding {
         let texts = context.texts
         var content = RowContent()
         var isCut = false
+        var emoji = EmojiBudget()
         switch row.body {
         case .rich(let text, let textCut):
             var budget = TextBudget.body
             content.blocks = RichRules.blocks(text, in: context, budget: &budget)
             isCut = textCut || budget.isCut
+            emoji = budget.emoji
         case .system(let text):
             content.instead = [.system(texts.resolve(text))]
             if row.call != nil { content.instead.append(.call(texts.resolve(L10n.videoconf_call))) }
@@ -617,15 +665,16 @@ private struct RowBuilding {
             content.notes.append(.warning(texts.resolve(note)))
         }
         var budget = TextBudget.attachments
+        budget.emoji = emoji
         content.attachments = AttachmentRules.tree(row.attachments, in: context, budget: &budget)
         // Once is enough.
         if budget.isCut || budget.hasGap, !isCut { content.tail.append(cutNote) }
-        content.tail += tail
+        content.tail += tail(&budget.emoji)
         if content.hasSpoiler { content.coveredLinks = AttachmentRules.linksBehindSpoilers(row) }
         return content
     }
 
-    private var tail: [RowPart] {
+    private func tail(_ emoji: inout EmojiBudget) -> [RowPart] {
         let texts = context.texts
         var parts: [RowPart] = []
         if row.moreAttachments > 0 {
@@ -633,14 +682,17 @@ private struct RowBuilding {
         }
         if row.partHidden { parts.append(.note(texts.resolve(L10n.room_render_part_hidden))) }
         if !row.reactions.isEmpty || row.moreReactions > 0 {
+            let chips = row.reactions.map { reaction in
+                let picture = emoji.take(reaction.imageUrl) ? reaction.imageUrl : nil
+                return ReactionChip(
+                    key: reaction.key, emoji: reaction.emoji, isCustom: reaction.imageUrl != nil,
+                    count: String(reaction.count), isMine: reaction.mine,
+                    picture: picture.map { EmojiLook(address: $0) })
+            }
             parts.append(
                 .reactions(
                     RowReactions(
-                        chips: row.reactions.map {
-                            ReactionChip(
-                                key: $0.key, emoji: $0.emoji, isCustom: $0.imageUrl != nil, count: String($0.count),
-                                isMine: $0.mine)
-                        },
+                        chips: chips,
                         more: row.moreReactions == 0
                             ? nil : texts.resolve(L10n.mobile_room_more_reactions(count: String(row.moreReactions))),
                         canReact: context.canReact)))

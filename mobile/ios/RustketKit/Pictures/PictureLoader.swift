@@ -22,7 +22,7 @@ protocol AccountPictures: AnyObject {
     func close()
 }
 
-/// What is not the same for avatars and for the pictures of messages.
+/// What is not the same for avatars, the pictures of messages and the server's own emoji.
 public struct PictureKind<Picture: Sendable>: Sendable {
     typealias Decode = @Sendable (Asset, Int) async -> Picture?
 
@@ -60,6 +60,13 @@ public struct PictureKind<Picture: Sendable>: Sendable {
         PictureKind(
             decode: decode, size: { picture, _ in size(picture) }, limit: limit, takesLetters: false,
             triesByItself: false)
+    }
+
+    /// The server's own emoji: as pictures of messages, with a small memory.
+    public static func emoji(
+        size: @escaping @Sendable (Picture) -> Int, decode: @escaping @Sendable (Asset, Int) async -> Picture?
+    ) -> PictureKind {
+        messages(limit: 8 << 20, size: size, decode: decode)
     }
 }
 
@@ -240,10 +247,18 @@ public final class PictureLoader<Picture: Sendable> {
         return picture
     }
 
+    /// One that is kept and was made for so many pixels. Nobody is drawn anew for it, and nothing is fetched.
+    func inMemory(server: String, address: String, pixels: Int) -> Shown? {
+        kept[Key(server: server, address: address, whole: nil, pixels: pixels)]?.shown
+    }
+
     /// When the system wants memory. What is on screen stays.
     public func emptyCache() {
         kept = [:]
     }
+
+    /// How many viewers wait for a picture or show one.
+    var wanted: Int { wishes.count }
 
     /// How much the cache holds.
     var bytes: Int { kept.values.reduce(0) { $0 + $1.bytes } }

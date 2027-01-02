@@ -220,9 +220,7 @@ struct ReactionsView: View, Unprinted {
                     if !isBusy { tap(chip) }
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(verbatim: chip.emoji.name(40))
-                            .multilineTextAlignment(.leading)
-                            .whole()
+                        ReactionEmoji(chip: chip, style: .footnote)
                         Text(verbatim: chip.count)
                             .fontWeight(chip.isMine ? .bold : nil)
                             .monospacedDigit()

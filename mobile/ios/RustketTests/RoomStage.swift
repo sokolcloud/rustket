@@ -84,8 +84,9 @@ final class RoomStage {
         }
         core = FakeCore(hasOther ? [account, other] : [account])
         app = AppModel(
-            core: core, pictures: pictures?.avatars, messagePictures: pictures?.messages, clock: clock, texts: texts,
-            disk: disk, outgoing: outgoing, cleaner: cleaner, sound: sound, push: push, pushName: "app",
+            core: core, pictures: pictures?.avatars, messagePictures: pictures?.messages,
+            emojiPictures: pictures?.emoji, clock: clock, texts: texts, disk: disk, outgoing: outgoing,
+            cleaner: cleaner, sound: sound, push: push, pushName: "app",
             log: { _ in })
         shown = Shown(language)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -126,6 +127,10 @@ final class RoomStage {
     /// Opens the page; its room answers with what the test publishes.
     @discardableResult
     func open(_ timeline: TimelineSnapshot? = nil, rid: String = RoomStage.rid) async throws -> FakeRoom {
+        // Before that the app takes no tap on them. A page that a finger takes back is not in `page` from the first move.
+        try await waitUntil("the rooms are in front") {
+            if case .home(let id) = self.app.screen { self.app.showsRooms(of: id) } else { false }
+        }
         app.open(.room(rid: rid))
         try await waitUntil("the room is open") { self.model?.phase == .open && self.page != nil }
         let room = try XCTUnwrap(account.opened.last)

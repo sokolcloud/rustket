@@ -173,8 +173,10 @@ final class EditFlowTests: WritingFlowTestCase {
         change("Between us")
         try await mock.state(Self.rid, .encrypted, true)
         try await waitUntil("encrypted", timeout: 30) { room.newest?.header.encryption.encrypted == true }
-        // The line may come back before it closes.
-        try await waitUntil("closed", timeout: 30) { room.writing.line != .held }
+        // The field is still there at first, and may come back before the line closes.
+        try await waitUntil("closed", timeout: 30) {
+            if case .closed = room.writing.line { true } else { false }
+        }
         try await save()
         try await saveBlank()
         try await ended()

@@ -15,7 +15,7 @@ enum CoreFactory {
         if pushName == nil { log("notifications: not in this build") }
         return try AppModel(
             log: log, window: BrowserSession(), pictures: pictures.avatars, messagePictures: pictures.messages,
-            sendingTime: SystemTime(),
+            emojiPictures: pictures.emoji, sendingTime: SystemTime(),
             texts: HostFolders.texts(dirs), cleaner: PlaceCleaner.cleaner, sound: PhoneSound(), push: push,
             pushName: pushName
         ) {

@@ -25,7 +25,7 @@ services:
       MP_UI_BIND_ADDR: 127.0.0.1:8025
 
   rocketchat:
-    image: rocketchat/rocket.chat:8.9.3
+    image: rocketchat/rocket.chat:8.9.4
     network_mode: host
     depends_on:
       mongo:

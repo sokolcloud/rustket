@@ -130,7 +130,7 @@ extension Walk {
     func needSent(_ id: String) async throws {
         let others = [
             "mobile.room.sending", "mobile.room.maybe_sent", "room_timeline.not_sent", "mobile.room.waiting",
-            "cache.waiting_earlier", "cache.waiting_retry",
+            "cache.waiting_earlier", "cache.waiting_retry", "cache.waiting_key", "cache.waiting_key_plain",
         ]
         try await need("the message does not become a sent one", timeout: 90) {
             element("row.\(id)").exists && others.allSatisfy { (try? says(id, $0)) == false }

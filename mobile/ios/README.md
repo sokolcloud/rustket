@@ -295,13 +295,13 @@ lines of 78 "-" or "=" are headings, shown without these lines. Text can be sele
   - A search that ends as a page comes can leave UIKit's field open under the page, which then opens a search at
     the return (seen on iOS 27.2, only without animations): `SearchField` closes a field without a search.
   - What came of it is said once for each text (`OutcomeWatch`), not for a later list of the same text.
-- **Avatars** come through one `PictureLoader` for all workspaces (the pictures of messages have another, see "A
-  room's messages"), in memory only (32 MiB, the least recently used go first; emptied in the background and when the
-  system wants memory). A picture is asked for as long as somebody shows it, four downloads at once for each server.
-  After a failure that may pass (network, certificate, server) it is asked for again after 15 seconds, doubling to 10
-  minutes, and when the account is online again; what cannot be shown after an hour; without a session or where `http`
-  is not allowed not by itself. An answer that comes after a sign-out, a removal or a change of the picture is
-  dropped.
+- **Avatars** come through one `PictureLoader` for all workspaces (the pictures of messages and the servers' own emoji
+  have others, see "A room's messages"), in memory only (32 MiB, the least recently used go first; emptied in the
+  background and when the system wants memory). A picture is asked for as long as somebody shows it, four downloads at
+  once for each server. After a failure that may pass (network, certificate, server) it is asked for again after 15
+  seconds, doubling to 10 minutes, and when the account is online again; what cannot be shown after an hour; without a
+  session or where `http` is not allowed not by itself. An answer that comes after a sign-out, a removal or a change of
+  the picture is dropped.
   - Never decoded: an SVG, whatever its type says, a PDF, what says that it is no image, anything over 10,000
     pixels a side. The server's own letters are an SVG: Rust reads letter and colours out of it, and the app
     draws them. Without a picture there is a letter of our own.
@@ -501,6 +501,32 @@ there are and what stays in place, the views only draw.
     no picture, or none that this phone can draw, is opened there as any other file, below ("Open file").
   - Known: a moving picture stands still in its row, on its first frame. The same picture in a message and in a quote is fetched
     twice, since it has two sizes.
+- **The server's own emoji** are pictures in the words of a message, in reactions and in "who reacted". Android draws
+  them only in reactions; the iPhone goes further on purpose. In the words of an iPhone with iOS 17, which does not tell
+  where a letter stands, they stay `:code:`. Not tried on iOS 17, nor on iOS 18 to 26.4, where the same code runs as on
+  26.5: there is no simulator.
+  - A picture has a square place as high as its line, in the largest text as wide as an ordinary emoji, and stands whole
+    in its middle. The place is empty until the picture comes, and nothing moves then. One that cannot be had is its
+    `:code:`: the block of words or the chip is drawn anew, and the list keeps its place. These words stay, also while
+    it is asked for again, until the picture is there. When the size of the text changes, the picture of the other size
+    stands in until the own one is there.
+  - In a text the place is an ordinary emoji that nobody sees, and the picture lies over it (`EmojiWords`): a picture
+    within a `Text` makes its line a fifth higher, and a tap on it does not open its link. The line through a struck one
+    is drawn over it by hand. The pieces are joined in pairs: SwiftUI goes down into each sum of texts.
+  - `RichRun.text` stays `:code:`: what VoiceOver says, what is copied, searched and counted. The run has the address
+    beside it (`RichRun.emoji`). Code, a text that was cut and a covered spoiler have none, so nothing is fetched for
+    them.
+  - A row draws up to 60 of up to 24 addresses (`EmojiBudget`), in the order words, quotes and files, reactions. The
+    others stay words.
+  - Their `PictureLoader` (`PictureKind.emoji`) keeps 8 MiB and makes them in two sizes: 108 pixels, and 216 for those
+    that stand alone in a message or in the accessibility sizes. An address that a row shows several times is one wish
+    of that row for each size (`RowEmoji`); a reaction with the emoji that stands alone in its message takes the large
+    one too. "Who reacted" is no part of the row and may fetch the other size. A row without them has no such object.
+    They are asked for again only when the account is online again. What comes draws the block of words or the chip that
+    shows it, not its row.
+  - Known: they are words in the list of the rooms, in notifications, in a quote over the field and in a person's
+    status, and not among the emoji to choose from. A moving one stands still, on its first frame. An emoji that the
+    administrator changes under the same address stays as it was until the memory is emptied.
 - **The files** (`RustketKit/Files`). `Downloads` has the downloads of an account: one for each address, with one state for the row, the viewer and whoever else shows it. One goes on when its page has gone, and
   ends with the session. A failed one begins again only by a tap, never by itself or with the connection. A word of
   one draws its own line, ten times a second at most. The core's file is read or copied, never moved or changed. Its
@@ -1173,8 +1199,9 @@ its mark in the list and how long its texts are kept. Below, "room" stands for t
 line, a text or a handle. What is a thread's alone stands under "Threads".
 
 - **Whether one may write** is decided by `ComposerLine.of` alone, with the newest header, in this order: the person's
-  rights (no member, archived, muted, read-only, blocked) with their sentence; what the encryption waits for; the
-  question; an encrypted room that would take readable text, which has no field yet; else the field. A message that is
+  rights (no member, archived, muted, read-only, blocked) with their sentence; what the encryption waits for, the
+  room's key also where the server would take readable text without it (`SendAvailability.keyBlock`); the question; an
+  encrypted room where nothing is encrypted any more, which has no field yet; else the field. A message that is
   there can be quoted and edited only in a room that is not encrypted (`ComposerLine.ofRows`). `SendCall` alone calls
   `send`, `retrySend` and `writeUnencrypted`, and asks the line once more directly before.
 - **The question.** A room whose encryption was switched off asks before anything readable goes out
@@ -1191,8 +1218,8 @@ line, a text or a handle. What is a thread's alone stands under "Threads".
   and a closed line is not opened by keys that only load. Each tap and each call asks the newest header all the same.
   The question, which is of a room that is not encrypted, gives way to the held field once the header says encrypted.
   A text or a "Retry" that had its tap before the keys went waits in the line (`OutLine.keysLoad`) and goes out once they
-  are there, encrypted or not at all. After `OutLine.longest`, or when the keys do not come, it does not go: the text is
-  back in the field, and both say so.
+  are there, encrypted or not at all. After `OutLine.longest`, also when they load still, as without a network, or when
+  the line closes for them, it does not go: the text is back in the field, and both say so.
 - **The lock** in the field (`EncryptionRules.mark`) says that what is typed goes out encrypted. It is no element of its
   own: its words end the field's name. It stands before the text; where the buttons stand under the field it is among
   them, and the text has the whole width. Known: on a turned phone at the largest text it takes some 25 points of a wide
@@ -1859,7 +1886,8 @@ mobile/ios/walks.sh all                   # the project, its tests and the walks
   `RoomPlaceTests`: its place, looked at in every frame; `RoomTextSizeTests` and `RoomLineTests`: its lines),
   a room's messages (`TimelineTests`: what stays in place, looked at in every frame; `RowViewTests`: rows made to
   do harm, in time and within themselves; `RowLooksTests`: contrast, actions; `RowThreadLinesTests`: the ways to a thread; `RowPictureTests`:
-  the pictures of messages in a list; `RoomMessagePicturesTests`: their loader in the app; `ViewerWaysTests`,
+  the pictures of messages in a list; `OwnEmojiTests`: the server's own emoji in rows, their lines and places, and with
+  the folder of the pictures a sheet of them; `RoomMessagePicturesTests`: the loaders of both in the app; `ViewerWaysTests`,
   `ViewerPageTests`, `ViewerShareTests`: the picture viewer; `ViewerMovingTests`: its moving pictures, and with
   `TEST_RUNNER_RUSTKET_MOVING_FILES=<folder>` those files in the player; `ViewerPictureSheetTests`: its states, only with
   that folder; `FileLineTests`, `FilePageTests`, `SoundRowTests`: the files of messages, what shows them, and the
@@ -1914,7 +1942,7 @@ last is `stuck-<test>`.
 | `23-push-light-en` | light, English: notifications, from the system's question to the sign-out, and of a reply, which opens its thread (below) |
 | `24-push-dark-ru` | dark, Russian: every state of "Notifications" in "My account" (below) |
 | `25-push-largest-th` | light, Thai, the largest text: the same |
-| `26-change-light-en` | light, English: what can be done with a message (below): reactions by the menu, a chip and the picker, two quick taps on a chip, a finger beside one; who reacted, also where one may not react and with "+N"; pin, star, the link, "Delete" with its question; three changes under way with their rings; the sentence of each failure; the menu of every message of six rooms with different rights; on iOS 27 a row's actions for VoiceOver |
+| `26-change-light-en` | light, English: what can be done with a message (below): reactions by the menu, a chip and the picker, two quick taps on a chip, a finger beside one; who reacted, also where one may not react and with "+N", with the server's own emoji as pictures there, in a text and in a reaction; pin, star, the link, "Delete" with its question; three changes under way with their rings; the sentence of each failure; the menu of every message of six rooms with different rights; on iOS 27 a row's actions for VoiceOver |
 | `27-left-dark-ru` | dark, Russian: "Mark as unread", refused, and twice before the first answer; a change under way while one goes to the list, into another room and to the home screen; a message deleted after its room was left; the question, the picker and who reacted when their room or their message goes, or the message is only not loaded any more |
 | `28-change-largest-ru` | dark, Russian (the longest words), the largest text: the menu from end to end, the question, the picker, who reacted, a ring, the sentence of a failure; all but the ring also on a turned phone |
 | `29-edit-light-en` | light, English: the edit of a message (below): over a draft with a quote, which is back afterwards; in the middle of the messages, where no line moves; a blank text and its question; words typed while it is saved; the sentence of each failure, without a network and while the app catches up; the message changed elsewhere meanwhile; given up unchanged and changed, by the cross and for "Quote" and "Edit" of another one; a room left with it, over a new start; two quick taps on "Save" and on the cross, and fingers that come down as "Send" becomes "Save" and the other way round |

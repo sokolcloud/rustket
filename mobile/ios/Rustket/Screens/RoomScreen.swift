@@ -34,6 +34,7 @@ struct RoomPage: View, Unprinted {
     @Environment(\.texts) private var texts
     @Environment(\.avatars) private var avatars
     @Environment(\.pictures) private var pictures
+    @Environment(\.emoji) private var emoji
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
@@ -313,7 +314,8 @@ struct RoomPage: View, Unprinted {
         return RoomTimeline(
             model: model, list: list,
             drawing: TimelineDrawing(
-                texts: texts, formats: formats, avatars: avatars, pictures: pictures, acts: acts),
+                texts: texts, formats: formats, avatars: avatars, pictures: pictures, emoji: emoji,
+                acts: acts),
             value: ComposerValue(
                 model, isLarge: isLarge, hasList: list != nil, keys: account.encryption, in: texts, sizes: sizes),
             tooLong: texts.resolve(L10n.room_composer_cannot_send_too_long),
