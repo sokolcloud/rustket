@@ -1,0 +1,31 @@
+{
+  "outcomes": [
+    {"name": "a room's action", "write": "roomAction",
+     "maybe": ["internal", "network", "timeout", "rateLimited", "server"],
+     "no": ["invalidArgument", "unsupported", "notInitialized", "invalidUrl", "certificate", "tls", "notRocketChat", "unauthorized", "twoFactorInvalid", "noLoginInProgress", "notSignedIn", "notConnected", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cancelled", "accountStopped", "cleartextNotAllowed", "refused", "storage"]},
+    {"name": "a room's notifications", "write": "notifications",
+     "maybe": ["internal", "network", "timeout", "server"],
+     "no": ["invalidArgument", "unsupported", "notInitialized", "invalidUrl", "certificate", "tls", "notRocketChat", "rateLimited", "unauthorized", "twoFactorInvalid", "noLoginInProgress", "notSignedIn", "notConnected", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cancelled", "accountStopped", "cleartextNotAllowed", "refused", "storage"]},
+    {"name": "a room's settings", "write": "settings",
+     "maybe": ["internal", "unsupported", "notInitialized", "invalidUrl", "network", "timeout", "certificate", "tls", "notRocketChat", "rateLimited", "unauthorized", "twoFactorInvalid", "server", "noLoginInProgress", "unknownServer", "serverExists", "encryptionRequired", "messageTooLong", "cancelled", "accountStopped", "storage"],
+     "no": ["invalidArgument", "notSignedIn", "notConnected", "unknownRoom", "cleartextNotAllowed", "refused"]},
+    {"name": "a change of a message", "write": "message",
+     "maybe": ["internal", "network", "timeout", "tls", "server", "cancelled", "accountStopped"],
+     "no": ["invalidArgument", "unsupported", "notInitialized", "invalidUrl", "certificate", "notRocketChat", "rateLimited", "unauthorized", "twoFactorInvalid", "noLoginInProgress", "notSignedIn", "notConnected", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cleartextNotAllowed", "refused", "storage"]},
+    {"name": "an action on a member", "write": "member",
+     "maybe": ["internal", "network", "timeout", "tls", "server", "cancelled", "accountStopped"],
+     "no": ["invalidArgument", "unsupported", "notInitialized", "invalidUrl", "certificate", "notRocketChat", "rateLimited", "unauthorized", "twoFactorInvalid", "noLoginInProgress", "notSignedIn", "notConnected", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cleartextNotAllowed", "refused", "storage"]},
+    {"name": "a block", "write": "block",
+     "maybe": ["internal", "network", "timeout", "tls", "server", "cancelled", "accountStopped"],
+     "no": ["invalidArgument", "unsupported", "notInitialized", "invalidUrl", "certificate", "notRocketChat", "rateLimited", "unauthorized", "twoFactorInvalid", "noLoginInProgress", "notSignedIn", "notConnected", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cleartextNotAllowed", "refused", "storage"]},
+    {"name": "a report", "write": "report",
+     "maybe": ["internal", "network", "timeout", "tls", "server", "cancelled", "accountStopped"],
+     "no": ["invalidArgument", "unsupported", "notInitialized", "invalidUrl", "certificate", "notRocketChat", "rateLimited", "unauthorized", "twoFactorInvalid", "noLoginInProgress", "notSignedIn", "notConnected", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cleartextNotAllowed", "refused", "storage"]},
+    {"name": "the own status", "write": "status",
+     "maybe": ["internal", "notInitialized", "invalidUrl", "network", "timeout", "certificate", "tls", "notRocketChat", "unauthorized", "twoFactorInvalid", "server", "noLoginInProgress", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cancelled", "storage"],
+     "no": ["invalidArgument", "unsupported", "rateLimited", "notSignedIn", "notConnected", "accountStopped", "cleartextNotAllowed", "refused"]},
+    {"name": "the own profile and picture", "write": "profile",
+     "maybe": ["internal", "notInitialized", "invalidUrl", "network", "timeout", "certificate", "tls", "notRocketChat", "unauthorized", "twoFactorInvalid", "server", "noLoginInProgress", "unknownServer", "unknownRoom", "serverExists", "encryptionRequired", "messageTooLong", "cancelled", "storage"],
+     "no": ["invalidArgument", "unsupported", "rateLimited", "notSignedIn", "notConnected", "accountStopped", "cleartextNotAllowed", "refused"]}
+  ]
+}
