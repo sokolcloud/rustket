@@ -198,7 +198,7 @@ impl State {
     }
 
     /// The status that the user set last, else the one that is shown.
-    fn chosen(&self) -> Status {
+    pub(super) fn chosen(&self) -> Status {
         let set = self.record[DEFAULT].as_str().and_then(Status::named);
         let shown = Some(self.people[0].status).filter(|status| *status != Status::Offline);
         set.or(shown).unwrap_or(Status::Online)
@@ -207,7 +207,12 @@ impl State {
     /// Without `text` the old one stays; without `until` no end does. Online
     /// without a text, or with an empty one, is no status that was set: the
     /// text and the end go, also an end that came with it.
-    fn put_status(&mut self, status: Status, text: Option<&str>, until: Option<DateTime<Utc>>) {
+    pub(super) fn put_status(
+        &mut self,
+        status: Status,
+        text: Option<&str>,
+        until: Option<DateTime<Utc>>,
+    ) {
         let now = self.now();
         let me = &mut self.people[0];
         (me.status, me.changed) = (status, Some(now));
@@ -234,7 +239,7 @@ impl State {
 
     /// What the sockets hear of the user's status as it is now: the arguments
     /// of `userData` and of `user-status`.
-    fn status_news(&self) -> [Value; 2] {
+    pub(super) fn status_news(&self) -> [Value; 2] {
         let Person { user, status, .. } = &self.people[0];
         let (mut diff, mut unset) = (json!({"status": status.name()}), json!({}));
         let mut all = FIELDS.map(|key| self.record[key].clone());

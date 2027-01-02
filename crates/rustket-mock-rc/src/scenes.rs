@@ -18,8 +18,10 @@
 //! | `files` | `people` with pictures and files to look at, open and send in four rooms more, below, and the server's settings for uploads |
 //! | `details` | `files` with rooms more, below, for what a room says of itself and what the user does to it, and the permissions to leave a room, find a channel, look at it and join it again |
 //! | `search` | `details` with rooms more, below, for searching messages and for the lists of a room, and the permissions to see all rooms of a team |
+//! | `manage` | `details` with rooms and people more, below, the permissions of the server's roles to change, archive and delete a room and to add people, a profile of Maya's with every field filled, and the settings for profiles and passwords |
 //! | `keys` | `files` with encryption on and four encrypted rooms more, below; the user's keys are on the server, their password is `interop pass phrase words here` |
 //! | `keys-new` | the same, but the user has no keys: the server keeps the pair that the app makes, and the rooms' keys are offered to it, but that of `demo-gifts` |
+//! | `keys-manage` | `keys` with the permission to edit a group for its owners and moderators, as on a server by default: Maya switches the encryption of `demo-alone` on and off |
 //! | `many-messages` | `sign-in` with `demo-many`, 3,000 messages nine minutes apart, read, and `demo-quiet` of `reading` |
 //! | `two-factor-app` | then a code of the app: `123456` or the backup code `ABCD-1234` |
 //! | `two-factor-mail` | then a mailed code; the first login mails it |
@@ -38,8 +40,8 @@
 //! captured ones and do name others (`example.com`, `rocket.chat`,
 //! `localhost:3000`): a test must not open a link of theirs. The messages of
 //! `demo-blocks` in `reading` name `example.com` and `example.org`, and so do
-//! the topic, announcement and description of `demo-mill` in `details` and
-//! `search`: the same.
+//! the topic, announcement and description of `demo-mill` in `details`,
+//! `search` and `manage`: the same.
 //!
 //! The rows of `rooms` (`rows.rs`). An id is `demo-` and the name, or what
 //! stands here in brackets; times are UTC, of December 2026 unless said:
@@ -75,7 +77,7 @@
 //!
 //! The rooms of `reading` (`reading.rs`). The ids of the messages are
 //! `<rid>-h001` and up, the oldest first; the texts are ones of a fixed list.
-//! `reading`, `changes`, `threads`, `people`, `find`, `files`, `details`, `search`, `keys`, `keys-new` and `many-messages` have a clock: it shows 21 December 2026
+//! `reading`, `changes`, `threads`, `people`, `find`, `files`, `details`, `search`, `manage`, `keys`, `keys-new`, `keys-manage` and `many-messages` have a clock: it shows 21 December 2026
 //! 12:00:00 UTC when the server starts and runs on with the real one:
 //!
 //! | Id, name | What it is |
@@ -335,9 +337,9 @@
 //! | `channels.files`, `groups.files`, `im.files` | the files of the scene and the sent ones, as long as their message is there and not removed; an unconfirmed one only without `onlyConfirmed`. `name` is a pattern with the limits of `chat.search` |
 //! | `chat.getDiscussions`, `teams.listRooms` | by the title and the name. Only `search` has the permissions `view-all-teams` and `view-all-team-channels` |
 //!
-//! The rooms that `keys` and `keys-new` have on top of `files` (`keys.rs`,
-//! `world/keys.rs`), all read. `E2E_Enable` and `E2E_Enable_Encrypt_Files` are
-//! on, `E2E_Allow_Unencrypted_Messages` is off. The encrypted rooms of the
+//! The rooms that `keys`, `keys-new` and `keys-manage` have on top of `files`
+//! (`keys.rs`, `world/keys.rs`), all read. `E2E_Enable` and
+//! `E2E_Enable_Encrypt_Files` are on, `E2E_Allow_Unencrypted_Messages` is off. The encrypted rooms of the
 //! scenes below them keep their key that nobody has. The keys of the user are
 //! the pair of the fixture `webcrypto_interop.json`; Leo and Priya have public
 //! keys, the others none.
@@ -375,12 +377,50 @@
 //! | `chat.sendMessage`, `chat.update`, `rooms.media`, `rooms.mediaConfirm` | are opened and checked (`/__mock/sent`, `/__mock/changes`, `/__mock/uploads`, `/__mock/plain`) |
 //! | `users.resetE2EKey` | asks for the factor of `/__mock/factor`; then the keys of the user are gone, those of the rooms too, every token is revoked and the sockets are closed, all before the answer |
 //!
+//! The rooms that `manage` has on top of `details` (`managed.rs`), all read:
+//!
+//! | Id, name | What it is |
+//! |---|---|
+//! | `demo-allotment`, "allotment" | a channel of Maya's with everything allowed: topic, announcement and description, 60 members. Priya owns it too, Inês is moderator, Leo leader, Tomás muted; `hand-01` to `hand-54` are in no other room, and every ninth of them is online |
+//! | `demo-toolshed`, "toolshed" | a private group where Maya is a moderator only: she edits it, adds people and makes a link, and neither archives nor deletes it |
+//! | `demo-fountain`, "fountain" | a channel where she has no role and may change nothing |
+//! | `demo-square`, "town-square" | a default channel, hers and Tomás's. The server would let it be made private, the app does not |
+//! | `demo-rulebook`, "rulebook" | a read-only channel, hers and Priya's |
+//! | `demo-winter`, "winter-beds" | an archived channel, hers and Priya's; not in the room list |
+//! | `demo-council`, "Council" | the main room of a private team, which cannot be deleted |
+//! | `demo-council-seeds`, "council-seeds" | a channel of that team; deleted it leaves a line in the main room |
+//! | `demo-potting`, "potting-bench" | a channel whose last owner she is, with Inês and Sam |
+//! | `demo-diary`, "garden-diary" | a private group where she is alone |
+//!
+//! Nothing of a direct message may be changed. To add there are `guest-01` to
+//! `guest-64` (a search gives ten at once: `guest-1`, `guest-2`, …), `rufus`,
+//! who is banned from the allotment, and `wanda`, whom a search finds and whose
+//! account is gone.
+//!
+//! Maya has the nickname "May", a bio of two lines, the status text "Among the
+//! beans", a password, the verified address `maya@demo.rustket.local` and a
+//! second one that is not verified. The permissions are the server's defaults,
+//! but that an owner may bring an archived room back. So are the settings of
+//! the password policy: 14 characters, none more than three times in a row, a
+//! lower-case and an upper-case letter, a digit and a sign. What needs a second
+//! factor asks for the password until `/__mock/factor`. With her account the
+//! rooms of the scenes below go too: `demo-alone`, `demo-crew`,
+//! `demo-council-seeds` and `demo-potting` get another owner, `demo-diary` is
+//! deleted.
+//!
 //! What the user does to a room and the own status, in every scene with rows of
 //! its own:
 //!
 //! | Request | |
 //! |---|---|
-//! | `rooms.favorite`, `rooms.leave`, `rooms.saveNotification` | by the server's rules, in its words (`world/details.rs`). Leaving needs `leave-c` or `leave-p`, which only `details` and `search` have; the sockets hear of the room, the line, in a discussion of its message in the parent, and then that the subscription went; a room left is no longer in `rooms.get`, and its subscription stands in `remove` of `subscriptions.get`. `Favorite_Rooms` refuses nothing, as on the server |
+//! | `rooms.favorite`, `rooms.leave`, `rooms.saveNotification` | by the server's rules, in its words (`world/details.rs`). Leaving needs `leave-c` or `leave-p`, which only `details`, `search` and `manage` have; the sockets hear of the room, the line, in a discussion of its message in the parent, and then that the subscription went; a room left is no longer in `rooms.get`, and its subscription stands in `remove` of `subscriptions.get`. `Favorite_Rooms` refuses nothing, as on the server |
+//! | `channels.invite`, `groups.invite` | one person, or for a group those of `userIds` or `usernames`, is in the room from then on, with the server's line; one who is there already is none, and the user alone hears of it (`world/inviting.rs`). Refused: nobody of that name, one who is banned (`manage`), an archived channel, no permission: an owner or a moderator has it in every scene |
+//! | `findOrCreateInvite` | a link, the same one again for the same room, days and uses. Its address, `/invite/<id>` of this server, has no page. Only `manage` has the permission |
+//! | `rooms.saveRoomSettings`, `rooms.changeArchivationState`, `rooms.delete` | by the server's rules, in its words (`world/settings.rs`). A form is checked whole first and then saved field by field, in the order of their names: a name that is taken leaves the announcement and the description saved, and the topic and the type not. Of a deleted room the sockets hear that the subscription went, and nothing more. With a room its discussions go, and the message that stood for a deleted discussion is one of none. Only `manage` has the permissions, and `keys-manage` those of a form; `encrypted` of a direct message needs none, so that `keys` has it there |
+//! | `users.updateOwnBasicInfo` | name, user name, nickname, bio, status, address and password, one after the other, and what was saved before a refusal stays (`world/profile.rs`). A new user name goes into the rooms, messages and mentions. A new address is not verified, and until it is a code by mail is asked for nowhere; for it and for a password the second factor is asked. After a new password the other tokens are refused; no socket closes |
+//! | `users.setAvatar`, `users.resetAvatar` | the picture that `/avatar/<user name>` gives from then on, with a new etag, at most `FileUpload_MaxFileSize`; then the letter again |
+//! | `pw.getPolicy` | by the settings `Accounts_Password_Policy_…`; off where a scene does not set them |
+//! | `users.deleteOwnAccount` | the SHA-256 of the password, or of the user name for somebody without one; `user-last-owner` with the rooms that get another owner and those that go, until `confirmRelinquish` (`world/deletion.rs`). Afterwards every token and every sign-in is refused; no socket closes. Only `manage` allows it |
 //! | `users.setStatus` | the status, its text (120 UTF-16 units, longer ones are cut) and its end (neither for `online` without a text), which `/api/v1/me`, a login, `users.info` and `users.presence` have from then on (`world/own.rs`). The end is compared with the machine's clock, and nothing happens when it comes. The server's limit of five a minute is not kept |
 //! | `custom-user-status.list` | "At the market" (`demo-status-market`, away) and "Minding the oven, please knock only when something is burning" (`demo-status-oven`, busy) |
 //!
@@ -521,6 +561,7 @@ use crate::files;
 use crate::found;
 use crate::keys::{self, Pair, first_pair};
 use crate::login::{self, Factor, Guard, OldMail};
+use crate::managed;
 use crate::mock_rc::{MockRc, Reply, TOKEN, UID, fixture};
 use crate::reading;
 use crate::rows::{self, INES, LEO, MAYA, NILS, PRIYA, Row, SAM, TOMAS, User};
@@ -532,7 +573,7 @@ use crate::world::{OWN_EMOJI, Start, Status, World};
 /// Fills a server; `None` for a scene without rows of its own.
 type Setup = fn(&MockRc) -> Option<World>;
 
-const SCENES: [(&str, Setup); 27] = [
+const SCENES: [(&str, Setup); 29] = [
     ("fixtures", |m| {
         fixtures(m);
         None
@@ -573,11 +614,18 @@ const SCENES: [(&str, Setup); 27] = [
     ("threads", |m| Some(threads(m, vec![], vec![]))),
     ("people", |m| Some(people(m, vec![], vec![]))),
     ("find", |m| Some(find(m))),
-    ("files", |m| Some(files(m, vec![]))),
-    ("details", |m| Some(details(m, vec![]))),
+    ("files", |m| Some(files(m, vec![], vec![]))),
+    ("details", |m| Some(details(m, vec![], vec![]))),
     ("search", |m| Some(search(m))),
+    ("manage", |m| Some(manage(m))),
     ("keys", |m| keys(m, Some(first_pair()))),
     ("keys-new", |m| keys(m, None)),
+    ("keys-manage", |m| {
+        let world = keys(m, Some(first_pair()))?;
+        // The default of 8.9.1.
+        world.allow(&[("edit-room", &["admin", "owner", "moderator"])]);
+        Some(world)
+    }),
     ("many-messages", |m| {
         Some(with_history(m, reading::many_messages(), vec![]))
     }),
@@ -667,9 +715,10 @@ fn with_form(mock: &MockRc, world: &World, factor: Factor) {
 }
 
 fn guarded(mock: &MockRc, world: &World, guard: Guard) {
-    let (server, state) = (mock.clone(), world.clone());
+    world.set_guard(guard.clone());
+    let state = world.clone();
     login::install(mock, "maya", guard, None, move || {
-        accept(&server.new_token(), &state)
+        accept(&state.new_token(), &state)
     });
 }
 
@@ -677,9 +726,11 @@ fn guarded(mock: &MockRc, world: &World, guard: Guard) {
 fn with_services(mock: &MockRc, modern: bool) -> Option<World> {
     let world = demo(mock);
     let browser = Some(services::install(mock, modern));
-    let (server, state) = (mock.clone(), world.clone());
-    login::install(mock, "maya", Guard::new(Factor::None), browser, move || {
-        accept(&server.new_token(), &state)
+    let guard = Guard::new(Factor::None);
+    world.set_guard(guard.clone());
+    let state = world.clone();
+    login::install(mock, "maya", guard, browser, move || {
+        accept(&state.new_token(), &state)
     });
     Some(world)
 }
@@ -822,12 +873,12 @@ fn may_look(world: &World) {
     ]);
 }
 
-/// `people` with the rooms of `files.rs` and `rooms` more, what the server
+/// `people` with the rooms of `files.rs`, `rooms` and `more` people, what the server
 /// holds for the former, and its settings for uploads.
-fn files(mock: &MockRc, rooms: Vec<Row>) -> World {
+fn files(mock: &MockRc, rooms: Vec<Row>, more: Vec<User>) -> World {
     let (mut rows, held) = files::rooms(&mock.url());
     rows.extend(rooms);
-    let world = people(mock, rows, vec![]);
+    let world = people(mock, rows, more);
     world.hold(held);
     for (id, value) in [
         ("FileUpload_Enabled", json!(true)),
@@ -844,13 +895,13 @@ fn files(mock: &MockRc, rooms: Vec<Row>) -> World {
     world
 }
 
-/// `files` with the rooms of `detailed.rs` and `rooms` more, and the
+/// `files` with the rooms of `detailed.rs`, `rooms` and `more` people, and the
 /// permissions of the server's roles to leave a room, look at it and join it
 /// again.
-fn details(mock: &MockRc, rooms: Vec<Row>) -> World {
+fn details(mock: &MockRc, rooms: Vec<Row>, more: Vec<User>) -> World {
     let mut rows = detailed::rooms();
     rows.extend(rooms);
-    let world = files(mock, rows);
+    let world = files(mock, rows, more);
     may_look(&world);
     // The defaults of 8.9.1.
     let users: &[&str] = &["admin", "user", "bot", "anonymous", "app"];
@@ -862,7 +913,7 @@ fn details(mock: &MockRc, rooms: Vec<Row>) -> World {
 /// server's roles to see the rooms of a team.
 fn search(mock: &MockRc) -> World {
     let (rooms, held) = searched::rooms();
-    let world = details(mock, rooms);
+    let world = details(mock, rooms, vec![]);
     world.hold(held);
     // The defaults of 8.9.1.
     world.allow(&[
@@ -872,11 +923,79 @@ fn search(mock: &MockRc) -> World {
     world
 }
 
+/// `details` with the rooms and people of `managed.rs`, and the permissions
+/// and settings of the server to change a room, its members and the own
+/// account.
+fn manage(mock: &MockRc) -> World {
+    let world = details(mock, managed::rooms(), managed::people());
+    world.vanish(&[managed::WANDA]);
+    let there = managed::hands().into_iter().step_by(9);
+    let there: Vec<_> = there.map(|user| (user, Status::Online)).collect();
+    world.show(&there);
+    world.describe(&managed::record());
+    // The defaults of 8.9.1, but for `unarchive-room`: an owner has it here, as
+    // an administrator may choose, or nobody could undo what they archived.
+    let users: &[&str] = &["admin", "user", "bot", "app"];
+    let moderators: &[&str] = &["admin", "owner", "moderator"];
+    let owners: &[&str] = &["admin", "owner"];
+    world.allow(&[
+        ("edit-room", moderators),
+        ("edit-room-avatar", moderators),
+        ("edit-room-retention-policy", &["admin"]),
+        ("view-room-administration", &["admin"]),
+        ("set-readonly", owners),
+        ("set-react-when-readonly", owners),
+        ("archive-room", owners),
+        ("unarchive-room", owners),
+        ("create-c", users),
+        ("create-p", users),
+        ("delete-c", owners),
+        ("delete-p", owners),
+        ("delete-d", &["admin"]),
+        ("create-team-channel", moderators),
+        ("create-team-group", moderators),
+        ("delete-team-channel", moderators),
+        ("delete-team-group", moderators),
+        ("add-user-to-joined-room", moderators),
+        ("add-user-to-any-c-room", &["admin"]),
+        ("add-user-to-any-p-room", &[]),
+        ("create-invite-links", moderators),
+        ("toggle-room-e2e-encryption", owners),
+    ]);
+    for id in [
+        "Accounts_AllowUserProfileChange",
+        "Accounts_AllowUsernameChange",
+        "Accounts_AllowRealNameChange",
+        "Accounts_AllowEmailChange",
+        "Accounts_AllowPasswordChange",
+        "Accounts_AllowUserAvatarChange",
+        "Accounts_AllowUserStatusMessageChange",
+        "Accounts_AllowDeleteOwnAccount",
+        "Accounts_TwoFactorAuthentication_Enabled",
+        "Accounts_Password_Policy_Enabled",
+        "Accounts_Password_Policy_ForbidRepeatingCharacters",
+        "Accounts_Password_Policy_AtLeastOneLowercase",
+        "Accounts_Password_Policy_AtLeastOneUppercase",
+        "Accounts_Password_Policy_AtLeastOneNumber",
+        "Accounts_Password_Policy_AtLeastOneSpecialCharacter",
+    ] {
+        mock.set_setting(id, json!(true));
+    }
+    for (id, value) in [
+        ("Accounts_Password_Policy_MinLength", 14),
+        ("Accounts_Password_Policy_MaxLength", -1),
+        ("Accounts_Password_Policy_ForbidRepeatingCharactersCount", 3),
+    ] {
+        mock.set_setting(id, json!(value));
+    }
+    world
+}
+
 /// `files` with encryption on, the rooms of `keys.rs` and the user's `pair`.
 fn keys(mock: &MockRc, pair: Option<Pair>) -> Option<World> {
     // The room keys and texts are fixed: that they can be sealed is tested.
     let sealed = keys::rooms(&mock.url()).ok()?;
-    let world = files(mock, sealed.rows);
+    let world = files(mock, sealed.rows, vec![]);
     world.hold(sealed.files);
     world.allow(&[("toggle-room-e2e-encryption", &["owner"])]);
     for (id, value) in [
@@ -887,9 +1006,7 @@ fn keys(mock: &MockRc, pair: Option<Pair>) -> Option<World> {
     ] {
         mock.set_setting(id, json!(value));
     }
-    let guard = Guard::new(Factor::None);
-    guarded(mock, &world, guard.clone());
-    world.install_keys(mock, pair, sealed.keys, guard);
+    world.install_keys(mock, pair, sealed.keys);
     Some(world)
 }
 
@@ -994,9 +1111,9 @@ fn workspace(
         clock,
     };
     let world = World::install(mock, start);
-    let (server, state) = (mock.clone(), world.clone());
+    let state = world.clone();
     mock.route_fn("POST", "/api/v1/login", move |_| {
-        accept(&server.new_token(), &state)
+        accept(&state.new_token(), &state)
     });
 
     // The default would answer another workspace's sign-in buttons.

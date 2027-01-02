@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use rocketchat::e2e::sha256_hex;
 use serde_json::{Value, json};
 
 use crate::mock_rc::{MockRc, Reply, Request};
@@ -25,6 +26,8 @@ const STILL_HELD: TimeDelta = TimeDelta::minutes(5);
 /// The wrong code of this number is refused as one too many (the server's
 /// default).
 const MAX_WRONG: u32 = 5;
+/// `Accounts_Password_History_Amount`.
+const HISTORY: usize = 5;
 
 /// What a login asks for after the right password.
 pub enum Factor {
@@ -55,10 +58,59 @@ struct Mailbox {
     code: Option<Option<Code>>,
 }
 
-/// The second factor of the user and the mail with their code, which a login
-/// and a protected call share.
+/// The user's password, as SHA-256 digests in hex.
+#[derive(Default)]
+struct Passwords {
+    /// Those the user chose, the newest last; while there is none any but
+    /// [`WRONG`] is right.
+    chosen: Vec<String>,
+    /// That of the last sign-in.
+    used: Option<String>,
+    /// The user has none: nothing is right.
+    none: bool,
+}
+
+/// Why the user cannot have a new password.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Used {
+    Now,
+    Before,
+}
+
+struct Held {
+    factor: Factor,
+    mailbox: Mailbox,
+    passwords: Passwords,
+    /// No address of the user's is verified: a code by mail rests until one
+    /// is.
+    unverified: bool,
+}
+
+/// What the server knows of the user to sign them in: the password, the second
+/// factor and the mail with their code, which a login and a protected call
+/// share.
 #[derive(Clone)]
-pub struct Guard(Arc<Mutex<(Factor, Mailbox)>>);
+pub struct Guard(Arc<Mutex<Held>>);
+
+impl Passwords {
+    fn is_right(&self, digest: &str) -> bool {
+        !self.none
+            && match self.chosen.last() {
+                Some(chosen) => digest.eq_ignore_ascii_case(chosen),
+                None => !digest.eq_ignore_ascii_case(WRONG_SHA256),
+            }
+    }
+}
+
+impl Held {
+    /// The factor that the user has now (`isEnabled` of each).
+    fn active(&self) -> &Factor {
+        match self.factor {
+            Factor::Mail(_) if self.unverified => &Factor::None,
+            _ => &self.factor,
+        }
+    }
+}
 
 impl Guard {
     pub fn new(factor: Factor) -> Self {
@@ -66,45 +118,135 @@ impl Guard {
             Factor::Mail(old) => old,
             _ => OldMail::None,
         };
-        Self(Arc::new(Mutex::new((factor, Mailbox { old, code: None }))))
+        Self(Arc::new(Mutex::new(Held {
+            factor,
+            mailbox: Mailbox { old, code: None },
+            passwords: Passwords::default(),
+            unverified: false,
+        })))
     }
 
-    fn lock(&self) -> MutexGuard<'_, (Factor, Mailbox)> {
+    fn lock(&self) -> MutexGuard<'_, Held> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The user has a code of an app from now on, one by mail, or neither.
     pub fn set(&self, app: bool, mail: bool) {
-        self.lock().0 = match (app, mail) {
+        self.lock().factor = match (app, mail) {
             (true, _) => Factor::App,
             (_, true) => Factor::Mail(OldMail::None),
             _ => Factor::None,
         };
     }
 
+    /// Whether the user has an address that is verified, which a code by mail
+    /// needs.
+    pub fn verify(&self, verified: bool) {
+        self.lock().unverified = !verified;
+    }
+
+    /// The user has no password from now on.
+    pub fn lose_password(&self) {
+        self.lock().passwords.none = true;
+    }
+
+    /// Whether this is the digest of the user's password.
+    pub fn knows(&self, digest: &str) -> bool {
+        self.lock().passwords.is_right(digest)
+    }
+
+    /// Whether the user has this password or, by `history`, had it: one of the
+    /// last [`HISTORY`]. Nobody knows the one of a user who never signed in.
+    pub fn used(&self, password: &str, history: bool) -> Option<Used> {
+        let digest = sha256_hex(password.as_bytes());
+        let passwords = &self.lock().passwords;
+        let now = passwords.chosen.last().or(passwords.used.as_ref());
+        if now == Some(&digest) {
+            return Some(Used::Now);
+        }
+        let mut before = passwords.chosen.iter().rev().skip(1).take(HISTORY);
+        (history && before.any(|one| *one == digest)).then_some(Used::Before)
+    }
+
+    /// The user's password from now on.
+    pub fn choose(&self, password: &str) {
+        let passwords = &mut self.lock().passwords;
+        if passwords.chosen.is_empty() {
+            passwords.chosen.extend(passwords.used.take());
+        }
+        passwords.chosen.push(sha256_hex(password.as_bytes()));
+        passwords.none = false;
+    }
+
+    /// Whether the password of `login` is right: plain or as a digest, from the
+    /// form or (`ldapPass`) through LDAP.
+    fn signs_in(&self, login: &Value) -> bool {
+        let digest = match login["password"]["digest"].as_str() {
+            Some(digest) => digest.to_owned(),
+            None => {
+                let plain = [&login["password"], &login["ldapPass"]];
+                let Some(plain) = plain.into_iter().find_map(Value::as_str) else {
+                    return false;
+                };
+                // A digest that stands where the password does.
+                let digest = plain.len() == 64 && plain.bytes().all(|b| b.is_ascii_hexdigit());
+                if digest {
+                    plain.to_owned()
+                } else {
+                    sha256_hex(plain.as_bytes())
+                }
+            }
+        };
+        let passwords = &mut self.lock().passwords;
+        let right = passwords.is_right(&digest);
+        if right {
+            passwords.used = Some(digest.to_lowercase());
+        }
+        right
+    }
+
     /// Why a login with the right password is refused.
     fn of_login(&self, username: &str, code: Option<&str>) -> Option<Reply> {
-        let (factor, mailbox) = &mut *self.lock();
-        match factor {
+        let held = &mut *self.lock();
+        match held.active() {
             Factor::None => None,
             Factor::App => check("totp", code, |c| c == CODE || BACKUP_CODES.contains(&c)),
             // The server lists no available method here: the password is its
             // fallback for a user without one.
             Factor::Password => check("password", code, |c| c != WRONG_SHA256 && c != WRONG),
-            Factor::Mail(_) => mailbox.check(username, code, Utc::now()),
+            Factor::Mail(_) => held.mailbox.check(username, code, Utc::now()),
         }
     }
 
-    /// Why a call that needs a second factor is refused (`checkCodeForUser`):
-    /// without one of the user's own the password is asked for. A code without
-    /// a method is checked with the user's first one, and a method that the
-    /// user does not have is right with none.
+    /// Why a route that needs a second factor (`twoFactorRequired`) refuses
+    /// the call. Somebody with neither a factor nor a password is asked for
+    /// none.
     pub fn of_call(&self, username: &str, r: &Request) -> Option<Reply> {
         let method = r.header("x-2fa-method").filter(|m| !m.is_empty());
         let code = r.header("x-2fa-code").filter(|c| !c.is_empty());
+        {
+            let held = self.lock();
+            let bare = matches!(held.active(), Factor::None | Factor::Password);
+            if method.is_none_or(|m| m == "password") && bare && held.passwords.none {
+                return None;
+            }
+        }
+        self.of_code(username, method, code)
+    }
+
+    /// Why a method and a code are refused (`checkCodeForUser`): without a
+    /// factor of the user's own the password is asked for. A code without a
+    /// method is checked with the user's first one, and a method that the user
+    /// does not have is right with none.
+    pub fn of_code(
+        &self,
+        username: &str,
+        method: Option<&str>,
+        code: Option<&str>,
+    ) -> Option<Reply> {
         let refusal = {
-            let (factor, mailbox) = &mut *self.lock();
-            let own = match factor {
+            let held = &mut *self.lock();
+            let own = match held.active() {
                 Factor::App => "totp",
                 Factor::Mail(_) => "email",
                 Factor::None | Factor::Password => "password",
@@ -124,11 +266,11 @@ impl Guard {
                     })
                 }
                 _ if own == "totp" => check(own, code, |c| c == CODE || BACKUP_CODES.contains(&c)),
-                _ if own == "email" => mailbox.check(username, code, Utc::now()),
+                _ if own == "email" => held.mailbox.check(username, code, Utc::now()),
                 // The server compares it as a digest, whatever it is.
                 _ => check(own, code, |c| {
                     let digest = c.len() == 64 && c.bytes().all(|b| b.is_ascii_hexdigit());
-                    digest && !c.eq_ignore_ascii_case(WRONG_SHA256)
+                    digest && held.passwords.is_right(c)
                 }),
             }
         }?;
@@ -162,7 +304,7 @@ pub fn install(
         if let Some(good) = browser.as_ref().and_then(|b| b.redeem(login)) {
             return if good { accept() } else { no_attempt() };
         }
-        if !password_is_right(login) {
+        if !guard.signs_in(login) {
             return Reply::fixture(401, "login_unauthorized.json");
         }
         let refused = guard.of_login(username, code);
@@ -170,7 +312,7 @@ pub fn install(
     });
 
     mock.route_fn("POST", "/api/v1/users.2fa.sendEmailCode", move |_| {
-        mail.lock().1.send(Utc::now());
+        mail.lock().mailbox.send(Utc::now());
         Reply::json(200, json!({"success": true}))
     });
 }
@@ -188,19 +330,6 @@ fn parts(body: &Value) -> (&Value, Option<&str>) {
         (&wrapped["login"], wrapped["code"].as_str())
     } else {
         (body, body["code"].as_str())
-    }
-}
-
-/// Plain or as a digest, from the form or (`ldapPass`) through LDAP.
-fn password_is_right(login: &Value) -> bool {
-    let given = [
-        &login["password"]["digest"],
-        &login["password"],
-        &login["ldapPass"],
-    ];
-    match given.into_iter().find_map(Value::as_str) {
-        Some(p) => p != WRONG && p != WRONG_SHA256,
-        None => false,
     }
 }
 

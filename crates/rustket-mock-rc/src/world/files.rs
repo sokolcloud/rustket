@@ -20,17 +20,17 @@ const CONFIRM: &str = "/api/v1/rooms.mediaConfirm/";
 const FILE: &str = "/file-upload/";
 
 /// `FileUpload_MaxFileSize` where a server does not set it.
-const MOST: i64 = 104_857_600;
+pub(super) const MOST: i64 = 104_857_600;
 /// What the sent files hold together; past it the oldest go.
 pub(super) const KEPT: usize = 64 << 20;
 
 /// The one file of a multipart body.
-struct Part<'a> {
-    field: String,
+pub(super) struct Part<'a> {
+    pub(super) field: String,
     name: String,
     /// In lower case and without parameters, as the server's parser gives it.
-    mime: String,
-    bytes: &'a [u8],
+    pub(super) mime: String,
+    pub(super) bytes: &'a [u8],
 }
 
 fn find(all: &[u8], what: &[u8], from: usize) -> Option<usize> {
@@ -84,7 +84,7 @@ pub(super) struct Raw<'a> {
 
 /// The parts of `r`, up to one that is broken. None of a body that did not
 /// come whole.
-fn parts(r: &Request) -> Vec<Raw<'_>> {
+pub(super) fn parts(r: &Request) -> Vec<Raw<'_>> {
     let mut all = vec![];
     if whole(r) {
         read_parts(r, false, &mut all);
@@ -134,7 +134,7 @@ fn read_parts<'a>(r: &'a Request, cut: bool, all: &mut Vec<Raw<'a>>) -> Option<(
 }
 
 /// The first part that is a file.
-fn part<'a>(parts: &[Raw<'a>]) -> Option<Part<'a>> {
+pub(super) fn part<'a>(parts: &[Raw<'a>]) -> Option<Part<'a>> {
     parts.iter().find_map(|part| {
         let (name, mime) = part.file.clone()?;
         Some(Part {
@@ -554,7 +554,7 @@ impl State {
 }
 
 /// A `Meteor.Error` that has a code alone.
-fn coded(kind: &str) -> Reply {
+pub(super) fn coded(kind: &str) -> Reply {
     Reply::json(
         400,
         json!({"success": false, "error": format!("[{kind}]"), "errorType": kind}),

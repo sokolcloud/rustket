@@ -149,7 +149,7 @@ impl State {
         let row = match self.writable(&rid, sent["t"] == "e2e") {
             Ok(row) => row,
             Err(no) => {
-                self.notice(&rid, no.notice);
+                self.notice(&rid, no.notice, paragraphs(no.notice));
                 let reply = match no.code {
                     Some(code) => coded(no.error, code),
                     None => failure(400, no.error),
@@ -339,10 +339,10 @@ impl State {
     }
 
     /// A line in the room that only the user sees and nothing keeps.
-    fn notice(&mut self, rid: &str, text: &str) {
+    pub(super) fn notice(&mut self, rid: &str, text: &str, md: Value) {
         let now = iso(self.now());
         let id = format!("notice-{}", self.next());
-        let m = json!({"_id": id, "rid": rid, "msg": text, "md": paragraphs(text), "ts": now,
+        let m = json!({"_id": id, "rid": rid, "msg": text, "md": md, "ts": now,
                        "_updatedAt": now, "groupable": false, "private": true,
                        "u": {"_id": "rocket.cat", "username": "rocket.cat"}});
         self.tell("message", json!([in_event(&m)]));

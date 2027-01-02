@@ -2,8 +2,9 @@
 //! `rooms.favorite` (`api/v1/rooms.ts`, `toggleFavorite`), `rooms.leave`
 //! (`meteor-methods/rooms/leaveRoom.ts`, `lib/rooms/removeUserFromRoom.ts`)
 //! and `rooms.saveNotification`
-//! (`meteor-methods/users/saveNotificationSettings.ts`), and the list of these
-//! and of `users.setStatus`, which stands in `own`.
+//! (`meteor-methods/users/saveNotificationSettings.ts`), and the list of these,
+//! of `users.setStatus`, which stands in `own`, and of what `inviting`,
+//! `settings`, `profile`, `deletion` and `e2e.resetRoomKey` do.
 //!
 //! As on the server a favourite is taken also while `Favorite_Rooms` is off:
 //! only the apps look at that setting. A mark that is so already is set again.
@@ -87,29 +88,67 @@ impl World {
         }
     }
 
-    /// `GET /__mock/writes`: every request of these and every
-    /// `users.setStatus` that came in, in order.
+    /// `GET /__mock/writes`: every request of these and of the others that the
+    /// module's head names that came in, in order.
     pub fn writes(&self) -> Value {
         let state = self.lock();
         let all = state.writes.iter().map(|(_, entry)| entry);
         json!({"writes": all.collect::<Vec<_>>()})
     }
 
-    /// Notes one before anything answers it, of a status text its length
-    /// alone. One whose body did not come whole is left out.
+    /// Notes one before anything answers it: of a status text its length, of a
+    /// form the names of its fields, of a picture its size, and never a
+    /// secret, an address or a name that somebody typed. One whose body did
+    /// not come whole is left out.
     pub fn write_came(&self, r: &Request) {
         if !whole(r) {
             return;
         }
         let sent = r.json();
-        let what = r.path.rsplit('.').next().unwrap_or_default();
+        let what = r.path.rsplit(['.', '/']).next().unwrap_or_default();
         let mut state = self.lock();
         let row = state.named_room(&sent).map(|row| state.rows[row].rid());
-        let rid = row.map_or(sent["roomId"].clone(), |rid| json!(rid));
+        let asked = if sent["rid"].is_string() {
+            &sent["rid"]
+        } else {
+            &sent["roomId"]
+        };
+        let rid = row.map_or(asked.clone(), |rid| json!(rid));
+        let named = |all: &[&str], sent: &Value| -> Vec<Value> {
+            let has = all.iter().filter(|key| sent.get(**key).is_some());
+            has.map(|key| json!(key)).collect()
+        };
         let value = match what {
             "favorite" => json!(sent["favorite"].as_bool()),
             "saveNotification" => sent["notifications"].clone(),
             "setStatus" => own::noted(&sent),
+            "invite" => {
+                let one = named(&["userId", "username", "user"], &sent).len();
+                let list = |key: &str| sent[key].as_array().map_or(0, Vec::len);
+                json!({"people": one + list("userIds") + list("usernames")})
+            }
+            "findOrCreateInvite" => {
+                json!({"days": sent["days"].as_i64(), "maxUses": sent["maxUses"].as_i64()})
+            }
+            "saveRoomSettings" => {
+                json!({"fields": named(&settings::FIELDS, &sent), "saved": []})
+            }
+            "changeArchivationState" => {
+                let known = ["archive", "unarchive"].into_iter();
+                json!(known.into_iter().find(|action| sent["action"] == *action))
+            }
+            "updateOwnBasicInfo" => {
+                let mut methods = ["totp", "email", "password"].into_iter();
+                let method = r.header("x-2fa-method");
+                let factor = methods.find(|known| method == Some(known));
+                json!({"fields": named(&profile::FIELDS, &sent["data"]), "saved": [],
+                       "factor": factor.filter(|_| r.header("x-2fa-code").is_some())})
+            }
+            "setAvatar" => {
+                let parts = files::parts(r);
+                json!({"bytes": files::part(&parts).map(|part| part.bytes.len())})
+            }
+            "deleteOwnAccount" => json!({"relinquish": sent["confirmRelinquish"] == true}),
             _ => Value::Null,
         };
         let entry = json!({"what": what, "rid": rid, "value": value, "done": false,

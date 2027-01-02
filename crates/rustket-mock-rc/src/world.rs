@@ -9,22 +9,28 @@
 //! `threads`; files: `files`; encryption: `keys`; what a phone is told of: `pushing`;
 //! people and rooms found: `finding`; rooms joined and made: `joining`; what the
 //! user does to a room of theirs: `details`; the user's own status: `own`; messages
-//! searched for: `searching`; the lists behind a room's page: `lists`.
+//! searched for: `searching`; the lists behind a room's page: `lists`; people added to a
+//! room and links to it: `inviting`; what a room is, and its end: `settings`; the user's own
+//! record: `profile`; the end of their account: `deletion`.
 
 mod changes;
+mod deletion;
 mod details;
 mod files;
 mod finding;
+mod inviting;
 mod joining;
 mod keys;
 mod lists;
 mod messages;
 mod own;
 mod people;
+mod profile;
 mod pushing;
 mod query;
 mod searching;
 mod sending;
+mod settings;
 mod threads;
 
 use std::collections::HashMap;
@@ -42,6 +48,7 @@ use self::sending::Echo;
 use self::threads::Said;
 use crate::avatars::{self, Look};
 use crate::files::File;
+use crate::login::{Factor, Guard};
 use crate::mock_rc::{MockRc, Reply, Request, fixture};
 use crate::rows::{Mention, Row, TOMAS, User, What, iso, mention, merge, message, paragraphs};
 
@@ -79,8 +86,12 @@ struct Person {
     status: Status,
     look: Look,
     etag: Option<String>,
+    /// A picture of their own, with its type; it goes before `look`.
+    picture: Option<(&'static str, Vec<u8>)>,
     /// False: an administrator switched the account off.
     active: bool,
+    /// The account was deleted a moment ago: only a search still finds it.
+    missing: bool,
     /// The record's `_updatedAt`; `None`: long ago.
     changed: Option<DateTime<Utc>>,
 }
@@ -109,6 +120,8 @@ struct State {
     rows: Vec<Row>,
     /// The ids of the subscriptions that went, and when.
     gone: Vec<(Value, DateTime<Utc>)>,
+    /// The ids of the rooms that were deleted, and when.
+    ended: Vec<(String, DateTime<Utc>)>,
     /// The deleted messages: room, message, when.
     deleted: Vec<(String, Value, DateTime<Utc>)>,
     /// The answer of [`World::reads`].
@@ -140,6 +153,14 @@ struct State {
     downloads: Vec<(String, u32)>,
     /// Files come without their length ([`World::set_storage`]).
     grid: bool,
+    /// What the user signs in with.
+    guard: Guard,
+    /// The tokens that were given out, those that are good no more too.
+    tokens: Vec<String>,
+    /// The answers of `findOrCreateInvite`.
+    invites: Vec<Value>,
+    /// `Accounts_Password_History_Enabled`, which is no public setting.
+    history: bool,
     /// `None`: a scene without keys.
     keys: Option<keys::Keys>,
     /// Those of `permissions.listAll`.
@@ -196,7 +217,9 @@ impl World {
                 status: statuses.get(&user.id).copied().unwrap_or(default),
                 look,
                 etag: (look == Look::Png).then(|| format!("{}-0", user.id)),
+                picture: None,
                 active: true,
+                missing: false,
                 changed: None,
                 user,
             }
@@ -215,6 +238,7 @@ impl World {
             people,
             rows,
             gone: vec![],
+            ended: vec![],
             deleted: vec![],
             reads: vec![],
             sent: vec![],
@@ -231,6 +255,10 @@ impl World {
             most_sent: files::KEPT,
             downloads: vec![],
             grid: false,
+            guard: Guard::new(Factor::None),
+            tokens: vec![],
+            invites: vec![],
+            history: false,
             keys: None,
             permissions: permissions["update"]
                 .as_array()
@@ -278,6 +306,10 @@ impl World {
         world.route_own(mock);
         world.route_searching(mock);
         world.route_lists(mock);
+        world.route_inviting(mock);
+        world.route_settings(mock);
+        world.route_profile(mock);
+        world.route_deletion(mock);
         let pictures = world.clone();
         mock.route_prefix("GET", "/avatar/", move |r| pictures.lock().avatar(r));
         world
@@ -285,6 +317,34 @@ impl World {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the user signs in with.
+    pub fn set_guard(&self, guard: Guard) {
+        self.lock().guard = guard;
+    }
+
+    /// A token of the user's, which a new password ends.
+    pub fn new_token(&self) -> String {
+        let mut state = self.lock();
+        let token = state.mock.new_token();
+        state.tokens.push(token.clone());
+        token
+    }
+
+    /// These people are there.
+    pub fn show(&self, who: &[(User, Status)]) {
+        let mut state = self.lock();
+        for person in &mut state.people {
+            if let Some((_, status)) = who.iter().find(|(user, _)| user.id == person.user.id) {
+                person.status = *status;
+            }
+        }
+    }
+
+    /// Fields that go over those of the user's record.
+    pub fn describe(&self, more: &Value) {
+        merge(&mut self.lock().record, more);
     }
 
     /// The signed-in user as they are now, for the answer of a login.
@@ -310,12 +370,14 @@ impl World {
             }
             Some(
                 "message" | "reply" | "edit" | "delete" | "typing" | "read" | "unread" | "state"
-                | "remove" | "rename" | "react" | "favorite" | "leave" | "notify",
+                | "remove" | "rename" | "react" | "favorite" | "leave" | "notify" | "topic"
+                | "private" | "delete-room" | "invite" | "role",
             ) => {}
             _ => {
                 return Err(
                     "do must be message, reply, edit, delete, react, typing, read, unread, state, remove, \
-                     add, rename, favorite, leave or notify",
+                     add, rename, favorite, leave, notify, topic, private, invite, role or \
+                     delete-room",
                 );
             }
         }
@@ -367,7 +429,10 @@ impl World {
             Some("unread") => state.unread(row, &id()?)?,
             Some("state") => state.set(row, r)?,
             Some("remove") => state.remove(row)?,
-            Some("rename") => state.rename(row, &name()?)?,
+            Some("rename") => {
+                let news = state.rename(row, &name()?)?;
+                state.tell_news(&rid, &news);
+            }
             Some("favorite") => {
                 let news = state.set_favorite(row, on()?);
                 state.tell_news(&rid, &news);
@@ -381,6 +446,10 @@ impl World {
             }
             Some("notify") => {
                 let news = state.notify(row, r)?;
+                state.tell_news(&rid, &news);
+            }
+            Some(what @ ("topic" | "private" | "delete-room" | "invite" | "role")) => {
+                let news = state.by_another(row, what, r)?;
                 state.tell_news(&rid, &news);
             }
             _ => {
@@ -431,6 +500,7 @@ impl World {
         let (now, made) = (state.now(), state.next());
         let p = &mut state.people[person];
         p.look = look;
+        p.picture = None;
         p.changed = Some(now);
         p.etag = (look == Look::Png).then(|| format!("{}-{made}", p.user.id));
         let mut change = json!({"username": p.user.username});
@@ -460,11 +530,17 @@ impl State {
         };
         let joined = self.rows.iter().filter(|row| row.sub.is_some());
         let update = joined.map(|row| &row.room).filter(|r| newer(r, since));
+        let update: Vec<_> = update.collect();
         // The rooms that were deleted. One the user was removed from is not:
         // it is only missing above.
+        let ended = self.ended.iter();
+        let ended = ended.filter(|(_, at)| since.is_some_and(|since| *at > since));
+        let remove: Vec<_> = ended
+            .map(|(id, at)| json!({"_id": id, "_deletedAt": iso(*at)}))
+            .collect();
         Reply::json(
             200,
-            json!({"update": update.collect::<Vec<_>>(), "remove": [], "success": true}),
+            json!({"update": update, "remove": remove, "success": true}),
         )
     }
 
@@ -564,7 +640,10 @@ impl State {
             self.person(&name).map(|i| &self.people[i]).ok_or(name)
         };
         match person {
-            Ok(p) => p.look.reply(&p.user.username, r),
+            Ok(p) => match &p.picture {
+                Some((mime, bytes)) => avatars::stored(mime, bytes),
+                None => p.look.reply(&p.user.username, r),
+            },
             Err(name) => Look::Letter.reply(&name, r),
         }
     }
@@ -806,7 +885,7 @@ impl State {
 
     /// Tomás gives the room another name. That marks it unread, but for a
     /// discussion; his system message is no last message.
-    fn rename(&mut self, row: usize, name: &str) -> Result<(), Refused> {
+    fn rename(&mut self, row: usize, name: &str) -> Result<Vec<changes::News>, Refused> {
         let room = &self.rows[row].room;
         if room["t"] == "d" {
             return Err("a direct message has no name of its own");
@@ -816,24 +895,7 @@ impl State {
         } else {
             json!({"name": self.slug(name, Some(row))?, "fname": name})
         };
-        let mut of_sub = change.clone();
-        if change.get("name").is_some() {
-            of_sub["alert"] = json!(true);
-        }
-        let (_, sub) = self.update_sub(row, &of_sub);
-        self.tell_sub("updated", &sub);
-
-        let (now, n) = (iso(self.now()), self.next());
-        let r = &mut self.rows[row];
-        let id = format!("{}-m{n}", r.rid());
-        let m = message(&id, r.rid(), &TOMAS, &now, &What::System("r", name));
-        r.messages.push(m.clone());
-        merge(&mut r.room, &change);
-        r.room["msgs"] = json!(r.room["msgs"].as_u64().unwrap_or(0) + 1);
-        r.room["_updatedAt"] = json!(now);
-        self.tell_message(row, &m);
-        self.tell_room("updated", &self.rows[row].room);
-        Ok(())
+        Ok(self.put_name(row, &change, name, &TOMAS))
     }
 
     /// The `name` of a room shown as `name` (`getValidRoomName.ts`). Where

@@ -6,8 +6,8 @@
 //!
 //! As there, whatever a phone may expect: `spotlight` and the directory have
 //! archived channels too, and `spotlight` gives somebody who is switched off
-//! by their exact user name. Nobody here has a nickname or is of another
-//! server.
+//! by their exact user name. Nobody here but Maya has a nickname, and nobody is
+//! of another server.
 //!
 //! Left out: `usernames`, `type` and `rid` of `spotlight`, which the core does
 //! not send; a `sort` that is no object, and fields of a query that the server
@@ -174,6 +174,17 @@ impl World {
         for person in &mut state.people {
             if who.iter().any(|user| user.id == person.user.id) {
                 person.active = false;
+            }
+        }
+    }
+
+    /// These people's accounts were deleted after the lists of a search were
+    /// made: a search finds them, and no other request knows them.
+    pub fn vanish(&self, who: &[User]) {
+        let mut state = self.lock();
+        for person in &mut state.people {
+            if who.iter().any(|user| user.id == person.user.id) {
+                person.missing = true;
             }
         }
     }

@@ -1510,3 +1510,110 @@ fn a_reset_by_hand_takes_the_code_as_the_server_does() {
         (400, &json!("error-e2e-key-reset-failed"))
     );
 }
+
+/// The switch in a direct message, which needs no permission, and a new key in
+/// a group of the user's.
+#[test]
+fn encryption_is_switched_and_a_key_is_made_anew() {
+    let s = Set::unlocked();
+    let switch = |room: &Arc<Room>, on: bool| {
+        let room = room.clone();
+        on_app(async move { room.set_encrypted(on).await })
+    };
+    let about = |room: &Arc<Room>| room.snapshot().header.encryption;
+    let rid = "demo-dm-priya";
+    let direct = s.app.open(rid);
+    assert!(!about(&direct).encrypted && about(&direct).can_toggle);
+    s.control("answer?on=room-settings&how=error");
+    assert!(switch(&direct, true).is_err());
+    s.control("answer?on=room-settings&how=lost");
+    assert!(switch(&direct, true).is_err());
+    wait("the switch", || about(&direct).encrypted);
+    s.control("answer?on=room-settings&how=ok");
+    assert_eq!(s.room(rid)["encrypted"], true);
+    keys_wait("the key", || about(&direct).key == RoomKeyState::Ready);
+    let kid = s.room(rid)["e2eKeyId"].clone();
+    checked(&s, &direct, "Behind the curtain", &kid);
+    assert_eq!(switch(&direct, false), Ok(()));
+    assert!(!about(&direct).encrypted);
+    let lines = || {
+        let all = s.get(&format!("rooms.history?roomId={rid}&count=50"));
+        let all = all["messages"].as_array().unwrap().clone();
+        let t = |m: &Value| m["t"].as_str().unwrap_or_default().to_owned();
+        let all: Vec<_> = all.iter().map(t).collect();
+        all.into_iter()
+            .filter(|t| t.starts_with("room_"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(), ["room_e2e_disabled", "room_e2e_enabled"]);
+    // Nobody has `edit-room` in this scene, so a group is not offered it.
+    let refused = Err(FfiError::Refused {
+        refusal: Refusal::NotAllowed,
+    });
+    let choir = s.app.open(CHOIR);
+    assert_eq!(switch(&choir, false), refused);
+
+    // A group of hers that somebody encrypted with a key nobody has any more.
+    let plans = "demo-alone";
+    s.control(&format!("rooms?do=state&rid={plans}&encrypted=1"));
+    let alone = s.app.open(plans);
+    keys_wait("the offer", || about(&alone).can_reset_key);
+    let reset = |room: &Arc<Room>| {
+        let room = room.clone();
+        s.app.slow(async move { room.reset_encryption_key().await })
+    };
+    let kid = || s.room(plans)["e2eKeyId"].clone();
+    let first = kid();
+    s.control("answer?on=reset-room-key&how=error");
+    assert!(reset(&alone).is_err());
+    assert_eq!(kid(), first);
+    s.control("answer?on=reset-room-key&how=ok");
+    assert_eq!(reset(&alone), Ok(()));
+    let second = kid();
+    assert_ne!(second, first);
+    keys_wait("the key", || about(&alone).key == RoomKeyState::Ready);
+    checked(&s, &alone, "With the new key", &second);
+    assert_eq!(reset(&s.app.open(PARTY)), refused);
+    let writes = s.list("writes");
+    let of = |w: &Value| json!([w["what"], w["rid"], w["done"]]);
+    let all: Vec<_> = writes.iter().map(of).collect();
+    assert_eq!(
+        all,
+        [
+            json!(["saveRoomSettings", rid, false]),
+            json!(["saveRoomSettings", rid, true]),
+            json!(["saveRoomSettings", rid, true]),
+            json!(["resetRoomKey", plans, false]),
+            json!(["resetRoomKey", plans, true]),
+        ]
+    );
+}
+
+/// Who owns a group switches its encryption where the server lets owners edit.
+#[test]
+fn the_encryption_of_a_group_is_switched() {
+    let s = Set::locked("keys-manage");
+    s.app.unlocked();
+    let rid = "demo-alone";
+    let group = s.app.open(rid);
+    let about = || group.snapshot().header.encryption;
+    assert!(!about().encrypted && about().can_toggle);
+    for (on, t) in [(true, "room_e2e_enabled"), (false, "room_e2e_disabled")] {
+        let room = group.clone();
+        let done = on_app(async move { room.set_encrypted(on).await });
+        assert_eq!(done, Ok(()), "{on}");
+        wait("the switch", || about().encrypted == on);
+        assert_eq!(s.room(rid)["encrypted"], on);
+        let all = s.get(&format!("rooms.history?roomId={rid}&count=50"));
+        let newest = &all["messages"][0];
+        assert_eq!(
+            (&newest["t"], &newest["u"]["username"]),
+            (&json!(t), &json!("maya"))
+        );
+        if on {
+            keys_wait("the key", || about().key == RoomKeyState::Ready);
+        }
+    }
+    // Where she only is a member it is not offered.
+    assert!(!s.app.open(PARTY).snapshot().header.encryption.can_toggle);
+}

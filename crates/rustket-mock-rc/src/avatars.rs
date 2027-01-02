@@ -33,10 +33,15 @@ impl Look {
         match self {
             Self::Letter => headers(Reply::raw(200, "image/svg+xml", letter(name, size(r))))
                 .header("last-modified", "Thu, 01 Jan 2015 00:00:00 GMT"),
-            Self::Png => headers(Reply::bytes(200, "image/png", PICTURE.to_vec())),
+            Self::Png => stored("image/png", PICTURE),
             Self::NotFound => Reply::raw(404, "text/plain", ""),
         }
     }
+}
+
+/// A picture that the server holds.
+pub fn stored(mime: &str, bytes: &[u8]) -> Reply {
+    headers(Reply::bytes(200, mime, bytes.to_vec()))
 }
 
 fn headers(reply: Reply) -> Reply {

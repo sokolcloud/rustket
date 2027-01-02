@@ -12,16 +12,20 @@ use rustket_ffi::{
 use super::*;
 
 mod changes;
+mod deletion;
 mod details;
 mod files;
 mod finding;
+mod inviting;
 mod joining;
 mod lists;
 mod own;
 mod people;
+mod profile;
 mod reading;
 mod searching;
 mod sending;
+mod settings;
 mod threads;
 
 /// Room lists come only while somebody observes.
@@ -570,12 +574,12 @@ fn a_change_sends_the_events_of_the_server() {
         "rooms?do=rename&rid=demo-design&name=drafts",
         &[
             "notify-user subscriptions-changed updated demo-design-sub",
-            "room-messages __my_messages__ demo-design r",
             "notify-user rooms-changed updated demo-design",
+            "room-messages __my_messages__ demo-design r",
         ],
     );
-    assert!(args[0][1]["name"] == "drafts" && args[2][1]["name"] == "drafts");
-    assert!(args[2][1]["lastMessage"]["_id"] == "demo-design-last");
+    assert!(args[0][1]["name"] == "drafts" && args[1][1]["name"] == "drafts");
+    assert!(args[1][1]["lastMessage"]["_id"] == "demo-design-last");
     events(
         "rooms?do=remove&rid=demo-design",
         &["notify-user subscriptions-changed removed demo-design-sub"],

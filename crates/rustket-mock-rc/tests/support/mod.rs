@@ -36,11 +36,26 @@ impl Drop for Program {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_file(self.log());
     }
 }
 
 impl Program {
+    /// Where a program of [`Self::logged`] writes its errors.
+    pub fn log(&self) -> PathBuf {
+        self.dir.with_extension("log")
+    }
+
     pub fn start() -> Self {
+        Self::run(false)
+    }
+
+    /// One that says all it can, into a file.
+    pub fn logged() -> Self {
+        Self::run(true)
+    }
+
+    fn run(logged: bool) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let dir = std::env::temp_dir().join(format!("rustket-mock-rc-{}-{n}", std::process::id()));
@@ -48,12 +63,13 @@ impl Program {
         let file = dir.join("url");
         // A leftover of an earlier run is replaced.
         std::fs::write(&file, "old").unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rustket-mock-rc"))
-            .arg("--url-file")
-            .arg(&file)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rustket-mock-rc"));
+        command.arg("--url-file").arg(&file).stdout(Stdio::piped());
+        if logged {
+            let log = std::fs::File::create(dir.with_extension("log")).unwrap();
+            command.env("RUST_LOG", "trace").stderr(log);
+        }
+        let mut child = command.spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
         let mut program = Self {
             child,

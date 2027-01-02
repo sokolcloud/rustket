@@ -45,7 +45,7 @@ pub fn start() -> MockRc {
             let error = format!("unknown scene {scene:?}");
             return Reply::json(400, json!({"error": error, "scenes": names}));
         };
-        let (url, user, token) = (mock.url(), mock.user(), mock.new_token());
+        let (url, user, token) = (mock.url(), mock.user(), token(&mock, world.as_ref()));
         let answers = Answers::install(&mock, world.clone());
         let push = Push::install(&mock);
         let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
@@ -108,14 +108,19 @@ pub fn start() -> MockRc {
              create, hide, report, file, media, confirm, fetch-keys, save-keys, reset-keys, \
              room-keys, suggest, find, directory, name, join, new-room, favorite, leave, \
              notify, status, statuses, search, provider, pinned, starred, mentioned, \
-             room-files, discussions or team-rooms",
+             room-files, discussions, team-rooms, invite, invite-link, room-settings, \
+             archive, delete-room, reset-room-key, profile, avatar, policy or delete-account",
         )?;
         let how = How::named(&param("how")).ok_or(
             "how must be ok, hold, cut, not-found, error or limit, for a write, people and roles \
              lost or refused too",
         )?;
         let rid = r.query_param("rid").filter(|rid| !rid.is_empty());
-        s.answers.set(on, rid, how)?;
+        let after = match r.query_param("after") {
+            None => 0,
+            Some(n) => n.parse().map_err(|_| "after must be a whole number")?,
+        };
+        s.answers.set(on, rid, (how, after))?;
         Ok(json!({}))
     });
     on_server(&control, &servers, "POST", "port", |s, r| {
@@ -148,6 +153,19 @@ pub fn start() -> MockRc {
             | "Favorite_Rooms"
             | "Accounts_AllowInvisibleStatusOption"
             | "Accounts_AllowUserStatusMessageChange"
+            | "Accounts_AllowUserProfileChange"
+            | "Accounts_AllowUsernameChange"
+            | "Accounts_AllowRealNameChange"
+            | "Accounts_AllowEmailChange"
+            | "Accounts_AllowPasswordChange"
+            | "Accounts_AllowUserAvatarChange"
+            | "Accounts_AllowDeleteOwnAccount"
+            | "Accounts_Password_Policy_Enabled"
+            | "Accounts_Password_Policy_ForbidRepeatingCharacters"
+            | "Accounts_Password_Policy_AtLeastOneLowercase"
+            | "Accounts_Password_Policy_AtLeastOneUppercase"
+            | "Accounts_Password_Policy_AtLeastOneNumber"
+            | "Accounts_Password_Policy_AtLeastOneSpecialCharacter"
             | "FileUpload_Enabled"
             | "FileUpload_Enabled_Direct"
             | "E2E_Enable"
@@ -156,7 +174,10 @@ pub fn start() -> MockRc {
                 let on = value.parse::<bool>();
                 json!(on.map_err(|_| "value must be true or false")?)
             }
-            "FileUpload_MaxFileSize" => {
+            "FileUpload_MaxFileSize"
+            | "Accounts_Password_Policy_MinLength"
+            | "Accounts_Password_Policy_MaxLength"
+            | "Accounts_Password_Policy_ForbidRepeatingCharactersCount" => {
                 let number = value.parse::<i64>().ok().filter(|n| *n >= -1);
                 json!(number.ok_or("value must be a whole number from -1")?)
             }
@@ -171,6 +192,15 @@ pub fn start() -> MockRc {
                 let world = world.ok_or("this scene has no rows of its own")?;
                 world.set_storage(grid);
                 // No public setting: the app hears nothing.
+                return Ok(json!({}));
+            }
+            "Accounts_Password_History_Enabled" => {
+                let on = value.parse::<bool>();
+                let on = on.map_err(|_| "value must be true or false")?;
+                let world = s.world.as_ref();
+                let world = world.ok_or("this scene has no rows of its own")?;
+                world.set_history(on);
+                // No public setting either.
                 return Ok(json!({}));
             }
             "Search.Provider" => {
@@ -222,11 +252,12 @@ pub fn start() -> MockRc {
             Ok(list(world.ok_or("this scene has no rows of its own")?))
         });
     }
-    let changes: [(&str, Change); 10] = [
+    let changes: [(&str, Change); 11] = [
         ("echo", World::set_echo),
         ("rooms", World::change_room),
         ("presence", World::change_presence),
         ("avatar", World::change_avatar),
+        ("own", World::change_own),
         ("push", World::push),
         ("preference", World::set_preference),
         ("version", World::set_version),
@@ -241,6 +272,11 @@ pub fn start() -> MockRc {
         });
     }
     control
+}
+
+/// The token for a session without a sign-in.
+fn token(mock: &MockRc, world: Option<&World>) -> String {
+    world.map_or_else(|| mock.new_token(), World::new_token)
 }
 
 /// Routes `/__mock/<name>?id=…` to `f` with the server of that id: 404 for an

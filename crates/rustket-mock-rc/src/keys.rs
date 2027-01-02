@@ -1,5 +1,5 @@
-//! What the scenes `keys` and `keys-new` have beside `files`: the keys of the
-//! user and of the rooms, and the encrypted rooms. The ids of the messages are
+//! What the scenes `keys`, `keys-new` and `keys-manage` have beside `files`: the
+//! keys of the user and of the rooms, and the encrypted rooms. The ids of the messages are
 //! `<rid>-<word>`, that of a message's file `<message id>-file`. Everything is
 //! sealed when the server starts, the room keys are the same in every run.
 

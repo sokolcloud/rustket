@@ -26,7 +26,7 @@ const BLOCKED: [&str; 4] = ["admin", "administrator", "system", "user"];
 /// What a new room may be asked to be.
 const EXTRA: [&str; 3] = ["topic", "broadcast", "encrypted"];
 
-fn escaped(text: &str) -> String {
+pub(super) fn escaped(text: &str) -> String {
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
     let text = text.replace('>', "&gt;").replace('"', "&quot;");
     text.replace('\'', "&#39;")
@@ -99,7 +99,7 @@ impl World {
         let sent = r.json();
         let mut state = self.lock();
         let row = state.named_room(&sent).map(|row| &state.rows[row]);
-        let asks = row.and_then(|row| row.code);
+        let asks = row.and_then(|row| row.code.as_deref());
         let code = match (sent["joinCode"].as_str().filter(|c| !c.is_empty()), asks) {
             (None, _) => json!("none"),
             (Some(code), Some(right)) if code == right => json!("right"),
@@ -171,7 +171,7 @@ impl State {
             let Some(code) = code.as_str().filter(|code| !code.is_empty()) else {
                 return Err(says(("error-code-required", "Code required"), METHOD));
             };
-            if self.rows[row].code != Some(code) {
+            if self.rows[row].code.as_deref() != Some(code) {
                 return Err(says(("error-code-invalid", "Invalid code"), METHOD));
             }
         }
@@ -253,7 +253,7 @@ impl State {
             let details = json!({"function": "RocketChat.createRoom"});
             return Err(thrown("error-invalid-name", "Invalid name", details).into());
         }
-        let slug = self.valid_name(name.trim())?;
+        let slug = self.valid_name(name.trim(), None)?;
 
         let now = iso(self.now());
         let me = self.people[0].user.clone();
@@ -283,12 +283,18 @@ impl State {
         done(answer, &rid, vec![News::Made])
     }
 
-    /// `getValidRoomName`.
-    fn valid_name(&mut self, name: &str) -> Result<String, Box<Reply>> {
+    /// `getValidRoomName`. `own`: the room that gets the name, whatever it
+    /// has now.
+    pub(super) fn valid_name(
+        &mut self,
+        name: &str,
+        own: Option<&str>,
+    ) -> Result<String, Box<Reply>> {
         let mut slug = self.spelled(name);
         let special = self.special_names;
         let archived = |row: &Row| row.room["archived"] == true;
-        let mut all = self.rows.iter();
+        let others = || self.rows.iter().filter(|row| Some(row.rid()) != own);
+        let mut all = others();
         if special && let Some(row) = all.find(|row| row.room["fname"] == name) {
             return Err(taken(&slug, archived(row)));
         }
@@ -298,7 +304,7 @@ impl State {
             let text = format!("{name} is not a valid room name.");
             return Err(bad_name("error-invalid-room-name", &text, &name));
         }
-        let with = |name: &str| self.rows.iter().find(|row| row.room["name"] == name);
+        let with = |name: &str| others().find(|row| row.room["name"] == name);
         if let Some(row) = with(&slug) {
             if !special {
                 return Err(taken(&slug, archived(row)));

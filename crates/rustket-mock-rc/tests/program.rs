@@ -58,8 +58,10 @@ fn unknown_scenes_ids_and_values_are_refused() {
                 "files",
                 "details",
                 "search",
+                "manage",
                 "keys",
                 "keys-new",
+                "keys-manage",
                 "many-messages",
                 "two-factor-app",
                 "two-factor-mail",
@@ -97,6 +99,7 @@ fn unknown_scenes_ids_and_values_are_refused() {
         ("POST", "rooms"),
         ("POST", "presence"),
         ("POST", "avatar"),
+        ("POST", "own"),
         ("GET", "pushTokens"),
         ("POST", "pushServer"),
         ("POST", "push"),
@@ -1126,7 +1129,7 @@ fn no_login_service_or_page_names_an_address_outside_the_loopback() {
     let p = Program::start();
     let (_, scenes) = p.call("POST", "/__mock/start");
     let scenes = scenes["scenes"].as_array().unwrap();
-    assert_eq!(scenes.len(), 27);
+    assert_eq!(scenes.len(), 29);
     let mut started = 0;
     for scene in scenes {
         let scene = scene.as_str().unwrap();
@@ -1164,7 +1167,7 @@ fn no_login_service_or_page_names_an_address_outside_the_loopback() {
         }
     }
     // Three with six services, 5 + 7 + 5 with pages, and each the web app.
-    assert_eq!(started, 3 * 6 + 5 + 7 + 5 + 27);
+    assert_eq!(started, 3 * 6 + 5 + 7 + 5 + 29);
 }
 
 #[test]

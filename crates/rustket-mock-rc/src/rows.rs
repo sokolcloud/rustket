@@ -269,7 +269,9 @@ pub struct Row {
     /// not say who they are.
     pub others: Vec<Member>,
     /// What joining it asks for; no answer has it.
-    pub code: Option<&'static str>,
+    pub code: Option<Cow<'static, str>>,
+    /// Who may not be added again, by id.
+    pub banned: Vec<String>,
 }
 
 impl Row {
@@ -324,6 +326,7 @@ impl Row {
             messages: vec![],
             others: vec![],
             code: None,
+            banned: vec![],
         }
     }
 
@@ -422,7 +425,7 @@ impl Row {
     pub fn asks(self, code: &'static str) -> Self {
         let row = self.room(&json!({"joinCodeRequired": true}));
         Self {
-            code: Some(code),
+            code: Some(code.into()),
             ..row
         }
     }
@@ -437,6 +440,12 @@ impl Row {
         }
         merge(&mut of_room, more);
         self.sub = Self::of(self.room.clone(), &of_room).sub;
+    }
+
+    /// These people were banned from it.
+    pub fn bans(mut self, who: &[User]) -> Self {
+        self.banned = who.iter().map(|user| user.id.to_string()).collect();
+        self
     }
 
     /// The user is not in the room.

@@ -70,6 +70,11 @@ pub(super) enum News {
     /// The arguments of a `roles-change`.
     Role(Value),
     Left(Box<Left>),
+    /// The room was deleted: the user's subscription as it was. The server
+    /// tells of no room that is there no more.
+    Gone(Value),
+    /// The same as [`News::Room`] of another room.
+    Elsewhere(String),
 }
 
 /// The user left; told in this order, the first two still as to a member.
@@ -118,7 +123,7 @@ pub(super) fn no(kind: &str, text: &str, method: &str) -> Box<Reply> {
 }
 
 /// The same with an action.
-fn not(kind: &str, text: &str, method: &str, action: &str) -> Box<Reply> {
+pub(super) fn not(kind: &str, text: &str, method: &str, action: &str) -> Box<Reply> {
     thrown(kind, text, json!({"method": method, "action": action})).into()
 }
 
@@ -137,6 +142,62 @@ pub(super) fn invalid(what: &str) -> Box<Reply> {
 pub(super) fn unfit(kind: &str, what: &str) -> Box<Reply> {
     let refusal = json!({"success": false, "errorType": kind, "error": what});
     Reply::json(400, refusal).into()
+}
+
+/// A type of the server's schemas.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Text,
+    Flag,
+    Number,
+    Integer,
+}
+
+/// `value` as the schemas turn one type into another (`coerceTypes`), or what
+/// they say of it.
+pub(super) fn coerced(value: &Value, kind: Kind) -> Result<Value, &'static str> {
+    let number = || match value {
+        Value::Null => Some(0.0),
+        Value::Bool(on) => Some(f64::from(u8::from(*on))),
+        Value::String(text) => text.trim().parse().ok().filter(|n: &f64| n.is_finite()),
+        value => value.as_f64(),
+    };
+    let whole = |n: f64| n.fract() == 0.0 && n.abs() < 1e15;
+    let (fits, what) = match kind {
+        Kind::Text => {
+            let text = match value {
+                Value::Null => Some(json!("")),
+                Value::Bool(on) => Some(json!(on.to_string())),
+                Value::Number(n) => Some(json!(n.to_string())),
+                Value::String(_) => Some(value.clone()),
+                _ => None,
+            };
+            (text, "must be string")
+        }
+        Kind::Flag => {
+            let flag = match value {
+                Value::Bool(on) => Some(*on),
+                Value::Null => Some(false),
+                Value::String(text) => text.parse().ok(),
+                value => match value.as_f64() {
+                    Some(0.0) => Some(false),
+                    Some(1.0) => Some(true),
+                    _ => None,
+                },
+            };
+            (flag.map(|on| json!(on)), "must be boolean")
+        }
+        Kind::Number if value.is_number() => (Some(value.clone()), "must be number"),
+        Kind::Number => {
+            let of = |n| if whole(n) { json!(n as i64) } else { json!(n) };
+            (number().map(of), "must be number")
+        }
+        Kind::Integer => {
+            let n = number().filter(|n| whole(*n));
+            (n.map(|n| json!(n as i64)), "must be integer")
+        }
+    };
+    fits.ok_or(what)
 }
 
 /// The string `name` of a body that the server's schema asks for.
@@ -872,6 +933,7 @@ impl State {
     /// Tells `news` of the room with the records as they are now.
     pub(super) fn tell_news(&self, rid: &str, news: &[News]) {
         let Some(row) = self.rows.iter().position(|row| row.rid() == rid) else {
+            self.tell_gone(news);
             return;
         };
         if let [News::Left(went)] = news {
@@ -913,7 +975,8 @@ impl State {
                 News::Saved(sub) => self.tell_sub("updated", sub),
                 News::Parent(m) => self.tell_parent(m),
                 News::Room if sub.is_some() => self.tell_room("updated", room),
-                News::Room | News::Left(_) => {}
+                News::Elsewhere(rid) => self.tell_elsewhere(rid),
+                News::Room | News::Left(_) | News::Gone(_) => {}
                 News::Made | News::Joined => {
                     if let Some(sub) = sub {
                         self.tell_sub("inserted", sub);
@@ -926,6 +989,24 @@ impl State {
                         .stream("stream-notify-logged", "roles-change", args);
                 }
             }
+        }
+    }
+
+    /// Of `news` what there is to say of a room that was deleted.
+    fn tell_gone(&self, news: &[News]) {
+        for one in news {
+            match one {
+                News::Gone(sub) => self.tell_sub("removed", sub),
+                News::Parent(m) => self.tell_parent(m),
+                News::Elsewhere(rid) => self.tell_elsewhere(rid),
+                _ => {}
+            }
+        }
+    }
+
+    fn tell_elsewhere(&self, rid: &str) {
+        if let Some(row) = self.room(rid).filter(|row| row.sub.is_some()) {
+            self.tell_room("updated", &row.room);
         }
     }
 

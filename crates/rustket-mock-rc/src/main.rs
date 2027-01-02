@@ -16,6 +16,7 @@ mod files;
 mod found;
 mod keys;
 mod login;
+mod managed;
 #[path = "../../rustket-ffi/tests/support/mock_rc.rs"]
 mod mock_rc;
 mod pages;
@@ -128,12 +129,22 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
              room-files channels.files, groups.files and im.files
              discussions chat.getDiscussions
              team-rooms teams.listRooms
+             invite     channels.invite and groups.invite, one request for each person
+             invite-link      findOrCreateInvite
+             room-settings    rooms.saveRoomSettings
+             archive    rooms.changeArchivationState, both ways
+             delete-room      rooms.delete
+             reset-room-key   e2e.resetRoomKey; goes before room-keys
+             profile    users.updateOwnBasicInfo: the fields, the address, the password
+             avatar     users.setAvatar and users.resetAvatar
+             policy     pw.getPolicy
+             delete-account   users.deleteOwnAccount
                         &rid=<rid> with one of these but provider and team-rooms: only the
                         requests about this room, before what is set for all
         how  ok         as the scene does; also lets go what is held. For the writes (send,
                         the changes, member and its five, create, hide, report, media,
                         confirm, save-keys, reset-keys, room-keys, join, new-room,
-                        favorite, leave, notify and status),
+                        favorite, leave, notify, status and the last ten but policy),
                         cut and lost end what is held under the same name too: its
                         connection breaks off, and what it did stays
              hold       the answer waits for ok (the request is listed at once, and has
@@ -148,11 +159,12 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                         off there
              cut        the connection breaks off without an answer
              not-found  a 404 that is not the API's; refused for history, where the
-                        client then asks an older method, and for the writes but media
-                        and confirm
+                        client then asks an older method, and for the writes but media,
+                        confirm and the last ten
              error      a 500
              limit      the next request only: a 429 that asks for 2 seconds (by the
-                        machine's clock); then ok
+                        machine's clock); then ok. &after=<n>: n requests pass
+                        before it
              lost       for the writes, people and roles only: the server does what it is
                         asked, and the connection breaks off without an answer
              refused    for the same only: a 400 with error-not-allowed
@@ -171,7 +183,7 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        stored: whether this request put the message into
                                        the room: false for one cut, failed, limited or
                                        refused, and for an id that is there already.
-                                       In \"keys\" and \"keys-new\" it has \"encrypted\" too, how
+                                       In the scenes of keys it has \"encrypted\" too, how
                                        it came, and \"plain\": readable into a room that was
                                        encrypted then. A sealed one has \"kid\", the id of its
                                        key, and \"opened\": true, with the opened text as text;
@@ -192,8 +204,8 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        found nothing to change. A react that says so has
                                        \"on\", but not its emoji; an update instead of the text
                                        its \"length\" in UTF-16 units and its \"digest\": FNV-1a,
-                                       64 bits, of its UTF-8 bytes in 16 hex digits. In \"keys\"
-                                       and \"keys-new\" an update has what a send has there
+                                       64 bits, of its UTF-8 bytes in 16 hex digits. In the
+                                       scenes of keys an update has what a send has there
                                        (encrypted, plain, kid, opened, current); a sealed one has its
                                        opened \"text\" too, with the length and digest of that
     GET  /__mock/members?id=1          every request of answer's member, create and hide that
@@ -229,15 +241,28 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        unless it was made; name and members (user names) as
                                        they were sent; topicLength: in Unicode code points
     GET  /__mock/writes?id=1           every rooms.favorite, rooms.leave,
-                                       rooms.saveNotification and users.setStatus that came
-                                       in whole, in order: {\"writes\":[{\"what\",\"rid\",
-                                       \"value\",\"done\",\"atMs\"}]}. what: favorite, leave,
-                                       saveNotification or setStatus. value: true or false;
+                                       rooms.saveNotification, users.setStatus, and every
+                                       request of invite to delete-account above but
+                                       pw.getPolicy that came in whole, in order:
+                                       {\"writes\":[{\"what\",\"rid\",\"value\",\"done\",
+                                       \"atMs\"}]}. what: the request without what stands
+                                       before its dot. value of favorite: true or false;
                                        null for leave; the settings as they were sent, one that
                                        no server knows too; of a
                                        status {\"status\",\"length\",\"expiresAtMs\"}, each null
                                        when it was not said, and length the UTF-16 units of
-                                       the text, never the text. rid: null for a status.
+                                       the text, never the text. invite: {\"people\":1};
+                                       findOrCreateInvite: {\"days\",\"maxUses\"};
+                                       saveRoomSettings and updateOwnBasicInfo:
+                                       {\"fields\",\"saved\"}, the names of the fields the
+                                       request had and of those that were saved, also of
+                                       one refused halfway (done: false then), the latter
+                                       with \"factor\": totp, email, password or null, the
+                                       method of a code; changeArchivationState: archive or
+                                       unarchive; setAvatar: {\"bytes\"}; deleteOwnAccount:
+                                       {\"relinquish\"}; the others null. Never a name, a
+                                       text, an address, a password, its digest or a code.
+                                       rid: null for what is no room's.
                                        done: false for one cut, failed, limited or refused
     GET  /__mock/searches?id=1         every chat.search and rocketchatSearch.search that
                                        came in whole, in order: {\"searches\":[{\"what\",
@@ -263,7 +288,7 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        tmid: as the confirm said it;
                                        confirms: how many came for this file; confirmed:
                                        whether one of them made the message.
-                                       In \"keys\" and \"keys-new\" also \"encrypted\", \"kid\",
+                                       In the scenes of keys also \"encrypted\", \"kid\",
                                        \"opened\" and \"current\" as in sent (current: both requests
                                        under the key of their time), \"plain\" and \"readable\":
                                        which of name, type, description and bytes came readable
@@ -279,7 +304,7 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                        \"files\":0}. A send or an edit counts once it came in
                                        whole, a file also when it broke off after a readable
                                        name, type or description. A file counts once. Always 0 but in
-                                       \"keys\" and \"keys-new\"
+                                       the scenes of keys
     GET  /__mock/downloads?id=1        how often each file was asked for, by its id:
                                        {\"downloads\":[{\"file\",\"count\"}]}, those cut,
                                        held, failed and unknown too
@@ -320,6 +345,28 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
                                                            all the same
               Accounts_AllowInvisibleStatusOption          false: nobody can set offline
               Accounts_AllowUserStatusMessageChange        false: a status has no text
+              Accounts_AllowUserProfileChange,
+              Accounts_AllowRealNameChange,
+              Accounts_AllowUsernameChange,
+              Accounts_AllowEmailChange,
+              Accounts_AllowPasswordChange,
+              Accounts_AllowUserAvatarChange               false: the user cannot change it
+              Accounts_AllowDeleteOwnAccount               true in \"manage\" alone
+              Accounts_Password_Policy_Enabled,
+              Accounts_Password_Policy_ForbidRepeatingCharacters,
+              Accounts_Password_Policy_AtLeastOneLowercase,
+              Accounts_Password_Policy_AtLeastOneUppercase,
+              Accounts_Password_Policy_AtLeastOneNumber,
+              Accounts_Password_Policy_AtLeastOneSpecialCharacter
+                                                           true or false: what a new
+                                                           password needs
+              Accounts_Password_Policy_MinLength,
+              Accounts_Password_Policy_MaxLength,
+              Accounts_Password_Policy_ForbidRepeatingCharactersCount
+                                                           a number; -1: no limit
+              Accounts_Password_History_Enabled            true: none of the last five
+                                                           passwords. The app hears nothing
+                                                           of it
               E2E_Enable                                   true or false: encryption at all
               E2E_Allow_Unencrypted_Messages               true: a readable text is taken in
                                                            an encrypted room
@@ -357,7 +404,9 @@ macOS's usual limit of 256 one run has room for about 60. Raise the limit
 The next controls, rooms to factor, change what the server holds and tell the live
 sockets. They, reads, sent, changes, members, reports, uploads, downloads, plain, joins, made,
 writes, searches and echo work in the scenes with rows of their own: all but \"fixtures\" and
-\"wrong-password\"; keys, roomKey and factor only in \"keys\" and \"keys-new\". Percent-encode the values.
+\"wrong-password\"; keys and roomKey only in the scenes of keys: \"keys\", \"keys-new\"
+and \"keys-manage\", which is \"keys\" where the owners and moderators of a group may edit it
+(and so switch its encryption). Percent-encode the values.
 
     POST /__mock/rooms?id=1&do=message&rid=<rid>&from=<username>&text=<text>
                                        a message, the room's last one from now on:
@@ -371,7 +420,9 @@ writes, searches and echo work in the scenes with rows of their own: all but \"f
                                        &at=2026-12-21T11:59:00Z: the time it shows
                                        (refused in \"reading\", \"changes\", \"threads\",
                                        \"people\", \"find\", \"files\", \"details\", \"search\",
-                                       \"keys\", \"keys-new\" and \"many-messages\", which have a clock of their own)
+                                       \"manage\",
+                                       the scenes of keys and \"many-messages\", which have a clock
+                                       of their own)
                                        In a room whose key the mock has, message, reply and
                                        edit seal the text; &plain=1 sends it readable
     POST /__mock/rooms?id=1&do=reply&rid=<rid>&tmid=<message id>&from=<username>&text=<text>
@@ -435,6 +486,26 @@ writes, searches and echo work in the scenes with rows of their own: all but \"f
                                        unreadAlert, audioNotificationValue (any text). The
                                        sockets hear of each by itself. Any other name or
                                        value is refused, and nothing is changed then
+    POST /__mock/rooms?id=1&do=topic&rid=<rid>&text=<text>
+    POST /__mock/rooms?id=1&do=private&rid=<rid>&on=1|0
+    POST /__mock/rooms?id=1&do=invite&rid=<rid>&user=<username>
+    POST /__mock/rooms?id=1&do=role&rid=<rid>&role=owner|moderator|leader&on=1|0
+    POST /__mock/rooms?id=1&do=delete-room&rid=<rid>
+                                       Tomás does it to a channel or group, with the
+                                       server's line: another topic, private or public,
+                                       somebody more, a role of the user's given or taken
+                                       (not that of the last owner), and the room's end for
+                                       everybody, with its discussions. For read-only and archived see do=state,
+                                       for the name do=rename
+    POST /__mock/own?id=1&do=name|username|nickname|bio|email|password&value=<value>
+    POST /__mock/own?id=1&do=verified|no-password
+                                       the user's own record, changed in another client: an
+                                       empty nickname or bio clears it; a new address is not
+                                       verified until do=verified; with a new password every
+                                       login is refused from then on, and no socket closes.
+                                       no-password: as somebody who signed up through
+                                       another service: no password is right from then on,
+                                       until password sets one
     POST /__mock/presence?id=1&user=<username>&status=online|away|busy|offline
                                        somebody's status. The signed-in user's status text
                                        and its end go with it, unless &text=<text> or
@@ -492,9 +563,12 @@ writes, searches and echo work in the scenes with rows of their own: all but \"f
                                        {\"password\":\"…\"} opens them, and the rooms' keys are
                                        there for them
     POST /__mock/factor?id=1&value=none|password|app|mail
-                                       what users.resetE2EKey asks the user for: nothing, the
-                                       password (the SHA-256 of any but \"wrong\"), as from the
-                                       start, a code of the app or one by mail (123456). With
+                                       what users.resetE2EKey, a new address and a new
+                                       password ask the user for: nothing, the
+                                       password (the SHA-256 of any but \"wrong\", until one
+                                       was chosen), as from the
+                                       start, a code of the app or one by mail (123456; only
+                                       for a verified address). With
                                        app and mail a login asks for the code too
 
 The password of the encryption keys in \"keys\" is: interop pass phrase words here
@@ -522,8 +596,8 @@ are plain HTML that a real browser can run; the texts of their links are in src/
 No login service and no page names an address outside 127.0.0.1; the captured
 messages, rooms and profile of \"fixtures\", \"empty\" and \"wrong-password\" do, and the
 messages of \"reading\", \"changes\", \"threads\", \"people\", \"find\", \"files\", \"details\",
-\"search\", \"keys\" and \"keys-new\" (example.com and example.org), and the rooms of \"details\"
-and \"search\".
+\"search\", \"manage\" and those of keys (example.com and example.org), the rooms of
+\"details\", \"search\" and \"manage\", and the second address of the user in \"manage\".
 
 Options:
     --url-file <path>  write the address to this file too (renamed into place).

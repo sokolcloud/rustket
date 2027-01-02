@@ -2,6 +2,7 @@
 //! of the room list, of an open room, of threads, of a send, of the changes of
 //! a message, of people, of reports, of the pictures, of files, of keys, of a
 //! search, of new rooms, of what the user does to a room, of the user's status,
+//! record and account,
 //! of messages searched for and of the lists of a room from now on.
 
 use std::collections::HashMap;
@@ -98,6 +99,26 @@ pub enum On {
     Leave,
     /// `rooms.saveNotification`.
     Notify,
+    /// `channels.invite` and `groups.invite`.
+    Invite,
+    /// `findOrCreateInvite`.
+    InviteLink,
+    /// `rooms.saveRoomSettings`.
+    RoomSettings,
+    /// `rooms.changeArchivationState`, both ways.
+    Archive,
+    /// `rooms.delete`.
+    DeleteRoom,
+    /// `e2e.resetRoomKey`, which [`On::RoomKeys`] covers too.
+    ResetRoomKey,
+    /// `users.updateOwnBasicInfo`.
+    Profile,
+    /// `users.setAvatar` and `users.resetAvatar`.
+    Avatar,
+    /// `pw.getPolicy`.
+    Policy,
+    /// `users.deleteOwnAccount`.
+    DeleteAccount,
     /// `users.setStatus`.
     Status,
     /// `custom-user-status.list`.
@@ -145,6 +166,8 @@ const LIMIT_MS: i64 = 2_000;
 struct Kind {
     how: How,
     gate: Gate,
+    /// So many requests are answered as ever before one meets the limit.
+    after: u32,
 }
 
 /// The requests of a kind, or those of the kind about one room.
@@ -189,8 +212,21 @@ impl Answers {
     /// without the others. For the two steps of an upload the client has no
     /// other way, so a 404 is a failure like another.
     ///
-    /// `rid`: only the requests about this room.
-    pub fn set(&self, on: On, rid: Option<String>, how: How) -> Result<(), &'static str> {
+    /// What is done to a room, the user's record and their account can be
+    /// `not-found`: no older method does any of it, so the app takes the 404 as
+    /// a failure.
+    ///
+    /// `rid`: only the requests about this room. `after`: so many pass before
+    /// the limit.
+    pub fn set(
+        &self,
+        on: On,
+        rid: Option<String>,
+        (how, after): (How, u32),
+    ) -> Result<(), &'static str> {
+        if after > 0 && how != How::Limit {
+            return Err("after is for how=limit alone");
+        }
         if rid.is_some() && !on.is_of_room() {
             return Err(
                 "rid is for search, pinned, starred, mentioned, room-files and discussions only",
@@ -201,15 +237,16 @@ impl Answers {
         let single = matches!(on, On::Send | On::Report | On::Join | On::NewRoom) || on.is_own();
         let writes = step || keys || single || on.is_change() || on.is_act();
         let of_people = matches!(on, On::People | On::Roles);
-        if ((writes && !step) || on == On::History) && how == How::NotFound {
-            return Err("how must not be not-found for history or a write");
+        let without = (writes && !step && !on.is_managing()) || on == On::History;
+        if without && how == How::NotFound {
+            return Err("how must not be not-found for history or one of the older writes");
         }
         if !writes && !of_people && matches!(how, How::Lost | How::Refused) {
             return Err("how must be lost or refused for a write, people or roles only");
         }
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let kind = all.entry((on, rid)).or_default();
-        kind.how = how;
+        (kind.how, kind.after) = (how, after);
         match how {
             How::Ok => std::mem::take(&mut kind.gate).open(),
             // What is held was done already: its answer breaks off.
@@ -242,6 +279,10 @@ impl Answers {
             How::Refused => failure(400, "error-not-allowed"),
             How::NotFound => Reply::not_found(),
             How::Error => failure(500, "Internal server error"),
+            How::Limit if kind.after > 0 => {
+                kind.after -= 1;
+                return Take::Route;
+            }
             How::Limit => {
                 kind.how = How::Ok;
                 std::mem::take(&mut kind.gate).open();
@@ -261,6 +302,7 @@ impl On {
     fn all(self) -> Self {
         match self {
             Self::Roles => Self::People,
+            Self::ResetRoomKey => Self::RoomKeys,
             Self::Role | Self::Mute | Self::Remove | Self::Ignore | Self::Block => Self::Member,
             on if on.is_change() => Self::Change,
             on => on,
@@ -274,9 +316,23 @@ impl On {
 
     /// What `writes` lists.
     fn is_own(self) -> bool {
+        let older = [Self::Favorite, Self::Leave, Self::Notify, Self::Status];
+        older.contains(&self) || self.is_managing()
+    }
+
+    /// What is done to a room, the user's record and their account.
+    fn is_managing(self) -> bool {
         matches!(
             self,
-            Self::Favorite | Self::Leave | Self::Notify | Self::Status
+            Self::Invite
+                | Self::InviteLink
+                | Self::RoomSettings
+                | Self::Archive
+                | Self::DeleteRoom
+                | Self::ResetRoomKey
+                | Self::Profile
+                | Self::Avatar
+                | Self::DeleteAccount
         )
     }
 
@@ -367,6 +423,16 @@ impl On {
             "favorite" => Self::Favorite,
             "leave" => Self::Leave,
             "notify" => Self::Notify,
+            "invite" => Self::Invite,
+            "invite-link" => Self::InviteLink,
+            "room-settings" => Self::RoomSettings,
+            "archive" => Self::Archive,
+            "delete-room" => Self::DeleteRoom,
+            "reset-room-key" => Self::ResetRoomKey,
+            "profile" => Self::Profile,
+            "avatar" => Self::Avatar,
+            "policy" => Self::Policy,
+            "delete-account" => Self::DeleteAccount,
             "status" => Self::Status,
             "statuses" => Self::Statuses,
             "search" => Self::Search,
@@ -416,10 +482,13 @@ impl On {
             ("GET", "/api/v1/e2e.fetchMyKeys") => Self::FetchKeys,
             ("POST", "/api/v1/e2e.setUserPublicAndPrivateKeys") => Self::SaveKeys,
             ("POST", "/api/v1/users.resetE2EKey") => Self::ResetKeys,
+            ("POST", "/api/v1/e2e.resetRoomKey") => Self::ResetRoomKey,
             (_, path) if path.starts_with("/api/v1/e2e.") => Self::RoomKeys,
             (method, path) => {
                 let name = path.strip_prefix("/api/v1/")?;
-                return Self::of_list(method, name).or_else(|| Self::of_people(method, name));
+                return Self::of_list(method, name)
+                    .or_else(|| Self::of_managing(method, name))
+                    .or_else(|| Self::of_people(method, name));
             }
         })
     }
@@ -438,6 +507,21 @@ impl On {
             ("GET", "channels.files" | "groups.files" | "im.files") => Self::RoomFiles,
             ("GET", "chat.getDiscussions") => Self::Discussions,
             ("GET", "teams.listRooms") => Self::TeamRooms,
+            _ => return None,
+        })
+    }
+
+    fn of_managing(method: &str, name: &str) -> Option<Self> {
+        Some(match (method, name) {
+            ("POST", "channels.invite" | "groups.invite") => Self::Invite,
+            ("POST", "findOrCreateInvite") => Self::InviteLink,
+            ("POST", "rooms.saveRoomSettings") => Self::RoomSettings,
+            ("POST", "rooms.changeArchivationState") => Self::Archive,
+            ("POST", "rooms.delete") => Self::DeleteRoom,
+            ("POST", "users.updateOwnBasicInfo") => Self::Profile,
+            ("POST", "users.setAvatar" | "users.resetAvatar") => Self::Avatar,
+            ("GET", "pw.getPolicy") => Self::Policy,
+            ("POST", "users.deleteOwnAccount") => Self::DeleteAccount,
             _ => return None,
         })
     }

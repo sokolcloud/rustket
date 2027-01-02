@@ -10,11 +10,12 @@
 //! `chat.reportMessage` and `moderation.reportUser`, and the lists of what
 //! came in.
 //!
-//! Left out: invitations; what a user with `view-full-other-user-info` or
+//! Left out: what a user with `view-full-other-user-info` or
 //! `kick-user-from-any-c-room` may do besides, which nobody has here; `sort`,
 //! and `importId`, `email` and `includeUserRooms` of `users.info`; the user
-//! who removes themselves. Where the server tells of a room twice for one
-//! request, it is told once.
+//! who removes themselves; what a line of these in a discussion does to its
+//! message in the parent. Where the server tells of a room twice for one
+//! request, it is told once, and after the line; the server tells it before.
 
 use super::changes::{News, Noted, Outcome, Taken, asked, invalid, no};
 use super::messages::{param, readable, refused, thrown};
@@ -32,7 +33,7 @@ const ROLES: [(&str, &str); 3] = [
 
 pub(super) const NOT_ALLOWED: (&str, &str) = ("error-not-allowed", "Not allowed");
 const NOT_IN_ROOM: (&str, &str) = ("error-user-not-in-room", "User is not in this room");
-const INVALID_ROOM: (&str, &str) = ("error-invalid-room", "Invalid room");
+pub(super) const INVALID_ROOM: (&str, &str) = ("error-invalid-room", "Invalid room");
 
 type Act = fn(&mut State, &Value) -> Outcome;
 
@@ -294,7 +295,7 @@ impl State {
     }
 
     /// `getUserFromParams`.
-    fn user_of(&self, sent: &Value) -> Result<User, Box<Reply>> {
+    pub(super) fn user_of(&self, sent: &Value) -> Result<User, Box<Reply>> {
         let given = |key: &str| sent[key].as_str().filter(|v| !v.trim().is_empty());
         let found = match (given("userId"), given("username").or(given("user"))) {
             (Some(id), _) => {
@@ -315,7 +316,7 @@ impl State {
 
     /// The channel or group that `sent` names, as `findChannelByIdOrName` and
     /// `findPrivateGroupByIdOrName` give it.
-    fn room_of(&self, sent: &Value, group: bool) -> Result<usize, Box<Reply>> {
+    pub(super) fn room_of(&self, sent: &Value, group: bool) -> Result<usize, Box<Reply>> {
         let row = self.typed_room(sent, group)?;
         let of = &self.rows[row];
         if group && !readable(of) {
@@ -330,7 +331,7 @@ impl State {
         Ok(row)
     }
 
-    fn typed_room(&self, sent: &Value, group: bool) -> Result<usize, Box<Reply>> {
+    pub(super) fn typed_room(&self, sent: &Value, group: bool) -> Result<usize, Box<Reply>> {
         let kind = if group { "p" } else { "c" };
         let found = self
             .rows
@@ -345,7 +346,7 @@ impl State {
 
     /// The roles of somebody in the room, null for one who never had any;
     /// `None`: not in it.
-    fn roles(&self, row: usize, uid: &str) -> Option<Value> {
+    pub(super) fn roles(&self, row: usize, uid: &str) -> Option<Value> {
         let row = &self.rows[row];
         if self.people[0].user.id == uid {
             return row.sub.as_ref().map(|sub| sub["roles"].clone());
@@ -385,14 +386,25 @@ impl State {
         room["_updatedAt"] = json!(now);
     }
 
-    /// A line of the user's about `who` in the room: counted, but no last
-    /// message (`saveSystemMessage`).
+    /// A line of the user's about `who` in the room.
     pub(super) fn line(&mut self, row: usize, t: &str, who: &User, more: &Value) -> News {
-        let now = iso(self.now());
         let me = self.people[0].user.clone();
+        self.line_by(row, &me, (t, &who.username), more)
+    }
+
+    /// A line of `by`, of a type and with its text: counted, but no last
+    /// message (`saveSystemMessage`).
+    pub(super) fn line_by(
+        &mut self,
+        row: usize,
+        by: &User,
+        (t, text): (&str, &str),
+        more: &Value,
+    ) -> News {
+        let now = iso(self.now());
         let (n, rid) = (self.next(), self.rows[row].rid().to_owned());
         let id = format!("{rid}-m{n}");
-        let mut m = message(&id, &rid, &me, &now, &What::System(t, &who.username));
+        let mut m = message(&id, &rid, by, &now, &What::System(t, text));
         merge(&mut m, more);
         self.rows[row].messages.push(m);
         let msgs = self.rows[row].room["msgs"].as_u64().unwrap_or(0) + 1;
@@ -421,7 +433,7 @@ impl State {
         };
         // By either, whichever was asked for.
         let mut all = self.people.iter().enumerate();
-        let found = all.find(|(_, p)| p.user.id == who || p.user.username == who);
+        let found = all.find(|(_, p)| !p.missing && (p.user.id == who || p.user.username == who));
         let Some((i, p)) = found else {
             return failure(400, "User not found.");
         };
@@ -678,6 +690,46 @@ impl State {
         }
         let rid = self.rows[row].rid();
         done(json!({}), rid, news)
+    }
+
+    /// Tomás gives the user a role in the room, or takes it.
+    pub(super) fn role_by_another(
+        &mut self,
+        row: usize,
+        role: &str,
+        on: bool,
+    ) -> Result<Vec<News>, Refused> {
+        if !ROLES.iter().any(|(name, _)| *name == role) {
+            return Err("role must be owner, moderator or leader");
+        }
+        let me = self.people[0].user.clone();
+        let roles = self.roles(row, &me.id).unwrap_or_default();
+        let new = if roles.is_null() && on {
+            json!([role])
+        } else {
+            set(&roles, role, on)
+        };
+        if new == roles {
+            return Err("the user has this role already, or never had it");
+        }
+        if !on && role == "owner" && self.owners(row) == 1 {
+            return Err("the user is the room's last owner");
+        }
+        self.update_sub(row, &json!({"roles": new}));
+        let (t, kind) = if on {
+            ("subscription-role-added", "added")
+        } else {
+            ("subscription-role-removed", "removed")
+        };
+        let of = (t, &*me.username);
+        let line = self.line_by(row, &TOMAS, of, &json!({"role": role}));
+        let mut news = vec![News::Subscription, line, News::Room];
+        if self.is_on("UI_DisplayRoles") {
+            let rid = self.rows[row].rid();
+            let change = json!({"type": kind, "_id": role, "u": me.json(), "scope": rid});
+            news.push(News::Role(change));
+        }
+        Ok(news)
     }
 
     fn mute(&mut self, sent: &Value, on: bool) -> Outcome {

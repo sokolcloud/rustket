@@ -24,10 +24,10 @@ const LARGE: usize = (8 << 20) + 1;
 const SLOW: usize = 3 << 20;
 
 /// A folder of the device; removed at the end.
-struct Folder(PathBuf);
+pub struct Folder(PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("rustket-mock-files-{}-{n}", std::process::id());
@@ -36,7 +36,7 @@ impl Folder {
         Self(path)
     }
 
-    fn file(&self, name: &str, mime: Option<&str>, bytes: &[u8]) -> FileToSend {
+    pub fn file(&self, name: &str, mime: Option<&str>, bytes: &[u8]) -> FileToSend {
         let path = self.0.join(name);
         std::fs::write(&path, bytes).unwrap();
         FileToSend {

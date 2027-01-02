@@ -18,7 +18,6 @@ use super::messages::{param, readable, refused, thrown};
 use super::*;
 use crate::answers::failure;
 use crate::keys::{self, Keyed, Pair, first_pair, second_pair};
-use crate::login::Guard;
 
 /// The most keys that `oldRoomKeys` holds.
 const OLD: usize = 10;
@@ -31,7 +30,7 @@ const WAITING: &str = "usersWaitingForE2EKeys";
 const ENVELOPE: [&str; 4] = ["algorithm", "kid", "iv", "ciphertext"];
 /// How a client names the type of a sealed file.
 const HIDDEN_TYPE: &str = "application/octet-stream";
-const TWO_FACTOR: &str = "Accounts_TwoFactorAuthentication_Enabled";
+pub(super) const TWO_FACTOR: &str = "Accounts_TwoFactorAuthentication_Enabled";
 
 /// The keys of one room.
 struct Ring {
@@ -52,7 +51,6 @@ pub(super) struct Keys {
     rings: Vec<Ring>,
     /// The number of the last room key that the mock made.
     made: u8,
-    guard: Guard,
     /// What came readable into an encrypted room: sends, edits, files.
     plain: [u32; 3],
 }
@@ -193,7 +191,7 @@ fn inspect(bytes: &[u8], about: &Value) -> Option<(String, bool)> {
 impl World {
     /// Gives the scene its keys: `pair` is the user's, who has the keys of the
     /// rooms then.
-    pub fn install_keys(&self, mock: &MockRc, pair: Option<Pair>, keyed: Vec<Keyed>, guard: Guard) {
+    pub fn install_keys(&self, mock: &MockRc, pair: Option<Pair>, keyed: Vec<Keyed>) {
         let mut state = self.lock();
         let rings = keyed.into_iter().map(|one| {
             let others = state.room(&one.rid).map(|row| &row.others);
@@ -211,7 +209,6 @@ impl World {
             others: keys::others(),
             made: rings.len() as u8,
             rings,
-            guard,
             plain: [0; 3],
         });
         for row in 0..state.rows.len() {
@@ -233,9 +230,18 @@ impl World {
                     Ok(done) => done,
                     Err(refusal) => return *refusal,
                 };
+                state.wrote(r, None);
                 answer["success"] = json!(true);
+                // By their ids: a room can go before the answer is out.
+                let rids = told.iter().map(|row| state.rows[*row].rid().to_owned());
+                let rids: Vec<_> = rids.collect();
                 let world = world.clone();
-                Reply::json(200, answer).then(move || world.lock().tell_keys(&told))
+                Reply::json(200, answer).then(move || {
+                    let state = world.lock();
+                    let row = |rid: &String| state.rows.iter().position(|row| row.rid() == rid);
+                    let told: Vec<_> = rids.iter().filter_map(row).collect();
+                    state.tell_keys(&told);
+                })
             });
         }
         let reads: [(&str, Read); 3] = [
@@ -256,11 +262,11 @@ impl World {
     /// `users.resetE2EKey`. The sessions end before the answer is out.
     fn reset(&self, r: &Request) -> Reply {
         let mut state = self.lock();
-        let Some(keys) = &state.keys else {
+        if state.keys.is_none() {
             return Reply::not_found();
-        };
+        }
         if state.is_on(TWO_FACTOR)
-            && let Some(refusal) = keys.guard.of_call(&state.people[0].user.username, r)
+            && let Some(refusal) = state.guard.of_call(&state.people[0].user.username, r)
         {
             return refusal;
         }
@@ -368,11 +374,14 @@ impl World {
             "mail" => (false, true),
             _ => return Err("value must be none, password, app or mail"),
         };
-        state.keys()?.guard.set(app, mail);
+        if mail && !state.has_verified_email() {
+            return Err("a code by mail needs an address that is verified");
+        }
+        state.guard.set(app, mail);
         // Without a method of the user's own the server asks for the password,
         // unless second factors are off for all.
         let on = json!(value != "none");
-        if state.is_on(TWO_FACTOR) != on {
+        if state.mock.setting(TWO_FACTOR).as_ref() != Some(&on) {
             state.mock.set_setting(TWO_FACTOR, on.clone());
             let args = json!(["updated", {"_id": TWO_FACTOR, "value": on}]);
             state
